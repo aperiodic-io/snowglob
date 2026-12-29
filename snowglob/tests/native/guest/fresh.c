@@ -11,6 +11,8 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/prctl.h>
 #define PG 4096ul
 #define DIRT 0xdeadbeefcafef00dul
 typedef unsigned long u;
