@@ -316,7 +316,7 @@ pub fn fuzz_frame(seed: u64, rounds: u64) -> (u64, u64) {
         let ug = lane.word(16) as usize;
         if let Some(e) = ug.checked_add(UC_FP + 8) {
             // Our own write must be a proper one; `frame` refuses the others before it looks further.
-            if e <= size && ug % 8 == 0 {
+            if e <= size && ug.is_multiple_of(8) {
                 lane.set(ug + UC_FP, pick(rnd()));
             }
         }
