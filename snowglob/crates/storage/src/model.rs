@@ -310,7 +310,7 @@ impl Disk {
             at.insert(*ino, m.files.len());
             m.files.push(One { base: Some(base), size: (n, n), ..One::default() });
         }
-        // Creates whose open has not ended yet, by where their note begins: the inode is theirs only from then on.
+        // Creates whose open has not ended yet, by where their note begins: the inode and the name are theirs only from then on.
         let mut opening = BTreeMap::new();
         let mut dirs = BTreeMap::new();
         let mut look = |p: &Path| drop(dirs.insert(fs::metadata(p).unwrap().ino(), p.to_str().unwrap().to_string()));
@@ -363,13 +363,14 @@ impl Disk {
                 }
                 3 => {}
                 4 => {
-                    // Noted before the open. Until it ends, another thread may still make, use and delete a file with the same inode.
+                    // Noted before the open. Until it ends, another thread may still make, use and delete a file with the same inode, and
+                    // a flush of the directory doesn't cover a name that isn't there yet.
                     if ok {
-                        opening.insert(now - 1, (ino, m.files.len()));
+                        opening.insert(now - 1, (ino, m.files.len(), text(0, len)));
                     } else {
                         at.insert(ino, m.files.len());
+                        m.later.push((Name::New(text(0, len), m.files.len()), false));
                     }
-                    m.later.push((Name::New(text(0, len), m.files.len()), false));
                     m.files.push(One::default());
                 }
                 5 if !failed => m.later.push((Name::Moved(text(0, pos as usize), text(pos as usize, len)), false)),
@@ -377,8 +378,9 @@ impl Disk {
                 7 if !failed => m.files[at[&ino]].resize(len as u64),
                 5..=7 => {}
                 9 => {
-                    if let Some((ino, f)) = opening.remove(&pos) {
+                    if let Some((ino, f, name)) = opening.remove(&pos) {
                         at.insert(ino, f);
+                        m.later.push((Name::New(name, f), false));
                     }
                 }
                 _ => panic!("a note of kind {kind}"),
@@ -559,6 +561,40 @@ mod tests {
         disk.model().unwrap().after(Lost::Nothing, &after);
         assert_eq!(fs::read(after.join("w")).unwrap(), b"aaa", "the write of w went to c");
         assert!(!after.join("c").exists());
+        // c was gone before w was made: no loss of power can leave both (review 3, 29 December 2026).
+        let m = disk.model().unwrap();
+        for s in 0..200 {
+            m.after(Lost::Some(s), &after);
+            assert!(!(after.join("w").exists() && after.join("c").exists()), "Lost::Some({s}) left both w and c");
+        }
+        drop(disk);
+        for d in [&dir, &base, &after] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+    /// A flush of the directory while a create's open is still under way doesn't cover the new name: the file is made only when the
+    /// open ends, after the flush. A loss of all that no flush covered can take it away. Review 3, 29 December 2026: Lost::All kept it,
+    /// so a recovery that fails there would have passed.
+    #[test]
+    fn a_flush_before_the_open_ends_does_not_keep_the_name() {
+        let dir = std::env::temp_dir().join(format!("snowglob-model-flush-{}", std::process::id()));
+        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
+        for d in [&dir, &base] {
+            let _ = fs::remove_dir_all(d);
+            fs::create_dir_all(d).unwrap();
+        }
+        let disk = Disk::new(Path::new("unused"), &dir, &base);
+        let w = dir.join("w").to_str().unwrap().to_string();
+        let d = dir.to_str().unwrap().to_string();
+        let mut b = vec![];
+        let a = note(&mut b, 4, 7, 0, w.len() as u64, w.as_bytes());
+        let i = note(&mut b, 3, 0, 0, d.len() as u64, d.as_bytes());
+        done(&mut b, i);
+        done(&mut b, a);
+        disk.f.write_all_at(&b, PG).unwrap();
+        disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
+        disk.model().unwrap().after(Lost::All, &after);
+        assert!(!after.join("w").exists(), "a flush before the file was made kept its name");
         drop(disk);
         for d in [&dir, &base, &after] {
             let _ = fs::remove_dir_all(d);
