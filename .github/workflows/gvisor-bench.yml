@@ -1,0 +1,35 @@
+# One-off, not for main: the work of the job dogfood bare, in a snowglob machine and in gVisor, in turns on one runner
+# (snowglob/bench/gvisor-dogfood.sh). Runs on a push to its own branch only.
+name: gvisor-bench
+on:
+  push:
+    branches: [claude/gvisor-bench]
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    defaults:
+      run:
+        working-directory: snowglob
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false, ref: main, path: engine }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; grep -m1 "model name" /proc/cpuinfo; free -m; df -h . /tmp /mnt; ls -l /dev/kvm || true
+          echo "engine: main at $(git -C ../engine rev-parse HEAD); tree at $(git rev-parse HEAD)"
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: engine/snowglob, key: dogfood-engine, save-if: false }
+      - name: The engine, from main
+        working-directory: engine/snowglob
+        run: cargo build --locked --release -p snowglob-base-server --bin snowglob
+      - name: Bare, snowglob, gVisor systrap and gVisor KVM, in turns
+        run: |
+          ulimit -c 0
+          timeout -k 20 280m sh bench/gvisor-dogfood.sh ../engine/snowglob/target/release/snowglob 3 150
