@@ -30,6 +30,15 @@ fn no_memory_for_lost_pages() {
             st.st_blocks as usize * 512 / PAGE_SIZE
         }
     };
+    // Linux 7.0 keeps the first 2048 pages that a process writes and gives back, whichever way (MADV_REMOVE, MADV_DONTNEED first,
+    // fallocate's PUNCH_HOLE), and none after: in its memfd of its own and in a second one (GitHub's ubuntu-latest, 29 December 2026).
+    // Paid here, before anything is counted. A page that is lost keeps its memory each time, and 5000 would still show below.
+    cold::set_most(usize::MAX);
+    let half: Arc<dyn cold::Source> = Arc::new(Half);
+    let warm = Frame::cold(&half, &(0..5000).collect::<Vec<_>>());
+    assert!(warm.iter().all(|f| f.read().is_err()));
+    drop(warm);
+    cold::set_most(0);
     let from: Arc<dyn cold::Source> = Arc::new(From(AtomicU32::new(0)));
     let v = Frame::cold(&from, &(0..5000).collect::<Vec<_>>());
     let start = held();
