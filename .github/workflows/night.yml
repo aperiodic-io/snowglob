@@ -123,6 +123,29 @@ jobs:
       - name: The suite, twice, and the published clients
         run: timeout -k 20 25m sh sdk/conformance/real.sh target/release/snowglob "$RUNNER_TEMP/clients"
 
+  # pip install and git clone through the outbound allowlist, against PyPI and GitHub, and everything else refused
+  # (crates/base-server/tests/packages.py pip git).
+  packages:
+    if: inputs.job == '' || inputs.job == 'packages'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m
+          sh packaging/public-ci/setup.sh
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, shared-key: conformance, save-if: "false" }
+      - run: cargo build --locked --release -p snowglob-base-server --bin snowglob
+      - name: pip and git, and what stays out
+        run: |
+          mkdir "$RUNNER_TEMP/p"
+          sh -c 'ulimit -c 0; exec timeout -k 20 25m python3 -I crates/base-server/tests/packages.py target/release/snowglob native "$1" pip git' sh "$RUNNER_TEMP/p"
+
   # The native kernel's hostile and snapshot tests in full (tests/native/test.sh ""), not the quick
   # set: about 25 minutes on a quiet machine, longer on a shared one. The containers come from
   # packaging/public-ci/roots.sh (Alpine's public package server alone).

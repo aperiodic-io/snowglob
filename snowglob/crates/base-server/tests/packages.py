@@ -3,9 +3,11 @@
 
     packages.py SNOWGLOB ENGINE DIR [CASE...]      SNOWGLOB is the server's binary, DIR a directory it may use
 
-Needs Internet access. If HTTPS_PROXY is set, the broker is not let around it: the names point at a forwarder on 127.0.0.2,
+Needs Internet access, and runs in the night job `packages` for pip and git. If HTTPS_PROXY is set, the broker is not let around it: the names point at a forwarder on 127.0.0.2,
 which asks that proxy for every connection. Its certificates (SSL_CERT_FILE) then go into the machines. Each case checks what
-was installed by running it, and that a host outside the rules stays out of reach."""
+was installed by running it, and that everything else stays out of reach: another case's host, one outside all rules, another
+port, a bare address, cloud metadata, and the same command in a session that asked for no network. That a probe can get
+through at all, to the allowed host, is the control."""
 import json, os, re, shutil, socket, struct, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 SNOWGLOB, ENGINE, DIR = sys.argv[1:4]
@@ -48,7 +50,9 @@ def forward(c, proxy):
     with c:
         b = b''
         while len(b) < 5 or len(b) < 5 + struct.unpack('>H', b[3:5])[0]:
-            d = c.recv(65536)
+            # A probe of whether the port is open hangs up without a word.
+            try: d = c.recv(65536)
+            except OSError: return
             if not d: return
             b += d
         name = server_name(b)
@@ -125,6 +129,28 @@ def run(name):
         st, r = call('POST', '/sessions/a/exec', {'command': f'getent hosts {other}'})
         shut = r['result']['exit_code'] == 2
         if not shut: print('FAIL', name, 'reaches', other, r)
+        # Everything else is refused too, and the probe that shows it can get through: the control.
+        allowed = want[0].get('host') or {'pypi': 'pypi.org', 'npm': 'registry.npmjs.org', 'github': 'github.com'}[want[0]['preset']]
+        probe = lambda host, to: f"timeout 20 bash -c 'exec 3<>/dev/tcp/{host}/{to}' 2>/dev/null && echo open || echo shut"
+        for what, host, to, session, expect in [
+            ('an allowed host', allowed, 443, 'a', 'open'),
+            ('a host outside the rules', 'example.com', 443, 'a', 'shut'),
+            ('another port of an allowed host', allowed, 80, 'a', 'shut'),
+            ('an address, without a name', '1.1.1.1', 443, 'a', 'shut'),
+            ('the address of cloud metadata', '169.254.169.254', 80, 'a', 'shut'),
+            ('an allowed host, from a session that asked for nothing', allowed, 443, 'b', 'shut'),
+        ]:
+            if session == 'b' and call('GET', '/sessions/b')[0] != 200:
+                assert call('POST', '/sessions', {'session_id': 'b'})[0] == 200
+            st, r = call('POST', f'/sessions/{session}/exec', {'command': probe(host, to), 'timeout_ms': 60000})
+            got = (r.get('result') or {}).get('output', '').strip()
+            if got != expect:
+                shut = False
+                print('FAIL', name, f'{what} ({host}:{to}): {got or r}, not {expect}')
+        st, r = call('POST', '/sessions/b/exec', {'command': command, 'env': env, 'timeout_ms': 300000})
+        if r.get('result', {}).get('exit_code') == 0:
+            shut = False
+            print('FAIL', name, 'works in a session that asked for no network')
         return ok and shut
     finally:
         server.terminate()
