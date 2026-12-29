@@ -104,7 +104,7 @@ jobs:
         run: sh packaging/public-ci/crates.sh "$HALF" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: steps.crates.outputs.crates != ''
-        with: { workspaces: snowglob, shared-key: tests, cache-on-failure: true, save-if: "${{ github.ref == 'refs/heads/main' }}" }
+        with: { workspaces: snowglob, shared-key: "tests-${{ matrix.half }}", cache-on-failure: true, save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - name: The suites
         if: steps.crates.outputs.crates != ''
         env: { CRATES: "${{ steps.crates.outputs.crates }}" }
