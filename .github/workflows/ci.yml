@@ -17,7 +17,9 @@ on:
       - "!snowglob/bench/**"
   workflow_dispatch:
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # A run started by hand has a group of its own, so that several runs of one commit (to find tests that fail
+  # only now and then) run side by side instead of replacing each other.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions: { contents: read }
 defaults: { run: { working-directory: snowglob } }
@@ -104,9 +106,8 @@ jobs:
   # runner as on the quiet machine. The containers come from packaging/public-ci/roots.sh, which uses
   # only Alpine's public package server; arch/faults/roots.sh stays private.
   hostile:
-    needs: test
+    needs: lint
     continue-on-error: true
-    if: ${{ !cancelled() && needs.test.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
