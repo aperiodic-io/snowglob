@@ -37,6 +37,7 @@ pub mod slots {
     pub(crate) use crate::slots_native::*;
     pub use crate::slots_native::{fault, TlbState};
 }
+mod profile;
 pub mod smp;
 #[cfg(feature = "hostile")]
 pub mod trace;

@@ -23,7 +23,9 @@ pub fn prepare() {
     // Where the host can't do it, `snowglob check` and `serve --multi` say so.
     crate::sandbox::only_our_own();
     {
-        snowglob_flurry::host::PLAN_FORK.store(2, std::sync::atomic::Ordering::Relaxed);
+        // PK_PLAN=1, for measurements: children of a fork without a copy of what their parent last wrote (docs/perf/stops.md).
+        let plan = snowglob_flurry::mem::switch("PK_PLAN").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+        snowglob_flurry::host::PLAN_FORK.store(plan, std::sync::atomic::Ordering::Relaxed);
         snowglob_flurry::host::start();
     }
 }
