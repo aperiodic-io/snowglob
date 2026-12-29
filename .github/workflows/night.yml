@@ -12,6 +12,8 @@ on:
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
+    inputs:
+      job: { description: "only this job (empty: all of them)", required: false, default: "" }
 concurrency:
   group: night-main
   cancel-in-progress: false
@@ -25,6 +27,7 @@ jobs:
   # and checked by its hash; without them a step is skipped and says so (exit 77), which the job
   # reports as not run, not as a pass.
   proofs:
+    if: inputs.job == '' || inputs.job == 'proofs'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -66,6 +69,7 @@ jobs:
   # downloads only what changed. SNOWGLOB_REAL_DATA names the cache directory; nothing private may be in
   # it. Needs Docker.
   real-images:
+    if: inputs.job == '' || inputs.job == 'real-images'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -98,10 +102,32 @@ jobs:
           path: snowglob/target/real-data
           key: real-images-${{ github.sha }}
 
+  # The conformance suite (sdk/conformance) against the real server with real machines, and the published
+  # clients: sdk/conformance/real.sh. Its default template comes from Docker Hub, the clients from PyPI and npm.
+  conformance:
+    if: inputs.job == '' || inputs.job == 'conformance'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m
+          sh packaging/public-ci/setup.sh
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, shared-key: conformance, save-if: "true" }
+      - run: cargo build --locked --release -p snowglob-base-server --bin snowglob
+      - name: The suite, twice, and the published clients
+        run: timeout -k 20 25m sh sdk/conformance/real.sh target/release/snowglob "$RUNNER_TEMP/clients"
+
   # The native kernel's hostile and snapshot tests in full (tests/native/test.sh ""), not the quick
   # set: about 25 minutes on a quiet machine, longer on a shared one. The containers come from
   # packaging/public-ci/roots.sh (Alpine's public package server alone).
   native-full:
+    if: inputs.job == '' || inputs.job == 'native-full'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -129,6 +155,7 @@ jobs:
   # before the book looks, so the PR job names them "not judged on this runner". Judged here every night, on the same kernel, with
   # reads built by glibc 2.39 (ubuntu:24.04, where the book names the fault in every seed tried); both lines must pass.
   book-fork:
+    if: inputs.job == '' || inputs.job == 'book-fork'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -160,6 +187,7 @@ jobs:
   # One customer against the memory of all (packaging/memory.py), in a control group as the host.
   # Needs root and Docker.
   memory:
+    if: inputs.job == '' || inputs.job == 'memory'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -191,6 +219,7 @@ jobs:
   # to measure the noise of a shared runner. Until the noise is known, this job REPORTS WITHOUT GATING
   # and says so aloud in its log.
   perf-gate:
+    if: inputs.job == '' || inputs.job == 'perf-gate'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     continue-on-error: true
@@ -245,6 +274,7 @@ jobs:
 
   # gitleaks over the tree: no secret reaches the public repository.
   gitleaks:
+    if: inputs.job == '' || inputs.job == 'gitleaks'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
