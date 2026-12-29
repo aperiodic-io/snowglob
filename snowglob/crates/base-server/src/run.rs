@@ -42,6 +42,8 @@ pub fn run(cfg: Cfg, spec: Spec, make: MakeSlot, kind: Box<dyn Vm>) -> Result<()
             crate::pull::start(d, cfg.landlock_optional).map_err(|e| format!("cannot start the image helper: {e}"))?;
         }
         crate::serve::confine(&cfg, &[]).map_err(|e| format!("cannot confine the process: {e}"))?;
+    } else {
+        crate::serve::reap_children();
     }
     let name = spec.name.clone().unwrap_or_else(|| {
         let base = spec.image.rsplit('/').next().unwrap_or("main");

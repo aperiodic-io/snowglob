@@ -262,6 +262,8 @@ pub fn run(
     }
     if let Some(lax) = sandbox {
         confine_front(&root, lax)?;
+    } else {
+        crate::serve::reap_children();
     }
     snowglob_glint::hook();
     let watched = ours.try_clone()?;
