@@ -15,7 +15,7 @@ single fault in the host's kernel, or one of ours, may let a hostile program out
 * With it, a machine reaches the names you list over HTTPS, other TCP ports and private addresses only if you say so. No UDP, so no QUIC, and no IPv6. It is the newest part, and nobody but its author has reviewed it.
 * **An answer after an `fsync` waits for the disk**: a database's commit took 2.2 ms (p50) instead of 0.11 to 0.35 natively; with
   `--durability acked` 0.06 ms, at the cost of what a crash can take back ([HTTP_API.md](HTTP_API.md#what-a-crash-can-take-back)). A round
-  trip without one took 0.05 ms (native 0.03), a new connection 1.3 ms (native 0.06), in either mode. One host with 4 CPUs, 29 December 2026,
+  trip without one took 0.05 ms (native 0.03), a new connection 0.34 to 0.50 ms (native 0.07 to 0.10; 1.4 to 1.9 ms until 29 December 2026), in either mode. One host with 4 CPUs, 29 December 2026,
   `bench/syncs.py` in the repository. Earlier, on another host, a round trip was 3.5 ms and a new connection 11 ms: not measured again there.
 * **A server outside that reads slowly stops the whole machine**, once 2 MiB wait for it.
 * Copies, and a machine that goes back, lose their connections to outside; the server there sees a reset. The original keeps them.
