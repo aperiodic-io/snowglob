@@ -21,6 +21,7 @@
 #include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <sys/stat.h>
 static char big[1<<20];
 static long*made; // of all processes together
 static void one(void){__sync_fetch_and_add(made,1);}

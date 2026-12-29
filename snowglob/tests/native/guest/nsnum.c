@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <grp.h>
 #define R(what,x) do{errno=0;long r_=(x);printf("%s: %ld %s\n",what,r_,r_<0?strerrorname(errno):"");fflush(stdout);}while(0)
 static const char*strerrorname(int e){static char b[16];switch(e){case EPERM:return"EPERM";case ESRCH:return"ESRCH";case EINVAL:return"EINVAL";case EACCES:return"EACCES";case ECHILD:return"ECHILD";case EAGAIN:return"EAGAIN";case ENOENT:return"ENOENT";case ENOMEM:return"ENOMEM";case EDEADLK:return"EDEADLK";case EROFS:return"EROFS";case EBADF:return"EBADF";}sprintf(b,"errno %d",e);return b;}
 static void put(const char*f,const char*t){int d=open(f,O_WRONLY);if(d<0||write(d,t,strlen(t))<0)printf("cannot write %s: %s\n",f,strerrorname(errno));close(d);}

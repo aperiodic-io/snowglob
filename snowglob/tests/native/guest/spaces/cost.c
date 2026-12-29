@@ -1,4 +1,5 @@
 // Time of a few calls that base/promises.patch touches.
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <sys/mman.h>
 #include <sys/socket.h>

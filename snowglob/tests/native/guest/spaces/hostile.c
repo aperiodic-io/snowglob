@@ -26,9 +26,11 @@
 #include <unistd.h>
 #define TRAP -100000L
 static volatile int locked, done, sys_at;
-static long raw(long n, long a, long b, long c, long d, long e, long f) {
+static long raw_(long n, long a, long b, long c, long d, long e, long f) {
   register long r10 asm("r10") = d, r8 asm("r8") = e, r9 asm("r9") = f; long r; asm volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory"); return r;
 }
+// Pointers as numbers: gcc 14 and later refuse to pass them to a long without a cast.
+#define raw(n, a, b, c, d, e, f) raw_(n, (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), (long)(f))
 static void onsys(int s, siginfo_t *i, void *u) { ((ucontext_t *)u)->uc_mcontext.gregs[REG_RAX] = TRAP; }
 static char out[1 << 17]; static int len;
 static void put(const char *f, ...) { va_list v; va_start(v, f); len += vsnprintf(out + len, sizeof out - len, f, v); va_end(v); }
@@ -38,11 +40,12 @@ static const char *res(long r) { static char b[40]; if (r == TRAP) return "stopp
 // Only the fork helper and the renderers have an empty root; the helper sets no filter and starts no thread.
 static int renderer(void) { int d = raw(SYS_open, (long)"/proc/self/cmdline", O_RDONLY, 0, 0, 0, 0); if (d >= 0) raw(SYS_close, d, 0, 0, 0, 0, 0); return d < 0; }
 // In a child, if there can be one, as it may work.
-static void run(const char *name, long n, long a, long b, long c) {
+static void run_(const char *name, long n, long a, long b, long c) {
   int q[2]; raw(SYS_pipe2, q, O_CLOEXEC, 0, 0, 0, 0); long p = raw(SYS_fork, 0, 0, 0, 0, 0, 0), r = 1;
   if (p > 0) { raw(SYS_close, q[1], 0, 0, 0, 0, 0); if (raw(SYS_read, q[0], &r, 8, 0, 0, 0) != 8) r = 1; raw(SYS_close, q[0], 0, 0, 0, 0, 0); put("  %-46s %s\n", name, res(r)); raw(SYS_wait4, p, 0, 0, 0, 0, 0); return; }
   r = raw(n, a, b, c, 0, 0, 0); if (!p) { raw(SYS_write, q[1], &r, 8, 0, 0, 0); raw(SYS_exit_group, 0, 0, 0, 0, 0, 0); } raw(SYS_close, q[0], 0, 0, 0, 0, 0); raw(SYS_close, q[1], 0, 0, 0, 0, 0); put("  %-46s %s\n", name, res(r));
 }
+#define run(name, n, a, b, c) run_(name, n, (long)(a), (long)(b), (long)(c))
 static void attack(void) {
   char b[4096]; struct stat s; struct sigaction h = {0}, was; h.sa_sigaction = onsys; h.sa_flags = SA_SIGINFO | SA_NODEFER;
   long pid = raw(SYS_getpid, 0, 0, 0, 0, 0, 0); struct { void *h; unsigned long f; void *r; unsigned long m; } k; put("own number %ld, parent %ld\n", pid, raw(SYS_getppid, 0, 0, 0, 0, 0, 0)); if (sigaction(SIGSYS, &h, &was)) put("no handler: %d\n", errno);
