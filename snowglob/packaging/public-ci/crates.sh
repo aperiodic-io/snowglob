@@ -1,10 +1,11 @@
 #!/bin/sh
-# crates.sh server|others|all: the crates of this part of the suites that the change can break, as a line `crates=A,B` for
+# crates.sh server|crystal|others|all: the crates of this part of the suites that the change can break, as a line `crates=A,B` for
 # $GITHUB_OUTPUT; `crates=` where it can break none of them. crates.sh hostile: `run=yes` or `run=no`, whether the hostile programs
 # (tests/native, which attack pk and all it is built from) are for this change.
 # For a pull request (BASE and HEAD set, the commits of the pull request) scripts/affected.py says which, the program and its table
 # both as BASE has them, so that a change can't make its own run smaller; for anything else (a push to main, a run by hand) all.
-# server: base-server, whose suites take as long as all others; others: the rest.
+# Shards by time measured on ubuntu-latest: server, base-server (its suites took 9-11 min with the build); crystal (abi.rs 83-114 s,
+# hostile.rs 28-401 s); others, the rest.
 #   crates.sh --self-test   checks the choice on made-up changes, against this tree's affected.py.
 set -e
 cd "$(dirname "$0")/../.."
@@ -42,7 +43,8 @@ if [ "${1:-}" = --self-test ]; then
 fi
 case ${1:-} in
     server) mine=base-server ;;
-    others) mine=$(echo "$all" | tr , '\n' | grep -vx base-server | paste -sd, -) ;;
+    crystal) mine=crystal ;;
+    others) mine=$(echo "$all" | tr , '\n' | grep -vxE 'base-server|crystal' | paste -sd, -) ;;
     all|hostile) mine=$all ;;
     *) sed -n '2,8p' "$0" | cut -c3-; exit 2 ;;
 esac

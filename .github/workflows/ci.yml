@@ -74,16 +74,16 @@ jobs:
         with: { tool: cargo-deny }
       - run: scripts/check.sh fast --only fmt,shell,links,places,sums,switches,licences,cheats,clippy
 
-  # All suites of the workspace, in release as shipped, in two halves side by side (the server's take as long as all others), and the
-  # controls beside them. Only what the change can break, as scripts/affected.py says with its table read from main; everything for a
-  # push to main and a run by hand. A half that the change can't break says so and passes: these jobs are required checks, and a
+  # All suites of the workspace, in release as shipped, in three shards side by side, by measured time (packaging/public-ci/crates.sh:
+  # base-server; crystal; the rest), and the controls beside them. Only what the change can break, as scripts/affected.py of the base
+  # commit says; everything for a push to main and a run by hand. A shard that the change can't break says so and passes: these jobs are required checks, and a
   # check that never runs would hold every pull request. Times on ubuntu-latest (4 CPUs) on 29 December 2026, from nothing: one job
   # with all of it took more than 25 minutes and was cut off. The cache is saved on main, so a pull request starts from main's build.
   test:
     strategy:
       fail-fast: false
       matrix:
-        half: [server, others]
+        half: [server, crystal, others]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
