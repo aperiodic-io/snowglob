@@ -103,6 +103,9 @@ notices the first, `review3_a_missing_number_beside_a_log_is_refused` the second
 The room set aside for a full disk, deleted when a segment failed, has a control, `PK_LOSERESERVE` in `crates/storage/src/wal.rs`:
 what was set aside isn't given back when the segment fails. `a_segment_that_fails_gives_the_reserve_back` notices it, and
 `a_reserve_that_is_not_given_back_is_noticed` checks that it does.
+A key in a tenant's file that named another tenant has a control, `PK_FOREIGNKEY` in `crates/base-edge/src/front.rs`: every key of
+a file counts, as before. `a_key_of_another_tenant_in_a_file_does_not_count` notices it, and `a_key_counted_for_another_tenant_is_noticed`
+checks that it does.
 
 ## Closed
 
@@ -113,7 +116,7 @@ what was set aside isn't given back when the segment fails. `a_segment_that_fail
 | A save that failed at a stop cost every later machine its last state, including what its service had told clients | 3, 5 | each machine's save at a stop on its own, 28 December 2026 | `a_save_that_fails_at_the_stop_costs_nobody_else`, with a control |
 | The disk space set aside for a full disk was deleted when a segment couldn't be opened, renamed or recorded in its directory | 5 | given back when the segment fails at any step, 28 December 2026 | `a_segment_that_fails_gives_the_reserve_back`, with a control |
 | The watchdog could ring the interrupt of the turn before, whose descriptor may by then be another lane's of the same tenant | 1 | the bell read while the turn is held, 28 December 2026 | `the_watchdog_rings_the_bell_of_the_turn_it_holds`, with a control |
-| The front counted a key in a tenant's file also when the key named another tenant | 1 | only keys that name their file's tenant count, 28 December 2026 | `a_key_of_another_tenant_in_a_file_does_not_count` |
+| The front counted a key in a tenant's file also when the key named another tenant | 1 | only keys that name their file's tenant count, 28 December 2026 | `a_key_of_another_tenant_in_a_file_does_not_count`, with a control |
 | A sign-in whose body was sent in chunks, with `Expect: 100-continue`, or larger than the front's first look was answered 411 under `--multi` | 4 | the front answers `100 Continue` once and waits up to `STRANGER_TIME` for the whole body, answers 413 when it cannot fit, and the door waits for chunked sign-ins without `Expect`; the worker reads past `MAX_HEAD` so it never sends a second `100 Continue` (and sends none on `Content-Length: 0`), 29 December 2026 | `sign_in_with_expect_100_continue_routes_and_sends_one_continue`, `sign_in_chunked_in_one_write_and_split_with_pauses`, `sign_in_too_large_gets_413_without_100_continue`, `stalled_or_dripping_sign_in_ends_at_deadline_and_frees_thread`, `normal_sign_in_and_non_sign_in_expect_are_unchanged` in `crates/base-edge/src/front.rs`; `expect_100_continue_not_sent_twice_with_full_head_or_empty_body` in `crates/base-edge/src/http.rs`; `sign_in_with_expect_and_chunks_under_multi` in `crates/base-server/tests/server_access.rs`, with a control |
 | Tuning Postgres in an image followed a symbolic or hard link from its sample settings, and wrote to the file it named | 1 | only a sample that is a file of its own is changed, 28 December 2026 | `tuning_postgres_changes_no_other_file` |
 | The console (with `--console`) told anybody who asked, without a key, the name of the host, also from a comparison that `snowglob bench --save` had written | 1 | the comparison names no host when served, and `bench --save` writes none, 28 December 2026 | `the_console_is_there_only_when_asked_for` |

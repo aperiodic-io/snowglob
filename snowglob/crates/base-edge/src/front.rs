@@ -104,7 +104,9 @@ impl Keys {
             }
             let j = J::parse(&b).unwrap_or(J::Null);
             // Only its own: its process skips the others (`Keys::load`), and its owner would get 401 from it.
-            let good = j.get("keys").arr().iter().filter(|k| k.get("active").bool() && k.get("tenant").str() == Some(tenant));
+            // The control of a test (PK_FOREIGNKEY=1): every key of the file counts, also another tenant's, as before.
+            let any = snowglob_flake::switch("PK_FOREIGNKEY").is_ok();
+            let good = j.get("keys").arr().iter().filter(|k| k.get("active").bool() && (any || k.get("tenant").str() == Some(tenant)));
             (mark, good.filter_map(|k| k.get("sha256").str().map(String::from)).collect())
         });
         Some(Look { times, new })
@@ -429,6 +431,22 @@ mod tests {
         k.read("t1");
         assert_eq!(k.tenant_of(&format!("mote_{:048x}", 1)).as_deref(), Some("t1"), "t0 took t1's key");
         std::fs::remove_dir_all(root).unwrap();
+    }
+    /// The control of the test above: with every key of a file counted (PK_FOREIGNKEY=1), as before, it notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_key_counted_for_another_tenant_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_FOREIGNKEY", "1");
+            }
+            let out = c.args(["--exact", "front::tests::a_key_of_another_tenant_in_a_file_does_not_count"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("t0 took t1's key"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     /// A key in our own format names its tenant, and goes nowhere else: also when another tenant's file has its hash and says that the
     /// key is its own, and is read first. The control: a key without a name in it goes to whoever has it.
