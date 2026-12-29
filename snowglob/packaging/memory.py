@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One customer takes all the memory of a host, and another must notice nothing.
 
-    packaging/memory.py SNOWGLOB [--multi] [--how fill|rewrite|files|processes] [--mib 1536] [--machines 50] [--each 96] [--seconds 40] [--times 1] [-- SERVER OPTIONS]
+    packaging/memory.py SNOWGLOB [--multi] [--tenants 1] [--how fill|rewrite|files|processes] [--mib 1536] [--machines 50] [--each 96] [--seconds 40] [--times 1] [-- SERVER OPTIONS]
 
 SNOWGLOB is the program. A control group of --mib stands for the host; making one needs root. An attacker copies one
 machine many times, and each copy writes --each MiB that nobody else has: new memory, memory that it shared with the other copies
@@ -13,6 +13,9 @@ storing held every slot for 7 s, and nobody saw. Then up to 70 s more for the an
 ended with the reason only after a minute. That all of them get their memory in the end, and none is refused, is right too. The
 control: the same without the limits, `-- --memory-reserve-mib 0 --tenant-mib 100000` (check.sh), must fail. IMAGE is honoured.
 Two minutes.
+--tenants N (with --multi) has N attackers, each a tenant of its own with its own process, attack at once, the --machines shared
+among them: each process may have half of the host, so together they may ask for more than there is, and each must see what the
+others took.
 --times N does it N times and fails if one of them did: what goes wrong when much happens at the same moment does so in one run of four.
 It writes up to 5 GB to TMPDIR and says so if they aren't there.
 """
@@ -39,9 +42,11 @@ a = argparse.ArgumentParser()
 a.add_argument("snowglob", type=os.path.abspath)
 a.add_argument("--multi", action="store_true")
 a.add_argument("--how", choices=["fill", "rewrite", "files", "processes"], default="fill")
-for n, v in [("--mib", 1536), ("--machines", 50), ("--each", 96), ("--seconds", 40), ("--times", 1)]:
+for n, v in [("--tenants", 1), ("--mib", 1536), ("--machines", 50), ("--each", 96), ("--seconds", 40), ("--times", 1)]:
     a.add_argument(n, type=int, default=v)
 a = a.parse_args(argv)
+if a.tenants > 1 and not a.multi:
+    sys.exit("memory: --tenants needs --multi")
 if a.times > 1:
     one = [sys.executable, sys.argv[0], *argv, "--times", "1", *(["--", *more] if more else [])]
     failed = sum(subprocess.run(one).returncode != 0 for _ in range(a.times))
@@ -55,7 +60,7 @@ bad = 0
 def say(what, ok, said=""):
     global bad
     bad += not ok
-    print(f"memory: {'multi' if a.multi else 'one  '} {a.how:7} {what:58} {'ok' if ok else 'FAILED'} {said}", flush=True)
+    print(f"memory: {('multi' if a.tenants == 1 else f'x{a.tenants:<4}') if a.multi else 'one  '} {a.how:7} {what:58} {'ok' if ok else 'FAILED'} {said}", flush=True)
 
 
 class Group:
@@ -161,7 +166,7 @@ with tempfile.TemporaryDirectory() as data:
         log.seek(0)
         return log.read()
 
-    evil, good = key(data, "evil"), key(data, "good")
+    evil, good = [key(data, "evil" if a.tenants == 1 else f"evil{i}") for i in range(a.tenants)], key(data, "good")
     # No server yet has anything in the group's way: it joins before it starts.
     p = subprocess.Popen(["sh", "-c", 'echo $$ > "$0/cgroup.procs"; exec "$@"', group.d, a.snowglob, "serve", "--image", os.environ.get("IMAGE", "python:3.12-alpine"),
                           "--listen", "127.0.0.1:0", "--data", data, *(["--multi"] if a.multi else []), *more], stdout=log, stderr=log)
@@ -169,19 +174,21 @@ with tempfile.TemporaryDirectory() as data:
         while not (m := re.search(r"^listening on (\S+)", said(), re.M)):
             assert p.poll() is None, said()
             time.sleep(0.05)
-        e, g = sdk.Snowglob(m[1], evil, max_retries=0), sdk.Snowglob(m[1], good, max_retries=0)
-        for c in (e, g):
+        es, g = [sdk.Snowglob(m[1], k, max_retries=0) for k in evil], sdk.Snowglob(m[1], good, max_retries=0)
+        for c in (*es, g):
             while c.template("default").status == "building":
                 time.sleep(0.1)
         n = g.machine("neighbour")
         n.exec("echo mine > /work/f; " + COUNT).check()
-        first = e.machine("first")
-        first.exec(HOLD if a.how == "rewrite" else "true").check()
+        firsts = [e.machine("first") for e in es]
+        for first in firsts:
+            first.exec(HOLD if a.how == "rewrite" else "true").check()
         start, kids = group.used(), order(p.pid)
 
         why, wrote, over = Counter(), Counter(), threading.Event()
 
         def attack(i):
+            first = firsts[i % len(firsts)]
             while not over.is_set():
                 try:
                     with first.fork(1)[0] as f:
