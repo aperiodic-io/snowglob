@@ -115,6 +115,8 @@ comparison as it is. `the_console_is_there_only_when_asked_for` notices both, an
 that it does.
 What `/proc/sys/fs/protected_hardlinks` says has a control, `PK_HARDLINKS0` in `crates/crystal/src/procfs.rs`: it says 0 again
 while links are refused as with 1. `hardlinks` (against Linux) notices it, and `a_wrong_word_on_hardlinks_is_noticed` checks that it does.
+The limit of `RLIMIT_NICE`, accepted and then ignored, has a control, `PK_NICEIGNORED` in `crates/crystal/src/proc.rs`: it is
+ignored again. `nice_limit` notices it, and `an_ignored_nice_limit_is_noticed` checks that it does.
 
 ## Closed
 
@@ -136,7 +138,7 @@ while links are refused as with 1. `hardlinks` (against Linux) notices it, and `
 | At its memory limit a machine ended the process that needed the page, whatever its `oom_score_adj`, also one at -1000, which Linux never chooses | 4 | the largest by size and score goes, as Linux's `oom_badness`, 29 December 2026; with every process at -1000 the one that needs the page still goes | `out_of_memory_ends_the_one_linux_chooses` in `abi.rs`, against Linux 6.18 in a memory group, with a control |
 | The zygote's filter allowed `mprotect` with `PROT_EXEC`, where the server's and the broker's refuse it | 1 | not a fault, 29 December 2026: no thread of a worker is under that filter alone. The helper's own filter (`crates/dome/stub/calls.h`) allows `mprotect` only below `VA_LIMIT` and with no rights beyond read, write and execute, and the guest's filter traps the call; the zygote's main thread runs only our code. Below `VA_LIMIT` a guest needs execute, also with write (its own compilers), so the server's limit can't apply there | `the_helper_maps_frames_for_guests_and_nothing_else` in `crates/flurry/src/native.rs`: `mprotect` of our pages, across `VA_LIMIT` or with other rights ends the process |
 | `RLIMIT_CPU`, `RLIMIT_NPROC`, `RLIMIT_MEMLOCK`, `RLIMIT_SIGPENDING`, `MADV_DONTFORK`, our own `setgroups` and `uid_map` were compared with Linux only by a prototype script | 4 | compared on the product's path, 29 December 2026: all agree; `SO_ATTACH_FILTER` is refused (`ENOPROTOOPT`) where Linux takes it, a refusal and not a yes without effect | `what_is_answered_yes_happens` in `abi.rs`, against Linux, with a control for each effect (`PK_NPROC`, `PK_CPULIMIT`, `PK_MEMLOCK`, `PK_SIGPENDING`, `PK_DONTFORK`) |
-| `setrlimit(RLIMIT_NICE)` was accepted and then ignored | 4 | it allows lowering the nice value as on Linux, 28 December 2026 | `nice_limit` in `abi.rs` |
+| `setrlimit(RLIMIT_NICE)` was accepted and then ignored | 4 | it allows lowering the nice value as on Linux, 28 December 2026 | `nice_limit` in `abi.rs`, with a control |
 | The server's start line claimed port rules that its Landlock rules don't handle | 4 | the line says what the rules handle, by role, 28 December 2026 | `the_front_and_the_starter_may_do_only_their_work` |
 | The console was served on every server | 1 | only with `--console`, off by default, 28 December 2026 | the console's tests over HTTP; `the_console_is_there_only_when_asked_for`, with a control |
 | Capabilities that a program dropped stayed in force | 4 | the kernel keeps the five sets per process | `caps.c` in `abi.rs`: 253 lines against Linux 6.18 |

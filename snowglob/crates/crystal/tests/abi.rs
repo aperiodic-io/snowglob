@@ -680,6 +680,22 @@ fn nice_limit() {
                 limit 10: yes\nnice 11: yes; now 11\nnice 9: EACCES; now 11\nnice 10: yes; now 10\nlimit 20: EPERM\nlimit above the hard one: EPERM\n";
     assert_eq!((String::from_utf8_lossy(&vm.out).as_ref(), st), (want, 0));
 }
+/// The control of the test above: with the limit ignored (PK_NICEIGNORED=1), as before, it notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn an_ignored_nice_limit_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_NICEIGNORED", "1");
+        }
+        let out = c.args(["--exact", "nice_limit"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("nice -5: EACCES"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
 
 /// The program runs itself as /exec, which the host doesn't have, so the expected output is spelled out.
 #[test]

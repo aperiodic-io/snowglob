@@ -849,7 +849,11 @@ impl K<'_> {
         }
         // Lower only with the right, or as far as the target's RLIMIT_NICE says: 20 - nice at most (Linux's can_nice).
         let pid = self.m.tasks.get(id).map_or(id, |t| t.pid);
-        let limit = self.m.procs.get(pid).and_then(|p| p.rlimits.get(13).map(|r| r.0)).unwrap_or(0);
+        let mut limit = self.m.procs.get(pid).and_then(|p| p.rlimits.get(13).map(|r| r.0)).unwrap_or(0);
+        // The control of a test (PK_NICEIGNORED=1): the limit is accepted and then ignored, as before.
+        if snowglob_flurry::mem::switch("PK_NICEIGNORED").is_ok() {
+            limit = 0;
+        }
         if !c.has_all(cap::SYS_NICE) && to < now && (20 - to) as u64 > limit {
             return Err(Errno::EACCES);
         }
