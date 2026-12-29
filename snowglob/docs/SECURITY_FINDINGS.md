@@ -121,6 +121,9 @@ The start line that claimed port rules its Landlock rules don't handle had no te
 `the_line_says_what_the_rules_handle` (`crates/dome/src/walls.rs`) makes rules for files alone in a child and reads the words of
 the line; its control, `PK_HANDLEDHOST`, says what the host's version could handle, as before, and
 `a_line_that_claims_walls_is_noticed` checks that the test notices it.
+Capabilities that a program dropped and that stayed in force have a control, `PK_CAPSKEPT` in `crates/crystal/src/caps.rs`:
+`capset` is answered and nothing changes. `caps_and_exec` (`caps.c` against what Linux 6.18 said) notices it, and
+`capabilities_kept_after_a_drop_are_noticed` checks that it does.
 
 ## Closed
 
@@ -145,7 +148,7 @@ the line; its control, `PK_HANDLEDHOST`, says what the host's version could hand
 | `setrlimit(RLIMIT_NICE)` was accepted and then ignored | 4 | it allows lowering the nice value as on Linux, 28 December 2026 | `nice_limit` in `abi.rs`, with a control |
 | The server's start line claimed port rules that its Landlock rules don't handle | 4 | the line says what the rules handle, by role, 28 December 2026 | `the_line_says_what_the_rules_handle` (in `crates/dome/src/walls.rs`), with a control; `the_front_and_the_starter_may_do_only_their_work` tests the rules themselves |
 | The console was served on every server | 1 | only with `--console`, off by default, 28 December 2026 | the console's tests over HTTP; `the_console_is_there_only_when_asked_for`, with a control |
-| Capabilities that a program dropped stayed in force | 4 | the kernel keeps the five sets per process | `caps.c` in `abi.rs`: 253 lines against Linux 6.18 |
+| Capabilities that a program dropped stayed in force | 4 | the kernel keeps the five sets per process | `caps.c` in `abi.rs`: 253 lines against Linux 6.18, with a control |
 | Guests that never rest could freeze the server | 5 | timers, jobs, the stop and waiting threads end a busy guest's turn | the scheduler's tests |
 | The server's system-call filter, the zygote's and the broker's were too wide (F2, F3, F5); `/files` could follow links out of `/work` (S9); one address for every client behind a proxy, and cookies without `Secure` (S10); the console's endpoints didn't check `admin` (S6); Landlock past ABI 3 (S11); a sender after the end of TLS stopped others (second review, 8); a crash without history (second review, 6) | 1, 5 | December 2026; rerun on main 28 December 2026 | `verify/filters/run.sh` and its 35 planted faults, `server_walls.rs`, `server_access.rs`, `broker.rs`, the crash tests |
 | Memory with cheap copies, `PageMap` and `Frame` | 2, 6 | — | `fuzz/memmodel`: 71 million random operations against a model, 4 threads (passed; random with fixed seeds, no sanitizers) |

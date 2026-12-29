@@ -647,6 +647,22 @@ fn caps_and_exec() {
     }
     assert_eq!((got.lines().count(), st), (include_str!("guest/caps.txt").lines().count(), 0), "{got}");
 }
+/// The control of the test above: with capabilities that a program drops kept in force (PK_CAPSKEPT=1), as before, it notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn capabilities_kept_after_a_drop_are_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_CAPSKEPT", "1");
+        }
+        let out = c.args(["--exact", "caps_and_exec"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("Linux left, snowglob right"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
 
 /// What /proc/sys/fs/protected_hardlinks says is what is done (a review): others' files can't be linked by a user, as with 1 on Linux.
 #[test]
