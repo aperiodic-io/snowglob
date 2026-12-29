@@ -313,13 +313,24 @@ fn roll_of(l: &[(u64, &str, u64)]) -> Vec<u8> {
     e.0
 }
 
+/// Whose share of the log's buffer a session's records count on: its key's, however many sessions the key has. Those of no key (made on
+/// the command line, number 0) share one.
+fn share_of(cell: &Cell) -> u64 {
+    // The control of a test (PK_SHAREOFSESSION=1): a share for each session, as before review 3's finding. The top bit keeps them apart
+    // from the keys' numbers.
+    if snowglob_flake::switch("PK_SHAREOFSESSION").is_ok() {
+        return cell.sid | 1 << 63;
+    }
+    u64::from(cell.number)
+}
+
 impl Files {
     fn append(&self, cell: &Cell, body: &[u8]) -> u64 {
-        // Before the lock that a checkpoint waits for: who waits for its share holds up nobody else.
-        self.wal.my_turn(cell.sid);
+        // Before the lock that a checkpoint waits for: who waits for its share holds up nobody else. The turn ends after the place.
+        let _turn = self.wal.my_turn(share_of(cell));
         let _g = self.order.read().unwrap_or_else(|e| e.into_inner());
         let lsn = self.wal.place((), body);
-        self.wal.placed(cell.sid, lsn, body.len() as u64);
+        self.wal.placed(share_of(cell), lsn, body.len() as u64);
         cell.last_lsn.store(lsn, Relaxed);
         lsn
     }
@@ -327,8 +338,8 @@ impl Files {
     fn log_image(&self, cell: &Cell, core: &Core) -> u64 {
         let mut ck = lock(&cell.ck);
         let base = cell.template.vm();
-        // Before the lock that a checkpoint waits for: who waits for its share holds up nobody else.
-        self.wal.my_turn(cell.sid);
+        // Before the lock that a checkpoint waits for: who waits for its share holds up nobody else. The turn ends after the place.
+        let _turn = self.wal.my_turn(share_of(cell));
         let _g = self.order.read().unwrap_or_else(|e| e.into_inner());
         // The state before is needed for a checkpoint if this one does not fit. Without one there is no way but to take it.
         let must = ck.last.is_empty();
@@ -356,7 +367,7 @@ impl Files {
                 e.u(cell.sid).u(0);
                 e.0.extend_from_slice(&r);
                 lsn = self.wal.place((), &e.0);
-                self.wal.placed(cell.sid, lsn, e.0.len() as u64);
+                self.wal.placed(share_of(cell), lsn, e.0.len() as u64);
                 last = r;
             }
             Ok(Ok((lsn, last)))
@@ -972,6 +983,91 @@ mod tests {
             files.cut(5, lsn);
             assert_eq!(wal.cut(), if full { 0 } else { 5 }, "room: {}", !full);
         }
+    }
+    /// One key's share of the log's buffer is one, however many sessions it has: ten sessions of one key that write faster than the
+    /// disk hold up another key's acknowledgements no more than one would. Review 3's finding on the share per session (29 December 2026).
+    #[test]
+    fn many_sessions_of_one_key_hold_up_another_key_no_more_than_one() {
+        use crate::vm::{fake::Fake, Slot};
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("snowglob-key-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let cell = |name: &str, key: &str| hub.create(Some(name), &t, &[], Limits::default(), None, false, key).map_err(|e| e.1).unwrap().0;
+        let wal = snowglob_storage::wal::Wal::open(&dir, 0, 64 << 20).unwrap();
+        // The disk: 10 ms for each MiB that became durable, about 100 MB/s.
+        let (w2, seen) = (wal.clone(), Arc::new(AtomicU64::new(0)));
+        wal.set_hook(move || {
+            let now = w2.durable();
+            let before = seen.swap(now, SeqCst);
+            std::thread::sleep(Duration::from_micros(now.saturating_sub(before) * 10_000 / (1 << 20)));
+        });
+        let files = Arc::new(Files {
+            dir: dir.clone(),
+            wal: wal.clone(),
+            segment_bytes: 64 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        });
+        let over = Arc::new(AtomicBool::new(false));
+        let floods: Vec<_> = (0..10)
+            .map(|i| {
+                let (c, files, over) = (cell(&format!("flood{i}"), "k"), files.clone(), over.clone());
+                std::thread::spawn(move || {
+                    let mut n = 0u64;
+                    while !over.load(SeqCst) {
+                        files.append(&c, &vec![3u8; 1 << 20]);
+                        n += 1;
+                    }
+                    n
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let other = cell("other", "j");
+        let mut slowest = Duration::ZERO;
+        for _ in 0..30 {
+            let t = Instant::now();
+            let lsn = files.append(&other, b"small");
+            assert!(files.commit(lsn));
+            slowest = slowest.max(t.elapsed());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        over.store(true, SeqCst);
+        let flooded: u64 = floods.into_iter().map(|f| f.join().unwrap()).sum();
+        wal.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+        println!("the other key's slowest acknowledgement: {slowest:?}, while ten sessions of one key flooded {flooded} MiB");
+        assert!(flooded > 100, "the control: it flooded, {flooded} MiB");
+        // As in storage's tests of floods (wal::tests::FLOOD_LIMIT): 180 ms of share, record and batch, and room for a busy host.
+        assert!(slowest < Duration::from_millis(500), "another key waited {slowest:?} for an acknowledgement");
+    }
+    /// The control of the test above: with a share for each session (PK_SHAREOFSESSION=1), the sessions of one key together hold up
+    /// another key, and it notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_share_for_each_session_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_SHAREOFSESSION", "1");
+            }
+            let out = c.args(["--exact", "keep::tests::many_sessions_of_one_key_hold_up_another_key_no_more_than_one"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("another key waited"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     /// A checkpoint is frozen and written later. A page that was replaced meanwhile has a new number in its file, while a state in the log
     /// may still name the old one. So the file counts only once the log is there up to the newest state: otherwise a crash leaves the
