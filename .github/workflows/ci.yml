@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [evil, snap, control, machines, forks, programs, caps, own, spaces, trace, book, model, sockets]
+        part: [where, evil, snap, control, machines, forks, programs, caps, own, spaces, trace, book, model, sockets]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -20,7 +20,14 @@ jobs:
           sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
           for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
           sudo sh tests/native/guest/setup.sh; date +%T
-      - env: { PART: "${{ matrix.part }}" }
+      - if: matrix.part == 'where'
+        run: |
+          R=/proc/$(docker inspect -f '{{.State.Pid}}' xcc)/root
+          for i in 1 2; do sudo sh -c "ulimit -c 0; target/release/pk run $R 4 -- shared where" 2>&1 | head -40; done
+          sudo sh -c "ulimit -c 0; target/release/pk estate $R 4" 2>&1 | tail -2
+          sudo sh -c "ulimit -c 0; target/release/pk estate $R 1" 2>&1 | tail -2
+      - if: matrix.part != 'where'
+        env: { PART: "${{ matrix.part }}" }
         run: |
           t0=$(date +%s)
           sudo env PATH="$PATH" PART="$PART" sh -c 'ulimit -c 0; exec timeout -k 20 50m tests/native/test.sh "" quick "$PART"' 2>&1 | tee hostile.log || true

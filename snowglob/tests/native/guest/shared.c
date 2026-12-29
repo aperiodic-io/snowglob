@@ -69,6 +69,9 @@ static int t_rights(void){
 int main(int a,char**v){
   struct sigaction s={.sa_handler=segv,.sa_flags=SA_NODEFER};sigaction(SIGSEGV,&s,0);sigaction(SIGBUS,&s,0);const char*m=a>1?v[1]:"";
   if(!strcmp(m,"look"))return look()>0;if(!strcmp(m,"write"))return t_write();if(!strcmp(m,"rights"))return t_rights();
+  if(!strcmp(m,"where")){file();peep();for(int w=0;w<2;w++){unsigned long at=w?CMD_VA:CTL_VA;long n=w?CMD_SIZE:LANES*CTL_SIZE;int shown=0;
+    for(long o=0;o<n;o+=4096){if(sigsetjmp(J,1)){continue;}for(int k=0;k+16<=4096;k+=8)if(!memcmp((char*)at+o+k,MARK,16)){
+      printf("%s +%#lx\n",w?"CMD":"CTL",o+k);if(shown++<3){unsigned char*b=(unsigned char*)at+o+k-32;for(int i=0;i<96;i++)printf("%02x%s",b[i],i%32==31?"\n":" ");}}}}return 0;}
   if(!strcmp(m,"leave")){file();int n=0;for(int r=0;r<20;r++){peep();n+=look()>0;}printf("%d\n",n);return 0;}
   if(!strcmp(m,"seek")){int n=0;for(int r=0;r<12;r++){int s;if(!fork())_exit(look()>0);wait(&s);n+=s!=0;}printf("%d\n",n);return 0;}
   return 2;
