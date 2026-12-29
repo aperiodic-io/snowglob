@@ -81,26 +81,6 @@ static void ended(struct ev *e, int ok) {
 }
 static void stop(const char *why) { fprintf(stderr, "disk.c: %s: %m\n", why); abort(); }
 static int known(int f) { return t && f >= 0 && f < FDS && fds[f].ino; }
-// Local, for the search of the missed note: a call on a file of ours whose opening was not seen.
-static int unseen(int f, const char *call) {
-  if (!t || f < 0 || f >= FDS || fds[f].ino) return 0;
-  char l[40], p[4096];
-  snprintf(l, sizeof l, "/proc/self/fd/%d", f);
-  ssize_t n = readlink(l, p, sizeof p - 1);
-  if (n <= 0) return 0;
-  p[n] = 0;
-  if (!ours(p)) return 0;
-  fprintf(stderr, "disk.c: UNSEEN %s on fd %d, %s; entry name %s plain %d pid %d tid %d\n", call, f, p, fds[f].name, fds[f].plain, getpid(), gettid());
-  abort();
-}
-// Local, for the search: the inode in the table is the one of the descriptor.
-static void same(int f, const char *call) {
-  struct stat s;
-  if (!known(f)) return;
-  if (fstat(f, &s)) fprintf(stderr, "disk.c: WRONG %s: fstat of fd %d fails: %m\n", call, f), abort();
-  if (s.st_ino != fds[f].ino)
-    fprintf(stderr, "disk.c: WRONG %s on fd %d (%s): the table has inode %lu, it is %lu; pid %d tid %d\n", call, f, fds[f].name, fds[f].ino, s.st_ino, getpid(), gettid()), abort();
-}
 // With SNOWGLOB_SLOW=us a call that waits for the disk takes up to so long, by chance, as on a real one: so they end in any order.
 static void waits(void) {
   static __thread unsigned seed;
@@ -121,22 +101,10 @@ int open64(const char *p, int how, ...) {
   // Noted before it is done: a file made just before a kill can have the number of an older one, and nobody would miss its note.
   struct ev *e = how & O_CREAT && !is ? note(CREATE, 0, 0, strlen(p), strlen(p)) : 0;
   if (e) memcpy(e->b, p, strlen(p));
-  // Local, for the search: SNOWGLOB_SLOW_OPEN=us, a create waits up to so long between its note and the open, as a busy machine may.
-  if (e && getenv("SNOWGLOB_SLOW_OPEN")) {
-    static __thread unsigned seed;
-    if (!seed) seed = gettid();
-    usleep(rand_r(&seed) % atoi(getenv("SNOWGLOB_SLOW_OPEN")));
-  }
   int f = r_open64(p, how, mode);
   if (f < 0) return e ? ended(e, 0), f : f;
   if (f >= FDS) stop("too many files");
-  if (fstat(f, &s)) fprintf(stderr, "disk.c: WRONG open64 %s: fstat of fd %d fails: %m\n", p, f), abort();
-  // Local, for the search: the descriptor is the file of this name. Else it was closed and given to another before the fstat.
-  {
-    struct stat n;
-    if (!stat(p, &n) && n.st_ino != s.st_ino)
-      fprintf(stderr, "disk.c: WRONG open64 %s: fd %d is inode %lu, the name %lu; pid %d tid %d\n", p, f, s.st_ino, n.st_ino, getpid(), gettid()), abort();
-  }
+  fstat(f, &s);
   if (e) {
     e->ino = s.st_ino, ended(e, 1);
   } else if (how & O_TRUNC)
@@ -159,8 +127,6 @@ int close(int f) {
   return r_close(f);
 }
 ssize_t pwrite64(int f, const void *b, size_t n, off64_t o) {
-  unseen(f, "pwrite64");
-  same(f, "pwrite64");
   if (!known(f) || !n) return r_pwrite64(f, b, n, o);
   int m = fails(WRITE, fds[f].name, 1 << IO | 1 << NOSPACE | 1 << SHORT | 1 << TORN);
   if (m == NOSPACE) return errno = ENOSPC, -1;
@@ -268,15 +234,11 @@ static int size(int f, off64_t n, int (*real)(int, off64_t)) {
   return r;
 }
 int ftruncate64(int f, off64_t n) {
-  unseen(f, "ftruncate64");
-  same(f, "ftruncate64");
   if (!known(f)) return r_ftruncate64(f, n);
   if (fails(SIZE, fds[f].name, 1 << IO)) return errno = EIO, -1;
   return size(f, n, r_ftruncate64);
 }
 int posix_fallocate(int f, off_t a, off_t n) {
-  unseen(f, "posix_fallocate");
-  same(f, "posix_fallocate");
   if (!known(f)) return r_posix_fallocate(f, a, n);
   int m = fails(SIZE, fds[f].name, 1 << IO | 1 << NOSPACE);
   if (m) return m == IO ? EIO : ENOSPC;
