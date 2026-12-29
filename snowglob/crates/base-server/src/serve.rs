@@ -336,11 +336,21 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     let pool = crate::http::serve(conns, waiting, q, move |r, n| g.who(r, n).map(drop), move |r, c| a.handle(r, c))?;
     let orphan = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let gone = orphan.clone();
+    let given = hub.clone();
+    // The control, PK_NOSPLIT=1: as before, it tells nothing, and counts all spare frames that may be.
+    if let Some(l) = link.as_ref().filter(|_| !crate::front::no_split()) {
+        let (l, h) = (l.try_clone()?, hub.clone());
+        std::thread::Builder::new().name("tell".into()).spawn(move || crate::front::tell(l, || h.holds()))?;
+    }
     std::thread::Builder::new().name("accept".into()).spawn(move || match (l, link) {
         (Some(l), _) => pool.accept(l),
         (_, Some(link)) => {
-            while let Some(s) = crate::front::recv_fd(&link) {
-                pool.enter(s);
+            let mut part = Default::default();
+            while let Some(m) = crate::front::recv_link(&link, &mut part) {
+                match m {
+                    crate::front::FromFront::Connection(s) => pool.enter(s),
+                    crate::front::FromFront::Limit(kib) => given.given.store(kib, std::sync::atomic::Ordering::Relaxed),
+                }
             }
             gone.store(true, std::sync::atomic::Ordering::Relaxed);
         }

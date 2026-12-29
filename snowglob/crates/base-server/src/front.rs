@@ -8,6 +8,13 @@
 //! Workers are started by a small process of its own, the starter, which has no other task. So the front, which
 //! listens to anybody, has no right to start programs, and workers do not inherit its filter: with the native engine
 //! they could not live under one. The starter hears nothing but names of tenants.
+//!
+//! The front alone sees all workers, so it splits the host's memory among them (crates/base-sched/src/split.rs): each says how much it
+//! holds, eight bytes, every `ROUND`, and each gets a limit for all it holds back. A worker starts only if there is room for what one
+//! holds at least. Whatever a worker writes is hostile: it is clamped there, read once a round and no more than `HEARD` of it, without
+//! waiting, and a descriptor that comes with it is never taken (`recv` without a place for one). Besides, the front reads what Linux
+//! shows of each worker in /proc/PID/status, which the starter opens for it, since the front may read no /proc but its own: a worker
+//! is taken to hold no less than that, and no more than it was given last (`split::worth`).
 use snowglob_glint::say;
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -17,7 +24,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,11 +39,82 @@ struct Worker {
     /// How many before this one ended soon after their start, one after the other.
     row: u32,
 }
+/// What the front knows of a tenant's worker, the one that runs now, without waiting for whoever hands it a connection.
+#[derive(Default)]
+struct Slot {
+    w: Mutex<Option<Worker>>,
+    view: Mutex<Option<View>>,
+}
+#[derive(Clone)]
+struct View {
+    /// What it says it holds, KiB, clamped; 0 once it is gone.
+    said: Arc<AtomicU64>,
+    tell: Arc<UnixStream>,
+    since: Instant,
+    /// Its /proc/PID/status, if the starter could open it.
+    status: Option<Arc<std::fs::File>>,
+    /// The limit it was given last, and what it was taken to hold then (`worth`), KiB: for the threads that route, which may not read.
+    given: Arc<AtomicU64>,
+    held: Arc<AtomicU64>,
+}
+impl View {
+    /// What it is taken to hold, KiB. Reads its status: only for the thread that may read files.
+    fn worth(&self, cap: u64) -> u64 {
+        use std::os::unix::fs::FileExt;
+        let mut b = [0u8; 4096];
+        let n = self.status.as_ref().and_then(|f| f.read_at(&mut b, 0).ok()).unwrap_or(0);
+        let measured = snowglob_base_sched::split::measured(&String::from_utf8_lossy(&b[..n])).unwrap_or(0);
+        snowglob_base_sched::split::worth(self.said.load(Relaxed), self.given.load(Relaxed), measured, cap)
+    }
+}
 struct Front {
     tenants: Tenants,
-    workers: Mutex<HashMap<String, Arc<Mutex<Option<Worker>>>>>,
+    workers: Mutex<HashMap<String, Arc<Slot>>>,
     /// One question and its answer at a time.
     starter: Mutex<UnixStream>,
+    room: snowglob_base_sched::room::Room,
+    /// The limit for all of one worker, KiB: --tenant-mib, or half of the host.
+    cap: u64,
+}
+
+/// How often workers say what they hold, and get their limits.
+pub const ROUND: Duration = Duration::from_millis(20);
+/// How much more than it holds a worker may ask for at each round, KiB.
+const GROW: u64 = 64 << 10;
+/// What a worker holds at least before it said anything, KiB: its spare frames and some.
+const FLOOR: u64 = snowglob_base_sched::room::SPARE + (64 << 10);
+/// What the front sends a worker is always this long, so that none is read in parts: a kind, and a number.
+pub const FRAME: usize = 9;
+/// A connection, which comes as the descriptor.
+pub const CONNECTION: u8 = 1;
+/// The limit for all, KiB.
+pub const LIMIT: u8 = 2;
+/// PK_NOSPLIT=1, the control: each worker judges by itself and counts all spare frames that may be, and any may start, as before.
+pub(crate) fn no_split() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| snowglob_flake::switch("PK_NOSPLIT").is_ok())
+}
+fn frame(kind: u8, n: u64) -> [u8; FRAME] {
+    let mut f = [kind; FRAME];
+    f[1..].copy_from_slice(&n.to_le_bytes());
+    f
+}
+/// How much of what a worker said since the last round is read at most, bytes. A worker writes eight at a time, which the kernel
+/// keeps together, so this being a multiple of eight keeps the order; one that writes otherwise only confuses what it says itself.
+const HEARD: usize = 4096;
+/// The last of what a worker said since the last round, clamped to `cap`: 0 once it is gone, its last word if it said nothing.
+fn hear(from: &UnixStream, said: &AtomicU64, cap: u64) {
+    let mut b = [0u8; HEARD];
+    // SAFETY: a valid descriptor and buffer. Without a place for them, descriptors that come along are closed by the kernel.
+    let n = unsafe { libc::recv(from.as_raw_fd(), b.as_mut_ptr().cast(), HEARD, libc::MSG_DONTWAIT) };
+    match n {
+        0 => said.store(0, Relaxed),
+        n if n >= 8 => {
+            let last = n as usize / 8 * 8;
+            said.store(u64::from_le_bytes(b[last - 8..last].try_into().unwrap()).min(cap), Relaxed);
+        }
+        _ => {}
+    }
 }
 
 /// Start a worker. Returns our end of the link to it.
@@ -74,8 +152,10 @@ fn starter(front: UnixStream, root: &Path, args: &[String], seal: &[u8; 32]) {
         }
         let sent = match spawn(root, args, seal, tenant) {
             Ok((c, link)) => {
+                // What Linux shows of it, for the front, which may read no /proc but its own. What it reads there is Linux's.
+                let status = std::fs::File::open(format!("/proc/{}/status", c.id())).ok();
                 all.insert(tenant.into(), c);
-                send(&front, b"+", Some(link.as_raw_fd()))
+                send(&front, b"+", Some(link.as_raw_fd())).and_then(|()| send(&front, b"s", status.as_ref().map(|f| f.as_raw_fd())))
             }
             Err(e) => send(&front, e.to_string().as_bytes(), None),
         };
@@ -91,24 +171,73 @@ fn starter(front: UnixStream, root: &Path, args: &[String], seal: &[u8; 32]) {
 }
 
 impl Front {
-    fn start(&self, tenant: &str) -> io::Result<Worker> {
+    fn start(&self, tenant: &str, slot: &Slot) -> io::Result<Worker> {
         let s = lock(&self.starter);
         send(&s, tenant.as_bytes(), None)?;
         let mut b = [0; 256];
-        match recv(&s, &mut b) {
-            Some((_, Some(link))) => Ok(Worker { link: link.into(), started: Instant::now(), row: 0 }),
-            Some((n, None)) => Err(io::Error::other(String::from_utf8_lossy(&b[..n]).into_owned())),
-            None => Err(io::Error::other("no more workers are started")),
+        let link: UnixStream = match recv(&s, &mut b) {
+            Some((_, Some(link))) => link.into(),
+            Some((n, None)) => return Err(io::Error::other(String::from_utf8_lossy(&b[..n]).into_owned())),
+            None => return Err(io::Error::other("no more workers are started")),
+        };
+        let status = match recv(&s, &mut b) {
+            Some((_, fd)) => fd.map(|fd| Arc::new(std::fs::File::from(fd))),
+            None => return Err(io::Error::other("no more workers are started")),
+        };
+        drop(s);
+        // Until it says what it holds, it holds what one does at least.
+        let floor = self.floor();
+        let (said, held, tell) = (Arc::new(AtomicU64::new(floor)), Arc::new(AtomicU64::new(floor)), Arc::new(link.try_clone()?));
+        let given = Arc::new(AtomicU64::new(u64::MAX));
+        *lock(&slot.view) = Some(View { said, tell, since: Instant::now(), status, given, held });
+        Ok(Worker { link, started: Instant::now(), row: 0 })
+    }
+    /// All workers that are there now, but `but`.
+    fn views(&self, but: Option<&str>) -> Vec<View> {
+        let slots: Vec<Arc<Slot>> = lock(&self.workers).iter().filter(|(t, _)| Some(t.as_str()) != but).map(|x| x.1.clone()).collect();
+        slots.iter().filter_map(|s| lock(&s.view).clone()).filter(|v| v.said.load(Relaxed) > 0).collect()
+    }
+    /// What one worker holds at least: the least that one that is there for a while says, of whatever kind of tenant.
+    fn floor(&self) -> u64 {
+        let old = self.views(None).into_iter().filter(|v| v.since.elapsed() > Duration::from_secs(5));
+        old.map(|v| v.held.load(Relaxed)).filter(|&s| s > 0).min().unwrap_or(FLOOR).max(FLOOR)
+    }
+    /// The budget of all workers who hold `held`, by the last look at the host: threads that route connections may not read files,
+    /// so only `split` looks.
+    fn budget(&self, held: &[u64]) -> u64 {
+        let (beyond, _, heap) = self.room.now(0);
+        let total = self.room.total.unwrap_or(u64::MAX);
+        snowglob_base_sched::split::budget(total, self.room.reserve, heap, beyond, held, self.cap)
+    }
+    /// Give each worker its part of the host.
+    fn split(&self) {
+        if no_split() {
+            return;
+        }
+        self.room.look_host();
+        for v in self.views(None) {
+            hear(&v.tell, &v.said, self.cap);
+        }
+        let views = self.views(None);
+        let held: Vec<u64> = views.iter().map(|v| v.worth(self.cap)).collect();
+        views.iter().zip(&held).for_each(|(v, &h)| v.held.store(h, Relaxed));
+        let budget = self.budget(&held);
+        for (v, l) in views.iter().zip(snowglob_base_sched::split::limits(budget, &held, self.cap, GROW)) {
+            v.given.store(l, Relaxed);
+            // Not to wait for one that doesn't read: it gets the next.
+            let f = frame(LIMIT, l);
+            // SAFETY: a valid descriptor and buffer.
+            unsafe { libc::send(v.tell.as_raw_fd(), f.as_ptr().cast(), FRAME, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
         }
     }
     /// Hand a connection to the tenant's worker. `start` one if there is none; otherwise the answer is whether there was one.
     fn give(&self, tenant: &str, s: &TcpStream, start: bool) -> io::Result<bool> {
-        let w = lock(&self.workers).entry(tenant.into()).or_default().clone();
-        let mut w = lock(&w);
+        let slot = lock(&self.workers).entry(tenant.into()).or_default().clone();
+        let mut w = lock(&slot.w);
         let mut row = 0;
         if let Some(x) = &mut *w {
             // Fails once the worker is gone: nobody else has the other end.
-            if send(&x.link, &[1], Some(s.as_raw_fd())).is_ok() {
+            if send(&x.link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).is_ok() {
                 return Ok(true);
             }
         }
@@ -125,8 +254,23 @@ impl Front {
             say!(tenant, "worker", "snowglob: worker of tenant {tenant} ended; starting another");
         }
         *w = None;
-        let x = w.insert(Worker { row, ..self.start(tenant)? });
-        send(&x.link, &[1], Some(s.as_raw_fd())).map(|()| true)
+        // What the last one held is free once it is gone, and the reader of its link says so.
+        let views = self.views(Some(tenant));
+        let held: Vec<u64> = views.iter().map(|v| v.held.load(Relaxed)).collect();
+        let (budget, floor) = (self.budget(&held), self.floor());
+        if !no_split() && !snowglob_base_sched::split::admits(budget, views.len(), floor) {
+            let n = views.len();
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                format!(
+                    "the server is short of memory for another tenant: {} MiB for {n} and this one, which needs {} MiB",
+                    budget >> 10,
+                    floor >> 10
+                ),
+            ));
+        }
+        let x = w.insert(Worker { row, ..self.start(tenant, &slot)? });
+        send(&x.link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).map(|()| true)
     }
     fn route(&self, s: TcpStream) {
         self.tenants.route(s, |t, s, start| self.give(t, s, start));
@@ -190,12 +334,40 @@ pub(crate) fn recv(from: &UnixStream, b: &mut [u8]) -> Option<(usize, Option<Own
         }
     }
 }
-/// The next connection from the front; `None` when the front is gone.
-pub fn recv_fd(link: &UnixStream) -> Option<Foreign<TcpStream>> {
+/// What comes from the front.
+pub enum FromFront {
+    Connection(Foreign<TcpStream>),
+    Limit(u64),
+}
+/// The next message from the front; `None` when the front is gone. What is not whole yet waits in `part`.
+pub fn recv_link(link: &UnixStream, part: &mut (Vec<u8>, Option<OwnedFd>)) -> Option<FromFront> {
     loop {
-        if let (_, Some(fd)) = recv(link, &mut [0])? {
-            return Some(Foreign::new(fd.into()));
+        let mut b = [0; FRAME];
+        let (n, fd) = recv(link, &mut b[..FRAME - part.0.len()])?;
+        part.0.extend_from_slice(&b[..n]);
+        part.1 = fd.or(part.1.take());
+        if part.0.len() < FRAME {
+            continue;
         }
+        let (f, fd) = (std::mem::take(&mut part.0), part.1.take());
+        let n = u64::from_le_bytes(f[1..].try_into().unwrap());
+        match (f[0], fd) {
+            (CONNECTION, Some(fd)) => return Some(FromFront::Connection(Foreign::new(fd.into()))),
+            (LIMIT, None) => return Some(FromFront::Limit(n)),
+            _ => {}
+        }
+    }
+}
+/// Tell the front what this worker holds, every round, until it is gone.
+pub fn tell(link: UnixStream, holds: impl Fn() -> u64) {
+    loop {
+        let b = holds().to_le_bytes();
+        // SAFETY: a valid descriptor and buffer. Not to wait for the front: it reads the next.
+        let n = unsafe { libc::send(link.as_raw_fd(), b.as_ptr().cast(), 8, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+        if n < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EPIPE) {
+            return;
+        }
+        std::thread::sleep(ROUND);
     }
 }
 
@@ -224,6 +396,10 @@ pub(crate) fn confine_front(root: &Path, lax: bool) -> io::Result<()> {
     crate::serve::restrict(crate::sandbox::Role::Front, &[], &[&root.join("tenants")], &[], lax)
 }
 
+/// The number after `name` among the arguments for workers.
+fn memory_arg(args: &[String], name: &str) -> Option<u64> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)?.parse().ok())
+}
 /// Accept connections and distribute them until a termination signal. `args` go to every worker.
 /// `network` is where the rules for the outside are. `sandbox` says whether to go on without Landlock; `None` turns the whole sandbox off.
 pub fn run(
@@ -260,6 +436,10 @@ pub fn run(
         }
         _ => drop(theirs),
     }
+    // What it reads of the host is opened before it may open nothing.
+    let room = snowglob_base_sched::room::Room::new(memory_arg(&args, "--memory-reserve-mib"));
+    // As main.rs gives each worker.
+    let cap = memory_arg(&args, "--tenant-mib").map_or(room.total.map_or(u64::MAX, |t| t / 2).min(8 << 20), |m| m.saturating_mul(1 << 10));
     if let Some(lax) = sandbox {
         confine_front(&root, lax)?;
     }
@@ -268,7 +448,12 @@ pub fn run(
     // Whoever comes first shouldn't wait for this, nor be told that a good key is none because somebody else is at it.
     let tenants = Tenants::new(root, seal);
     tenants.sweep();
-    let f = Arc::new(Front { tenants, workers: Mutex::default(), starter: Mutex::new(ours) });
+    let f = Arc::new(Front { tenants, workers: Mutex::default(), starter: Mutex::new(ours), room, cap });
+    let h = f.clone();
+    std::thread::Builder::new().name("split".into()).spawn(move || loop {
+        h.split();
+        std::thread::sleep(ROUND);
+    })?;
     static ENDING: AtomicBool = AtomicBool::new(false);
     std::thread::Builder::new().name("starter".into()).spawn(move || {
         let mut p = libc::pollfd { fd: watched.as_raw_fd(), events: 0, revents: 0 };
@@ -281,7 +466,9 @@ pub fn run(
         }
     })?;
     // The first tenant's worker prints the first-run keys and answers requests without a key.
-    lock(&f.workers).insert("local".into(), Arc::new(Mutex::new(Some(f.start("local")?))));
+    let local = Arc::new(Slot::default());
+    *lock(&local.w) = Some(f.start("local", &local)?);
+    lock(&f.workers).insert("local".into(), local);
     println!("listening on http://{}", l.local_addr()?);
     let g = f.clone();
     // The rest is for links to workers, key files and accepting itself.
@@ -337,6 +524,77 @@ mod tests {
             theirs.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             assert_eq!((&theirs).read(&mut [0]).unwrap(), 0, "somebody still has it");
         }
+    }
+    /// What a worker writes to the front is hostile: a number beyond its limit is clamped, a descriptor that comes with it is never
+    /// taken, a flood is read no further than `HEARD` a round and costs one call, and once it is gone it holds nothing.
+    #[test]
+    fn what_a_worker_says_is_clamped_and_takes_nothing_of_the_front() {
+        let (front, worker) = UnixStream::pair().unwrap();
+        let said = AtomicU64::new(0);
+        (&worker).write_all(&u64::MAX.to_le_bytes()).unwrap();
+        hear(&front, &said, 1000);
+        assert_eq!(said.load(Relaxed), 1000);
+        // Eight bytes that bring a descriptor along: the number counts, the descriptor is closed by the kernel, so that the other end
+        // of its pair sees that nobody has it any more.
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        send(&worker, &7u64.to_le_bytes(), Some(ours.as_raw_fd())).unwrap();
+        drop(ours);
+        hear(&front, &said, 1000);
+        assert_eq!(said.load(Relaxed), 7);
+        theirs.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!((&theirs).read(&mut [0]).unwrap(), 0, "the front kept the descriptor");
+        // A flood, more than `HEARD` at once: one round reads no more than that, takes the last whole number of it, and comes back at
+        // once; the next goes on where it stopped.
+        let flood: Vec<u8> = (1..=1000u64).flat_map(u64::to_le_bytes).collect();
+        (&worker).write_all(&flood).unwrap();
+        let t = Instant::now();
+        hear(&front, &said, u64::MAX);
+        let first = said.load(Relaxed);
+        assert!((1..=(HEARD / 8) as u64).contains(&first) && t.elapsed() < Duration::from_millis(100), "{first} {:?}", t.elapsed());
+        hear(&front, &said, u64::MAX);
+        let next = said.load(Relaxed);
+        assert!(next > first && next <= first + (HEARD / 8) as u64, "{first} {next}");
+        // Nothing new: the last word stays. Gone: it holds nothing.
+        let (front, worker) = UnixStream::pair().unwrap();
+        said.store(5, Relaxed);
+        hear(&front, &said, 1000);
+        assert_eq!(said.load(Relaxed), 5);
+        drop(worker);
+        hear(&front, &said, 1000);
+        assert_eq!(said.load(Relaxed), 0);
+    }
+    /// What the front sends a worker comes whole, however the kernel cuts it; a message of a kind nobody knows, a connection without
+    /// its descriptor and a limit with one are passed over, and the descriptor is not kept.
+    #[test]
+    fn a_worker_takes_only_whole_messages_of_the_front() {
+        let (front, worker) = UnixStream::pair().unwrap();
+        let mut part = Default::default();
+        let f = frame(LIMIT, 1 << 40);
+        (&front).write_all(&f[..4]).unwrap();
+        let w = std::thread::spawn(move || {
+            let mut got = vec![];
+            while let Some(m) = recv_link(&worker, &mut part) {
+                got.push(match m {
+                    FromFront::Limit(n) => format!("limit {n}"),
+                    FromFront::Connection(_) => "connection".into(),
+                });
+            }
+            got
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        (&front).write_all(&f[4..]).unwrap();
+        (&front).write_all(&frame(9, 1)).unwrap();
+        (&front).write_all(&frame(CONNECTION, 0)).unwrap();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        send(&front, &frame(LIMIT, 2), Some(ours.as_raw_fd())).unwrap();
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+        send(&front, &frame(CONNECTION, 0), Some(c.as_raw_fd())).unwrap();
+        (&front).write_all(&frame(LIMIT, 3)).unwrap();
+        drop((front, ours, c));
+        assert_eq!(w.join().unwrap(), ["limit 1099511627776", "connection", "limit 3"]);
+        theirs.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!((&theirs).read(&mut [0]).unwrap(), 0, "the worker kept the descriptor of a limit");
     }
     // The walls of the front and its starter, as `confine_front` and `confine_starter` put them up. In a forked child each, as in
     // snowglob-dome' own tests of the walls.

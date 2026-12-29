@@ -115,17 +115,19 @@ base-server/front.rs | 1 | front, starter and workers
 base-server/front.rs | 1 | in the starter, from the front: our program, which reads clients but runs no guest; the text must be a valid name of a tenant
     while let Some((n, _)) = recv(&front, &mut b) {
 base-server/front.rs | 1 | from the starter, which sees no guest
-    match recv(&s, &mut b) {
+    let link: UnixStream = match recv(&s, &mut b) {
+base-server/front.rs | 1 | from the starter, which sees no guest: /proc/PID/status of the worker it started, or nothing; what is read from it is Linux's, and `split::measured` takes only two numbers of it, saturating, and nothing else
+    let status = match recv(&s, &mut b) {
+base-server/front.rs | 1 | in the front, from a worker, which runs guests: into a buffer of ours, never more than its length, without waiting; only the last whole eight bytes count, clamped to the limit of one worker, and nothing above overflows (split.rs); no place for descriptors, so the kernel closes any; test what_a_worker_says_is_clamped_and_takes_nothing_of_the_front
+    let n = unsafe { libc::recv(from.as_raw_fd(), b.as_mut_ptr().cast(), HEARD, libc::MSG_DONTWAIT) };
 base-server/front.rs | 1 | the host kernel says how many bytes came, never more than the buffer has
     pub(crate) fn recv(from: &UnixStream, b: &mut [u8]) -> Option<(usize, Option<OwnedFd>)> {
 base-server/front.rs | 1 | as the line above
     let n = libc::recvmsg(from.as_raw_fd(), &mut m, libc::MSG_CMSG_CLOEXEC);
 base-server/front.rs | 1 | from the host kernel, which also gives their number, at most two here. All are taken, so none stays open; a message with more than one brings none
     all.extend((0..n).map(|i| OwnedFd::from_raw_fd(at.add(i).read_unaligned())));
-base-server/front.rs | 1 | see its user in serve.rs
-    pub fn recv_fd(link: &UnixStream) -> Option<Foreign<TcpStream>> {
-base-server/front.rs | 1 | the byte is not looked at
-    if let (_, Some(fd)) = recv(link, &mut [0])? {
+base-server/front.rs | 1 | in a worker, from the front, which runs no guest: never more than what a message lacks; only whole messages count, of a kind that is known and with a descriptor only for a connection, any other is passed over and its descriptor closed; test a_worker_takes_only_whole_messages_of_the_front
+    let (n, fd) = recv(link, &mut b[..FRAME - part.0.len()])?;
 base-server/front.rs | 1 | front, starter and workers
     let (ours, theirs) = UnixStream::pair()?;
 base-server/front.rs | 1 | not looked at
@@ -152,8 +154,6 @@ base-server/pull.rs | 1 | made by us: the link to the starter of image helpers. 
     let (ours, theirs) = UnixStream::pair()?;
 base-server/pull.rs | 1 | from the starter of image helpers, which reads no image and no guest: a descriptor that becomes the link to a helper, or a text to print
     let (n, fd) = crate::front::recv(control, &mut b).ok_or_else(gone)?;
-base-server/serve.rs | 1 | from the front: a connection of a client
-    while let Some(s) = crate::front::recv_fd(&link) {
 base-server/util.rs | 1 | a queue between our own threads
     pub fn recv(&self, timeout: Duration) -> Option<T> {
 net/addr.rs | 1 | from the host kernel

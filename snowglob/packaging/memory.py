@@ -14,8 +14,9 @@ ended with the reason only after a minute. That all of them get their memory in 
 control: the same without the limits, `-- --memory-reserve-mib 0 --tenant-mib 100000` (check.sh), must fail. IMAGE is honoured.
 Two minutes.
 --tenants N (with --multi) has N attackers, each a tenant of its own with its own process, attack at once, the --machines shared
-among them: each process may have half of the host, so together they may ask for more than there is, and each must see what the
-others took.
+among them: each process may have half of the host, so together they may ask for more than there is. The front splits the host
+among them (crates/base-sched/src/split.rs), and starts no tenant for which there is no room: such an attacker is refused at its first
+request, with the reason, and the attack goes on with the others. The control: `-- PK_NOSPLIT=1` in the environment, which must fail.
 --times N does it N times and fails if one of them did: what goes wrong when much happens at the same moment does so in one run of four.
 It writes up to 5 GB to TMPDIR and says so if they aren't there.
 """
@@ -175,9 +176,20 @@ with tempfile.TemporaryDirectory() as data:
             assert p.poll() is None, said()
             time.sleep(0.05)
         es, g = [sdk.Snowglob(m[1], k, max_retries=0) for k in evil], sdk.Snowglob(m[1], good, max_retries=0)
-        for c in (*es, g):
-            while c.template("default").status == "building":
-                time.sleep(0.1)
+        # The neighbour is there first. A tenant for which the host has no room is refused at its first request, and told why.
+        refused, admitted = [], []
+        for c in (g, *es):
+            try:
+                while c.template("default").status == "building":
+                    time.sleep(0.1)
+                admitted.append(c)
+            except sdk.ServerError as x:
+                if c is g or "memory" not in str(x):
+                    raise
+                refused.append(re.sub(r"\d+", "N", str(x)))
+        es = [e for e in es if e in admitted]
+        if refused:
+            print(f"memory: {len(refused)} of {len(evil)} attackers refused at the start: {Counter(refused).most_common(1)[0][0]}", flush=True)
         n = g.machine("neighbour")
         n.exec("echo mine > /work/f; " + COUNT).check()
         firsts = [e.machine("first") for e in es]
@@ -231,6 +243,7 @@ with tempfile.TemporaryDirectory() as data:
         for w, k in why.most_common(6):
             print(f"memory:   the attacker, {k} times: {w}")
         say("the server lives", alive)
+        say("of several attackers, more than one was let in", len(es) > 1 or a.tenants == 1, f"{len(es)} of {a.tenants}")
         say("every command of the neighbour was right", not wrong, dict(wrong) or "")
         say("and there were enough of them to tell", answers > 20, answers)
         say("none took longer than 1 s", slowest < 1, f"{slowest:.1f} s")
