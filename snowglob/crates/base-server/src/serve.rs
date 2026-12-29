@@ -145,18 +145,26 @@ pub fn restrict(
     }
     writable.iter().try_for_each(|d| may_write(d))?;
     // The server and the front start helpers (the zygote, the starters of image helpers and of
-    // workers, the outbound launcher) and never wait for them: a helper that ends would stay a
-    // zombie until this process ends, and over many restarts the process table fills up. SIGCHLD
-    // to SIG_IGN lets the kernel reap them at once, as stub.c does for the zygote's own children.
-    // Only these two roles: the starters (Role::Starter, Role::Helpers) wait for the children
-    // they start themselves and keep the default handler, which they inherited across the fork
-    // from before this was set. Called here, at the end of the confinement, because by then
-    // every helper that needs the default handler has been started.
+    // workers, the outbound launcher) and never wait for them. Only these two roles: the starters
+    // (Role::Starter, Role::Helpers) wait for the children they start themselves and keep the
+    // default handler, which they inherited across the fork from before this was set. Called here,
+    // at the end of the confinement, because by then every helper that needs the default handler
+    // has been started.
     if matches!(role, crate::sandbox::Role::Server | crate::sandbox::Role::Front) {
-        // SAFETY: a plain signal call on this process, which may still start threads.
-        unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+        reap_children();
     }
     Ok(())
+}
+
+/// Reap children automatically so no zombie stays when a helper ends. The server and the front
+/// start helpers (the zygote, the pull-starter, the front-starter, the outbound launcher) and
+/// never wait for them: without this, each one that ends stays a zombie until the process ends,
+/// and over many restarts the process table fills up until no new process can be started. SIGCHLD
+/// to SIG_IGN lets the kernel reap them at once, as stub.c does for the zygote's own children.
+/// Call it only where nothing waits for a child: a process that does keeps the default handler.
+pub fn reap_children() {
+    // SAFETY: a plain signal call on this process.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
 }
 /// Root's right to write anywhere is gone by now. Better a word about it than `Permission denied` from the first file.
 fn may_write(d: &std::path::Path) -> io::Result<()> {
@@ -401,8 +409,7 @@ mod tests {
             let control = std::env::var_os(CONTROL).is_some();
             if !control {
                 // What restrict() does for Role::Server and Role::Front:
-                // SAFETY: a plain signal call in a process of this test's own.
-                unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+                super::reap_children();
             }
             // A child that ends at once.
             // SAFETY: a plain fork; the child only _exit()s.
