@@ -131,4 +131,4 @@ Every commit follows the Angular convention:
 
 ## Sign-off (DCO)
 
-Every commit carries a `Signed-off-by` line with the author's name and email, the Developer Certificate of Origin; there is no CLA. By signing off, you certify that you have the right to submit the change under the project's licence, Apache-2.0.
+Every commit carries a `Signed-off-by` line with the author's name and email, the Developer Certificate of Origin; there is no CLA. By signing off, you certify that you have the right to submit the change under the project's licence, Apache-2.0. The one exception: commits that the maintainers' coding agents make on a branch of this repository (author `noreply@anthropic.com`) carry no sign-off, because only a person can certify the DCO; a maintainer reviews and merges them. A pull request from a fork always needs the sign-off.
