@@ -154,8 +154,20 @@ jobs:
   # tests/native/runner.sh, beside the suites. The containers come from packaging/public-ci/roots.sh, which uses
   # only Alpine's public package server; arch/faults/roots.sh stays private.
   hostile:
+    # tests/native/test.sh part by part, in four jobs of about the same time (on ubuntu-latest, 29 December 2026: evil 485-610 s; spaces
+    # 240, own 215, machines 209, sockets 199, control 188, book 79, trace 75, snap 42, caps 21, programs 12). Each group is judged by
+    # runner.sh by itself. Not here: forks (needs CI_ROOT, a root of its own) and model (needs TLC); the queue runs both.
+    name: hostile (${{ matrix.group }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: evil, parts: evil }
+          - { group: spaces and the small ones, parts: spaces book trace snap caps programs }
+          - { group: own and machines, parts: own machines }
+          - { group: sockets and control, parts: sockets control }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { persist-credentials: false }
@@ -163,19 +175,26 @@ jobs:
         run: |
           . /etc/os-release && echo "image: $PRETTY_NAME"
           echo "kernel: $(uname -r)"; nproc; free -m; date +%T
+          sh packaging/public-ci/setup.sh
       - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with: { workspaces: snowglob, shared-key: hostile, save-if: "${{ github.ref == 'refs/heads/main' }}" }
+        with: { workspaces: snowglob, shared-key: hostile, save-if: "${{ github.ref == 'refs/heads/main' && matrix.group == 'evil' }}" }
       - run: cargo build --locked --release -p pk --features hostile
       - name: The containers
+        env: { PARTS: "${{ matrix.parts }}" }
         run: |
           sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
-          for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
+          # xpy and xpg are only for the part programs.
+          c=xcc; case " $PARTS " in *" programs "*) c="xcc xpy xpg";; esac
+          for p in $c; do sudo sh packaging/public-ci/roots.sh $p; done
           sudo sh tests/native/guest/setup.sh; date +%T
-      - name: The quick set
+      - name: The quick set, ${{ matrix.parts }}
+        env: { PARTS: "${{ matrix.parts }}" }
         run: |
-          sudo env PATH="$PATH" sh -c 'ulimit -c 0; exec timeout -k 20 15m tests/native/test.sh "" quick' 2>&1 | tee hostile.log || true
-          tests/native/runner.sh hostile.log
+          # shellcheck disable=SC2086
+          sudo env PATH="$PATH" PARTS="$PARTS" sh -c 'ulimit -c 0; exec timeout -k 20 15m tests/native/test.sh "" quick $PARTS' 2>&1 | tee hostile.log || true
+          # shellcheck disable=SC2086
+          tests/native/runner.sh hostile.log $PARTS
 
   # What a newcomer meets: the release built by its own script, then installed and used by try.sh.
   # try.sh needs Docker and root; where they don't work on the runner it says so and stops (exit 77). Both work on ubuntu-latest,
