@@ -716,6 +716,8 @@ impl K<'_> {
                 self.net_text(net, NET_FILES.get(i as usize).ok_or(Errno::ENOENT)?, &mut s)
             }
             P::Sys(i) => match *SYS.get(i as usize).ok_or(Errno::ENOENT)? {
+                // The control of a test (PK_HARDLINKS0=1): it says 0 while links are refused as with 1, as before.
+                ("fs/protected_hardlinks", _) if snowglob_flurry::mem::switch("PK_HARDLINKS0").is_ok() => s.push_str("0\n"),
                 ("kernel/hostname", _) => {
                     let _ = writeln!(s, "{}", String::from_utf8_lossy(&self.hostname()));
                 }

@@ -1148,11 +1148,13 @@ fn tune_postgres(fs: &mut snowglob_fs::Fs, major: &str) -> Result<(), snowglob_f
     const CONF: &str = "/etc/mote/postgresql.conf";
     crate::vm::install(fs, CONF, include_bytes!("../../../postgres/snowglob.conf"))?;
     let paths = ["/usr/local/share/postgresql".into(), format!("/usr/share/postgresql/{major}"), "/usr/share/postgresql".into()];
+    // The control of a test (PK_PGLINK=1): a link is followed and the file it names tuned, as before.
+    let follow = snowglob_flake::switch("PK_PGLINK").is_ok();
     for p in paths.iter().map(|d| format!("{d}/postgresql.conf.sample")) {
-        if let Ok(ino) = fs.resolve(1, p.as_bytes(), false, &snowglob_fs::Cred::root()) {
+        if let Ok(ino) = fs.resolve(1, p.as_bytes(), follow, &snowglob_fs::Cred::root()) {
             // Only a file of its own: a link is another file's name, which the image chooses.
             let st = fs.stat(ino)?;
-            if st.kind != snowglob_fs::Kind::File || st.nlink != 1 {
+            if !follow && (st.kind != snowglob_fs::Kind::File || st.nlink != 1) {
                 return Err(snowglob_fs::Errno::EINVAL);
             }
             // The real one has 30 KiB.
@@ -1228,6 +1230,22 @@ mod tests {
             assert_eq!(other(&mut fs), b"root:x:0:0::/root:/bin/sh\n", "{how}: /etc/passwd was changed");
             assert_eq!(r.is_ok(), how == "plain", "{how}: {r:?}");
         }
+    }
+    /// The control of the test above: with a link followed (PK_PGLINK=1), as before, it notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn tuning_through_a_link_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_PGLINK", "1");
+            }
+            let out = c.args(["--exact", "tmpl::tests::tuning_postgres_changes_no_other_file"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("symlink: /etc/passwd was changed"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     /// Only the variable that Node reads loads the module. Another one that has its path in it says nothing.
     #[test]

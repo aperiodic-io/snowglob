@@ -193,6 +193,10 @@ impl Lock<'_> {
             done(syscall(RESTRICT, rules.as_raw_fd(), 0u32))?;
         }
         let bit = |on: bool, b: u32| if on { b } else { 0 };
+        // The control of a test (PK_HANDLEDHOST=1): what the host's version could handle is said, not what these rules do, as before.
+        let host = snowglob_flake::switch("PK_HANDLEDHOST").is_ok();
+        let (files, ports, rights) =
+            if host { (known, if version >= 4 { 3 } else { 0 }, [0, 0, if version >= 6 { 3 } else { 0 }]) } else { (files, ports, rights) };
         let h = bit(files != 0, HANDLED_FILES)
             | bit(files & TRUNCATE != 0, HANDLED_EMPTYING)
             | bit(ports & 1 != 0, HANDLED_LISTEN)
@@ -230,6 +234,58 @@ mod tests {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 
+    /// The start line says what the rules that were made handle (`handled_words`), not what the host's version could: rules for files
+    /// alone leave every port open, and the line must say so, or an operator believes in walls that aren't there (a review of 6c0e5b46).
+    /// The control: rules for files and both kinds of port say "no port", from version 4 on.
+    #[test]
+    fn the_line_says_what_the_rules_handle() {
+        if version() == 0 {
+            return crate::not_run::not_run("this kernel has no Landlock");
+        }
+        let dir = std::env::temp_dir();
+        let said = |listen: bool, connect: bool| {
+            let (mut p, files) = ([0i32; 2], [(dir.as_path(), CHANGE)]);
+            // SAFETY: a pipe, and a child that writes to it and ends without returning to the harness.
+            unsafe {
+                assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
+                let pid = fork();
+                if pid == 0 {
+                    let lock = Lock { files: Some(&files), listen, connect, others: false };
+                    let w = if lock.close().is_ok() { handled_words(handled()) } else { "failed".into() };
+                    libc::write(p[1], w.as_ptr().cast(), w.len());
+                    _exit(0);
+                }
+                libc::close(p[1]);
+                let mut b = vec![0u8; 4096];
+                let n = libc::read(p[0], b.as_mut_ptr().cast(), b.len()).max(0) as usize;
+                libc::close(p[0]);
+                libc::waitpid(pid, std::ptr::null_mut(), 0);
+                String::from_utf8_lossy(&b[..n]).into_owned()
+            }
+        };
+        let files = said(false, false);
+        assert!(files.contains("files guarded") && files.contains("any port"), "rules for files alone: {files}");
+        if version() >= 4 {
+            let all = said(true, true);
+            assert!(all.contains("no port"), "the control, rules for both kinds of port: {all}");
+        }
+    }
+    /// The control of the test above: with what the host's version could handle said (PK_HANDLEDHOST=1), as before, it notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_line_that_claims_walls_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_HANDLEDHOST", "1");
+            }
+            let out = c.args(["--exact", "walls::tests::the_line_says_what_the_rules_handle"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("rules for files alone"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
+    }
     /// What a child under `lock` gets for each: a file outside and one inside, a port to take and one to reach, a signal to its
     /// parent, a socket of its parent that has a name but no file, a question to a device. As bits; 1 is refused.
     fn tried(lock: &Lock, inside: &Path) -> i32 {

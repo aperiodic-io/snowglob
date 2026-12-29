@@ -201,12 +201,23 @@ pub(crate) fn catch_up(mm: &mut Mm, fs: &Fs, cpu: &mut Cpu) {
         }
         return;
     }
-    for (ino, page) in new.into_iter().flatten() {
+    for (ino, e) in new.into_iter().flatten() {
+        let run = snowglob_fs::moved_pages(e);
         for v in mm.vmas().iter().filter(|v| v.ino == ino) {
-            if page == u64::MAX {
+            let Some(run) = run.clone() else {
                 cpu.shadow.unmap(v.start >> 12, v.end >> 12);
                 continue;
+            };
+            if run.end - run.start > 1 {
+                // A run, mostly of pages that are gone: where this mapping has them, they are looked up again.
+                let first = v.off >> 12;
+                let (a, b) = (run.start.max(first), run.end.min(first + ((v.end - v.start) >> 12)));
+                if a < b {
+                    cpu.shadow.unmap((v.start >> 12) + a - first, (v.start >> 12) + b - first);
+                }
+                continue;
             }
+            let page = run.start;
             let at = (page << 12).wrapping_sub(v.off).wrapping_add(v.start);
             if at < v.start || at >= v.end || !v.shared() && mm.pages.get(at >> 12).is_some() {
                 continue;
@@ -317,6 +328,39 @@ mod tests {
         assert!(check(&fs, p, seen), "control: nobody else has it, so it stays");
         let _copy = snowglob_flake::at_rest(|| fs.clone());
         assert!(!check(&fs, p, seen), "the copy has it too");
+    }
+    /// A hole takes its own pages from a process that maps the file, and leaves the others mapped. With more runs than `Fs` names in one
+    /// change, every page of the file goes, as before. A page of a hole that stayed would read what was there.
+    #[test]
+    fn a_hole_takes_its_pages_and_leaves_the_others() {
+        const N: u64 = 200;
+        let setup = || {
+            let (mut fs, mut mm) = (Fs::new(), Mm::new());
+            let ino = fs.create(1, b"f", 0o644, &snowglob_fs::Cred::root()).unwrap();
+            fs.write_at(ino, 0, &vec![1; N as usize * 4096]).unwrap();
+            mm.insert(Vma { start: VA, end: VA + N * 4096, ino, off: 0, shm: 0, prot: R | WR, flags: SHARED }, &mut fs).unwrap();
+            let mut cpu = Cpu::new();
+            for i in 0..N {
+                let ptr = fs.page_ptr(ino, i).unwrap();
+                cpu.shadow.put(PAGE + i, &HostPage { ptr, writable: false, exec: false });
+            }
+            cpu.shadow.seen = Seen::of(&fs);
+            (fs, mm, cpu, ino)
+        };
+        let mapped = |cpu: &Cpu| (0..N).filter(|&i| cpu.shadow.entry(PAGE + i).is_some()).collect::<Vec<_>>();
+        let (mut fs, mut mm, mut cpu, ino) = setup();
+        fs.punch_hole(ino, 3 * 4096, 2 * 4096).unwrap();
+        fs.punch_hole(ino, 7 * 4096, 4096).unwrap();
+        catch_up(&mut mm, &fs, &mut cpu);
+        assert_eq!(mapped(&cpu), (0..N).filter(|i| ![3, 4, 7].contains(i)).collect::<Vec<_>>(), "a run and a page");
+        // Every other page first, then one hole over all of them: too many runs to name.
+        let (mut fs, mut mm, mut cpu, ino) = setup();
+        (61..N).step_by(2).for_each(|i| fs.punch_hole(ino, i * 4096, 4096).unwrap());
+        catch_up(&mut mm, &fs, &mut cpu);
+        assert_eq!(mapped(&cpu).len(), N as usize - 70, "control: one at a time, each goes alone");
+        fs.punch_hole(ino, 50 * 4096, (N - 50) * 4096).unwrap();
+        catch_up(&mut mm, &fs, &mut cpu);
+        assert_eq!(mapped(&cpu), [], "any page of the file");
     }
     /// Another process can make our kernel write into one that sleeps as often as it likes. The list of those pages takes room that nobody is
     /// charged for, so it ends, and then everything is forgotten.

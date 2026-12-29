@@ -116,6 +116,10 @@ impl K<'_> {
         }
         let [eff, perm, inh] = sets.map(|s| s & cap::ALL);
         let new = self.creds().capset(eff, perm, inh)?;
+        // The control of a test (PK_CAPSKEPT=1): what a program dropped stays in force, as before.
+        if snowglob_flurry::mem::switch("PK_CAPSKEPT").is_ok() {
+            return Ok(0);
+        }
         self.change_creds(new);
         Ok(0)
     }

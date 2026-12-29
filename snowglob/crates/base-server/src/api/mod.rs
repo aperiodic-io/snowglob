@@ -148,10 +148,12 @@ impl Api {
                 return self.finish(c, Err(e));
             }
         }
+        // The control of a test (PK_CONSOLE=always): the console is served also without --console, as before.
+        let console = self.hub.cfg.console || snowglob_flake::switch("PK_CONSOLE").is_ok_and(|v| v == "always");
         let r = match route(&req.method, &s) {
             // Without --console there is none: its pages, the sign-in and its calls are answered as paths that don't exist.
-            Route::Console(_) if !self.hub.cfg.console => fail(404, "no such endpoint"),
-            Route::Asset if !self.hub.cfg.console => return c.error(404, "not found"),
+            Route::Console(_) if !console => fail(404, "no such endpoint"),
+            Route::Asset if !console => return c.error(404, "not found"),
             Route::Health => Ok((200, self.health())),
             Route::V1(v) => match self.data_plane(&req, &s[1..], v, c, t0) {
                 Some(r) => r,
