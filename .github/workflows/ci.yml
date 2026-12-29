@@ -1,24 +1,28 @@
 name: ci
-# A probe of the runner, on a branch that is never merged.
+# A probe of the runner, on a branch that is never merged: how long each part of the quick hostile set takes.
 on: { workflow_dispatch: }
 permissions: { contents: read }
 defaults: { run: { working-directory: snowglob } }
 jobs:
-  probe:
+  part:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [evil, snap, control, machines, forks, programs, caps, own, spaces, trace, book, model, sockets]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { persist-credentials: false }
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - run: cargo build --locked --release -p pk --features hostile 2>&1 | tail -1
       - run: |
-          uname -r; nproc
-          gcc -O1 -w probe/p.c -o /tmp/p && /tmp/p && sudo /tmp/p
-          gcc -O1 -w probe/p2.c -o /tmp/p2 && for i in 1 2 3; do /tmp/p2; done
-          gcc -O1 -w probe/p3.c -o /tmp/p3 && for i in 1 2 3; do /tmp/p3; sudo /tmp/p3; done
-          exit 0
-          grep -i -E 'shmem|huge' /proc/meminfo
-          rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
-          cargo build --locked --release -p snowglob-flake --features native --tests 2>&1 | tail -1
-          for i in 1 2; do cargo test --locked --release -p snowglob-flake --features native --test limit -- --nocapture 2>&1 | grep -E 'pages|test result'; done
-          sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" cargo test --locked --release -p snowglob-flake --features native --test limit -- --nocapture 2>&1 | grep -E 'pages|test result'
-          sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" strace -f -e trace=madvise,fallocate -o /tmp/st cargo test --locked --release -p snowglob-flake --features native --test limit 2>&1 | grep -E 'test result'; grep -c MADV_REMOVE /tmp/st; grep MADV_REMOVE /tmp/st | grep -v '= 0' | head; grep -v MADV_REMOVE /tmp/st | head -20
+          sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
+          for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
+          sudo sh tests/native/guest/setup.sh; date +%T
+      - env: { PART: "${{ matrix.part }}" }
+        run: |
+          t0=$(date +%s)
+          sudo env PATH="$PATH" PART="$PART" sh -c 'ulimit -c 0; exec timeout -k 20 50m tests/native/test.sh "" quick "$PART"' 2>&1 | tee hostile.log || true
+          echo "PART $PART took $(( $(date +%s) - t0 )) s"
+          tests/native/runner.sh hostile.log "$PART"; echo "runner: $?"
