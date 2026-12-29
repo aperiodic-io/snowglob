@@ -342,11 +342,14 @@ COPY test /usr/local/lib/python3.12/test
     return Built(image, cases)
 
 
+# random_page_cost=4, Postgres's default, on both sides: snowglob's template sets 1.1 (postgres/snowglob.conf), and with it the planner
+# reads some tables of rangetypes and multirangetypes by their index. Queries without ORDER BY then give the same rows in another order,
+# natively too, and pg_regress counts that as a failure.
 PG_RUN = r"""set -e
 rm -rf /tmp/pgdata /tmp/pgsock /tmp/pgreg
 mkdir -p /tmp/pgdata /tmp/pgsock /tmp/pgreg
 chown -R postgres:postgres /tmp/pgdata /tmp/pgsock /tmp/pgreg
-su postgres -s /bin/sh -c 'initdb -D /tmp/pgdata -A trust > /tmp/init.log 2>&1 && pg_ctl -D /tmp/pgdata -o "-k /tmp/pgsock -h 127.0.0.1 -p 5432" -l /tmp/pg.log start >/dev/null && cd /tmp/pgreg && /usr/local/lib/postgresql/pgxs/src/test/regress/pg_regress --inputdir=/regress --expecteddir=/regress --outputdir=/tmp/pgreg --bindir=/usr/local/bin --dlpath=/regress --schedule=/regress/schedule --no-locale --encoding=UTF8 --port=5432 --host=127.0.0.1 --user=postgres; rc=$?; echo PG_RC=$rc; pg_ctl -D /tmp/pgdata stop >/dev/null 2>&1; exit $rc'"""
+su postgres -s /bin/sh -c 'initdb -D /tmp/pgdata -A trust > /tmp/init.log 2>&1 && pg_ctl -D /tmp/pgdata -o "-k /tmp/pgsock -h 127.0.0.1 -p 5432 -c random_page_cost=4" -l /tmp/pg.log start >/dev/null && cd /tmp/pgreg && /usr/local/lib/postgresql/pgxs/src/test/regress/pg_regress --inputdir=/regress --expecteddir=/regress --outputdir=/tmp/pgreg --bindir=/usr/local/bin --dlpath=/regress --schedule=/regress/schedule --no-locale --encoding=UTF8 --port=5432 --host=127.0.0.1 --user=postgres; rc=$?; echo PG_RC=$rc; pg_ctl -D /tmp/pgdata stop >/dev/null 2>&1; exit $rc'"""
 
 
 def build_postgres(work: pathlib.Path, image: str, jobs: int) -> Built:

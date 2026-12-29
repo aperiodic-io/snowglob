@@ -29,7 +29,7 @@ separately and are not snowglob failures.
 |---|---|---|---|
 | `gvisor-abi` | gVisor `95c0d9db` | 19 selected syscall test programs (read/write/open/dup/pipe/futex/epoll/eventfd/mmap/fork/exec/wait/timerfd/unlink/stat/getdents/prctl/pty/socket_unix_stream) | 9 pass, 5 fail, 5 timeout → 4 pass, 10 fail, 5 timeout; **5 regressions** |
 | `open-posix` | LTP `f4654eea` | 137 selected Open POSIX `conformance` tests (pthread, fork, signal, mmap, timers, sem/mq) | 135 pass, 2 fail → 127 pass, 10 fail; **8 regressions** |
-| `postgres-regress` | PostgreSQL `17.12` | 41-test `pg_regress` schedule (types, DDL/DML, errors, transactions, portals) | 41/41 pass → 39/41 pass; **1 regression** (2 tests) |
+| `postgres-regress` | PostgreSQL `17.12` | 41-test `pg_regress` schedule (types, DDL/DML, errors, transactions, portals) | 41/41 pass → 39/41 pass; **1 regression** (2 tests), from the setup: see below |
 | `kselftest-pidfd` | Linux `v6.18` (`7d0a66e4`) | 3 pidfd selftests (`pidfd_poll_test`, `pidfd_getfd_test`, `pidfd_wait`) | 3/3 pass → 1/3 pass; **2 regressions** |
 | `ltp-syscalls` | LTP `f4654eea` | 70 selected syscall tests across files, mm, threads, timers, IPC, sockets, ids | 66 pass, 3 fail, 1 skip → same; 0 regressions |
 | `cpython` | CPython `3.12.16` | 9 regression modules (`subprocess`, `signal`, `select`, `epoll`, `fork1`, `mmap`, `threading`, `pathlib`, `sqlite3`) | 9/9 → 9/9; 0 regressions |
@@ -41,6 +41,11 @@ separately and are not snowglob failures.
 Counts are one local run on Linux 6.8 with Docker; the pins and test lists are in
 `manifest.json` and `cases/`. A count is not a security result; the suites check compatibility
 and regression useful behavior, not snapshot isolation or tenant separation.
+
+`rangetypes` and `multirangetypes` failed on snowglob because its template sets `random_page_cost = 1.1`
+(`postgres/snowglob.conf`). The planner then reads some of their tables by an index, and queries without
+`ORDER BY` give the same rows in another order. Native Postgres with that setting reorders them the same way.
+`run.py` now starts Postgres with `-c random_page_cost=4`, the default the expected files assume, on both sides.
 
 ## Manual CI
 
