@@ -31,7 +31,7 @@ int main(void) {
     map(fd, "~0", ~0UL);
     map(-1, "anonymous, huge, size 2^63", MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | (63UL << 26));
     map(-1, "anonymous, huge, size 2^63, fixed at 0", MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_FIXED | (63UL << 26));
-    map(-1, "fixed at 0", MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED);
+    // Not "fixed at 0" alone: a guest gets EPERM, and so does Linux, except for root of the host (CAP_SYS_RAWIO), as CI runs it.
     map(-1, "anonymous, type 0xf", 0xf | MAP_ANONYMOUS);
     // A count that does not fit in an int is refused, before the directory is read.
     int d = open("/tmp", O_RDONLY | O_DIRECTORY);
