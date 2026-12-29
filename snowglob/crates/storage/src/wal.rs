@@ -139,6 +139,9 @@ pub fn cannot_read(p: &Path, e: &io::Error) -> io::Error {
 pub const PATIENCE: Duration = Duration::from_secs(5);
 /// How much waits in memory at most.
 const BUFFER: usize = 64 << 20;
+/// How much of what one session placed may wait in memory before it waits for its own to be durable. Others' acknowledgements wait
+/// for no more of its records than this, one image of it that was begun, and the batch the disk writes at the moment.
+const SHARE: u64 = 8 << 20;
 /// Room on the disk that is kept for deletions, for the day when it is full: as much as may wait in memory, and on a small disk less.
 const RESERVE: (u64, u64) = (4 << 20, BUFFER as u64);
 const RESERVE_NAME: &str = "wal-reserve";
@@ -227,6 +230,10 @@ pub trait Log: for<'a> crate::contract::Place<(), &'a [u8]> {
     fn full(&self) -> Option<String>;
     /// The server is about to end: `append` never waits any more.
     fn ending(&self);
+    /// Before `who` (a session) places records: it waits while too much of what it placed is not durable yet.
+    fn my_turn(&self, _who: u64) {}
+    /// `who` placed `bytes` that are durable at `end`.
+    fn placed(&self, _who: u64, _end: u64, _bytes: u64) {}
     fn stop(&self);
 }
 impl Log for Wal {
@@ -245,6 +252,27 @@ impl Log for Wal {
     fn ending(&self) {
         lock(&self.st).ending = true;
         self.done.notify_all();
+    }
+    fn my_turn(&self, who: u64) {
+        // The control of a test (PK_ONEBUFFER=1): one buffer for all, without a share for each, as before.
+        if snowglob_flake::switch("PK_ONEBUFFER").is_ok() {
+            return;
+        }
+        let Some((end, bytes)) = lock(&self.owners).get(&who).copied() else { return };
+        if bytes > SHARE && self.durable() < end && !lock(&self.st).ending {
+            // A disk that fails says so to whoever waits for its acknowledgement; here only the flood waits.
+            let _ = self.commit(end);
+        }
+    }
+    fn placed(&self, who: u64, end: u64, bytes: u64) {
+        let durable = self.durable();
+        let mut o = lock(&self.owners);
+        let e = o.entry(who).or_insert((0, 0));
+        *e = (end, if e.0 <= durable { bytes } else { e.1.saturating_add(bytes) });
+        // Those that are all durable are forgotten, now and then.
+        if o.len() > 4096 {
+            o.retain(|_, (end, _)| *end > durable);
+        }
     }
     fn stop(&self) {
         Wal::stop(self)
@@ -314,6 +342,8 @@ pub struct Wal {
     pub sync_ns: AtomicU64,
     /// Called after `durable` moves, for consumers that cannot block here.
     hook: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// For each session that placed records lately: where the last one becomes durable, and how many bytes of it may not be yet.
+    owners: Mutex<std::collections::HashMap<u64, (u64, u64)>>,
 }
 
 /// The name of the segment that begins at `start`: `wal-` and 16 hexadecimal digits, the only spelling ever written.
@@ -518,6 +548,7 @@ impl Wal {
             syncs: AtomicU64::new(0),
             sync_ns: AtomicU64::new(0),
             hook: Mutex::new(None),
+            owners: Mutex::default(),
         });
         let first = w.new_segment(end, false)?;
         w.reserve();
@@ -1033,6 +1064,83 @@ mod tests {
         assert_eq!([0, 1, 2, 256].map(|n| Dec(&of(n)).yes()), [Some(false), Some(true), None, None]);
         assert_eq!([u32::MAX as u64, 1 << 32, 1 << 32 | 1].map(|n| Dec(&of(n)).n::<u32>()), [Some(u32::MAX), None, None]);
         assert_eq!([80, 65_616].map(|n| Dec(&of(n)).n::<u16>()), [Some(80), None]);
+    }
+    /// One session that writes faster than the disk doesn't hold up the acknowledgements of another beyond a bound (row 2 of
+    /// SECURITY_FINDINGS): here a disk of about 100 MB/s, a session that places 1 MiB records as fast as it can, and another that
+    /// places small ones and waits for each. Every one of the other's is read back afterwards, once and in order, and so is every one
+    /// of the flooder's: nothing acknowledged is lost or moved.
+    #[test]
+    fn a_flood_holds_up_no_other_writer() {
+        let d = tmp("flood");
+        let w = Wal::open(&d, 0, 64 << 20).unwrap();
+        let seen = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (w2, s2) = (w.clone(), seen.clone());
+        // The disk: 10 ms for each MiB that became durable.
+        w.set_hook(move || {
+            let now = w2.durable();
+            let before = s2.swap(now, SeqCst);
+            std::thread::sleep(Duration::from_micros(now.saturating_sub(before) * 10_000 / (1 << 20)));
+        });
+        let over = Arc::new(AtomicBool::new(false));
+        let flood = {
+            let (w, over) = (w.clone(), over.clone());
+            std::thread::spawn(move || {
+                let mut n = 0u32;
+                while !over.load(SeqCst) {
+                    let mut b = vec![3u8; 1 << 20];
+                    b[1..5].copy_from_slice(&n.to_le_bytes());
+                    w.my_turn(1);
+                    let end = w.append(&b);
+                    w.placed(1, end, b.len() as u64);
+                    n += 1;
+                }
+                n
+            })
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        let mut slowest = Duration::ZERO;
+        for i in 0..30u32 {
+            let b = [&[4u8][..], &i.to_le_bytes()].concat();
+            w.my_turn(2);
+            let t = Instant::now();
+            let end = w.append(&b);
+            w.placed(2, end, b.len() as u64);
+            assert!(w.commit(end));
+            slowest = slowest.max(t.elapsed());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        over.store(true, SeqCst);
+        let flooded = flood.join().unwrap();
+        w.stop();
+        let (mut mine, mut theirs) = (vec![], vec![]);
+        scan(&d, |_, b| match b[0] {
+            4 => mine.push(u32::from_le_bytes(b[1..5].try_into().unwrap())),
+            3 => theirs.push(u32::from_le_bytes(b[1..5].try_into().unwrap())),
+            _ => {}
+        })
+        .unwrap();
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!(mine, (0..30).collect::<Vec<_>>(), "the other's records, once and in order");
+        assert_eq!(theirs, (0..flooded).collect::<Vec<_>>(), "the flooder's records, once and in order");
+        println!("the other's slowest acknowledgement: {slowest:?}, while {flooded} MiB were flooded");
+        assert!(flooded > 100, "the control: it flooded, {flooded} MiB");
+        assert!(slowest < Duration::from_millis(300), "another writer waited {slowest:?} for an acknowledgement");
+    }
+    /// The control of the test above: with one buffer for all and no share for each (PK_ONEBUFFER=1), as before, it notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_flood_that_holds_up_others_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_ONEBUFFER", "1");
+            }
+            let out = c.args(["--exact", "wal::tests::a_flood_holds_up_no_other_writer"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("another writer waited"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     fn tmp(n: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("snowglob-wal-{n}-{}", std::process::id()));
