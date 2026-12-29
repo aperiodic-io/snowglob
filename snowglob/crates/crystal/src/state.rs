@@ -417,9 +417,40 @@ pub struct File {
     /// Owner, group and mode of a pipe or socket: its maker's until somebody sets them. Each end has its own.
     pub own: Option<(u32, u32, u32)>,
 }
-codec!(struct File { refs, flags, pos, ino, m, kind, owner, sig, own } if held);
+// By hand for one bit: `MEMFD_OWN` stays out, so that an older version with the same data line reads the machine as it is
+// (RELEASE.md) and never shows it. After a store a memfd made before it counts its own descriptor as a writer, as before.
+impl snowglob_flurry::util::Codec for File {
+    fn enc(&self, w: &mut snowglob_flurry::util::W) {
+        let File { refs, flags, pos, ino, m, kind, owner, sig, own } = self;
+        refs.enc(w);
+        (flags & !MEMFD_OWN).enc(w);
+        pos.enc(w);
+        ino.enc(w);
+        m.enc(w);
+        kind.enc(w);
+        owner.enc(w);
+        sig.enc(w);
+        own.enc(w);
+    }
+    fn dec(r: &mut snowglob_flurry::util::R) -> Option<Self> {
+        use snowglob_flurry::util::Codec;
+        let (refs, flags, pos, ino, m, kind, owner, sig, own) = (
+            Codec::dec(r)?,
+            Codec::dec(r)?,
+            Codec::dec(r)?,
+            Codec::dec(r)?,
+            Codec::dec(r)?,
+            Codec::dec(r)?,
+            Codec::dec(r)?,
+            Codec::dec(r)?,
+            Codec::dec(r)?,
+        );
+        let f = File { refs, flags, pos, ino, m, kind, owner, sig, own };
+        held(&f).then_some(f)
+    }
+}
 fn held(f: &File) -> bool {
-    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64
+    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && f.flags & MEMFD_OWN == 0
 }
 
 #[derive(Clone, Default)]
@@ -661,3 +692,38 @@ pub struct Lock {
     pub owner: LockOwner,
 }
 codec!(struct Lock { ino, start, end, excl, owner });
+#[cfg(test)]
+mod memfd_own {
+    use super::*;
+    use snowglob_flurry::util::{Codec, R, W};
+    struct No;
+    impl snowglob_fs::PageSink for No {
+        fn page(&mut self, _: &snowglob_flake::Frame) -> u64 {
+            unreachable!()
+        }
+    }
+    impl snowglob_fs::PageSource for No {
+        fn page(&mut self, _: u64) -> Option<snowglob_flake::Frame> {
+            None
+        }
+    }
+    fn enc(v: &impl Codec) -> Vec<u8> {
+        let mut out = vec![];
+        v.enc(&mut W { out: &mut out, sink: &mut No });
+        out
+    }
+    fn dec(b: &[u8]) -> Option<File> {
+        File::dec(&mut R { inp: b, src: &mut No })
+    }
+    /// Stored without its mark, and a stored file that has it is refused: no version writes one.
+    #[test]
+    fn the_mark_of_a_memfd_is_not_stored() {
+        let f = File { refs: 1, flags: 2 | MEMFD_OWN, pos: 0, ino: 5, m: NO_MOUNT, kind: FileKind::Reg, owner: 0, sig: 0, own: None };
+        let plain = enc(&f);
+        assert_eq!(dec(&plain).expect("refused").flags, 2);
+        let head = [enc(&f.refs), enc(&2u32)].concat();
+        let forged = [enc(&f.refs), enc(&(2 | MEMFD_OWN)), plain[head.len()..].to_vec()].concat();
+        assert!(dec(&forged).is_none(), "a stored mark was taken");
+        assert!(dec(&[enc(&f.refs), enc(&2u32), plain[head.len()..].to_vec()].concat()).is_some(), "the control");
+    }
+}

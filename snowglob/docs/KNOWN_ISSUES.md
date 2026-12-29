@@ -16,12 +16,12 @@ d87413a. With rustc 1.100.1 it finds 20 places, new lints of that version (`clip
 `tests/power.rs` among them. Reproduce, from `snowglob/`, with the pinned toolchain:
 `cargo clippy --release -p snowglob-storage --features tape --lib --tests -- -D warnings`.
 
-## An older version that takes over a newer machine shows a memfd's hidden flag (29 December 2026, 67876a0c, open)
+## A memfd made before a store can't run while its own descriptor is open (29 December 2026, open)
 
-A memfd's own descriptor carries a flag of ours (`MEMFD_OWN`, bit 30 of a file's flags) so that it may run while it is open; F_GETFL
-and fdinfo don't show it. Versions with the same `data` line take over each other's machines in both directions
-([RELEASE.md](RELEASE.md)), and one from before 67876a0c shows the bit in F_GETFL and fdinfo of a memfd that a newer one made. Nothing
-else changes. To reproduce: make a memfd with a newer version, store the session, go on with an older one, and read `fcntl(fd, F_GETFL)`.
+A program written into a memfd runs with `execveat` while the descriptor of `memfd_create` is still open, as on Linux. The mark that
+allows it isn't stored, so that versions with the same `data` line still read each other's machines ([RELEASE.md](RELEASE.md)). After a
+store, also when a session goes on in another server, a memfd made before it counts that descriptor as a writer, and its run gets
+`ETXTBSY` as before; one made after runs. Test: `abi::a_memfd_made_before_a_store`.
 
 ## A score raised without the right can't be lowered back (29 December 2026, sec3 after 4dbdf7a4, open)
 

@@ -405,6 +405,39 @@ fn a_memfd_that_cannot_run_is_noticed() {
     assert_eq!(run(false), (true, false), "without the fault");
     assert_eq!(run(true), (false, true), "with it");
 }
+/// What isn't stored: a memfd's own descriptor may run it (above), but the mark that says so stays out of a stored machine, so that an
+/// older version with the same data line reads it as it is. After a store a memfd made before it can't run while that descriptor is
+/// open (ETXTBSY), as before the change; one made after can. The machine is stored at the program's sleep, its first wait for time.
+#[test]
+fn a_memfd_made_before_a_store() {
+    let Some(bin) = build("memfdstore") else { return };
+    let run = |store: bool| {
+        let (mut cpu, mut m, mut out) = (cpus(), machine(&bin), vec![]);
+        m.spawn(spawn(&["/t"])).unwrap();
+        let mut stored = false;
+        while !m.processes().is_empty() {
+            let r = cpu.run(&mut m, 2_000_000_000, &AtomicBool::new(false));
+            out.extend(text(m.events()));
+            match r {
+                Run::Idle { wake_at: Some(t) } => {
+                    if store && !stored {
+                        let n = reload(&m);
+                        assert!(image(&n) == image(&m), "re-encoding differs");
+                        (m, stored) = (n, true);
+                    }
+                    m.advance_to(t)
+                }
+                Run::Idle { wake_at: None } => break,
+                _ => {}
+            }
+        }
+        out.extend(text(m.events()));
+        assert!(stored == store, "the program never slept");
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    assert_eq!(run(false), "F_GETFL 100002; exit 3\n", "not stored");
+    assert_eq!(run(true), "F_GETFL 100002; exec ETXTBSY; exit 9\n", "stored at the sleep");
+}
 /// At the limit of queued signals one that is only thrown away is accepted, as Linux, which drops it before it counts.
 #[test]
 fn an_ignored_signal_at_the_limit_is_accepted() {
