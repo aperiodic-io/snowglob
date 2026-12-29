@@ -204,7 +204,7 @@ fn starter(mut control: UnixStream, unpack: &Path, lax: bool, program: &Path, se
 /// `wait` is the time this pull may take, counted from this call: the wait for a pull that runs
 /// already, the request and the whole answer together. Nobody waits behind a slow helper longer
 /// than their own deadline, and a helper that answers a byte now and then holds nobody longer
-/// than that either (review 4 of pull request 101, B3).
+/// than that either (a review of pull request 101, B3).
 pub fn fetch(job: Job, bounds: &Bounds, wait: Option<Duration>) -> snowglob_mold::Result<snowglob_mold::Image> {
     use snowglob_mold::Error;
     let deadline = Instant::now() + wait.unwrap_or(LONGEST);
@@ -293,7 +293,7 @@ fn one(control: &mut UnixStream, job: Job, bounds: &Bounds, deadline: Instant) -
     };
     drop(link);
     // Whatever happened, the helper ends now, with everything of it, and only then is its page file looked at: nobody of it
-    // can change the file any more (review 4 of pull request 101, B1). How it ended tells a limit whose backstop it was
+    // can change the file any more (a review of pull request 101, B1). How it ended tells a limit whose backstop it was
     // from a protocol error.
     let _ = control.write_all(&[STOP]);
     let ended = status(control);

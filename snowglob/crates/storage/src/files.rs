@@ -73,7 +73,7 @@ pub fn name(sid: u64, gen: u64) -> String {
     format!("s-{sid:016x}.{gen:x}")
 }
 /// The session and generation of a file's name, if it is one we write: exactly as `name` spells it. Another spelling of the same numbers
-/// is a file we never wrote, and stands neither in place of nor beside ours (rule 4; review 4's finding at 5fb20b8).
+/// is a file we never wrote, and stands neither in place of nor beside ours (rule 4; a review's finding at 5fb20b8).
 pub fn session_of(n: &str) -> Option<(u64, u64)> {
     let (a, b) = n.strip_prefix("s-")?.split_once('.')?;
     let (sid, gen) = (u64::from_str_radix(a, 16).ok()?, u64::from_str_radix(b, 16).ok()?);
@@ -207,7 +207,7 @@ mod tests {
 #[cfg(test)]
 mod review4 {
     use super::*;
-    /// Review 4 at 5fb20b8: the server writes `s-{sid:016x}.{gen:x}` only. Another spelling of the same numbers is a file we never wrote,
+    /// A review at 5fb20b8: the server writes `s-{sid:016x}.{gen:x}` only. Another spelling of the same numbers is a file we never wrote,
     /// and must not stand in for, or beside, the one we did (rule 4).
     #[test]
     fn only_the_spelling_we_write_is_ours() {

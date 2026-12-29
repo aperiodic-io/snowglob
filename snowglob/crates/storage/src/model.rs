@@ -561,7 +561,7 @@ mod tests {
         disk.model().unwrap().after(Lost::Nothing, &after);
         assert_eq!(fs::read(after.join("w")).unwrap(), b"aaa", "the write of w went to c");
         assert!(!after.join("c").exists());
-        // c was gone before w was made: no loss of power can leave both (review 3, 29 December 2026).
+        // c was gone before w was made: no loss of power can leave both (a review, 29 December 2026).
         let m = disk.model().unwrap();
         for s in 0..200 {
             m.after(Lost::Some(s), &after);
@@ -573,7 +573,7 @@ mod tests {
         }
     }
     /// A flush of the directory while a create's open is still under way doesn't cover the new name: the file is made only when the
-    /// open ends, after the flush. A loss of all that no flush covered can take it away. Review 3, 29 December 2026: Lost::All kept it,
+    /// open ends, after the flush. A loss of all that no flush covered can take it away. A review, 29 December 2026: Lost::All kept it,
     /// so a recovery that fails there would have passed.
     #[test]
     fn a_flush_before_the_open_ends_does_not_keep_the_name() {

@@ -80,7 +80,7 @@ def judge(one):
         elif s == "R100" and LEVELS.index(level(new)) < LEVELS.index(level(old)):
             refused.append(f"{old} -> {new}: its level in risk.txt falls")
         elif s == "R100" and SRC.match(old) and SRC.match(new) and not BYPLACE.search(old) and not BYPLACE.search(new):
-            # No file is moved unread: a new place can make mod, #[path], include! or a macro (whatever its name, review 3's R4 to
+            # No file is moved unread: a new place can make mod, #[path], include! or a macro (whatever its name, a review's R4 to
             # R10) read other files, under cfg that no build of ours compares. A place within one crate is listed for a look at
             # the place, not at the lines; a change of crate brings other features, rules and proofs and is reviewed.
             (moved if old.split("/")[2] == new.split("/")[2] else review).append((old, new))

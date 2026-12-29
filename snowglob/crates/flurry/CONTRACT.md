@@ -36,7 +36,7 @@ An implementation that lies (a wrong space, a wrong limit) gives wrong answers o
 | `Smp`, `Cpus` | run a machine | look at it without the lock, or from inside another one |
 
 `Place`, `Pages`, `Space`, `HostPage`, `Cpu`, `Shadow`, `Procs` and `Slots` have no door. `src/closed.rs` shows each way to them that was open, as a program that must not compile
-(the first is that of review 3, 27 December 2026, with which safe code mapped 4,095 frames that its machine never had), beside one that must.
+(the first is that of a review, 27 December 2026, with which safe code mapped 4,095 frames that its machine never had), beside one that must.
 
 **`snowglob_flurry::host`** is for whoever starts the machines: switches of the walls, `Layout` (which believes its caller about the pages he holds), what the host is asked. Linux
 may not name it. That, and what `#![forbid(unsafe_code)]` doesn't see (`unsafe` in a macro of another crate, another dependency, `/proc/self/mem` through
@@ -65,7 +65,7 @@ crate that does what it shouldn't, which is for whoever reviews that crate.
 
 Closed on 27 December 2026, each with a test that fails without the repair: `Mm::pages`, `all_know` and `all_know_rights` in the hands of Linux (private now, and the changes
 write themselves down); a copy of a machine that may be running (`may_copy`: refused unless somebody has said on this thread that it is at rest, which Linux can't, so neither beside its turn nor on
-another thread; review 4); the marks of two machines swapped, after which one guest ran in what another had left
+another thread; a review); the marks of two machines swapped, after which one guest ran in what another had left
 (`Procs::files`); a piece or a word asked for reading and then
-written to, which a copy had as well (`Piece::copy_from`, `word`; review 3); an `Arc` of a table's entry, from which safe code could make a second owner (`Table::raw`). `load_file` told `mapped: false` for a mapped file gives wrong
+written to, which a copy had as well (`Piece::copy_from`, `word`; a review); an `Arc` of a table's entry, from which safe code could make a second owner (`Table::raw`). `load_file` told `mapped: false` for a mapped file gives wrong
 bytes and no more. `send_away` and its list belong to `host`.

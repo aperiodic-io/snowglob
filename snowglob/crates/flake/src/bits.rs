@@ -648,7 +648,7 @@ mod tests {
         mark(s, &v, 2);
         check(s, v, 2);
     }
-    /// An extent on an empty arena, where E1 was, is counted once, on whoever takes it, and all of it comes back. Written by review 3.
+    /// An extent on an empty arena, where E1 was, is counted once, on whoever takes it, and all of it comes back. Written by a review.
     #[test]
     fn an_extent_on_an_empty_arena_is_counted_once() {
         let s: &Slab = Box::leak(Box::new(Slab::new(4096, 1 << 20, 2, true)));

@@ -945,7 +945,7 @@ mod tests {
         }
     }
     /// The roll may not wait for room (everybody needs the locks it holds). Without room it isn't placed, and nothing is cut: the cut
-    /// needs its position. With room it is placed, and the cut comes only once it is stored. Review 4's question (27 December 2026).
+    /// needs its position. With room it is placed, and the cut comes only once it is stored. A review's question (27 December 2026).
     #[test]
     fn without_room_the_roll_waits_and_nothing_is_cut() {
         for full in [true, false] {

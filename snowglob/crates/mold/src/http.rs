@@ -395,7 +395,7 @@ mod tests {
     }
 
     /// A public address of this host is not reached: `own_addresses` again, in a network namespace of its own where 8.7.6.5 is on lo:0
-    /// (review 3: nothing else asked `may_reach` for an address of this host, and with it always true no test failed). As root only.
+    /// (a review: nothing else asked `may_reach` for an address of this host, and with it always true no test failed). As root only.
     #[test]
     fn a_public_address_of_this_host_is_not_reached() {
         // SIOCSIFFLAGS up on lo, SIOCSIFADDR 8.7.6.5 on lo:0.

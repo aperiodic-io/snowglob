@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(run(true), (false, true), "with it");
     }
     /// A file outside the walls can't be emptied either. `truncate` asks for TRUNCATE alone (from version 3), not to write
-    /// (review 3, who found that a lock without TRUNCATE passed every other test).
+    /// (found in review: a lock without TRUNCATE passed every other test).
     #[test]
     fn a_file_outside_is_not_emptied() {
         if version() < 3 {

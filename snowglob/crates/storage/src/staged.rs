@@ -526,7 +526,7 @@ mod tests {
             over(l);
             over(other);
             assert!(k.lost(l) && !k.lost(other), "{n}");
-            // And whoever waits for it hears no (review 3: no test asked commit before).
+            // And whoever waits for it hears no (a review: no test asked commit before).
             assert!(!k.commit(l) && k.commit(other), "commit, {n}");
         }
         std::thread::sleep(Duration::from_millis(300));

@@ -217,7 +217,7 @@ fn control_told_before_it_waits_is_lost_by_a_kill() {
 
 /// A1 for both engines: the same child, recorded call by call by the crate's model of a disk, and the power cut at a random moment of what
 /// it did, with all that no flush covered lost. Every change told before that moment is there. A kill can't show a flush that was left
-/// out, since the page cache keeps what was written; this can (review 4's fault P3, planted by hand: see the commit).
+/// out, since the page cache keeps what was written; this can (a review's fault P3, planted by hand: see the commit).
 /// A "told" line has the time after the child's `commit` returned: so no false alarm. The power goes, and the child is killed, after so
 /// much was done, not after so many ms: a busy host changes nothing about what is looked at.
 #[cfg(feature = "model")]

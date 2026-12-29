@@ -984,7 +984,7 @@ mod tests {
         assert!(t.get(id).is_none() && t.remove(id).is_none());
         assert_eq!(copy.get(id).unwrap().brk, 7, "the copy keeps it");
     }
-    /// Review 4, 27 December 2026: the rule held only on the thread of the turn, and only in the turn. Where nobody has said that the machine
+    /// A review, 27 December 2026: the rule held only on the thread of the turn, and only in the turn. Where nobody has said that the machine
     /// is at rest, there is no copy: not beside a turn, not on a thread that somebody starts for it, not of a table or of what lies in it.
     #[test]
     fn who_says_nothing_gets_no_copy() {

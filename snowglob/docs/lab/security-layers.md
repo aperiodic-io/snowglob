@@ -15,7 +15,7 @@ of mote: what stops the attacker *after* it has fallen?
 | Layer | gVisor | mote today | Independent of the layer before? |
 |---|---|---|---|
 | Language of the kernel that reads guest input | Sentry in Go; `unsafe` only in `_unsafe.go` files, a lint list of ~20 accepted files | `linux` crate in Rust; `unsafe` areas listed in [SECURITY_REVIEW.md](../SECURITY_REVIEW.md) §4; `wire` forbids `unsafe` and keeps overflow checks in release | — |
-| One door for guest values | `hostarch.Addr.AddLength` returns `(end, ok)`; `sharedContext` getters for the shared pages (a convention) | `wire` crate: guest ranges, call numbers, errnos, varints, places; Kani proofs. `linux` still keeps checks of its own (review 3, 27 Dec) | partly |
+| One door for guest values | `hostarch.Addr.AddLength` returns `(end, ok)`; `sharedContext` getters for the shared pages (a convention) | `wire` crate: guest ranges, call numbers, errnos, varints, places; Kani proofs. `linux` still keeps checks of its own (a review, 27 Dec) | partly |
 | Catching the guest's calls | Systrap: seccomp `RET_TRAP` in a stub process, shared memory between stub and Sentry | the same design: `walls/stub` with seccomp `TRAP`, a `SIGSYS` handler, control pages shared with our kernel, the instruction pointer bound for the stop and return calls (`enter.h`) | — |
 | What the guest's process may still call on the host | stub filter by arguments, each call bound to an address range; futex only WAIT/WAKE; mmap limited by range; caps dropped; non-dumpable | stub filter by arguments for mmap, clone, fcntl, prctl, the socket calls on fd 6; no file, no network, no capabilities, `no_new_privs`, non-dumpable; Landlock with no rules, checked to be reached (fixed today, 2df64cb0) | yes: Landlock and caps hold if the filter has a hole, and the reverse |
 | The kernel process itself | Sentry under its own seccomp (~80 calls, most with argument rules), in user, pid, mount and net namespaces, `pivot_root` to an empty directory, runs as nobody | each role (server, front, helpers, starter) under an allowlist, Landlock on the data directory, no capabilities; one kernel process per tenant. No namespaces, no root change | partly: no namespace or own user stands behind the filter and Landlock |
@@ -56,13 +56,13 @@ modularization.
 
 ### A. Close what is open (owners: walls, server, net)
 
-**State of 28 December** (main 43aeb77a, read against the code by the walls session; a correction, not a rewrite). Items 1, 2, 3
+**State of 28 December** (main 43aeb77a, read against the code by us; a correction, not a rewrite). Items 1, 2, 3
 and most of 4 were closed already when this plan was written: they came from the list of 25 December in SECURITY_REVIEW.md, and
 outside-review.md has each repaired and cleared, on main since 1c3ddfb0. Item 1: `sandbox.rs` filters `prctl`, `prlimit64`,
 `clone` and `socket` by argument, and the front has no `connect`. Item 2: the zygote has a filter of its own, and `native.rs`
 tests its `Seccomp` and `NoNewPrivs`. Item 3: `broker.rs` and `--allow-no-landlock`. Item 4: ABI 3 and 6 for the server, 4 for
 the front; the server and the front say at the start what their rules handle (07c387aa; the first line, 6c0e5b46, claimed
-ports for the server, which a server needs and its rules leave alone: review 3). ABI 5 adds nothing to the server, the front
+ports for the server, which a server needs and its rules leave alone: a review). ABI 5 adds nothing to the server, the front
 and the broker, whose filters allow no `ioctl` on devices. **It would add to the starter of image helpers, whose filter
 allows any `ioctl` (`verify/filters/table.txt`): open, for B.** Item 5 is split. `/files` reads the guest's own files in memory, which have no path to the host's, and links out of
 `/work` are refused (S9). The data directory by descriptor is not done: only the server and the operator write there, so no
@@ -105,7 +105,7 @@ guest input reaches it. It moves to B.
     root, uid maps, open descriptors, limits) and compare with one exact table per role. Any change to startup that weakens one
     entry fails it. Control: a build that skips one step of `walls::process` must fail the test.
 12. **One door for every guest value**: move `linux`'s own range checks into `wire`, so that a check exists once and is proven
-    once (review 3's follow-up of today); turn on `overflow-checks` in release for `linux` and `engine` too, measured.
+    once (a review's follow-up of today); turn on `overflow-checks` in release for `linux` and `engine` too, measured.
 13. **Between tenants**: no frame shared between tenants (templates are per tenant or hold no secret); `PR_SPEC_INDIRECT_BRANCH`
     forced off for confined processes and a core-scheduling cookie per tenant, both measured; the host's
     `/sys/devices/system/cpu/vulnerabilities` reported at start.
@@ -135,7 +135,7 @@ guest input reaches it. It moves to B.
 
 - A (5 items) is the fix of known faults and comes first; each is small (one session, a day or less) [I].
 - B 6–11 are the new walls; 8 (namespaces) and 11 (posture) are the two worth most, because they are the only ones that do not
-  share a failure with seccomp or Landlock [I]. About a week of one walls session, plus one attacker who did not write them.
+  share a failure with seccomp or Landlock [I]. About a week of one author, plus one attacker who did not write them.
 - B 12–13 and C are slower and can run beside the work on faster checks.
 - None is done when it is written: each walls item is attacked by somebody else before main, as AGENTS.md demands.
 

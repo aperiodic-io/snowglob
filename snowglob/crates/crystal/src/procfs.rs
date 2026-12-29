@@ -763,7 +763,7 @@ impl K<'_> {
                     s,
                     "pos:\t{}\nflags:\t0{:o}\nmnt_id:\t{mnt}\nino:\t{}\n",
                     f.pos,
-                    f.flags | 0o100000 | if cloexec { O_CLOEXEC } else { 0 },
+                    f.flags & !crate::state::MEMFD_OWN | 0o100000 | if cloexec { O_CLOEXEC } else { 0 },
                     f.ino
                 );
                 if let FileKind::Pidfd(p) = f.kind {

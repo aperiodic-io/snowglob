@@ -159,7 +159,7 @@ fn at_the_limit_of_mappings() {
     against_linux("maplimit")
 }
 /// Near the limit `mremap` refuses to move before anything moved, as Linux; it lost what it moved when the old place couldn't
-/// be unmapped after it (review 3, in the repair of the limit).
+/// be unmapped after it (found in the review of the repair of the limit).
 #[test]
 fn a_move_near_the_limit_of_mappings() {
     against_linux("mremaplimit")
@@ -372,6 +372,83 @@ fn out_of_memory_ends_the_one_linux_chooses() {
 fn what_is_answered_yes_happens() {
     against_linux("promises")
 }
+/// The calls agents, shells and test runners make most, in their corners: files, processes, signals, poll and epoll, exec.
+#[test]
+fn the_calls_agents_make_most() {
+    against_linux("agentcalls")
+}
+/// What build tools, version control and runtimes reach for beside reads and writes: anonymous files, copies between files,
+/// space, timestamps, what /proc says of descriptors, event and timer descriptors, inotify.
+#[test]
+fn the_calls_tools_make() {
+    against_linux("toolcalls")
+}
+/// The edges of calls that build tools, package managers and test runners meet: locks, renameat2, FIFOs, pipe sizes,
+/// tee, the errno of path mistakes, O_APPEND, signals that reset or reap themselves, queued values, exec's signals.
+#[test]
+fn the_edges_tools_meet() {
+    against_linux("edgecalls")
+}
+/// Process and descriptor edges of supervisors and runners: pidfd, close_range, execveat of a memfd, NOFILE, half-closed
+/// sockets, ppoll and select.
+#[test]
+fn the_calls_supervisors_make() {
+    against_linux("proccalls")
+}
+/// The control of the test above: with a memfd's own descriptor counted as a writer (PK_MEMFDWRITER=1), as before, it can't run.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_memfd_that_cannot_run_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_MEMFDWRITER", "1");
+        }
+        let out = c.args(["--exact", "the_calls_supervisors_make"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("execveat of a memfd: exec ETXTBSY"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+/// What isn't stored: a memfd's own descriptor may run it (above), but the mark that says so stays out of a stored machine, so that an
+/// older version with the same data line reads it as it is. After a store a memfd made before it can't run while that descriptor is
+/// open (ETXTBSY), as before the change; one made after can. The machine is stored at the program's sleep, its first wait for time.
+#[test]
+fn a_memfd_made_before_a_store() {
+    let Some(bin) = build("memfdstore") else { return };
+    let run = |store: bool| {
+        let (mut cpu, mut m, mut out) = (cpus(), machine(&bin), vec![]);
+        m.spawn(spawn(&["/t"])).unwrap();
+        let mut stored = false;
+        while !m.processes().is_empty() {
+            let r = cpu.run(&mut m, 2_000_000_000, &AtomicBool::new(false));
+            out.extend(text(m.events()));
+            match r {
+                Run::Idle { wake_at: Some(t) } => {
+                    if store && !stored {
+                        let n = reload(&m);
+                        assert!(image(&n) == image(&m), "re-encoding differs");
+                        (m, stored) = (n, true);
+                    }
+                    m.advance_to(t)
+                }
+                Run::Idle { wake_at: None } => break,
+                _ => {}
+            }
+        }
+        out.extend(text(m.events()));
+        assert!(stored == store, "the program never slept");
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    assert_eq!(run(false), "F_GETFL 100002; exit 3\n", "not stored");
+    assert_eq!(run(true), "F_GETFL 100002; exec ETXTBSY; exit 9\n", "stored at the sleep");
+}
+/// At the limit of queued signals one that is only thrown away is accepted, as Linux, which drops it before it counts.
+#[test]
+fn an_ignored_signal_at_the_limit_is_accepted() {
+    against_linux("sigignored")
+}
 /// The control of the test above: each switch takes one effect away, which the test must notice on its own line.
 #[test]
 #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
@@ -513,12 +590,12 @@ fn caps_and_exec() {
     assert_eq!((got.lines().count(), st), (include_str!("guest/caps.txt").lines().count(), 0), "{got}");
 }
 
-/// What /proc/sys/fs/protected_hardlinks says is what is done (review 3): others' files can't be linked by a user, as with 1 on Linux.
+/// What /proc/sys/fs/protected_hardlinks says is what is done (a review): others' files can't be linked by a user, as with 1 on Linux.
 #[test]
 fn hardlinks() {
     against_linux("hardlinks")
 }
-/// RLIMIT_NICE is a promise: a process without CAP_SYS_NICE may lower its nice value as far as the limit says (review 3, 28 December:
+/// RLIMIT_NICE is a promise: a process without CAP_SYS_NICE may lower its nice value as far as the limit says (a review, 28 December:
 /// it was accepted and then ignored). Spelled out, by Linux's rule, since the host's root can't raise the limit to run it there.
 #[test]
 fn nice_limit() {
@@ -1281,7 +1358,7 @@ fn a_copy_learns_that_it_is_one_with_a_full_disk() {
     assert_ne!(read(&m), before, "the copy reads the number of what it was copied from");
 }
 /// Also after the machine was saved and read back (a template from disk, a restart), and on a disk whose inodes are full rather than
-/// its bytes; each way the number changes in a copy. Written by review 3, whose run with PK_NOTICEHOLE=1 fails in "read back, bytes full".
+/// its bytes; each way the number changes in a copy. Written by a review, whose run with PK_NOTICEHOLE=1 fails in "read back, bytes full".
 #[test]
 fn a_copy_learns_it_after_a_reload_and_with_inodes_full() {
     let read = |m: &Machine| {

@@ -55,11 +55,11 @@ needn't be: the server refuses a sign-in with any other field.
 K6 of the first (`clone`) has four parts. A failed `CLONE_PIDFD` that left the child running has a control, `PK_CLONEPIDFD` in
 `crates/crystal/src/proc.rs`, and `a_clone_that_fails_leaves_nothing` (the program of `tests/native` that needs Docker, ported to
 `crates/crystal/tests/abi.rs`, against Linux) notices it. `new_pid` ends after one round of all numbers, and `alarm` is compared with
-Linux. A copy failed half way only where it lost its marked areas (`MADV_DONTFORK`) at the limit of mappings, found by
-review 3: our limit refused even an area that goes whole, and let a split pass it by two. Now the limit is Linux's (each split
+Linux. A copy failed half way only where it lost its marked areas (`MADV_DONTFORK`) at the limit of mappings, found in
+review: our limit refused even an area that goes whole, and let a split pass it by two. Now the limit is Linux's (each split
 refused at the limit, to unmap only a hole in the middle of one), and `at_the_limit_of_mappings` compares it with Linux, the
 copy and the memory and files after it included; its control is `PK_SPLITFULL`, the old refusal. No other way for a copy to
-fail there is known. That repair at first let `mremap` lose what it moved, near the limit, found by review 3: the old place was
+fail there is known. That repair at first let `mremap` lose what it moved, near the limit, found in review: the old place was
 unmapped after the pages had gone, and that was refused. A move is now refused before anything changes, with fewer than four to
 spare, as on Linux (`a_move_near_the_limit_of_mappings`, control `PK_MOVEFULL`).
 
@@ -87,7 +87,7 @@ watch from 1 again after the greatest is a pure function whose test names the ed
 I3 of the first (addresses not refused) is decided in two places: the network for the guests (`Guard::allows` in
 `crates/net/src/addr.rs`, used by `Dial::run`) and the image helper's own list (`may_reach` in `crates/mold/src/http.rs`, used by
 its resolver and by `check_for_proxy`). The decisions are pure and their tests name each address, so the faults were planted once
-instead of keeping a switch, on 29 December 2026 by us and by review 3, and each is found: 168.63.129.16 out of `NEVER`
+instead of keeping a switch, on 29 December 2026 by us and by a review, and each is found: 168.63.129.16 out of `NEVER`
 (`edges_of_every_range`, `metadata_cannot_be_permitted`) or out of the helper's list (`address_classes`); the host's own addresses
 left out of `Guard::allows` (`no_range_opens_this_host`, `own_addresses_are_blocked`) or of `may_reach`
 (`a_public_address_of_this_host_is_not_reached`, which puts a public address on this host in a network namespace of its own, as

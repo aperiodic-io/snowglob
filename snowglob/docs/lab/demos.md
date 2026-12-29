@@ -1,7 +1,7 @@
 # Five demonstrations: brief for the session that builds them
 
 Date: 24 December 2026. Asked for by the owner. **Starts after the merge into one kernel** ([one-kernel.md](one-kernel.md), step 3 green). Nothing here has been built or measured; numbers named as goals are goals.
-Outbound network is needed for 1, 3 and 4; the engine session is building it.
+Outbound network is needed for 1, 3 and 4; the engine authors are building it.
 
 ## Rules for all five
 

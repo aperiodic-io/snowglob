@@ -256,7 +256,7 @@ fn without_the_record_a_crashed_session_is_noticed() {
     };
     assert_eq!(run(None), (true, false), "without the fault");
     assert!(!run(Some("1")).0, "with it");
-    // Its ports closed, only the record missing (review 3): then the check after the restart is what notices.
+    // Its ports closed, only the record missing (a review): then the check after the restart is what notices.
     assert_eq!(run(Some("record")), (false, true), "with only the record missing");
 }
 

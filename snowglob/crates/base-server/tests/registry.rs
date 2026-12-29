@@ -119,7 +119,7 @@ fn a_registry_of_ones_own() {
 
 /// The same image, fetched and unpacked in a process of its own (`snowglob pull --helper`, which is how a confined server pulls): the
 /// login reaches the registry through the helper, the files are there, and nothing of the helper stays where it worked. Where this
-/// runs as root, the helper ran as another user (review 4 of pull request 101, A), and the server still read what it wrote.
+/// runs as root, the helper ran as another user (a review of pull request 101, A), and the server still read what it wrote.
 #[test]
 fn an_image_of_ones_own_through_the_helper() {
     let (dir, (host, seen)) = (place("helper"), registry());

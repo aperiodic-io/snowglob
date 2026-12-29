@@ -377,7 +377,7 @@ fn ring_alarms() {
                     if *BARE.get_or_init(|| snowglob_flake::switch("PK_ALARMUNWINDS").is_ok()) {
                         s.alarm();
                     } else {
-                        // The last reference may be this one: the machine's teardown runs here too, and is caught as well (review 3).
+                        // The last reference may be this one: the machine's teardown runs here too, and is caught as well (a review).
                         let _ = catch_unwind(AssertUnwindSafe(move || {
                             s.alarm();
                             drop(s);

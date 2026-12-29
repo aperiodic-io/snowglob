@@ -1,7 +1,7 @@
 //! What Linux can't write down, each as a program that must not compile, with a neighbour that does. Rules 1 to 4 of CONTRACT.md
 //! rest on this: whoever holds one of these can make a confined process or our kernel map a frame that the machine doesn't have.
 //!
-//! The first is what review 3 ran on 27 December 2026 against 2aa4a09f, in a crate that forbids `unsafe`: a page of one machine, and
+//! The first is what a review ran on 27 December 2026 against 2aa4a09f, in a crate that forbids `unsafe`: a page of one machine, and
 //! 4,095 frames after it, whoever has those.
 //! ```compile_fail
 //! #![forbid(unsafe_code)]
@@ -67,7 +67,7 @@
 //! ```compile_fail,E0521
 //! fn f(h: snowglob_flurry::hands::Hands<'_>) { std::thread::spawn(move || drop(h)); }
 //! ```
-//! What was asked for reading, written to: the page may be a copy's too, or that of another tenant's machine (review 3, 27 December 2026).
+//! What was asked for reading, written to: the page may be a copy's too, or that of another tenant's machine (a review, 27 December 2026).
 //! ```compile_fail,E0624
 //! use snowglob_flurry::guest::Reach;
 //! fn f(k: &mut impl Reach) { k.piece(0, 1).unwrap().copy_from(b"Z"); }

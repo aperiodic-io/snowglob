@@ -1,5 +1,5 @@
 // At the limit of mappings (vm.max_map_count): what may still split one, as on Linux; and a copy whose marked area goes
-// (MADV_DONTFORK) still comes to be (a part of K6 of the first outside review, found by review 3).
+// (MADV_DONTFORK) still comes to be (a part of K6 of the first outside review, found in review).
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdio.h>

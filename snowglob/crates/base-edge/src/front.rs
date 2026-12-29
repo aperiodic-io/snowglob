@@ -442,7 +442,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     /// A tenant's own tag proves its own name only: renamed in the cookie, it would open another tenant's process (S1 by another
-    /// road, found by review 3 with a tag that ignored the name).
+    /// road, found by a review with a tag that ignored the name).
     #[test]
     fn a_tag_counts_only_for_its_own_name() {
         let root = tenants("tag-name", 2);

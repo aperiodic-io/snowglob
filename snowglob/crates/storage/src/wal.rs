@@ -319,7 +319,7 @@ pub fn segment_name(start: u64) -> String {
     format!("wal-{start:016x}")
 }
 /// Where a segment begins, if `n` is one we write: exactly as `segment_name` spells it. Another spelling of the same number is a file
-/// we never wrote, and takes the place of none of ours (rule 4; review 4's finding at 8a92016).
+/// we never wrote, and takes the place of none of ours (rule 4; a review's finding at 8a92016).
 pub fn segment_of(n: &str) -> Option<u64> {
     let start = u64::from_str_radix(n.strip_prefix("wal-")?, 16).ok()?;
     (segment_name(start) == n).then_some(start)
@@ -1378,7 +1378,7 @@ mod tests {
 }
 #[cfg(test)]
 mod review4 {
-    /// Review 4 at 8a92016: segments are written `wal-{start:016x}` only. Another spelling is a file we never wrote (rule 4).
+    /// A review at 8a92016: segments are written `wal-{start:016x}` only. Another spelling is a file we never wrote (rule 4).
     #[test]
     fn only_the_spelling_we_write_is_a_segment() {
         for other in ["wal-0", "wal-+0", "wal-00000000000000000"] {

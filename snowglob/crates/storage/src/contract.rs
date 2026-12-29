@@ -12,7 +12,7 @@
 /// **Whoever tells anybody outside of the process of a change has called `commit` for its position and seen `true`.** A kill before that
 /// may keep the change or not; a kill after it keeps it (tests/staged.rs). A loss of power after it keeps it too (A1): a kill doesn't
 /// test that, as the page cache keeps what was written; the server's search does (crates/base-server/tests/disk/search.rs), and it finds a
-/// flush left out of the log, which tests/staged.rs doesn't (review 4, P3).
+/// flush left out of the log, which tests/staged.rs doesn't (a review, P3).
 pub trait Order: Send + Sync {
     /// Begin to make everything up to `at` durable. Never waits.
     fn request(&self, at: u64);
@@ -32,14 +32,14 @@ pub trait Order: Send + Sync {
 /// log, which has one order for all; `C` is the change. Parameters, not associated types, so that `dyn Log` stays possible.
 ///
 /// A change needs a `Room`, which only `wait_for_room` and `try_room` give: so whoever places changes can't skip the wait, and what
-/// waits for the disk stays bounded (rule 5). Review 4's demand (27 December 2026). Going around it doesn't compile:
+/// waits for the disk stays bounded (rule 5). A review's demand (27 December 2026). Going around it doesn't compile:
 ///
 /// ```compile_fail
 /// let _ = snowglob_storage::contract::Room(());
 /// ```
 ///
 /// And `Place` is sealed: only this crate implements it, or anybody could make Rooms with an engine that waits for nothing, and use
-/// them on the log, as a Room isn't bound to its engine. Review 4's finding C at 5c95189, its input as it was:
+/// them on the log, as a Room isn't bound to its engine. A review's finding C at 5c95189, its input as it was:
 ///
 /// ```compile_fail,E0277
 /// use snowglob_storage::contract::{Order, Place, Room};

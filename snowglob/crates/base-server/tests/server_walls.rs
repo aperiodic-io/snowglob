@@ -116,7 +116,7 @@ fn the_landlock_version_is_told() {
     // Nothing asks for 1 << 30 bytes: a host as it is.
     let text = start(1 << 30, libc::EINVAL);
     assert!(text.contains(&format!("Landlock version {v}")), "{text}");
-    // What is said is what the rules that were made handle, not what the version could (review 3): a server reaches any port, for
+    // What is said is what the rules that were made handle, not what the version could (a review): a server reaches any port, for
     // services and images, so its rules leave ports alone. The front's take them (from version 4).
     let line = |t: &str, who: &str| t.lines().find(|l| l.contains(&format!("{who} confined"))).unwrap_or_default().to_string();
     let said = line(&text, "the server");
