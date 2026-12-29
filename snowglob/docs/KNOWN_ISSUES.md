@@ -16,8 +16,9 @@ under load and on one host CPU). So the fault is noticed, by the guest, but not 
 Why: the book knows that a frame is shared only from the helper's commands. A fork's child maps the parent's frame only at its first
 fault, after the parent has written there with the right it kept; the book compares the two only when one of them enters again, and
 here the child ends and the parent waits. A repair would tell the book at the fork that the child holds the parent's frames from then
-on. Until then `tests/native/runner.sh` names both lines "not judged on this runner"; every other line of the part must pass, the book's
-four other controls among them. To reproduce: build `tests/native/guest/reads.c` with `gcc -O2 -static -w reads.c -o reads26 -lpthread`
+on. Until then `tests/native/runner.sh` names both lines "not judged on this runner" in the PR job; every other line of the part must
+pass, the book's four other controls among them. Both are judged every night instead, by the job `book-fork` of
+`.github/workflows/night.yml`: the same runner and kernel, with `reads` built by glibc 2.39 (`ubuntu:24.04`), and both lines must pass. To reproduce: build `tests/native/guest/reads.c` with `gcc -O2 -static -w reads.c -o reads26 -lpthread`
 in `ubuntu:26.04`, copy it to `xcc:/usr/local/bin/reads26`, and run `PK_BOOK=1 PK_NOCOW=1 pk run $R 1 -- reads26 2 10668463` (or `$R 4`)
 from `tests/native`.
 

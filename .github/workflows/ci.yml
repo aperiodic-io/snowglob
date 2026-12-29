@@ -67,6 +67,9 @@ jobs:
       - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --component rustfmt,clippy --no-self-update && rustup default "$(cat packaging/toolchain)"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with: { workspaces: snowglob, shared-key: lint, save-if: "${{ github.ref == 'refs/heads/main' }}" }
+      # Which crates a change runs: one crate, it and what depends on it; scripts that decide the run, and Cargo files, all.
+      - name: The choice of crates
+        run: sh packaging/public-ci/crates.sh --self-test
       - uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2
         with: { tool: cargo-deny }
       - run: scripts/check.sh fast --only fmt,shell,links,places,sums,switches,licences,cheats,clippy
@@ -171,22 +174,38 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { persist-credentials: false }
+      # The toolchain first: affected.py asks cargo for the graph of the crates.
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      # Only where the change can break pk or what it is built from, or touches the hostile set or how it runs; otherwise every step
+      # after this one is skipped and the job passes, saying so.
+      - name: What the change can break
+        id: crates
+        env:
+          BASE: "${{ github.event.pull_request.base.sha }}"
+          HEAD: "${{ github.event.pull_request.head.sha }}"
+        run: |
+          sh packaging/public-ci/crates.sh hostile >> "$GITHUB_OUTPUT"
+          grep -q '^run=yes' "$GITHUB_OUTPUT" || echo "hostile: the change can break nothing that these programs attack; not run, and not needed"
       - name: The machine
+        if: steps.crates.outputs.run == 'yes'
         run: |
           . /etc/os-release && echo "image: $PRETTY_NAME"
           echo "kernel: $(uname -r)"; nproc; free -m; date +%T
           sh packaging/public-ci/setup.sh
-      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: steps.crates.outputs.run == 'yes'
         with: { workspaces: snowglob, shared-key: hostile, save-if: "${{ github.ref == 'refs/heads/main' && matrix.group == 'evil' }}" }
-      - run: cargo build --locked --release -p pk --features hostile
+      - if: steps.crates.outputs.run == 'yes'
+        run: cargo build --locked --release -p pk --features hostile
       - name: The containers
+        if: steps.crates.outputs.run == 'yes'
         run: |
           sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
           # All three, for every group: guest/setup.sh puts the test programs into each.
           for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
           sudo sh tests/native/guest/setup.sh; date +%T
       - name: The quick set, ${{ matrix.parts }}
+        if: steps.crates.outputs.run == 'yes'
         env: { PARTS: "${{ matrix.parts }}" }
         run: |
           # shellcheck disable=SC2086

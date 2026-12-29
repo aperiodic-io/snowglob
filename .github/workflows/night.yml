@@ -125,6 +125,38 @@ jobs:
           sudo env PATH="$PATH" sh -c 'ulimit -c 0; exec timeout -k 20 80m tests/native/test.sh ""' 2>&1 | tee native.log
           grep -q "ALL AS EXPECTED" native.log
 
+  # The book's controls of a fork (docs/KNOWN_ISSUES.md): with test programs built by this runner's glibc 2.43 the guest often ends
+  # before the book looks, so the PR job names them "not judged on this runner". Judged here every night, on the same kernel, with
+  # reads built by glibc 2.39 (ubuntu:24.04, where the book names the fault in every seed tried); both lines must pass.
+  book-fork:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m; date +%T
+          sh packaging/public-ci/setup.sh
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, shared-key: hostile, save-if: "false" }
+      - run: cargo build --locked --release -p pk --features hostile
+      - name: The containers, and reads by glibc 2.39
+        run: |
+          sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
+          for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
+          sudo sh tests/native/guest/setup.sh
+          docker run --rm -v "$PWD/tests/native/guest:/src:ro" -v /tmp:/out ubuntu:24.04 sh -c \
+            'apt-get update -qq && apt-get install -qq -y gcc libc6-dev > /dev/null && ldd --version | head -1 && gcc -O2 -static -w /src/reads.c -o /out/reads -lpthread'
+          sudo docker cp -q /tmp/reads xcc:/usr/local/bin/reads; date +%T
+      - name: The part book
+        run: |
+          sudo env PATH="$PATH" sh -c 'ulimit -c 0; exec timeout -k 20 30m tests/native/test.sh "" quick book' 2>&1 | tee book.log
+          tests/native/runner.sh book.log book
+          for n in 1 4; do grep -q "^pass  control, a fork leaves the right to write, $n CPUs" book.log || { echo "the book's control of a fork, $n CPUs: not caught"; exit 1; }; done
+
   # One customer against the memory of all (packaging/memory.py), in a control group as the host.
   # Needs root and Docker.
   memory:
