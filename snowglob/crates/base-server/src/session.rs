@@ -562,6 +562,9 @@ pub struct Cell {
     line: std::sync::atomic::AtomicU8,
     /// The most it had, what is set aside for it, and what of that it has not taken yet. KiB.
     peak: AtomicU64,
+    /// What a copy shares with its parent from the start, as the parent held it then: of what its template's sessions needed, that much is
+    /// there already. 0 for others, and for a copy that came back from the disk. KiB.
+    pub(crate) had_kib: AtomicU64,
     aside: AtomicU64,
     ahead: AtomicU64,
     /// The same with the most it may need, for `Pause::owed`.
@@ -743,6 +746,7 @@ impl Cell {
             copied: AtomicU64::new(0),
             line: Default::default(),
             peak: AtomicU64::new(0),
+            had_kib: AtomicU64::new(0),
             aside: AtomicU64::new(0),
             ahead: AtomicU64::new(0),
             bound: AtomicU64::new(0),
@@ -767,6 +771,13 @@ impl Cell {
         self.line.load(Acquire) == pause::LINED
     }
     /// Its first request may begin, and so much is set aside for it.
+    /// What its first request will need, as far as anybody can say, and the most: `Pause::usual` and `bound` of its template, less what it
+    /// has from its parent. A copy of a machine that built something waited for all of that again, though it only shares it.
+    pub fn expects(&self, hub: &Hub) -> (u64, u64) {
+        let p = &hub.pause;
+        let (usual, bound, had) = (p.usual(hub, &self.template.name), p.bound(hub, &self.template.name), self.had_kib.load(Relaxed));
+        (usual.saturating_sub(had), bound.saturating_sub(had))
+    }
     pub fn let_in(&self, hub: &Hub, kib: u64, bound: u64) {
         self.aside.store(kib, Relaxed);
         self.bound.store(bound, Relaxed);
@@ -1266,7 +1277,7 @@ impl Core {
             pause::LINED => return false,
             _ => {}
         }
-        let (kib, bound) = (hub.pause.usual(hub, &cell.template.name), hub.pause.bound(hub, &cell.template.name));
+        let (kib, bound) = cell.expects(hub);
         let _g = lock(&hub.pause.gate);
         if hub.pause.may_enter(hub, kib, bound, true) {
             cell.let_in(hub, kib, bound);

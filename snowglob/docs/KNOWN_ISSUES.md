@@ -45,15 +45,6 @@ Also refused for want of them: the walls of `crates/dome` (its unit tests), the 
 starts a machine (`crates/base-server`, `crystal` but its unit tests, `scene`, `pk`, `flurry`). Reproduce: in a machine with snowglob's
 build, `target/debug/snowglob check`.
 
-## Copies of a large machine start one after another (29 December 2026, main 0bf8889, open)
-
-Four copies of a machine that had built the workspace (8.3 GB of files in memory, all shared with the copies) ran one command each: they
-ran one after the other, each waiting in `summon` for those before it (144, 214 and 349 s), on a host that had the room for all of them.
-The first command of a new session waits until there is as much memory as the largest of its template's last sessions took
-(`Pause::usual`, `crates/base-server/src/pause.rs`), and that was the build, 8 GB of pages that a copy only shares. Reproduce: a session
-of any template writes a few GB, `fork` with `count` 4, then one command in each copy at the same time; `summon_us` of the results grows
-with each. `scripts/dogfood.sh` keeps the copies smaller (less debug information) meanwhile.
-
 ## `commits_at_the_same_time_share_flushes` fails on tmpfs (29 December 2026, main 0bf8889, open)
 
 `crates/storage/tests/tree.rs` asks that 800 commits of 16 threads need fewer than 400 flushes. Where a flush costs nothing nobody waits

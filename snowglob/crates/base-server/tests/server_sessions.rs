@@ -639,3 +639,35 @@ fn a_build_without_a_thread_is_over() {
         }
     }
 }
+
+/// Copies of a machine that holds most of the memory begin at once: what they share with it is there already. The first command of a new
+/// session waits until there is as much memory as its template's last sessions needed, and for a copy that was its parent with all it holds:
+/// each copy of a machine that had built a workspace waited for the others, though the host had the room (found by running
+/// snowglob's tests in copies of a snowglob machine, scripts/dogfood.sh).
+#[test]
+fn copies_of_a_large_machine_begin_at_once() {
+    // 100 MiB for all beyond what is always set aside; the machine holds 60 of it, and each copy would need as much again if it had to
+    // have its own.
+    let all = (snowglob_base_server::room::SPARE + (100 << 10)).to_string();
+    let s = Server::new_with("copies-at-once", "off", |c| _ = c.env("FAKE_TENANT_KIB", &all));
+    let mut c = s.client();
+    assert_eq!(exec(&mut c, "big", "hold 61440; echo held").unwrap(), (0, "held\n".into()));
+    let (st, j) = fork(&mut c, "big", r#"{"session_id":"big","count":2}"#);
+    assert_eq!(st, 200, "{j}");
+    // Each works for 3 s. Before, the second began when the first had ended: the first that waits goes in when nobody else works.
+    let (tx, rx) = std::sync::mpsc::channel();
+    for n in ["big-1", "big-2"] {
+        let (tx, mut c) = (tx.clone(), s.client());
+        std::thread::spawn(move || {
+            let (st, b) = c.call("POST", &format!("/v1/sessions/{n}/exec"), br#"{"command":"work 3000; echo done"}"#).unwrap();
+            tx.send((n, st, J::parse(&b).unwrap())).unwrap();
+        });
+    }
+    for _ in 0..2 {
+        let (n, st, j) = rx.recv_timeout(Duration::from_secs(30)).expect("a copy that took 30 s");
+        let r = j.get("result");
+        assert!(st == 200 && r.get("output").str() == Some("done\n"), "{n}: {st} {j}");
+        let waited = r.get("summon_us").u64().unwrap();
+        assert!(waited < 1_500_000, "{n} waited {} ms for memory that it shares with its parent", waited / 1000);
+    }
+}

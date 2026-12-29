@@ -188,7 +188,7 @@ limits of the server and of a key, 503 if the host is short, which passes by its
 * That of **all**, or the host is short: whoever wants more stands still until there is some. Sessions that do nothing go to the disk, then the youngest that works; the oldest goes on. Its programs don't notice, and its time limit stands still too, but
   the time of day jumps. One is ended, as above, only if nobody can make room (after a minute if small ones still work), if the disk takes nothing for a minute, or if half of what the host keeps free is gone. `--pause-mib` limits what they take on the disk, and 1 GiB always stays free there.
   Programs that measure with the time of day can fail because of it. Without `--data` there is no disk to wait on, and the largest is ended.
-* The first command of a new session can wait before it begins: until there is as much as the last sessions of its template needed, or `--job-mib`. `GET /v1/stats` (admin) shows `pause`: how many went to the disk, came back, were ended, and wait in line.
+* The first command of a new session can wait before it begins: until there is as much as the last sessions of its template needed, or `--job-mib`; for a copy, less what it shares with its parent from the start, as the parent held it then. `GET /v1/stats` (admin) shows `pause`: how many went to the disk, came back, were ended, and wait in line.
 
 If no request of it runs then, the next one is refused with 507 and the reason, once, and does nothing (not after a restart of the server). If hardly anything is left, it is the one that grows. What describes files counts too: about 300 bytes and the name for each.
 

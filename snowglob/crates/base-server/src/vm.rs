@@ -486,6 +486,10 @@ pub mod fake {
         ev: Vec<Event>,
         /// None: each state is all new pages.
         frames: Option<Frames>,
+        /// Pages that `hold KIB` took, which a copy shares with where it came from, as a real machine's; and how many of them a copy
+        /// has from there. Not stored: a machine that comes back from the disk holds nothing.
+        held: std::sync::Arc<Vec<snowglob_flake::Frame>>,
+        shared: usize,
     }
     /// The pages of its files as they were stored last. What is the same stays the same frame, as in a real machine: otherwise
     /// nothing would test how a store writes only what differs.
@@ -578,6 +582,10 @@ pub mod fake {
                     self.out(pid, format!("{r}\n"))
                 }
                 ["spin"] => p.script.insert(0, "spin".into()),
+                ["hold", kib] => {
+                    let more = (0..kib.parse::<usize>().unwrap() / 4).map(|_| snowglob_flake::Frame::from_slice(&[1]));
+                    self.held = std::sync::Arc::new(self.held.iter().cloned().chain(more).collect());
+                }
                 // So many milliseconds of a CPU, by the clock of the host, as the native engine counts them.
                 ["work", ms] => {
                     self.icount += 1_000_000;
@@ -607,7 +615,7 @@ pub mod fake {
     impl Vm for Fake {
         fn dup(&self) -> Box<dyn Vm> {
             COPIES.set(COPIES.get() + 1);
-            Box::new(self.clone())
+            Box::new(Fake { shared: self.held.len(), ..self.clone() })
         }
         fn apply(&mut self, i: &Input) -> i64 {
             self.next += 1;
@@ -732,7 +740,10 @@ pub mod fake {
         }
         fn usage(&self) -> Usage {
             let kib = self.files.values().map(|f| f.len() as u64).sum::<u64>() / 1024;
-            Usage { procs: self.procs.len(), ram_kib: 4, disk_kib: kib, files: self.files.len() as u64 }
+            Usage { procs: self.procs.len(), ram_kib: 4 + self.held.len() as u64 * 4, disk_kib: kib, files: self.files.len() as u64 }
+        }
+        fn own_kib(&self) -> u64 {
+            4 + (self.held.len() - self.shared) as u64 * 4
         }
         fn seal(&mut self) {}
         fn encode(&self, _: Option<&dyn Vm>, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
