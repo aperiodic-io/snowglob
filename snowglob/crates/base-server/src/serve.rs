@@ -143,7 +143,28 @@ pub fn restrict(
             "snowglob: {who} confined: a filter of system calls, no capabilities, and Landlock version {v} of the host. Its rules: {h}"
         );
     }
-    writable.iter().try_for_each(|d| may_write(d))
+    writable.iter().try_for_each(|d| may_write(d))?;
+    // The server and the front start helpers (the zygote, the starters of image helpers and of
+    // workers, the outbound launcher) and never wait for them. Only these two roles: the starters
+    // (Role::Starter, Role::Helpers) wait for the children they start themselves and keep the
+    // default handler, which they inherited across the fork from before this was set. Called here,
+    // at the end of the confinement, because by then every helper that needs the default handler
+    // has been started.
+    if matches!(role, crate::sandbox::Role::Server | crate::sandbox::Role::Front) {
+        reap_children();
+    }
+    Ok(())
+}
+
+/// Reap children automatically so no zombie stays when a helper ends. The server and the front
+/// start helpers (the zygote, the pull-starter, the front-starter, the outbound launcher) and
+/// never wait for them: without this, each one that ends stays a zombie until the process ends,
+/// and over many restarts the process table fills up until no new process can be started. SIGCHLD
+/// to SIG_IGN lets the kernel reap them at once, as stub.c does for the zygote's own children.
+/// Call it only where nothing waits for a child: a process that does keeps the default handler.
+pub fn reap_children() {
+    // SAFETY: a plain signal call on this process.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
 }
 /// Root's right to write anywhere is gone by now. Better a word about it than `Permission denied` from the first file.
 fn may_write(d: &std::path::Path) -> io::Result<()> {
@@ -367,4 +388,66 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         let _ = std::fs::remove_file(p);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// `restrict` sets SIGCHLD to SIG_IGN for the server and front roles, so a helper that ends
+    /// is reaped by the kernel at once and no zombie stays. Without that, every helper the
+    /// server starts and never waits for (the zygote, the pull-starter, the front-starter, the
+    /// outbound launcher) stays a zombie after it ends, and over many restarts the process
+    /// table fills up until no new process can be started.
+    ///
+    /// The control takes the setting away and must find a zombie: a test that cannot find one
+    /// proves nothing. Both halves run in a process of their own, since the signal handler is
+    /// process-wide and the other tests wait for their own children.
+    #[test]
+    fn the_server_reaps_its_children() {
+        const ALONE: &str = "SNOWGLOB_TEST_REAP";
+        const CONTROL: &str = "SNOWGLOB_TEST_REAP_CONTROL";
+        if std::env::var_os(ALONE).is_some() {
+            let control = std::env::var_os(CONTROL).is_some();
+            if !control {
+                // What restrict() does for Role::Server and Role::Front:
+                super::reap_children();
+            }
+            // A child that ends at once.
+            // SAFETY: a plain fork; the child only _exit()s.
+            let pid = unsafe { libc::fork() };
+            if pid == 0 {
+                unsafe { libc::_exit(0) };
+            }
+            assert!(pid > 0, "fork failed: {}", std::io::Error::last_os_error());
+            // Give the child a moment to end and be reaped.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            // On Linux a reaped child leaves no /proc entry; a zombie shows state Z.
+            // The name may hold anything, brackets too: split on the last ") " (crates/children.rs).
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok();
+            let zombie = stat
+                .as_deref()
+                .and_then(|s| s.rsplit_once(") "))
+                .and_then(|(_, after)| after.split(' ').next())
+                .is_some_and(|st| st == "Z");
+            // Leave nothing behind, whatever the outcome.
+            // SAFETY: our own child, ended long ago.
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+            if control {
+                assert!(zombie, "the control found no zombie: the test would prove nothing");
+            } else {
+                assert!(!zombie, "a zombie stayed: the child was not reaped");
+            }
+            return;
+        }
+        // The parent: run the test and the control, each in a process of its own.
+        for control in [false, true] {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "serve::tests::the_server_reaps_its_children", "--nocapture", "--test-threads=1"]).env(ALONE, "1");
+            if control {
+                c.env(CONTROL, "1");
+            }
+            let o = c.output().unwrap();
+            let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success(), "control={control} failed:\n{out}");
+        }
+    }
 }
