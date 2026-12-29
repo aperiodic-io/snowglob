@@ -41,6 +41,36 @@ fn what_the_book_notices() {
         leave(1);
         run(1, &[[11, 5 << 12, 4096, 0, 0, 0, 0, 0]]);
     }
+    // The same frame came again to the same place while nobody ran, and our kernel compared it by number and kept the page (`kept`), as
+    // `catch_up` does for a page of a file that moved and came back: right, it is the program's page. Without `kept` it is the case above.
+    let f = Frame::zeroed();
+    let at = f.index();
+    run(1, &[map(5, &f, false)]);
+    drop(f);
+    let g = Frame::zeroed();
+    assert_eq!(g.index(), at, "the same place, or this shows nothing");
+    kept(1, 5, at);
+    assert!(!stops(|| enter(1, 7)), "(a) after our kernel kept the page");
+    leave(1);
+    // Kept, but given back again since: (a) once more.
+    drop(g);
+    let h = Frame::zeroed();
+    assert!(stops(|| enter(1, 7)), "(a) given back after it was kept");
+    leave(1);
+    run(1, &[[11, 5 << 12, 4096, 0, 0, 0, 0, 0]]);
+    drop(h);
+    // Our kernel believes the page is at another frame: that one it kept, not this.
+    let f = Frame::zeroed();
+    let at = f.index();
+    run(1, &[map(5, &f, false)]);
+    drop(f);
+    let g = Frame::zeroed();
+    assert_eq!(g.index(), at, "the same place, or this shows nothing");
+    kept(1, 5, at + 1);
+    assert!(stops(|| enter(1, 7)), "(a) kept at another frame");
+    leave(1);
+    run(1, &[[11, 5 << 12, 4096, 0, 0, 0, 0, 0]]);
+    drop(g);
     gone(1);
     // The same for a process that never ran.
     let f = Frame::zeroed();

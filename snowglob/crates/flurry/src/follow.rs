@@ -172,6 +172,11 @@ pub(crate) fn catch_up(mm: &mut Mm, fs: &Fs, cpu: &mut Cpu) {
         if cpu.shadow.entry(p).is_some_and(|e| !right(e)) {
             cpu.shadow.unmap(p, p + 1);
         }
+        // Kept by number: for the book, that frame counts as mapped from now on.
+        #[cfg(feature = "hostile")]
+        if let Some(e) = cpu.shadow.entry(p) {
+            snowglob_flake::book::kept(cpu.shadow.pid(), p, e.0);
+        }
     }
     let new = fs.moved_since(was.at);
     cpu.shadow.seen = now;
@@ -204,6 +209,10 @@ pub(crate) fn catch_up(mm: &mut Mm, fs: &Fs, cpu: &mut Cpu) {
             };
             if cpu.shadow.entry(at >> 12).is_some_and(|e| !right(e)) {
                 cpu.shadow.unmap(at >> 12, (at >> 12) + 1);
+            }
+            #[cfg(feature = "hostile")]
+            if let Some(e) = cpu.shadow.entry(at >> 12) {
+                snowglob_flake::book::kept(cpu.shadow.pid(), at >> 12, e.0);
             }
         }
     }

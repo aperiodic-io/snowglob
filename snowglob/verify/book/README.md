@@ -33,6 +33,10 @@ For the third there was no test: `pk rest ... snap` says "10 of 10 copies unchan
   kernel compares numbers when it takes the process and gives no command for those that fit, which is right. From then on they count as mapped, and (e) compares
   them (`fits` in flurry/src/follow.rs). For (e) alone the book asks our kernel: its own list of what is mapped, not the commands and not the host's page tables. Until 27 December 2026 the book kept the time of the preparation, and said (b) about a parent that had
   written to its own page before its child took the process: a false alarm in about 3 of 100 runs of `pk again` with 60 returns on a busy host.
+* The same later, at each `catch_up`: our kernel keeps a page whose frame is the one that the file or the address space has there now, compared by
+  number, though that frame may have been given back while nobody ran there and come to the same place again (`book::kept`). Until 29 December 2026
+  the book said (a) about it, at the shared page of `guest/back.c`, in about 1 of 75 runs of `pk returns` with other seeds on a busy host, and in
+  CI once.
 * A right to write that is too old because of something else than a fork or a copy of a machine.
 * A right to write that is given wrongly **after** the copy: it is younger than the copy, so (c) lets it pass, and a copy at rest has no process, so (b) sees nobody else. `pk snap` covers this, which compares what the copy holds and runs it; its control is `PK_SHAREDOWN=1`, with which `is_owned` takes a page for ours that the copy has too.
 * A program that runs on after its command to stop and before the host has stopped it, if our kernel doesn't wait for it: the book takes our kernel's word for when it entered and left.

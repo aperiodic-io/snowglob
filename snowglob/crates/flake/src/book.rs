@@ -2,7 +2,8 @@
 //! from what our kernel believes or counts. While a program can run there,
 //!
 //!   (a) no frame that it can reach is free, or was free since it was mapped (since the process was taken, for one prepared in
-//!       advance: our kernel compares its frames by number then, and one that came back to the same place needs no command);
+//!       advance, or since our kernel last kept the page: it compares frames by number then, and one that came back to the same
+//!       place needs no command);
 //!   (b) a frame that somebody may write is mapped by nobody else, but for shared mappings within one machine;
 //!   (c) no right to write is older than the last copy of its machine: the copy has the same frame, mapped or not;
 //!   (d) no frame that it can reach waits for its contents from the disk: it would read zeros, and nobody would know;
@@ -212,6 +213,23 @@ pub fn taken(p: i32) {
         b.have(p, new);
         b.all.get_mut(&p).unwrap().pages.insert(i, new);
     }
+}
+/// Our kernel compared page `page` of `p`, which it believes is at `frame`, by number with the frame that is there now, and kept it, while nobody
+/// ran there: if the process does have that frame mapped there, it counts as mapped from now on. It may have been given back meanwhile and come to the same place again, which is right: a program finds its page
+/// there. Until 29 December 2026 the book took that for (a), in about 1 of 75 runs of `pk returns`, at the page that `guest/back.c` shares.
+pub fn kept(p: i32, page: u64, frame: u32) {
+    if !on() {
+        return;
+    }
+    let mut b = book();
+    let Some(e) = b.all.get(&p).and_then(|q| q.pages.get(&page)).copied().filter(|e| e.frame == frame) else { return };
+    if super::arena::is_free(e.frame) || b.all[&p].inside > 0 {
+        return;
+    }
+    let new = Entry { use_: b.entry(e.frame, e.write).use_, ..e };
+    b.lose(p, e);
+    b.have(p, new);
+    b.all.get_mut(&p).unwrap().pages.insert(page, new);
 }
 /// So many pages of a process that was just taken were compared with those of the address space. One that differs: the page, the frame that is
 /// mapped, whether it may be written, and the frame that it should be.
