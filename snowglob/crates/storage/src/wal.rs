@@ -532,6 +532,8 @@ impl Wal {
     /// `reserve`: the file set aside becomes the segment. It would be useless to delete it: others may be faster to take the room.
     fn new_segment(&self, start: u64, reserve: bool) -> io::Result<File> {
         let (p, new) = (self.dir.join(segment_name(start)), self.dir.join("new-wal"));
+        // The control of a test (PK_LOSERESERVE=1): what was set aside isn't given back when the segment fails, as before.
+        let back = snowglob_flake::switch("PK_LOSERESERVE").is_err();
         // A new file in any case: what failed in one of this name may count as written. And never none, or positions would start again.
         let _ = fs::remove_file(&new);
         let f = if reserve {
@@ -539,7 +541,9 @@ impl Wal {
             match planted(1).and_then(|_| File::options().read(true).write(true).open(&new)) {
                 Ok(f) => f,
                 Err(e) => {
-                    let _ = fs::rename(&new, self.dir.join(RESERVE_NAME));
+                    if back {
+                        let _ = fs::rename(&new, self.dir.join(RESERVE_NAME));
+                    }
                     return Err(e);
                 }
             }
@@ -552,14 +556,14 @@ impl Wal {
         };
         if let Err(e) = f.sync_all().and_then(|_| fs::rename(&new, &p)) {
             // What was set aside stays set aside: the next try would delete it, and a full disk would have none left for deletions.
-            if reserve {
+            if reserve && back {
                 let _ = fs::rename(&new, self.dir.join(RESERVE_NAME));
             }
             return Err(e);
         }
         if let Err(e) = planted(2).and_then(|_| self.open_dir.sync_all()) {
             // It is a segment now that the log doesn't know of: the next try would rename over it. Nothing was written to it yet.
-            if reserve {
+            if reserve && back {
                 let _ = fs::rename(&p, self.dir.join(RESERVE_NAME));
             }
             return Err(e);
@@ -1304,6 +1308,22 @@ mod tests {
         }
         w.stop();
         fs::remove_dir_all(d).unwrap();
+    }
+    /// The control of the test above: with what was set aside not given back (PK_LOSERESERVE=1), as before, it notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_reserve_that_is_not_given_back_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_LOSERESERVE", "1");
+            }
+            let out = c.args(["--exact", "wal::tests::a_segment_that_fails_gives_the_reserve_back"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("the reserve is gone"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     /// A file of the log that can't be deleted holds up those behind it. Without it the next start found a gap, and lost all after that.
     #[test]
