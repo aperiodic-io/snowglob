@@ -37,7 +37,27 @@ pub mod slots {
     pub(crate) use crate::slots_native::*;
     pub use crate::slots_native::{fault, TlbState};
 }
+#[cfg(feature = "hostile")]
 mod profile;
+/// The product has no profile, not even its text: the hooks in `smp` ask `on`, which says no, and fall away.
+#[cfg(not(feature = "hostile"))]
+mod profile {
+    #[derive(Clone, Copy)]
+    pub(crate) enum Part {
+        Section,
+        CatchUp,
+        Enter,
+    }
+    pub(crate) fn on() -> bool {
+        false
+    }
+    pub(crate) fn kind(_: Option<(i32, i32, u64, u64)>, _: u64) -> usize {
+        0
+    }
+    pub(crate) fn count(_: usize) {}
+    pub(crate) fn add(_: usize, _: Part, _: u64) {}
+    pub(crate) fn report(_: u64) {}
+}
 pub mod smp;
 #[cfg(feature = "hostile")]
 pub mod trace;
