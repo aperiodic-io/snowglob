@@ -372,6 +372,17 @@ fn out_of_memory_ends_the_one_linux_chooses() {
 fn what_is_answered_yes_happens() {
     against_linux("promises")
 }
+/// The calls agents, shells and test runners make most, in their corners: files, processes, signals, poll and epoll, exec.
+#[test]
+fn the_calls_agents_make_most() {
+    against_linux("agentcalls")
+}
+/// What build tools, version control and runtimes reach for beside reads and writes: anonymous files, copies between files,
+/// space, timestamps, what /proc says of descriptors, event and timer descriptors, inotify.
+#[test]
+fn the_calls_tools_make() {
+    against_linux("toolcalls")
+}
 /// At the limit of queued signals one that is only thrown away is accepted, as Linux, which drops it before it counts.
 #[test]
 fn an_ignored_signal_at_the_limit_is_accepted() {
