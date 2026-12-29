@@ -106,6 +106,9 @@ what was set aside isn't given back when the segment fails. `a_segment_that_fail
 A key in a tenant's file that named another tenant has a control, `PK_FOREIGNKEY` in `crates/base-edge/src/front.rs`: every key of
 a file counts, as before. `a_key_of_another_tenant_in_a_file_does_not_count` notices it, and `a_key_counted_for_another_tenant_is_noticed`
 checks that it does.
+Tuning Postgres through a link in its sample settings has a control, `PK_PGLINK` in `crates/base-server/src/tmpl.rs`: a link is
+followed and the file it names tuned, as before. `tuning_postgres_changes_no_other_file` notices it, and
+`tuning_through_a_link_is_noticed` checks that it does.
 
 ## Closed
 
@@ -118,7 +121,7 @@ checks that it does.
 | The watchdog could ring the interrupt of the turn before, whose descriptor may by then be another lane's of the same tenant | 1 | the bell read while the turn is held, 28 December 2026 | `the_watchdog_rings_the_bell_of_the_turn_it_holds`, with a control |
 | The front counted a key in a tenant's file also when the key named another tenant | 1 | only keys that name their file's tenant count, 28 December 2026 | `a_key_of_another_tenant_in_a_file_does_not_count`, with a control |
 | A sign-in whose body was sent in chunks, with `Expect: 100-continue`, or larger than the front's first look was answered 411 under `--multi` | 4 | the front answers `100 Continue` once and waits up to `STRANGER_TIME` for the whole body, answers 413 when it cannot fit, and the door waits for chunked sign-ins without `Expect`; the worker reads past `MAX_HEAD` so it never sends a second `100 Continue` (and sends none on `Content-Length: 0`), 29 December 2026 | `sign_in_with_expect_100_continue_routes_and_sends_one_continue`, `sign_in_chunked_in_one_write_and_split_with_pauses`, `sign_in_too_large_gets_413_without_100_continue`, `stalled_or_dripping_sign_in_ends_at_deadline_and_frees_thread`, `normal_sign_in_and_non_sign_in_expect_are_unchanged` in `crates/base-edge/src/front.rs`; `expect_100_continue_not_sent_twice_with_full_head_or_empty_body` in `crates/base-edge/src/http.rs`; `sign_in_with_expect_and_chunks_under_multi` in `crates/base-server/tests/server_access.rs`, with a control |
-| Tuning Postgres in an image followed a symbolic or hard link from its sample settings, and wrote to the file it named | 1 | only a sample that is a file of its own is changed, 28 December 2026 | `tuning_postgres_changes_no_other_file` |
+| Tuning Postgres in an image followed a symbolic or hard link from its sample settings, and wrote to the file it named | 1 | only a sample that is a file of its own is changed, 28 December 2026 | `tuning_postgres_changes_no_other_file`, with a control |
 | The console (with `--console`) told anybody who asked, without a key, the name of the host, also from a comparison that `snowglob bench --save` had written | 1 | the comparison names no host when served, and `bench --save` writes none, 28 December 2026 | `the_console_is_there_only_when_asked_for` |
 | A key revoked with `snowglob keys revoke` while the server ran came back at the server's next save | 1 | the save reads the key file again under a lock, December 2026; its test 28 December 2026 | `a_revocation_beside_the_server_stays`, with a control |
 | One customer's many machines could use up the host's memory, and Linux ended the whole server | 5 | the limits of a key and of the host, December 2026; storing leaves a slot free, 28 December 2026 | `packaging/memory.py` (50 copies of 96 MiB in a group of 1,536 MiB: the server lives, Linux ends nobody, the neighbour answers right within 1 s, whoever is refused is told why, though in 110 s only the first 10 or so commands answer and the rest still wait for memory; the control without limits fails) |
