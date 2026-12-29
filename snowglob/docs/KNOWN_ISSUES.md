@@ -3,6 +3,37 @@
 Found by use and not fixed. Security problems are in [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) instead. Each entry says what happens, how to reproduce it, and on which commit;
 where no second reproduction is recorded, start by reproducing. Remove an entry when its fix is pushed.
 
+## Differences from Linux that the upstream suites found (29 December 2026, main 4e64370, open)
+
+`tests/upstream/run.py` runs the same tests natively and in snowglob. Each case below passes natively and fails in snowglob. None of them answers
+with data that differs from Linux: each one is refused openly or differs in a field or a signal. To reproduce, run `run.py --suite SUITE
+--case CASE` (gVisor cases are subtests of the program named). Repaired on the same day, and so not listed: getdents on `O_PATH` and with a
+count above an int, and `mmap` with every bit of the flags set (`upstream_suites_differences_are_gone` in `crates/crystal/tests/abi.rs`).
+`rangetypes` and `multirangetypes` of `postgres-regress` came from the setup (`random_page_cost`, see `tests/upstream/README.md`).
+
+* **Refused with `ENOSYS`:**
+  * `clone3`: glibc falls back to `clone`, but the 11 `CloneTest.Clone3*` cases of `gvisor-abi` `fork` and kselftest's `pidfd_wait` call it
+    directly.
+  * `pidfd_getfd`: kselftest's `pidfd_getfd_test`.
+  * The POSIX message queues (`mq_open`): open-posix `fork_19-1`.
+* **Refused otherwise:**
+  * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`.
+  * An `epoll` set in a set in a set is refused with `ELOOP` one level before Linux would: `EpollTest.CycleOfThreeDisallowed`.
+  * `chdir` into `/proc/self/fd/N` of a deleted directory gives `ENOENT`: `UnlinkTest.ChdirProcSelfFdParentDeleted`.
+  * `getdents` into a buffer shorter than the count says gives `EFAULT`, where Linux returns the entries that fit:
+    `GetdentsTest/*.PartialBuffer`.
+  * `/proc/sys/fs/nr_open` can't be written (`EROFS`): `RlimitTest.DupLimitedByNROpenSysctl`.
+* **A field or a signal differs:**
+  * **No atime moves on a read** (`read`, `mmap`), although the mounts say `relatime`: open-posix `mmap_13-1`.
+  * **`statx` gives no mount id**, and its mask says so: `StatTest.StatxMntId*`.
+  * **`fallocate` checks the room but doesn't reserve it**, so `st_blocks` counts only pages that were written:
+    `StatSparseTest.TmpfsSparseBlocks`, `StatSparseTest.MemfdGrowSealedFallocateNoBlocks`.
+  * **A send buffer larger than snowglob's own** is told by `getsockopt` but not given, so writes that it would let through still wait:
+    the 12 `StreamUnixSocketPairTest.IncreasedSocketSendBufUnblocksWrites` cases of `socket_unix_stream`.
+  * **A private page copied before its file was cut** stays readable, where Linux sends `SIGBUS`: `MMapDeathTest.TruncateAfterCOWBreak`.
+  * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
+    file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
+
 ## The book misses a fork that leaves the right to write, with guests built by glibc 2.43 (29 December 2026, open)
 
 The controls "control, a fork leaves the right to write, 1 CPUs" and "..., 4 CPUs" of `tests/native/test.sh` (part book, `PK_NOCOW=1`)
