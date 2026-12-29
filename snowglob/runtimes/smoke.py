@@ -55,8 +55,11 @@ def template(a, image):
     name = "smoke-" + re.sub(r"[^a-z0-9]+", "-", image.lower()).strip("-")
     with LOCK:
         if name not in TEMPLATES:
-            st, j = api(a, "POST", "/v1/templates", {"name": name, "image": image, "size_mib": 4096})
             t0 = time.time()
+            # One template is built at a time, the server's default first: it says when to ask again.
+            while (st := api(a, "POST", "/v1/templates", {"name": name, "image": image, "size_mib": 4096}))[0] == 429 and time.time() - t0 < 900:
+                time.sleep(st[1].get("retry_after_s", 1))
+            st, j = st
             while st in (200, 202) and j["template"]["status"] == "building" and time.time() - t0 < 900:
                 time.sleep(1)
                 st, j = api(a, "GET", f"/v1/templates/{name}")
