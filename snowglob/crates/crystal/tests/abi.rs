@@ -198,8 +198,16 @@ fn at_the_limit_of_mappings() {
 /// be unmapped after it (found in the review of the repair of the limit).
 #[test]
 fn a_move_near_the_limit_of_mappings() {
+    // Linux 7.0 moves the middle with three or four mappings to spare, as ubuntu-latest showed (29 December 2026); 6.18 refuses
+    // it before anything moved, and so do we.
+    let new_old = [3, 4].map(|n| {
+        (
+            format!("{n} given back, mremap of the middle: moved , the byte came along: 1, mappings +2"),
+            format!("{n} given back, mremap of the middle: -1 ENOMEM, the middle still has its byte: 1, mappings +0"),
+        )
+    });
     if host_is_set("vm/max_map_count", "65530") {
-        against_linux("mremaplimit")
+        against_linux_but("mremaplimit", &new_old.each_ref().map(|(n, o)| (n.as_str(), o.as_str())))
     }
 }
 /// The control of the test above: with a move allowed whatever is left (PK_MOVEFULL=1), as in the repair before, a byte is lost.
