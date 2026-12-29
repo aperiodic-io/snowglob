@@ -346,20 +346,27 @@ fn herd(root: &str, n: usize) {
     let (s, t) = smp(image(root), n);
     // Judged by progress, not by the clock: on a busy host of 4 CPUs the 100 programs took 13 s, here 2 s. A herd that keeps the
     // others out lets no step end at all (the control with PK_ROUNDS); one step of 20 s is caught as well.
-    static STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    std::thread::spawn(|| {
-        let mut last = 0;
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(20));
-            let now = STEPS.load(Relaxed);
-            if now == last {
-                println!("WRONG herd: no step ended in 20 s, {now} of 202 did");
-                std::process::exit(1);
-            }
-            last = now;
+    // Steps that ended, and when the last one did (ms since the start); the longest wait for one is said at the end.
+    use std::sync::atomic::AtomicU64;
+    static STEPS: AtomicU64 = AtomicU64::new(0);
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    static LONGEST: AtomicU64 = AtomicU64::new(0);
+    static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let ms = || T0.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    ms();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let since = ms().saturating_sub(LAST.load(Relaxed));
+        if since > 20_000 {
+            println!("WRONG herd: no step ended in 20 s, {} of 202 did", STEPS.load(Relaxed));
+            std::process::exit(1);
         }
     });
-    let step = || STEPS.fetch_add(1, Relaxed);
+    let step = move || {
+        let now = ms();
+        LONGEST.fetch_max(now - LAST.swap(now, Relaxed), Relaxed);
+        STEPS.fetch_add(1, Relaxed)
+    };
     let sh = |c: &str| spec(&["sh", "-c", c].map(String::from), 0);
     let pid = s.with(|m, _| m.spawn(sh("mkfifo /tmp/ff; for i in 1 2 3 4; do echo x > /tmp/ff & done; wait"))).unwrap();
     s.drive_for(300_000_000, |_, _| false);
@@ -395,8 +402,9 @@ fn herd(root: &str, n: usize) {
     s.thaw();
     s.with(|m, _| m.kill(-(pid as i32), 9)).ok();
     println!(
-        "{} herd: the host waited {worst:.2} ms at most, a stop took {stop:.2} ms, 100 other programs {ms:.0} ms",
-        if st == 0 && worst < 200.0 { "ok" } else { "WRONG" }
+        "{} herd: the host waited {worst:.2} ms at most, a stop took {stop:.2} ms, 100 other programs {ms:.0} ms, a step {} ms at most",
+        if st == 0 && worst < 200.0 { "ok" } else { "WRONG" },
+        LONGEST.load(Relaxed)
     );
     s.finish(t);
 }
