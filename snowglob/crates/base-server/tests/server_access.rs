@@ -560,6 +560,24 @@ fn front_and_server_read_a_request_the_same_way() {
     assert!(r.starts_with("HTTP/1.1 413 "), "{r}");
 }
 
+/// The control of the test below: with a sign-in that isn't whole at the front's first look answered 411 (PK_SIGNIN411=1), as
+/// before the front waited for it, the test notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_front_that_does_not_wait_for_a_sign_in_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_SIGNIN411", "1");
+        }
+        let out = c.args(["--exact", "sign_in_with_expect_and_chunks_under_multi"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("411 Length Required"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+
 /// The control of the test above: with a header that comes twice taken (PK_TWICE=header), or the key searched for in the bytes
 /// of the body by the front (PK_TWICE=raw), as S3 of the first outside review found front and server, the test notices.
 #[test]
