@@ -17,9 +17,25 @@ fn reference(name: &str, bin: &Path) -> std::process::Output {
         let [out, err] = files.each_ref().map(|f| std::fs::File::create(f).unwrap());
         let mut c = Command::new(bin);
         // As in our machine: no groups beside the first. `sudo` gives root one more.
-        // SAFETY: plain libc calls, allowed between fork and exec.
+        // Nor what the program that starts the tests passes on: a guest starts with no signal ignored or blocked and with
+        // score 0, while a CI runner starts its steps with SIGQUIT ignored and an oom_score_adj of its own (seen on GitHub's
+        // ubuntu-latest, 29 December 2026), which Linux shows in /proc/PID/stat and oom_score.
+        // SAFETY: plain libc calls, allowed between fork and exec; the path is a constant that ends in a 0.
         unsafe {
             c.pre_exec(|| {
+                for s in 1..=libc::SIGRTMAX() {
+                    if s != libc::SIGKILL && s != libc::SIGSTOP {
+                        libc::signal(s, libc::SIG_DFL);
+                    }
+                }
+                let none: libc::sigset_t = std::mem::zeroed();
+                libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+                // Lowering it needs root; where that fails, the difference stays to be seen in the comparison.
+                let f = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY);
+                if f >= 0 {
+                    libc::write(f, b"0".as_ptr().cast(), 1);
+                    libc::close(f);
+                }
                 if libc::geteuid() != 0 || libc::setgroups(0, std::ptr::null()) == 0 {
                     Ok(())
                 } else {
@@ -174,13 +190,17 @@ fn a_clone_that_fails_leaves_nothing() {
 /// its memory went back, so nothing could show that it leaked (K6 of the first outside review), and the copy failed.
 #[test]
 fn at_the_limit_of_mappings() {
-    against_linux("maplimit")
+    if host_is_set("vm/max_map_count", "65530") {
+        against_linux("maplimit")
+    }
 }
 /// Near the limit `mremap` refuses to move before anything moved, as Linux; it lost what it moved when the old place couldn't
 /// be unmapped after it (found in the review of the repair of the limit).
 #[test]
 fn a_move_near_the_limit_of_mappings() {
-    against_linux("mremaplimit")
+    if host_is_set("vm/max_map_count", "65530") {
+        against_linux("mremaplimit")
+    }
 }
 /// The control of the test above: with a move allowed whatever is left (PK_MOVEFULL=1), as in the repair before, a byte is lost.
 #[test]
@@ -590,7 +610,9 @@ fn net() {
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.
 #[test]
 fn caps() {
-    against_linux("caps")
+    if host_is_set("fs/suid_dumpable", "0") {
+        against_linux("caps")
+    }
 }
 /// The same with exec, in which the program takes the place of files of the host: so `caps.txt` is what Linux 6.18 said to it
 /// (`gcc -w -static caps.c && ./a.out all`, as root).

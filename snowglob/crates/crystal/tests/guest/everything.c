@@ -11,6 +11,7 @@
 #include <sys/prctl.h>
 #include <sys/sem.h>
 #include <sys/sendfile.h>
+#include <sys/utsname.h>
 #define FUTEX_WAIT_PRIVATE_ 128
 #define FUTEX_WAKE_PRIVATE_ 129
 static int fd[80], nf, shm, sem, msg; static char *map[8], big[65536]; static int nm; static timer_t tm; static int word;
