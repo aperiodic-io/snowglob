@@ -71,6 +71,11 @@ fn kill_9_loses_nothing_delta() {
 }
 /// The same with a machine that hands over only the pages that changed. Then a checkpoint that was frozen earlier has pages under numbers
 /// that the log doesn't know, and is of use only with the log up to the newest state (b9cd85f): before, a kill just after it lost the session.
+/// `--durability acked` lets what programs send go out before it is stored, but not the answers of the API.
+#[test]
+fn kill_9_loses_nothing_acked() {
+    crash_loop("acked", "acked", rounds());
+}
 #[test]
 fn kill_9_loses_nothing_delta_pages_kept() {
     crash_loop("delta-kept", "kept-delta", rounds());
@@ -126,7 +131,7 @@ fn synced_then_shown(name: &str, mode: &'static str) {
 #[test]
 #[cfg_attr(not(feature = "hostile"), ignore = "needs the feature hostile: check.sh, step controls")]
 fn a_store_that_waits_for_its_turn_loses_nothing_answered() {
-    for mode in ["delta", "tree"] {
+    for mode in ["delta", "tree", "acked"] {
         assert_eq!(answered_after_a_crash(mode, "1"), "1,2,3,4,5,", "{mode}: answered, and lost");
         assert_ne!(answered_after_a_crash(mode, "all"), "1,2,3,4,5,", "{mode}: the control lost nothing");
     }
@@ -155,6 +160,52 @@ fn answered_after_a_crash(mode: &'static str, held: &str) -> String {
     s.restart();
     let (_, b) = s.client().call("GET", "/v1/sessions/a/files?path=/work/f", b"").unwrap();
     String::from_utf8_lossy(&b).into_owned()
+}
+/// What a crash may take back is never a guess: a session says under which durability it runs.
+#[test]
+fn a_session_says_its_durability() {
+    for mode in ["delta", "acked"] {
+        let s = Server::new(&format!("says-{mode}"), mode);
+        exec(&mut s.client(), "a", "echo made").unwrap();
+        let (_, b) = s.client().call("GET", "/v1/sessions/a", b"").unwrap();
+        let b = String::from_utf8_lossy(&b);
+        assert!(b.contains(&format!("\"durability\":\"{mode}\"")), "{mode}: {b}");
+    }
+}
+/// With `--durability acked` a program's output after its `fsync` goes out at once, as on Linux with a disk cache that lies; with
+/// `delta` it waits until that state is stored. SNOWGLOB_STORE_HELD=1 stores nothing that nobody waits for, so a crash then takes back
+/// exactly what the mode lets go unstored: in `acked` the synced write that the stream showed, in `delta` nothing.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "needs the feature hostile: check.sh, step controls")]
+fn acked_shows_what_was_synced_before_it_is_stored() {
+    let gone = "{\"ok\":false,\"error\":\"/work/f: no such file\"}";
+    for (mode, kept) in [("delta", "x"), ("acked", gone)] {
+        let mut s = Server::new(&format!("early-{mode}"), mode);
+        s.crash();
+        s.child = Server::start_with(&s.dir, s.port, mode, |c| {
+            c.env("SNOWGLOB_STORE_HELD", "1");
+        });
+        exec(&mut s.client(), "a", "echo made").unwrap();
+        let body = "{\"command\":\"append /work/f x; echo stored; sleep 600000\"}";
+        let q = format!(
+            "POST /v1/sessions/a/exec/stream HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}",
+            s.key,
+            body.len()
+        );
+        let mut sock = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        sock.write_all(q.as_bytes()).unwrap();
+        let (mut seen, mut b) = (vec![], [0; 4096]);
+        while !seen.windows(6).any(|w| w == b"stored") {
+            let n = sock.read(&mut b).unwrap();
+            assert!(n > 0, "{mode}: the stream ended: {}", String::from_utf8_lossy(&seen));
+            seen.extend_from_slice(&b[..n]);
+        }
+        s.crash();
+        s.restart();
+        let (_, b) = s.client().call("GET", "/v1/sessions/a/files?path=/work/f", b"").unwrap();
+        assert_eq!(String::from_utf8_lossy(&b), kept, "{mode}: what the stream showed after the sync");
+    }
 }
 /// Linux writes out by itself what nobody synced, after about half a minute (here: 2 s). A machine that is busy all the time and
 /// one that rests with a command still open must not wait for the end of anything.

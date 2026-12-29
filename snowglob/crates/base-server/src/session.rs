@@ -2071,7 +2071,7 @@ impl Core {
         hub.pause.learn(&cell.template.name, cell.sid, cell.peak.load(Relaxed));
         for i in 0..2 {
             let rest = std::mem::take(&mut f.tail[i]);
-            f.emit(i == 1, &rest, true, self.gate);
+            f.emit(i == 1, &rest, true, self.sent(hub));
         }
         if let Some(c) = cwd.and_then(|c| String::from_utf8(c).ok()).filter(|c| c.starts_with('/')) {
             self.s.cwd = c;
@@ -2138,11 +2138,21 @@ impl Core {
 
     // ---- events ----
 
-    /// Something of the machine will be seen outside once `gate` is durable: what the guest has synced must survive then.
+    /// Something of the machine will be seen outside once `gate` is durable: what the guest has synced must survive then. Not with
+    /// `--durability acked`, where what a program sends doesn't wait (`sent`); what it synced is stored soon all the same (`settle`).
     fn show(&mut self, hub: &Hub, cell: &Cell) {
         // What was not stored for lack of room may fit by now.
-        if self.sync_seen.is_some() || hub.keep().is_some_and(|k| self.gate > 0 && k.lost(self.gate)) {
+        if self.sync_seen.is_some() && !hub.cfg.acked || hub.keep().is_some_and(|k| self.gate > 0 && k.lost(self.gate)) {
             self.mark(hub, cell);
+        }
+    }
+    /// The position that what a program sends now waits for: `gate`, or with `--durability acked` none, so a crash can take back what
+    /// a client of the program saw. What the API answers waits for its own position in any case.
+    fn sent(&self, hub: &Hub) -> u64 {
+        if hub.cfg.acked {
+            0
+        } else {
+            self.gate
         }
     }
     /// The same if nobody looks, only later, and later still for what was not synced. Returns how much later, if there is something to store.
@@ -2203,7 +2213,7 @@ impl Core {
                 _ => {}
             }
         }
-        if out {
+        if out && !hub.cfg.acked {
             self.mark(hub, cell);
         }
         let mut services = false;
@@ -2211,9 +2221,10 @@ impl Core {
             match e {
                 Event::Output { pid, fd, data } => {
                     if let Some(t) = hub.tap.get() {
-                        t(cell, pid, Tap::Output(&data, self.gate));
+                        t(cell, pid, Tap::Output(&data, self.sent(hub)));
                     }
-                    if let Some(code) = self.fg.as_mut().filter(|f| f.pid == pid).and_then(|f| f.output(fd == 2, &data, self.gate)) {
+                    let sent = self.sent(hub);
+                    if let Some(code) = self.fg.as_mut().filter(|f| f.pid == pid).and_then(|f| f.output(fd == 2, &data, sent)) {
                         self.finish(hub, cell, code.0, Some(code.1), None);
                     }
                 }
@@ -2245,7 +2256,7 @@ impl Core {
                 Event::ConnData { conn, data } if self.s.dials.contains_key(&conn) => {
                     let token = self.s.dials[&conn];
                     if let Some(o) = hub.cfg.outbound.as_ref().filter(|_| token != 0) {
-                        if o.data(token, &data, self.gate) {
+                        if o.data(token, &data, self.sent(hub)) {
                             self.clogged.insert(token);
                         }
                     }
@@ -2253,19 +2264,19 @@ impl Core {
                 Event::ConnClosed { conn } if self.s.dials.contains_key(&conn) => {
                     let token = self.s.dials[&conn];
                     if let Some(o) = hub.cfg.outbound.as_ref().filter(|_| token != 0) {
-                        o.fin(token, self.gate);
+                        o.fin(token, self.sent(hub));
                     }
                 }
                 Event::ConnData { conn, data } => {
                     if let Some(&token) = self.s.conns.get(&conn).filter(|t| **t != 0) {
-                        if hub.net.send(token, data, self.gate) {
+                        if hub.net.send(token, data, self.sent(hub)) {
                             self.clogged.insert(token);
                         }
                     }
                 }
                 Event::ConnClosed { conn } => {
                     if let Some(&token) = self.s.conns.get(&conn).filter(|t| **t != 0) {
-                        hub.net.close(token, self.gate);
+                        hub.net.close(token, self.sent(hub));
                     }
                 }
                 // Also comes for connections of clients, where ConnClosed has said enough.
@@ -2274,7 +2285,7 @@ impl Core {
                         self.net.remove(&token);
                         self.clogged.remove(&token);
                         if let Some(o) = &hub.cfg.outbound {
-                            o.close(token, self.gate);
+                            o.close(token, self.sent(hub));
                         }
                     }
                 }
@@ -2314,7 +2325,7 @@ impl Core {
             self.input(Input::Dialed { conn, errno: libc::EACCES });
             return;
         };
-        match hub.cfg.outbound.as_ref().map_or(Err(libc::ENETUNREACH), |o| o.open(cell, &to, addr.port(), self.gate)) {
+        match hub.cfg.outbound.as_ref().map_or(Err(libc::ENETUNREACH), |o| o.open(cell, &to, addr.port(), self.sent(hub))) {
             Ok(token) => {
                 self.s.dials.insert(conn, token);
                 self.net.insert(token, HostConn { conn: Some(conn), ..Default::default() });

@@ -40,7 +40,7 @@ impl Api {
                 }
                 Ok((200, j))
             }
-            V1::Get(n) => self.cell(n).map(|c| (200, obj! {"session" => session_json(&c)})),
+            V1::Get(n) => self.cell(n).map(|c| (200, obj! {"session" => session_json(&c, durability(&self.hub, &c))})),
             V1::Delete(n) => self.delete_session(n).map(|_| (200, obj! {"deleted" => n})),
             V1::Exec(n) | V1::Rpc(n) => {
                 let e = ok!(Exec::parse(b, n, matches!(v, V1::Rpc(_)), demo));

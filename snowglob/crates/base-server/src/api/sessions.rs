@@ -47,7 +47,7 @@ impl Api {
         let mut v: Vec<_> = self.hub.cells.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
         self.stored(None, self.hub.left(None))?;
         last_used_first(&mut v, |c| &c.used_ns);
-        Ok(v.iter().map(session_json).collect())
+        Ok(v.iter().map(|c| session_json(c, durability(&self.hub, c))).collect())
     }
     /// All of them, and apart those that can't be read and those that only another kind of processor can go on with.
     pub(super) fn listing(&self) -> Reply {
