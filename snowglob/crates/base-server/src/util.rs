@@ -109,6 +109,8 @@ mod tests {
             let mut c = std::process::Command::new(std::env::current_exe().unwrap());
             let o = c.args(["--exact", &me, "--nocapture"]).env(MARK, "1").output().unwrap();
             assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            // What it says it could not show, where check.sh reads it.
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), &o.stderr);
             return;
         }
         let anon = || {
@@ -129,7 +131,11 @@ mod tests {
         });
         freed.recv().unwrap();
         let held = anon();
-        assert!(held > 150, "the control: without the call it stays, but only {held} MiB did");
+        // glibc 2.43 (Ubuntu 26.04) gives these back by itself when they are freed in a thread's heap; 2.39 keeps them. Then
+        // what the call adds can't be seen here, but that the memory goes back still can.
+        if held <= 150 {
+            crate::not_run::does_not_apply(&format!("the control: this C library gave back all but {held} MiB by itself"));
+        }
         let t0 = std::time::Instant::now();
         give_back();
         let (now, took) = (anon(), t0.elapsed());

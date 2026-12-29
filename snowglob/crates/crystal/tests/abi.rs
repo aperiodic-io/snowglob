@@ -17,9 +17,25 @@ fn reference(name: &str, bin: &Path) -> std::process::Output {
         let [out, err] = files.each_ref().map(|f| std::fs::File::create(f).unwrap());
         let mut c = Command::new(bin);
         // As in our machine: no groups beside the first. `sudo` gives root one more.
-        // SAFETY: plain libc calls, allowed between fork and exec.
+        // Nor what the program that starts the tests passes on: a guest starts with no signal ignored or blocked and with
+        // score 0, while a CI runner starts its steps with SIGQUIT ignored and an oom_score_adj of its own (seen on GitHub's
+        // ubuntu-latest, 29 December 2026), which Linux shows in /proc/PID/stat and oom_score.
+        // SAFETY: plain libc calls, allowed between fork and exec; the path is a constant that ends in a 0.
         unsafe {
             c.pre_exec(|| {
+                for s in 1..=libc::SIGRTMAX() {
+                    if s != libc::SIGKILL && s != libc::SIGSTOP {
+                        libc::signal(s, libc::SIG_DFL);
+                    }
+                }
+                let none: libc::sigset_t = std::mem::zeroed();
+                libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+                // Lowering it needs root; where that fails, the difference stays to be seen in the comparison.
+                let f = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY);
+                if f >= 0 {
+                    libc::write(f, b"0".as_ptr().cast(), 1);
+                    libc::close(f);
+                }
                 if libc::geteuid() != 0 || libc::setgroups(0, std::ptr::null()) == 0 {
                     Ok(())
                 } else {
@@ -174,13 +190,25 @@ fn a_clone_that_fails_leaves_nothing() {
 /// its memory went back, so nothing could show that it leaked (K6 of the first outside review), and the copy failed.
 #[test]
 fn at_the_limit_of_mappings() {
-    against_linux("maplimit")
+    if host_is_set("vm/max_map_count", "65530") {
+        against_linux("maplimit")
+    }
 }
 /// Near the limit `mremap` refuses to move before anything moved, as Linux; it lost what it moved when the old place couldn't
 /// be unmapped after it (found in the review of the repair of the limit).
 #[test]
 fn a_move_near_the_limit_of_mappings() {
-    against_linux("mremaplimit")
+    // Linux 7.0 moves the middle with three or four mappings to spare, as ubuntu-latest showed (29 December 2026); 6.18 refuses
+    // it before anything moved, and so do we.
+    let new_old = [3, 4].map(|n| {
+        (
+            format!("{n} given back, mremap of the middle: moved , the byte came along: 1, mappings +2"),
+            format!("{n} given back, mremap of the middle: -1 ENOMEM, the middle still has its byte: 1, mappings +0"),
+        )
+    });
+    if host_is_set("vm/max_map_count", "65530") {
+        against_linux_but("mremaplimit", &new_old.each_ref().map(|(n, o)| (n.as_str(), o.as_str())))
+    }
 }
 /// The control of the test above: with a move allowed whatever is left (PK_MOVEFULL=1), as in the repair before, a byte is lost.
 #[test]
@@ -403,9 +431,19 @@ fn the_calls_tools_make() {
 }
 /// The edges of calls that build tools, package managers and test runners meet: locks, renameat2, FIFOs, pipe sizes,
 /// tee, the errno of path mistakes, O_APPEND, signals that reset or reap themselves, queued values, exec's signals.
+///
+/// A pipe past `pipe-max-size` is for whoever has CAP_SYS_RESOURCE, and for 1 GiB Linux then runs out of memory (ENOMEM). Our root has
+/// the right; a host's root may not (a container's often hasn't), and is refused with EPERM. Only there is Linux's line taken as ours.
 #[test]
 fn the_edges_tools_meet() {
-    against_linux("edgecalls")
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let eff = status.lines().find_map(|l| l.strip_prefix("CapEff:")).map(|v| u64::from_str_radix(v.trim(), 16).unwrap()).unwrap();
+    let pipes = |e: &str| {
+        format!("pipe sizes: size ok 65536; set 5000 ok 8192; set 1 ok 4096; size ok 4096; past the max {e} -1; of a file EBADF -1; holds 4096 EAGAIN; shrink below what it holds ok 4096; ")
+    };
+    let (without, with) = (pipes("EPERM"), pipes("ENOMEM"));
+    let mapped = [(without.as_str(), with.as_str())];
+    against_linux_but("edgecalls", if eff & 1 << 24 == 0 { &mapped } else { &[] })
 }
 /// Process and descriptor edges of supervisors and runners: pidfd, close_range, execveat of a memfd, NOFILE, half-closed
 /// sockets, ppoll and select.
@@ -590,7 +628,9 @@ fn net() {
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.
 #[test]
 fn caps() {
-    against_linux("caps")
+    if host_is_set("fs/suid_dumpable", "0") {
+        against_linux("caps")
+    }
 }
 /// The same with exec, in which the program takes the place of files of the host: so `caps.txt` is what Linux 6.18 said to it
 /// (`gcc -w -static caps.c && ./a.out all`, as root).

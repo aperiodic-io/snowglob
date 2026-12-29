@@ -275,6 +275,18 @@ pub fn settle(vm: &mut Vm) {
     }
 }
 
+/// Whether the host's `/proc/sys/FILE` says `ours`, what our machine answers there. A Linux set otherwise answers otherwise, which is
+/// a difference of the setup, not a finding: then NOT RUN, with the command that sets the host as ours. Ubuntu from 24.04 on sets
+/// vm.max_map_count to 1048576 and fs.suid_dumpable to 2.
+#[track_caller]
+pub fn host_is_set(file: &str, ours: &str) -> bool {
+    let host = std::fs::read_to_string(format!("/proc/sys/{file}")).unwrap_or_default();
+    let same = host.trim() == ours;
+    if !same {
+        not_run(&format!("the host's {file} is {:?}, ours {ours}: sysctl -w {}={ours}", host.trim(), file.replace('/', ".")));
+    }
+    same
+}
 /// Compile `tests/guest/NAME.c` for the processor that runs it; None (with a notice) if there is no compiler.
 pub fn build(name: &str) -> Option<std::path::PathBuf> {
     let src = format!("{}/tests/guest/{name}.c", env!("CARGO_MANIFEST_DIR"));

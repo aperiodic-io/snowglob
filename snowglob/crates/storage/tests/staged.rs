@@ -160,13 +160,26 @@ fn rounds(name: &str, log: bool, early: bool, n: u32) -> Option<String> {
         }
         let mut p = c.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        let until = Instant::now() + Duration::from_millis(20 + (r >> 33) % 200);
+        // Killed right after the k-th change it told of, not after so many ms: on a busy host 20 to 220 ms were sometimes too
+        // early for any, or too late for the moment between telling and storing that the control has to meet (twice in six runs
+        // on GitHub's ubuntu-latest, 29 December 2026). 60 s without a line is a child that hangs.
+        let k = 1 + (r >> 33) % 100;
         let out = BufReader::new(p.stdout.take().unwrap());
-        let lines = std::thread::spawn(move || out.lines().map_while(Result::ok).collect::<Vec<_>>());
-        std::thread::sleep(until.saturating_duration_since(Instant::now()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || out.lines().map_while(Result::ok).for_each(|l| _ = tx.send(l)));
+        let mut lines = vec![];
+        while let Ok(l) = rx.recv_timeout(Duration::from_secs(60)) {
+            let told = l.starts_with("told ");
+            lines.push(l);
+            if told && lines.iter().filter(|l| l.starts_with("told ")).count() as u64 >= k {
+                break;
+            }
+        }
         p.kill().unwrap();
         p.wait().unwrap();
-        for l in lines.join().unwrap() {
+        reader.join().unwrap();
+        lines.extend(rx.try_iter());
+        for l in lines {
             // The harness speaks too; a line cut short by the kill has no end.
             let w: Vec<u64> = l.strip_prefix("told ").map_or(vec![], |w| w.split(' ').filter_map(|x| x.parse().ok()).collect());
             if let [m, n, _] = w[..] {
@@ -211,8 +224,10 @@ fn control_told_before_it_waits_is_lost_by_a_kill() {
     if std::env::var_os("SNOWGLOB_STAGED_CHILD").is_some() {
         return;
     }
-    assert!(rounds("early", false, true, 40).is_some(), "telling first lost nothing: the test can't see a loss");
-    assert!(rounds("early-log", true, true, 40).is_some(), "telling first lost nothing in the log: the test can't see a loss");
+    // Up to 400 rounds, and ended by the first loss: the kill has to come between telling and storing, which in the log a busy host met
+    // in none of 40 rounds once (one of six runs on GitHub's ubuntu-latest, 29 December 2026). The test itself keeps its 40.
+    assert!(rounds("early", false, true, 400).is_some(), "telling first lost nothing: the test can't see a loss");
+    assert!(rounds("early-log", true, true, 400).is_some(), "telling first lost nothing in the log: the test can't see a loss");
 }
 
 /// A1 for both engines: the same child, recorded call by call by the crate's model of a disk, and the power cut at a random moment of what

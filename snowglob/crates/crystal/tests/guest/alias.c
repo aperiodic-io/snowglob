@@ -1,5 +1,6 @@
 /* Every way of changing code that is mapped executable, each followed by running it. */
 #include "t.h"
+#include <sys/sendfile.h>
 static void put(unsigned *p, int v) { p[0] = 0xb8 | v << 8; p[1] = 0xc300; } /* mov $v, %eax; ret */
 static int run(void *p) { return ((int (*)(void))p)(); }
 static int hot(void *p) { int s = 0; for (int i = 0; i < 50; i++) s += run(p); return s; }

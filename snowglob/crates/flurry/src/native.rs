@@ -836,7 +836,7 @@ mod tests {
     fn the_watchdog_rings_the_bell_of_the_turn_it_holds() {
         let stale = |early: bool| {
             let t = Turn { bell: (-1).into(), end_bell: (-1).into(), missed: 0.into(), end: u64::MAX.into() };
-            let (now, stop) = (AtomicI32::new(-1), AtomicBool::new(false));
+            let (now, stop, rings, wrongs) = (AtomicI32::new(-1), AtomicBool::new(false), AtomicU64::new(0), AtomicU64::new(0));
             std::thread::scope(|s| {
                 let dog = s.spawn(|| {
                     let (mut rung, mut stale) = (0u64, 0u64);
@@ -844,12 +844,19 @@ mod tests {
                     while !stop.load(Relaxed) {
                         kick(&t, 10, early, &pause, &mut |fd| {
                             rung += 1;
+                            rings.store(rung, Relaxed);
                             stale += (fd != now.load(SeqCst)) as u64;
+                            wrongs.store(stale, Relaxed);
                         });
                     }
                     (rung, stale)
                 });
-                for i in 0..200_000 {
+                // Turns until the dog has rung often enough, and in the control until it rang a wrong bell, not a number of them:
+                // on a busy host its thread may hardly run in 200,000 (30 rings on GitHub's ubuntu-latest, once in five runs).
+                let mut i = 0;
+                let more = || rings.load(Relaxed) <= 1000 || early && wrongs.load(Relaxed) == 0;
+                while i < 200_000 || more() && i < 50_000_000 {
+                    i += 1;
                     let bell = 100 + i % 2;
                     // As `run` does, after the turn before is over.
                     now.store(bell, SeqCst);

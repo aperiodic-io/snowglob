@@ -13,6 +13,7 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
 #define T(x) do { if (!(x)) { printf("WRONG line %d: %s (%s)\n", __LINE__, #x, strerror(errno)); bad = 1; } } while (0)
 static int bad; static char b[70000], c[900]; static struct sockaddr_in f; static struct iovec v = {b, sizeof b}; static struct msghdr m;
 static struct sockaddr_in in(const char *ip, int port) { struct sockaddr_in a = {AF_INET, htons(port), {inet_addr(ip)}}; return a; }

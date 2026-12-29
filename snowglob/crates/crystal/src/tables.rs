@@ -60,6 +60,9 @@ pub(crate) fn fault(m: &Machine) -> Option<&'static str> {
                 && once(m.host_ttys.iter().map(|t| t.0))
                 && m.host_ttys.iter().all(|&(p, t)| m.ttys.get(t).is_some_and(|t| t.host == p))
                 && m.ttys.iter().all(|(_, t)| t.lines.iter().try_fold(0usize, |a, &n| a.checked_add(n)).is_some_and(|n| n <= t.input.len()))
+                // Lines are only those of the canonical mode: a change of mode makes them readable bytes (TCSETS). One kept beside the
+                // other mode would outlive its bytes, for a read there takes bytes and no line, and the next save would be refused.
+                && m.ttys.iter().all(|(_, t)| t.canon() || t.lines.is_empty())
                 && m.procs.iter().all(|(_, p)| p.tty.is_none_or(|t| m.ttys.get(t).is_some()))
         }),
     ];

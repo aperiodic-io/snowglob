@@ -26,7 +26,12 @@
 #define F "/tmp/secret"
 static sigjmp_buf J;static void segv(int s){siglongjmp(J,1);}
 static void file(void){unlink(F);int f=open(F,O_WRONLY|O_CREAT,0600);for(int i=0;i<512;i++)if(write(f,MARK,16)!=16)abort();close(f);}
-static int part(unsigned long at,long n){volatile int c=0;for(volatile long o=0;o<n;o+=4096){if(sigsetjmp(J,1))continue;for(int k=0;k+16<=4096;k+=8)if(!memcmp((char*)at+o+k,MARK,16))c++;}return c;}
+// The needle, each byte ^ 0x5a, read one byte at a time: the whole MARK is never in a register of the scanner, which a stop of our
+// kernel saves in the control pages. gcc 15 compiles the 16-byte memcmp with MARK in rcx and rdi, and on ubuntu-latest (Linux 7.0)
+// the scanner found its own registers there in every look, in machines that never had the file as well.
+static volatile const unsigned char X[16]={'a'^0x5a,'-'^0x5a,'s'^0x5a,'e'^0x5a,'c'^0x5a,'r'^0x5a,'e'^0x5a,'t'^0x5a,'-'^0x5a,'o'^0x5a,'f'^0x5a,'-'^0x5a,'8'^0x5a,'d'^0x5a,'1'^0x5a,'f'^0x5a};
+static int is_mark(const volatile unsigned char*p){for(int i=0;i<16;i++)if((unsigned char)(p[i]^0x5a)!=X[i])return 0;return 1;}
+static int part(unsigned long at,long n){volatile int c=0;for(volatile long o=0;o<n;o+=4096){if(sigsetjmp(J,1))continue;for(int k=0;k+16<=4096;k+=8)if(is_mark((const volatile unsigned char*)at+o+k))c++;}return c;}
 static int look(void){return part(CTL_VA,LANES*CTL_SIZE)+part(CMD_VA,CMD_SIZE);}
 // Without reading it: a copy of our own is no secret that somebody left.
 static void peep(void){struct stat s;int f=open(F,O_RDONLY);if(f<0||fstat(f,&s)||close(f))_exit(100);}

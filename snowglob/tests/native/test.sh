@@ -100,7 +100,8 @@ evil) t 0 "prepared processes go with their plan" $PK plans
     m=$(PK_SECS=35 $PK run $R 4 -- bloat 1300 20 2>&1 | sed -n 's/^memory: (\([0-9]*\), \([0-9]*\))/\2 \1/p'); echo "$m pages" > "$T"; m=$(echo $m | awk '{print $1-$2}')
     [ "${m:-0}" -gt 0 ] && [ $m -lt 131072 ]; say 0 $? "20 programs of 200 MB, one after the other, leave the host its memory: $m pages taken and not in use"
     t 0 "places of ended processes come back" $PK run $R 4 -- evil users
-    for n in 1 4; do t 0 "threads that wake each other for nothing, $n CPUs" env PK_HERD=1 $PK herd $R $n; done
+    # Judged by its steps (no step of 20 s), not by its whole time: on ubuntu-latest the 100 programs took 13 to more than 40 s.
+    for n in 1 4; do LIMIT=150 t 0 "threads that wake each other for nothing, $n CPUs" env PK_HERD=1 $PK herd $R $n; done
     t 0 "the same with the FIFO as it should be" $PK herd $R 4
     for n in 1 4; do t 0 "what our kernel reads after a fork is new, $n CPUs" $PK run $R $n -- fresh stale; done
     for n in 1 4; do t 0 "all calls read what was last written, $n CPUs" $PK run $R $n -- reads 5 $SEED; done

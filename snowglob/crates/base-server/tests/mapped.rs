@@ -135,11 +135,24 @@ fn one() {
     let mut kept = vec![];
     let (t, before, mut most, mut count, mut own) = (Instant::now(), taken(), [0; 3], 0, 0);
     let (mut looked, mut less) = (0, String::new());
-    let time = Duration::from_secs(["cuts", "laps"].iter().position(|w| *w == way).map_or(8, |i| [40, 16][i]));
+    let time = Duration::from_secs(if way == "laps" { 16 } else { 8 });
+    // "cuts" has an end of its own, its 67,000 calls, which took 7 s on one host and 40 s on another: it goes on while calls are
+    // made and gives up only once the machine has made none in 20 s. The others look for as long as `time`.
+    let (mut calls, mut moved) = (0, Instant::now());
+    let going = |calls: &mut u64, moved: &mut Instant| {
+        if way != "cuts" {
+            return t.elapsed() < time;
+        }
+        let now = s.with(|m, _| m.usage().syscalls);
+        if now != *calls {
+            (*calls, *moved) = (now, Instant::now());
+        }
+        moved.elapsed() < Duration::from_secs(20)
+    };
     s.start();
     more.iter().for_each(|s| drop(s.start()));
     let (mut out, mut end) = (vec![], false);
-    while t.elapsed() < time && !end {
+    while !end && going(&mut calls, &mut moved) {
         s.drive_for(50_000_000, |_, e| {
             match e {
                 Event::Output { data, .. } => out.extend_from_slice(data),
@@ -153,7 +166,11 @@ fn one() {
         count = count.max(native::weigh::all());
         if std::env::var("LOUD").is_ok() {
             let d: Vec<_> = (0..3).map(|i| now[i].saturating_sub(before[i]) >> 10).collect();
-            println!("{:.1} s: tables, slab, heap {d:?} MB, counted {} MB", t.elapsed().as_secs_f64(), native::weigh::all() >> 20);
+            println!(
+                "{:.1} s: tables, slab, heap {d:?} MB, counted {} MB, {calls} calls",
+                t.elapsed().as_secs_f64(),
+                native::weigh::all() >> 20
+            );
         }
         if way == "lone" {
             more.iter().for_each(|s| _ = s.drive_for(20_000_000, |_, _| false));

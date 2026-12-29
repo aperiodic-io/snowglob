@@ -3,6 +3,25 @@
 Found by use and not fixed. Security problems are in [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) instead. Each entry says what happens, how to reproduce it, and on which commit;
 where no second reproduction is recorded, start by reproducing. Remove an entry when its fix is pushed.
 
+## The book misses a fork that leaves the right to write, with guests built by glibc 2.43 (29 December 2026, open)
+
+The controls "control, a fork leaves the right to write, 1 CPUs" and "..., 4 CPUs" of `tests/native/test.sh` (part book, `PK_NOCOW=1`)
+want the book (`crates/flake/src/book.rs`, rule (b)) to name the planted fault. With the test programs built by gcc 15.2 and glibc 2.43,
+as on GitHub's ubuntu-latest (Ubuntu 26.04), the guest often ends first with "stack smashing detected", about 10 ms after it starts, and
+the book has said nothing: on the runners in 4 of 11 runs on 1 CPU and in 1 of 11 on 4 CPUs; here in 4 of 8 seeds on 1 CPU and the same 4
+on 4 CPUs (10668463, 222155544, 2 and 5 of 10668463, 222155544, 2, 4, 5, 6, 7, 8). The check that fires is glibc's own (built with
+`-fno-stack-protector` the program ends the same way). Built by gcc 13.3 and glibc 2.39 it is caught in every seed tried (30 of 30, also
+under load and on one host CPU). So the fault is noticed, by the guest, but not by the book, which these controls ask for.
+
+Why: the book knows that a frame is shared only from the helper's commands. A fork's child maps the parent's frame only at its first
+fault, after the parent has written there with the right it kept; the book compares the two only when one of them enters again, and
+here the child ends and the parent waits. A repair would tell the book at the fork that the child holds the parent's frames from then
+on. Until then `tests/native/runner.sh` names both lines "not judged on this runner" in the PR job; every other line of the part must
+pass, the book's four other controls among them. Both are judged every night instead, by the job `book-fork` of
+`.github/workflows/night.yml`: the same runner and kernel, with `reads` built by glibc 2.39 (`ubuntu:24.04`), and both lines must pass. To reproduce: build `tests/native/guest/reads.c` with `gcc -O2 -static -w reads.c -o reads26 -lpthread`
+in `ubuntu:26.04`, copy it to `xcc:/usr/local/bin/reads26`, and run `PK_BOOK=1 PK_NOCOW=1 pk run $R 1 -- reads26 2 10668463` (or `$R 4`)
+from `tests/native`.
+
 ## `F_SETOWN_EX` and `F_GETOWN_EX` are refused, and with them glibc's `F_GETOWN` (29 December 2026, main 0bf8889, open)
 
 Found by running snowglob's tests in snowglob (`scripts/dogfood.sh`): `fcntl` 15 and 16 give `EINVAL`, where Linux sets and tells the owner of
@@ -79,9 +98,9 @@ allows it down to the floor last set by a process with `CAP_SYS_RESOURCE` (`oom_
 one). Ours compares with the current score instead. Storing the floor changes the layout of stored machines, so it waits for a change
 that changes it anyway. To reproduce: write 500 and then 0 to `/proc/self/oom_score_adj` as a user without the right; Linux takes both.
 
-## `a_program_that_cuts_its_memory_to_pieces_lives` can miss its 40 s limit on a slow host (29 December 2026, main 5c33b720, open)
+## `a_program_that_cuts_its_memory_to_pieces_lives` could miss its 40 s limit on a slow host (29 December 2026, main 5c33b720; the limit replaced)
 
-The guest of `crates/base-server/tests/mapped.rs` maps 22 areas of 24 MiB and unmaps every other page until it is refused, about 67,000 calls, against a fixed limit of 40 s (`mapped.rs:138`). On a 4-CPU host running as root it took 36 to 40 s and failed in some runs on every commit tried, back to before the watchdog change 2bce97c2; on another 4-CPU host without root it takes about 7 s. A failing run ends at 40.3 s with the guest silent (`...; 40.0 s; ""`). Why the first host is five times slower is not found yet. To reproduce: `cargo test --release -p snowglob-base-server --test mapped a_program_that_cuts_its_memory_to_pieces_lives`, three times.
+The guest of `crates/base-server/tests/mapped.rs` maps 22 areas of 24 MiB and unmaps every other page until it is refused, about 67,000 calls. It had a fixed limit of 40 s. On a 4-CPU host running as root it took 36 to 40 s and failed in some runs on every commit tried, back to before the watchdog change 2bce97c2; on another 4-CPU host without root it takes about 7 s, on GitHub's ubuntu-latest (4 CPUs, as root) 10 to 13 s in six runs of one commit. A failing run ended at 40.3 s with the guest silent (`...; 40.0 s; ""`). The case now runs until the guest ends and gives up only once the machine has made no system call for 20 s, so a slow host no longer fails it; it still has to end with `ok cuts: ... then refused`. Why the first host is five times slower is not found yet (open). To see it: `cargo test --release -p snowglob-base-server --test mapped a_program_that_cuts_its_memory_to_pieces_lives -- --nocapture`, which prints the time in its line `MAPPED cuts`.
 
 ## A TCP listener that was shut down before `listen` gave connections that weren't shut (28 and 29 December 2026, repaired with fb1cae47)
 

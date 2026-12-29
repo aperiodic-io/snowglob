@@ -63,7 +63,7 @@ impl Tty {
             gen: 0,
         }
     }
-    fn canon(&self) -> bool {
+    pub(crate) fn canon(&self) -> bool {
         self.lflag & ICANON != 0
     }
     fn readable(&self) -> bool {
