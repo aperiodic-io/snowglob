@@ -3,21 +3,24 @@
 Found by use and not fixed. Security problems are in [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) instead. Each entry says what happens, how to reproduce it, and on which commit;
 where no second reproduction is recorded, start by reproducing. Remove an entry when its fix is pushed.
 
-## The book misses a fork that leaves the right to write, on 1 CPU, with guests built by glibc 2.43 (29 December 2026, open)
+## The book misses a fork that leaves the right to write, with guests built by glibc 2.43 (29 December 2026, open)
 
-The control "control, a fork leaves the right to write, 1 CPUs" of `tests/native/test.sh` (part book, `PK_NOCOW=1`) wants the book
-(`crates/flake/src/book.rs`, rule (b)) to name the planted fault. With the test programs built by gcc 15.2 and glibc 2.43, as on GitHub's
-ubuntu-latest (Ubuntu 26.04), the guest ends first with "stack smashing detected", about 10 ms after it starts, and the book has said
-nothing: in 3 of 4 runs there, and here in 4 of 6 seeds (10668463, 222155544, 2 and 4; 1 and 3 are caught). Built by gcc 13.3 and glibc
-2.39 it is caught in every seed tried (30 of 30, also under load and on one host CPU), and on 4 CPUs in every run. So the fault is noticed,
-by the guest, but not by the book, which this control asks for.
+The controls "control, a fork leaves the right to write, 1 CPUs" and "..., 4 CPUs" of `tests/native/test.sh` (part book, `PK_NOCOW=1`)
+want the book (`crates/flake/src/book.rs`, rule (b)) to name the planted fault. With the test programs built by gcc 15.2 and glibc 2.43,
+as on GitHub's ubuntu-latest (Ubuntu 26.04), the guest often ends first with "stack smashing detected", about 10 ms after it starts, and
+the book has said nothing: on the runners in 4 of 11 runs on 1 CPU and in 1 of 11 on 4 CPUs; here in 4 of 8 seeds on 1 CPU and the same 4
+on 4 CPUs (10668463, 222155544, 2 and 5 of 10668463, 222155544, 2, 4, 5, 6, 7, 8). The check that fires is glibc's own (built with
+`-fno-stack-protector` the program ends the same way). Built by gcc 13.3 and glibc 2.39 it is caught in every seed tried (30 of 30, also
+under load and on one host CPU). So the fault is noticed, by the guest, but not by the book, which these controls ask for.
 
 Why: the book knows that a frame is shared only from the helper's commands. A fork's child maps the parent's frame only at its first
 fault, after the parent has written there with the right it kept; the book compares the two only when one of them enters again, and
 here the child ends and the parent waits. A repair would tell the book at the fork that the child holds the parent's frames from then
-on. Until then `tests/native/runner.sh` names the line "not judged on this runner"; every other line of the part must pass.
-To reproduce: build `tests/native/guest/reads.c` with `gcc -O2 -static -w reads.c -o reads26 -lpthread` in `ubuntu:26.04`, copy it to
-`xcc:/usr/local/bin/reads26`, and run `PK_BOOK=1 PK_NOCOW=1 pk run $R 1 -- reads26 2 10668463` from `tests/native`.
+on. Until then `tests/native/runner.sh` names both lines "not judged on this runner"; every other line of the part must pass, the book's
+four other controls among them. To reproduce: build `tests/native/guest/reads.c` with `gcc -O2 -static -w reads.c -o reads26 -lpthread`
+in `ubuntu:26.04`, copy it to `xcc:/usr/local/bin/reads26`, and run `PK_BOOK=1 PK_NOCOW=1 pk run $R 1 -- reads26 2 10668463` (or `$R 4`)
+from `tests/native`.
+
 ## `F_SETOWN_EX` and `F_GETOWN_EX` are refused, and with them glibc's `F_GETOWN` (29 December 2026, main 0bf8889, open)
 
 Found by running snowglob's tests in snowglob (`scripts/dogfood.sh`): `fcntl` 15 and 16 give `EINVAL`, where Linux sets and tells the owner of
