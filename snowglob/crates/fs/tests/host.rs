@@ -499,6 +499,32 @@ fn matches_host_tmpfs() {
     // directories, and links by others than root.
     let policy = |k: &str| std::fs::read_to_string(format!("/proc/sys/fs/protected_{k}")).is_ok_and(|v| v.trim() != "0");
     let (sticky_policy, links_open) = (["symlinks", "fifos", "regular"].iter().any(|k| policy(k)), !policy("hardlinks"));
+    // Ours is a tmpfs on which devices open. A /dev/shm mounted nodev, as on GitHub's ubuntu-latest, refuses that with EACCES:
+    // then a tmpfs of its own, unmounted when the test ends however it ends.
+    struct Own(std::path::PathBuf);
+    impl Drop for Own {
+        fn drop(&mut self) {
+            let p = c(self.0.as_os_str().as_encoded_bytes());
+            // SAFETY: plain libc call; the path ends with a zero.
+            unsafe { libc::umount2(p.as_ptr(), libc::MNT_DETACH) };
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    // SAFETY: plain libc call that fills in all of it; the path ends with a zero.
+    let nodev = unsafe {
+        let mut s: libc::statvfs = std::mem::zeroed();
+        libc::statvfs(c"/dev/shm".as_ptr(), &mut s) == 0 && s.f_flag & libc::ST_NODEV != 0
+    };
+    let own = nodev.then(|| {
+        let at = std::env::temp_dir().join(format!("snowglob-fs-tmpfs-{}", std::process::id()));
+        std::fs::create_dir(&at).unwrap();
+        let p = c(at.as_os_str().as_encoded_bytes());
+        // SAFETY: plain libc call; the strings end with a zero.
+        let r = unsafe { libc::mount(c"none".as_ptr(), p.as_ptr(), c"tmpfs".as_ptr(), 0, c"mode=755".as_ptr().cast()) };
+        assert_eq!(r, 0, "a tmpfs of its own at {at:?}: {}", std::io::Error::last_os_error());
+        Own(at)
+    });
+    let shm = own.as_ref().map_or(shm, |o| o.0.as_path());
     for seed in first..first + get("SNOWGLOB_FS_SEEDS", 8) {
         let dir = shm.join(format!("snowglob-fs-{}-{seed}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
