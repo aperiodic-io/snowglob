@@ -94,8 +94,11 @@ fn bombs() {
         vm.m.spawn(spawn(&["/t", name])).unwrap();
         let (mut out, mut worst, mut clock) = (vec![], 0f64, 0f64);
         let (mut ended, begin, mut spent) = (false, std::time::Instant::now(), 0f64);
-        // Its 700 ms are its own, however busy the host is: otherwise it would not get to its end there.
-        while !ended && spent < 700.0 && begin.elapsed().as_secs() < 30 {
+        // Its 700 ms are its own, however busy the host is: otherwise it would not get to its end there. With BOMB_TO_END (the control
+        // below), it runs until it ends: a slow host got through only 77k of its 80k calls in 700 ms, before the closes that the fault
+        // makes slow (GitHub's ubuntu-latest, 29 December 2026).
+        let to_end = std::env::var_os("BOMB_TO_END").is_some();
+        while !ended && (to_end || spent < 700.0) && begin.elapsed().as_secs() < if to_end { 300 } else { 30 } {
             stop.store(false, Relaxed);
             let (r, all, own) = timed(|| {
                 due.store(t0.elapsed().as_millis() as u64 + 5, Relaxed);
@@ -142,9 +145,12 @@ fn bombs() {
 fn a_look_at_all_epoll_sets_for_each_file_is_noticed() {
     let run = |way: &str, fault: &str| {
         let mut c = std::process::Command::new(std::env::current_exe().unwrap());
-        let out = c.args(["--exact", "bombs", "--nocapture"]).env("BOMB", way).env(fault, "1").output().unwrap();
+        let out = c.args(["--exact", "bombs", "--nocapture"]).env("BOMB", way).env("BOMB_TO_END", "1").env(fault, "1").output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        println!("{fault}: {}", text.lines().find(|l| l.contains("longest run")).unwrap_or(&text));
+        let line = text.lines().find(|l| l.contains("longest run")).unwrap_or(&text);
+        println!("{fault}: {line}");
+        // Judged only once the guest got to its end, through the closes the fault is in.
+        assert!(line.contains(" ended "), "{way}, {fault}: the guest did not get to its end: {line}");
         (out.status.success(), text.contains("<-- BAD"))
     };
     // By the end of a process, with close_range, and in the queue of a socket.
