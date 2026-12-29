@@ -1,0 +1,9 @@
+comm
+prctl(PR_SET_NAME, "0123456789abcdefXYZ") = 0
+0123456789abcde
+/proc/self/comm: "0123456789abcde
+"
+0123456789abcde
+exe
+child: exit 0
+[exit 0]

@@ -1,0 +1,38 @@
+# Which crates a change to a file outside of them can break. scripts/affected.py reads it, in a landing and in CI always from the main branch:
+# a change can't make its own run smaller.
+#
+#   PATTERN   CRATE... | all | none
+#
+# The first line that fits counts, and `*` also stands for `/`. What no line names, and is in no crate, is `all`. A file of a crate needs no
+# line: it is that crate, with all that depend on it; one in its tests/, examples/ or benches/ is that crate alone.
+# `affected.py --self-test` checks that every file that a crate takes in from outside is named here with that crate.
+
+# What decides which tests run, and how.
+snowglob/scripts/affected.*                   all
+snowglob/scripts/check.sh                     all
+snowglob/scripts/lib.sh                       all
+snowglob/crates/*/Cargo.toml                  all
+
+# Read by nothing that is compiled.
+snowglob/crates/*/CONTRACT.md                 none
+snowglob/crates/*/SURFACE.md                  none
+
+# Taken in when they are compiled, or read by their tests.
+snowglob/console/*                            base-server
+snowglob/node/*                               base-server
+snowglob/postgres/snowglob.conf                   base-server scene
+snowglob/verify/place/spec.rs                 flurry
+snowglob/verify/pagestate/spec.rs             flurry
+snowglob/tests/native/guest/*                 base-server
+
+# Steps of their own look at these (links, proofs, filters, the hostile programs), no test of a crate does.
+snowglob/verify/*                             none
+snowglob/tests/native/*                       none
+snowglob/scripts/*                            none
+snowglob/docs/*                               none
+snowglob/bench/*                              none
+snowglob/compat/*                             none
+snowglob/fuzz/*                               none
+snowglob/testkit/*                            none
+snowglob/README.md                            none
+AGENTS.md                                 none

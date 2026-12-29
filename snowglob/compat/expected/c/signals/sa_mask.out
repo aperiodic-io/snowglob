@@ -1,0 +1,9 @@
+enter SIGUSR1
+enter SIGUSR2
+leave SIGUSR2
+leave SIGUSR1
+enter SIGUSR1
+leave SIGUSR1
+enter SIGUSR2
+leave SIGUSR2
+[exit 0]

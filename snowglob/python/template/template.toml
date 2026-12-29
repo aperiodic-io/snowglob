@@ -1,0 +1,42 @@
+# Python for agents: pytest installed, everything compiled, and an interpreter frozen after its imports.
+# Needs a kernel with ../kernel.patch. Run ./prepare.sh first; it makes `site` and `launch`.
+name = "agent-python"
+image = "python:3.12-trixie"
+memory_mib = 1024
+
+[env]
+HOME = "/root"
+PATH = "/opt/snowglob/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+[[step]]
+copy = "site/packages"
+to = "/usr/local/lib/python3.12/site-packages/"
+
+[[step]]
+copy = "site/bin"
+to = "/usr/local/bin/"
+
+# The image has no compiled files, and forks would each make their own. 27 G instructions, once.
+[[step]]
+run = "/usr/local/bin/python3 -m compileall -q --invalidation-mode unchecked-hash /usr/local/lib/python3.12 -x 'test/|idlelib|lib2to3|tkinter|turtledemo|ensurepip'"
+name = "compile"
+timeout = 1000
+
+# pytest compiles its own plugins in another way when it first runs.
+[[step]]
+run = "mkdir -p /tmp/t && cd /tmp/t && echo 'def test(): pass' > test_x.py && /usr/local/bin/python3 -m pytest -q; cd / && rm -r /tmp/t"
+
+[[step]]
+copy = ["launch", "ready.py"]
+to = "/opt/snowglob/"
+
+[[step]]
+run = """
+mkdir -p /opt/snowglob/bin /work && cd /opt/snowglob/bin
+for n in python python3 python3.12 pytest; do cp ../launch $n; done
+cd / && /opt/snowglob/launch freeze python /usr/local/bin/python3 /opt/snowglob/ready.py
+"""
+name = "freeze"
+
+[[warm]]
+run = "mkdir -p /tmp/t && cd /tmp/t && printf 'def f(a): return a + 1\ndef test_a(): assert f(1) == 2\ndef test_b(): assert f(1) == 3\n' > test_x.py; python -m pytest -q; python -c 'import json, re, subprocess; print(json.dumps([1]))'"

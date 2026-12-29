@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Batch adapter: run tests on a real riscv64 Linux kernel, booted once under qemu-system-riscv64.
+
+    ./run --batch adapters/linux-vm [prefix...]
+
+This is the authority for the expected results. qemu-user translates system calls and signals itself
+and gets some of them wrong; here only the CPU is emulated and the kernel is Alpine's linux-lts.
+Called as `linux-vm JOBDIR`: reads JOBDIR/jobs.json, writes JOBDIR/N.out, N.err and N.rc.
+
+Needs qemu-system-misc, e2fsprogs, the cross compiler, and `./fetch.py linux`. VM_SMP and VM_MEM
+override the guest size.
+"""
+import gzip, json, os, pathlib, shlex, shutil, subprocess, sys, tarfile, tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent.parent
+BUILD = HERE / "build"
+MODULES = ["virtio_pci", "virtio_blk", "ext4", "overlay"]
+
+INIT = r"""#!/bin/busybox sh
+/bin/busybox mkdir -p /proc /sys /dev /out /disk /usr/bin /usr/sbin /sbin
+/bin/busybox --install -s
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev; mount -t tmpfs none /out
+for m in $(cat /modules); do insmod /mod/$m; done
+mount -t ext4 -o ro,noload /dev/vda /disk || echo "MOUNT FAILED"
+ls /jobs | sort -n | xargs -P @SMP@ -n 1 sh /job
+cd /out && tar -cf /dev/vdb . && sync
+echo "BATCH DONE"
+poweroff -f
+"""
+
+# The same sandbox as adapters/qemu-user, in the words of busybox.
+JOB = r"""#!/bin/busybox sh
+N=$1
+. /jobs/$N
+export N ROOT CWD
+start=$(cut -d. -f1 /proc/uptime)
+timeout -s KILL $LIMIT unshare -m -p -n -i -u -f sh -c '
+mount --make-rprivate / 2>/dev/null
+n=/mnt; mkdir -p $n; mount -t tmpfs -o mode=755 none $n
+mkdir $n/up $n/work $n/r
+mount -t overlay -o lowerdir=/disk/$ROOT,upperdir=$n/up,workdir=$n/work none $n/r
+r=$n/r
+mkdir -p $r/proc $r/dev $r/tmp $r/sys
+mount -t proc proc $r/proc
+mount -t tmpfs -o mode=1777 none $r/tmp
+mount -t tmpfs -o mode=755 none $r/dev
+for d in null zero full random urandom tty; do : > $r/dev/$d; mount --bind /dev/$d $r/dev/$d; done
+mkdir -m 1777 $r/dev/shm; mount -t tmpfs -o mode=1777 none $r/dev/shm
+mkdir $r/dev/pts; mount -t devpts -o newinstance,ptmxmode=0666,mode=620 none $r/dev/pts
+ln -s pts/ptmx $r/dev/ptmx; ln -s /proc/self/fd $r/dev/fd
+for i in 0:stdin 1:stdout 2:stderr; do ln -s /proc/self/fd/${i%%:*} $r/dev/${i#*:}; done
+hostname compat; ifconfig lo 127.0.0.1 up
+mkdir -p $r$CWD
+. /jobs/$N
+exec env -i $ENVS /enter $r $CWD "$@"
+' < /dev/null 2> /out/$N.err | head -c 1000000 > /out/$N.out
+rc=$?
+echo $rc $(($(cut -d. -f1 /proc/uptime) - start)) > /out/$N.rc
+echo "done $N: $rc" > /dev/console
+"""
+# The exit status of the left side of the pipe is what matters.
+JOB = JOB.replace("#!/bin/busybox sh\n", "#!/bin/busybox sh\nset -o pipefail\n", 1)
+
+
+def cpio(files):
+    """A newc archive from {name: (mode, bytes)}."""
+    out = bytearray()
+    for i, (name, (mode, data)) in enumerate([*files.items(), ("TRAILER!!!", (0, b""))]):
+        n = name.encode() + b"\0"
+        f = [i + 1, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(n), 0]
+        out += b"070701" + b"".join(b"%08X" % x for x in f) + n
+        out += b"\0" * (-len(out) % 4) + data
+        out += b"\0" * (-len(out) % 4)
+    return bytes(out)
+
+
+def module_order(base):
+    deps = {}
+    for line in (base / "modules.dep").read_text().splitlines():
+        k, v = line.split(":")
+        deps[pathlib.Path(k).name.split(".")[0].replace("-", "_")] = (k, v.split())
+    order = []
+    for m in MODULES:
+        k, v = deps[m]
+        for p in [*reversed(v), k]:
+            if p not in order:
+                order.append(p)
+    return order
+
+
+def main():
+    jobdir = pathlib.Path(sys.argv[1])
+    jobs = json.loads((jobdir / "jobs.json").read_text())
+    smp = int(os.environ.get("VM_SMP", os.cpu_count()))
+    base = next((BUILD / "linux/lib/modules").glob("*"), None) if (BUILD / "linux").exists() else None
+    if not base:
+        sys.exit("run ./fetch.py linux first")
+    enter = BUILD / "enter"
+    subprocess.run(["riscv64-linux-gnu-gcc", "-O1", "-static", "-s", "-o", enter, HERE / "adapters/enter.c"], check=True)
+
+    alpine = BUILD / "roots/alpine"
+    files = {d: (0o40755, b"") for d in ("bin", "lib", "mod", "jobs")}
+    musl = "lib/ld-musl-riscv64.so.1"
+    files["bin/busybox"] = (0o100755, (alpine / "bin/busybox").read_bytes())
+    files[musl] = (0o100755, (alpine / musl).resolve().read_bytes())
+    files["enter"] = (0o100755, enter.read_bytes())
+    files["init"] = (0o100755, INIT.replace("@SMP@", str(smp)).encode())
+    files["job"] = (0o100755, JOB.encode())
+    names = []
+    for p in module_order(base):
+        data = (base / p).read_bytes()
+        names.append(pathlib.Path(p).name.removesuffix(".gz"))
+        files["mod/" + names[-1]] = (0o100644, gzip.decompress(data) if p.endswith(".gz") else data)
+    files["modules"] = (0o100644, "\n".join(names).encode())
+    for i, j in enumerate(jobs):
+        env = " ".join(shlex.quote(e) for e in ["PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+                                                "HOME=/root", *j["env"]])
+        files[f"jobs/{i}"] = (0o100644, (
+            f"ROOT={j['root']}; CWD={shlex.quote(j['cwd'])}; LIMIT={int(j['timeout'])}\n"
+            f"ENVS='{env}'\nset -- {shlex.join(j['argv'])}\n").encode())
+
+    with tempfile.TemporaryDirectory(dir=BUILD) as t:
+        t = pathlib.Path(t)
+        (t / "initrd").write_bytes(gzip.compress(cpio(files), 1))
+        roots = t / "roots"
+        roots.mkdir()
+        for r in {j["root"] for j in jobs}:
+            subprocess.run(["cp", "-a", "--reflink=auto", BUILD / "roots" / r, roots / r], check=True)
+        size = int(subprocess.run(["du", "-sm", roots], capture_output=True, text=True, check=True).stdout.split()[0])
+        subprocess.run(["mkfs.ext4", "-q", "-O", "^has_journal", "-d", roots, "-N", "60000", t / "disk",
+                        f"{size + size // 4 + 64}M"], check=True)
+        with open(t / "result", "wb") as f:
+            f.truncate(1 << 30)
+        # QEMU does not unpack a compressed riscv kernel by itself.
+        (t / "kernel").write_bytes(gzip.decompress((BUILD / "linux/boot/vmlinuz-lts").read_bytes()))
+        log = open(jobdir / "console.log", "wb")
+        subprocess.run([
+            "qemu-system-riscv64", "-M", "virt", "-smp", str(smp), "-m", os.environ.get("VM_MEM", "4G"),
+            "-nographic", "-no-reboot", "-nic", "none", "-kernel", t / "kernel",
+            "-initrd", t / "initrd", "-append", "console=ttyS0 quiet panic=-1",
+            "-drive", f"file={t}/disk,format=raw,if=none,id=a,readonly=on", "-device", "virtio-blk-pci,drive=a",
+            "-drive", f"file={t}/result,format=raw,if=none,id=b", "-device", "virtio-blk-pci,drive=b",
+        ], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        if b"BATCH DONE" not in (jobdir / "console.log").read_bytes():
+            sys.exit(f"the guest did not finish; see {jobdir}/console.log")
+        with tarfile.open(t / "result") as tar:
+            for m in tar:
+                if m.isfile():
+                    (jobdir / os.path.basename(m.name)).write_bytes(tar.extractfile(m).read())
+
+
+main()

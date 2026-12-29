@@ -1,0 +1,45 @@
+-- root
+open("ro", O_RDWR) = ok
+access("noexec", X_OK) = -1 EACCES
+execv("noexec", a) = -1 EACCES
+-- uid 1000
+open("secret", O_RDONLY) = -1 EACCES
+open("ro", O_RDONLY) = ok
+open("ro", O_WRONLY) = -1 EACCES
+open("closed/f", O_RDONLY) = -1 EACCES
+open("closed", O_RDONLY) = -1 EACCES
+open("listonly", O_RDONLY) = ok
+open("listonly/f", O_RDONLY) = -1 EACCES
+open("searchonly", O_RDONLY) = -1 EACCES
+open("searchonly/f", O_RDONLY) = ok
+open("new", O_CREAT | O_WRONLY, 0644) = -1 EACCES
+mkdir("new", 0755) = -1 EACCES
+unlink("ro") = -1 EACCES
+rename("ro", "open/ro") = -1 EACCES
+unlink("sticky/rootfile") = -1 EPERM
+rename("sticky/rootfile", "sticky/x") = -1 EPERM
+open("sticky/mine", O_CREAT | O_WRONLY, 0600) = ok
+unlink("sticky/mine") = 0
+chmod("ro", 0777) = -1 EPERM
+chown("ro", 1000, 1000) = -1 EPERM
+open("open/mine", O_CREAT | O_WRONLY, 0000) = ok
+open("open/mine", O_RDONLY) = -1 EACCES
+chmod("open/mine", 0400) = 0
+open("open/mine", O_RDONLY) = ok
+chown("open/mine", 0, -1) = -1 EPERM
+chown("open/mine", -1, 0) = -1 EPERM
+chown("open/mine", 1000, 1000) = 0
+access("secret", F_OK) = 0
+access("secret", R_OK) = -1 EACCES
+access("ro", W_OK) = -1 EACCES
+utimensat(AT_FDCWD, "ro", ts, 0) = -1 EPERM
+utimensat(AT_FDCWD, "ro", NULL, 0) = -1 EACCES
+chroot("/") = -1 EPERM
+kill(1, 0) = -1 EPERM
+sethostname("x", 1) = -1 EPERM
+setuid(0) = -1 EPERM
+setgid(0) = -1 EPERM
+child: exit 0
+stat("open/mine", &s) = 0
+1000:1000 100400
+[exit 0]

@@ -1,0 +1,8 @@
+after exec: threads 2, leader yes
+exec from a thread: exit 8
+exit with threads: exit 6
+fault with threads: killed by SIGSEGV
+killed with threads: killed by SIGTERM
+n = 500
+n = 100
+[exit 0]

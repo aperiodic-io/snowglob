@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] Initialize OpenSSL's hashes in the postmaster
+
+Children inherit the initialized library.  Needed after pg_strong_random()
+stopped touching OpenSSL, and cheaper than before that change too.
+---
+ src/backend/postmaster/postmaster.c | 40 +++++++++++++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/src/backend/postmaster/postmaster.c b/src/backend/postmaster/postmaster.c
+index deeca26..b9b4b9f 100644
+--- a/src/backend/postmaster/postmaster.c
++++ b/src/backend/postmaster/postmaster.c
+@@ -91,7 +91,10 @@
+ 
+ #include "access/xlog.h"
+ #include "access/xlogrecovery.h"
++#include "common/cryptohash.h"
+ #include "common/file_perm.h"
++#include "common/hmac.h"
++#include "common/sha2.h"
+ #include "common/file_utils.h"
+ #include "common/ip.h"
+ #include "common/pg_prng.h"
+@@ -120,6 +123,7 @@
+ #include "utils/datetime.h"
+ #include "utils/memutils.h"
+ #include "utils/pidfile.h"
++#include "utils/resowner.h"
+ #include "utils/timestamp.h"
+ #include "utils/varlena.h"
+ 
+@@ -410,6 +414,7 @@ static void PostmasterStateMachine(void);
+ static void ExitPostmaster(int status) pg_attribute_noreturn();
+ static int	ServerLoop(void);
+ static int	BackendStartup(ClientSocket *client_sock);
++static void WarmUpCrypto(void);
+ static void report_fork_failure_to_client(ClientSocket *client_sock, int errnum);
+ static CAC_state canAcceptConnections(int backend_type);
+ static bool RandomCancelKey(int32 *cancel_key);
+@@ -1372,6 +1377,8 @@ PostmasterMain(int argc, char *argv[])
+ 	/* Some workers may be scheduled to start now */
+ 	maybe_start_bgworkers();
+ 
++	WarmUpCrypto();
++
+ 	status = ServerLoop();
+ 
+ 	/*
+@@ -2026,6 +2033,39 @@ ClosePostmasterPorts(bool am_syslogger)
+ }
+ 
+ 
++/*
++ * Do one HMAC-SHA-256 and one SHA-256 in the postmaster.
++ *
++ * The first use makes OpenSSL initialize itself, read its configuration and
++ * look up the algorithms.  Backends inherit the result; otherwise each SCRAM
++ * authentication would repeat it (about 5M instructions on riscv64).
++ */
++static void
++WarmUpCrypto(void)
++{
++	uint8		buf[PG_SHA256_DIGEST_LENGTH] = {0};
++	ResourceOwner owner = ResourceOwnerCreate(NULL, "crypto warm-up");
++	pg_hmac_ctx *hmac;
++	pg_cryptohash_ctx *hash;
++
++	/* the contexts are tracked by a resource owner, which we do not have yet */
++	CurrentResourceOwner = owner;
++	hmac = pg_hmac_create(PG_SHA256);
++	hash = pg_cryptohash_create(PG_SHA256);
++
++	/* failures are harmless here; the real use will report them */
++	if (hmac != NULL && pg_hmac_init(hmac, buf, sizeof(buf)) >= 0 &&
++		pg_hmac_update(hmac, buf, sizeof(buf)) >= 0)
++		(void) pg_hmac_final(hmac, buf, sizeof(buf));
++	if (hash != NULL && pg_cryptohash_init(hash) >= 0 &&
++		pg_cryptohash_update(hash, buf, sizeof(buf)) >= 0)
++		(void) pg_cryptohash_final(hash, buf, sizeof(buf));
++	pg_hmac_free(hmac);
++	pg_cryptohash_free(hash);
++	CurrentResourceOwner = NULL;
++	ResourceOwnerDelete(owner);
++}
++
+ /*
+  * InitProcessGlobals -- set MyStartTime[stamp], random seeds
+  *

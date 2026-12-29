@@ -1,0 +1,6 @@
+FAILED test.test_posix.PosixTester.test_fexecve
+FAILED test.test_posix.PosixTester.test_preadv_flags
+FAILED test.test_posix.TestPosixSpawn.test_close_file
+FAILED test.test_posix.TestPosixSpawnP.test_close_file
+ran 166 skipped 36 failed 4
+[exit 1]

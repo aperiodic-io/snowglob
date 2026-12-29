@@ -1,0 +1,16 @@
+// shared mappings of files against read, write, truncate and other processes, with threads on other CPUs
+#include "own.h"
+static _Atomic int stop,n;static char*m;static int f;static _Atomic long bad,rounds;static volatile sig_atomic_t bus;
+static void*rd(void*a){char b[4096];while(!stop){int g=n;if(pread(f,b,4096,0)!=4096)bad++;char w=m[0];if((char)(b[0]-(char)g)<0||(char)(w-(char)g)<0)bad++;rounds++;}return 0;}
+static void h(int s,siginfo_t*i,void*c){bus++;ucontext_t*u=c;mprotect((void*)((long)i->si_addr&~4095l),4096,PROT_NONE);if(i->si_code!=BUS_ADRERR)bad+=1000;mmap((void*)((long)i->si_addr&~4095l),4096,3,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED,-1,0);}
+static void*app(void*a){char l[32];memset(l,'a'+(long)a,32);for(int i=0;i<3000;i++)if(write(f,l,32)!=32)bad++;return 0;}
+int main(){f=SYS(open("f",O_RDWR|O_CREAT|O_TRUNC,0600));ftruncate(f,16384);m=mmap(0,16384,3,MAP_SHARED,f,0);
+ {pthread_t t[3];for(int i=0;i<3;i++)t[i]=go(rd,0);char b[4096];for(int i=1;i<20000;i++){if(i&1){memset(b,i&127,1);pwrite(f,b,1,0);}else m[0]=i&127;char x;pread(f,&x,1,0);if(x!=(char)(i&127)||m[0]!=(char)(i&127))bad++;n=i&127&64?0:0;}stop=1;for(int i=0;i<3;i++)pthread_join(t[i],0);CHECK(!bad,"write and mapping agree: %ld wrong of %ld",bad,rounds);}
+ {bad=0;int e=0;for(int i=0;i<500;i++){ftruncate(f,0);ftruncate(f,16384);if(m[0]||m[8192])e++;m[8192]=1;char x=0;pread(f,&x,1,8192);if(x!=1)e++;}CHECK(!e,"truncate and grow leaves zeros in the mapping: %d",e);}
+ {m[4096]=7;ftruncate(f,4096);pid_t p=fork();if(!p){signal(SIGBUS,SIG_DFL);volatile char c=m[4096];_exit(c);}int s=reap(p);CHECK(WIFSIGNALED(s)&&WTERMSIG(s)==SIGBUS,"behind the end after truncate: %x",s);
+  ftruncate(f,100);m[200]=5;ftruncate(f,4096);char x=9;pread(f,&x,1,200);CHECK(x==0||x==5,"%d",x);}
+ {ftruncate(f,0);ftruncate(f,4096);pid_t p=fork();if(!p){for(int i=0;i<100000;i++)__atomic_add_fetch((int*)m,1,5);_exit(0);}for(int i=0;i<100000;i++)__atomic_add_fetch((int*)m,1,5);reap(p);int v;pread(f,&v,4,0);CHECK(v==200000,"two processes add in a shared file: %d",v);}
+ {int g=SYS(open("f",O_RDONLY));char*q=mmap(0,4096,3,MAP_PRIVATE,g,0);CHECK(q!=MAP_FAILED);q[100]=77;char x;pread(f,&x,1,100);CHECK(x==0);m[101]=33;CHECK(q[101]==0||q[101]==33);char*r=mmap(0,4096,1,MAP_SHARED,g,0);CHECK(mprotect(r,4096,3)==-1&&errno==EACCES,"a file opened for reading cannot become writable");CHECK(mmap(0,4096,3,MAP_SHARED,g,0)==MAP_FAILED&&errno==EACCES);close(g);CHECK(write(open("f",O_RDONLY),"x",1)==-1);}
+ {close(f);f=SYS(open("log",O_WRONLY|O_APPEND|O_CREAT|O_TRUNC,0600));bad=0;pthread_t t[4];for(long i=0;i<4;i++)t[i]=go(app,(void*)i);for(int i=0;i<4;i++)pthread_join(t[i],0);struct stat s;fstat(f,&s);int g=open("log",O_RDONLY);char l[32];int torn=0;while(read(g,l,32)==32)for(int i=1;i<32;i++)torn+=l[i]!=l[0];CHECK(s.st_size==384000&&!torn&&!bad,"4 threads append: size %ld, %d torn",(long)s.st_size,torn);}
+ {int p[2];pipe(p);bad=0;for(int k=0;k<4;k++)if(!fork()){close(p[0]);char b[512];memset(b,'0'+k,512);for(int i=0;i<2000;i++)write(p[1],b,512);_exit(0);}close(p[1]);char b[512];int c=0,o=0,r;while((r=read(p[0],b+o,512-o))>0){o+=r;if(o==512){for(int i=1;i<512;i++)if(b[i]!=b[0]){bad++;break;}c++;o=0;}}while(wait(0)>0);CHECK(c==8000&&!bad,"writes of 512 bytes to a pipe stay whole: %d, %ld torn",c,bad);}
+ DONE();}

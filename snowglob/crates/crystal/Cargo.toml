@@ -1,0 +1,28 @@
+[package]
+name = "snowglob-crystal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["native"]
+# See snowglob-flurry.
+native = ["snowglob-flurry/native", "snowglob-fs/native"]
+# For tests only: the switches of `snowglob_flake::switch`, such as PK_TORN=1, copies of a machine that runs.
+hostile = ["native", "snowglob-flurry/hostile"]
+
+[dependencies]
+snowglob-flurry.workspace = true
+snowglob-fs.workspace = true
+imbl.workspace = true
+
+[dev-dependencies]
+snowglob-flake.workspace = true
+snowglob-flurry = { workspace = true, features = ["tests"] }
+snowglob-mold.workspace = true
+libc.workspace = true
+
+# The proofs: verify/README.md.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_keep_ghost)"] }

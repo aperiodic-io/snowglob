@@ -1,0 +1,13 @@
+#!/bin/sh -e
+# Regenerates amd64.so. Needs an amd64 gcc.
+cd "$(dirname "$0")"; t=$(mktemp -d)
+echo 'LINUX_2.6 { global: __vdso_clock_gettime; __vdso_gettimeofday; __vdso_time; local: *; };' > $t/map
+cat > $t/lds <<X
+SECTIONS { . = SIZEOF_HEADERS; .hash : { *(.hash) } :text .gnu.hash : { *(.gnu.hash) } .dynsym : { *(.dynsym) } .dynstr : { *(.dynstr) } .gnu.version : { *(.gnu.version) }
+  .gnu.version_d : { *(.gnu.version_d) } .dynamic : { *(.dynamic) } :text :dynamic .text : { *(.text*) *(.rodata*) } :text .got : { *(.got*) *(.plt*) } :text
+  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.data*) *(.bss*) } }
+PHDRS { text PT_LOAD FLAGS(5) FILEHDR PHDRS; dynamic PT_DYNAMIC FLAGS(4); }
+X
+gcc -O2 -nostdlib -shared -fPIC -ffreestanding -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables -Wl,--hash-style=both,--build-id=none,-soname,linux-vdso.so.1 \
+  -Wl,--version-script,$t/map -Wl,-T,$t/lds -Wl,--no-warn-rwx-segments amd64.c -o amd64.so
+strip --strip-all amd64.so; rm -r $t; [ $(stat -c %s amd64.so) -le 4096 ]

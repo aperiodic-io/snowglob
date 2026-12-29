@@ -1,0 +1,13 @@
+pthread_mutexattr_setpshared(&ma, PTHREAD_PROCESS_SHARED) = 0
+pthread_mutexattr_setrobust(&ma, PTHREAD_MUTEX_ROBUST) = 0
+owner: exit 0
+lock(&s->r) = EOWNERDEAD
+pthread_mutex_consistent(&s->r) = 0
+pthread_mutex_unlock(&s->r) = 0
+lock(&s->r) = 0
+pthread_mutex_unlock(&s->r) = 0
+owner: exit 0
+lock(&s->r) = EOWNERDEAD
+pthread_mutex_unlock(&s->r) = 0
+lock(&s->r) = ENOTRECOVERABLE
+[exit 0]

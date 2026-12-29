@@ -1,0 +1,38 @@
+mkdir("d", 0755) = 0
+mkdir("d", 0755) = -1 EEXIST
+mkdir("x/y", 0755) = -1 ENOENT
+mkdir("d/e/", 0755) = 0
+symlink("file", "d/link") = 0
+mkfifo("d/fifo", 0600) = 0
+d: 6 entries: ../ ./ e/ fifo| file  link@
+rmdir("d") = -1 ENOTEMPTY
+rmdir("d/file") = -1 ENOTDIR
+rmdir("nope") = -1 ENOENT
+rmdir("d/e/.") = -1 EINVAL
+rmdir("d/e/..") = -1 ENOTEMPTY
+unlink("d/e") = -1 EISDIR
+chdir("d/e") = 0
+/tmp/t/d/e
+chdir("..") = 0
+/tmp/t/d
+chdir("file") = -1 ENOTDIR
+chdir("/../..") = 0
+/
+chdir("/tmp/t") = 0
+syscall(SYS_getcwd, b, 3) = -1 ERANGE
+fchdir(fd) = 0
+/tmp/t/d
+read(fd, b, 10) = -1 EISDIR
+chdir("..") = 0
+mkdir("many", 0755) = 0
+many: 502 entries: ../ ./ 000  001  002  003  004  005  006  007  008  009 
+removed 500, left 2
+rmdir("many") = 0
+mkdir("gone", 0755) = 0
+chdir("gone") = 0
+rmdir("../gone") = 0
+syscall(SYS_getcwd, b, sizeof b) = -1 ENOENT
+open("new", O_CREAT | O_WRONLY, 0600) = -1 ENOENT
+chdir("/tmp/t") = 0
+.: 3 entries: ../ ./ d/
+[exit 0]

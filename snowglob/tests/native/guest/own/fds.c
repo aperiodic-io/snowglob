@@ -1,0 +1,23 @@
+// epoll, eventfd, accept, socketpair, descriptors passed and closed, with several threads at once
+#include "own.h"
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+static int e,l,ev,sp[2];static _Atomic int n,stop,bad;static _Atomic long sum;
+static void*once(void*a){struct epoll_event v;while(!stop){if(epoll_wait(e,&v,1,20)==1){char b[8];if(read(v.data.fd,b,8)!=8)bad++;n++;v.events=EPOLLIN|EPOLLONESHOT;epoll_ctl(e,EPOLL_CTL_MOD,v.data.fd,&v);}}return 0;}
+static void*acc(void*a){for(;;){int c=accept(l,0,0);if(c<0)return 0;char b;if(read(c,&b,1)!=1){close(c);return 0;}n++;close(c);}}
+static void*evr(void*a){uint64_t v;while(read(ev,&v,8)==8){if(v>=1ul<<40)return 0;sum+=v;}return 0;}static void*evw(void*a){for(uint64_t i=1;i<=5000;i++)write(ev,&i,8);return 0;}
+static void*reuse(void*a){while(!stop){int f=open("/dev/null",O_RDONLY);if(f>=0)close(f);n++;}return 0;}
+static void*excl(void*a){struct epoll_event v;if(epoll_wait(*(int*)a,&v,1,300)==1)n++;return 0;}
+int main(){signal(SIGPIPE,SIG_IGN);
+ {e=epoll_create1(0);int p[4][2];for(int i=0;i<4;i++){pipe(p[i]);struct epoll_event v={EPOLLIN|EPOLLONESHOT};v.data.fd=p[i][0];epoll_ctl(e,EPOLL_CTL_ADD,p[i][0],&v);}pthread_t t[4];for(int i=0;i<4;i++)t[i]=go(once,0);for(int i=0;i<8000;i++)write(p[i%4][1],"12345678",8);double z=now()+5;while(n<8000&&now()<z)ms(1);stop=1;for(int i=0;i<4;i++)pthread_join(t[i],0);CHECK(n==8000&&!bad,"EPOLLONESHOT with 4 threads: %d of 8000, %d empty",n,bad);}
+ {int p[2];pipe(p);int q=epoll_create1(0);struct epoll_event v={EPOLLIN|EPOLLET},o;epoll_ctl(q,EPOLL_CTL_ADD,p[0],&v);write(p[1],"a",1);CHECK(epoll_wait(q,&o,1,0)==1);CHECK(epoll_wait(q,&o,1,0)==0,"edge once");write(p[1],"b",1);CHECK(epoll_wait(q,&o,1,0)==1,"again with new data");char c[9];read(p[0],c,1);CHECK(epoll_wait(q,&o,1,0)==0,"not for reading a part");close(p[1]);CHECK(epoll_wait(q,&o,1,0)==1&&(o.events&EPOLLHUP),"end: %x",o.events);
+  int s[2];socketpair(AF_UNIX,SOCK_STREAM,0,s);v.events=EPOLLIN|EPOLLOUT|EPOLLET;epoll_ctl(q,EPOLL_CTL_ADD,s[0],&v);CHECK(epoll_wait(q,&o,1,0)==1&&o.events==EPOLLOUT,"%x",o.events);write(s[1],"x",1);CHECK(epoll_wait(q,&o,1,0)==1&&o.events==(EPOLLIN|EPOLLOUT),"an edge reports all that is true: %x",o.events);}
+ {n=0;stop=0;int p[2];pipe(p);int q[8];pthread_t t[8];for(int i=0;i<8;i++){q[i]=epoll_create1(0);struct epoll_event v={EPOLLIN|EPOLLEXCLUSIVE};epoll_ctl(q[i],EPOLL_CTL_ADD,p[0],&v);t[i]=go(excl,q+i);}ms(30);write(p[1],"x",1);for(int i=0;i<8;i++)pthread_join(t[i],0);CHECK(n>=1,"EPOLLEXCLUSIVE wakes at least one: %d",n);
+  n=0;int q1=epoll_create1(0);struct epoll_event v={EPOLLIN|EPOLLET};int r[2];pipe(r);epoll_ctl(q1,EPOLL_CTL_ADD,r[0],&v);for(int i=0;i<8;i++)t[i]=go(excl,&q1);ms(30);write(r[1],"x",1);for(int i=0;i<8;i++)pthread_join(t[i],0);CHECK(n==1,"one edge goes to one of 8 waiters: %d",n);}
+ {n=0;struct sockaddr_un a={.sun_family=AF_UNIX};strcpy(a.sun_path,"s");l=socket(AF_UNIX,SOCK_STREAM,0);SYS(bind(l,(void*)&a,sizeof a));SYS(listen(l,64));pthread_t t[4];for(int i=0;i<4;i++)t[i]=go(acc,0);pid_t p=fork();if(!p){for(int i=0;i<2000;i++){int c=socket(AF_UNIX,SOCK_STREAM,0);if(connect(c,(void*)&a,sizeof a)||write(c,"x",1)!=1)_exit(1);close(c);}_exit(0);}CHECK(reap(p)==0);for(int i=0;i<4;i++){int c=socket(AF_UNIX,SOCK_STREAM,0);connect(c,(void*)&a,sizeof a);close(c);}for(int i=0;i<4;i++)pthread_join(t[i],0);CHECK(n==2000,"4 threads accept: %d of 2000",n);}
+ {ev=eventfd(0,0);pthread_t r=go(evr,0),r2=go(evr,0),w=go(evw,0),w2=go(evw,0);pthread_join(w,0);pthread_join(w2,0);uint64_t z=1ul<<40;ms(5);write(ev,&z,8);ms(5);write(ev,&z,8);pthread_join(r,0);pthread_join(r2,0);CHECK(sum==2l*5000*5001/2,"eventfd adds up: %ld",(long)sum);}
+ {n=0;stop=0;pthread_t t[2];for(int i=0;i<2;i++)t[i]=go(reuse,0);int b=0;socketpair(AF_UNIX,SOCK_STREAM,0,sp);for(int i=0;i<2000;i++){int f=open("own_",O_CREAT|O_RDWR,0600);struct stat s;if(f<0||fstat(f,&s)||!S_ISREG(s.st_mode))b++;
+   struct msghdr m={0};struct iovec v={"x",1};char c[CMSG_SPACE(4)]={0};m.msg_iov=&v;m.msg_iovlen=1;m.msg_control=c;m.msg_controllen=sizeof c;struct cmsghdr*h=CMSG_FIRSTHDR(&m);h->cmsg_level=SOL_SOCKET;h->cmsg_type=SCM_RIGHTS;h->cmsg_len=CMSG_LEN(4);memcpy(CMSG_DATA(h),&f,4);if(sendmsg(sp[0],&m,0)!=1)b++;close(f);char d[2];struct iovec w={d,1};m.msg_iov=&w;m.msg_controllen=sizeof c;if(recvmsg(sp[1],&m,0)!=1)b++;h=CMSG_FIRSTHDR(&m);int g=-1;if(h)memcpy(&g,CMSG_DATA(h),4);if(fstat(g,&s)||!S_ISREG(s.st_mode))b++;close(g);}stop=1;for(int i=0;i<2;i++)pthread_join(t[i],0);CHECK(!b,"descriptor numbers and passed files while others open and close: %d wrong",b);}
+ DONE();}

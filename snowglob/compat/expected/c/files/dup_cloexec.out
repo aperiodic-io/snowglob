@@ -1,0 +1,29 @@
+next == base + 1: yes
+open("f", O_RDONLY) == base: yes
+dup2(base, 50) == 50: yes
+dup2(base, base) == base: yes
+dup2(base, -1) = -1 EBADF
+dup2(999, 5) = -1 EBADF
+dup2(base, 1 << 20) = -1 EBADF
+dup(999) = -1 EBADF
+dup3(base, base, 0) = -1 EINVAL
+dup3(base, 51, O_CLOEXEC) == 51: yes
+cx(50) = 0
+cx(51) = 1
+dup3(base, 52, O_APPEND) = -1 EINVAL
+fcntl(base, F_DUPFD, 60) == 60: yes
+fcntl(base, F_DUPFD_CLOEXEC, 60) == 61: yes
+cx(60) = 0
+cx(61) = 1
+fcntl(base, F_DUPFD, -1) = -1 EINVAL
+fcntl(base, F_DUPFD, 1 << 20) = -1 EINVAL
+fcntl(60, F_SETFD, FD_CLOEXEC) = 0
+cx(60) = 1
+fcntl(60, F_SETFD, 0) = 0
+cx(60) = 0
+cx(e) = 1
+close(60) = 0
+close(60) = -1 EBADF
+fcntl(base, 9999) = -1 EINVAL
+after exec: open closed
+[exit 0]

@@ -1,0 +1,139 @@
+# What demand.py cannot read from mote's sources or probe.tsv, and the groups of missing features that it ranks.
+# `features` are regular expressions over the names in demand.csv; `blocks` are tests of smoke.toml that fail without the group.
+
+[status]
+"syscall:getpriority" = "yes"      # 20 means nice 0
+"syscall:setpriority" = "yes"
+"syscall:membarrier" = "yes"       # one CPU
+"clone:CLONE_DETACHED" = "yes"     # ignored by Linux too
+"isa:V" = "no"
+"isa:Zba" = "yes"
+"isa:Zbb" = "yes"
+"isa:Zbs" = "yes"
+"madvise:0xffffffff" = "yes"       # an invalid value on purpose, to see that unknown advice fails
+
+[[group]]
+name = "Outbound TCP and DNS"
+features = []
+blocks = ["net-dns", "net-dns-musl", "net-pip", "net-uv", "net-npm", "net-git", "net-curl"]
+note = "design in docs/NETWORK.md"
+
+[[group]]
+name = "ELF loader: zero to the end of the last page"
+features = []
+blocks = ["java", "maven", "gradle", "tomcat", "solr", "ubuntu-24.04", "rockylinux"]
+note = "glibc 2.39 of Ubuntu 24.04 and RHEL 10 crashes in ld.so; one line, in kernel-fixes.patch"
+
+[[group]]
+name = "Vector extension and the rest of RVA23"
+features = ["isa:V"]
+blocks = ["ubuntu-latest"]
+note = "ubuntu:latest stops with SIGILL without V; everything else picks vector code at run time and only runs slower"
+
+[[group]]
+name = "UDP connect on AF_INET6 sockets: v4-mapped source, AF_UNSPEC reset"
+features = ["socket:PF_INET6/SOCK_DGRAM"]
+blocks = ["httpd"]
+note = "glibc getaddrinfo aborts; in kernel-fixes.patch"
+
+[[group]]
+name = "/proc/PID/task link count is 2 + threads"
+features = ["path:/proc/PID/task"]
+blocks = ["chromium"]
+note = "Chromium counts its threads this way and aborts; in kernel-fixes.patch"
+
+[[group]]
+name = "riscv_hwprobe"
+features = ["syscall:riscv_hwprobe"]
+note = "glibc, Go, Java and others choose code by it and fall back to plain RV64GC; Chromium asks over 10,000 times"
+
+[[group]]
+name = "set_robust_list"
+features = ["syscall:set_robust_list"]
+note = "glibc, at the start of every process and thread; matters for robust mutexes when their owner dies"
+
+[[group]]
+name = "rseq"
+features = ["syscall:rseq"]
+note = "glibc start-up; used for sched_getcpu and by allocators"
+
+[[group]]
+name = "clone3"
+features = ["syscall:clone3"]
+note = "glibc falls back to clone"
+
+[[group]]
+name = "CPU count and topology in /sys/devices/system/cpu"
+features = ["path:/sys/devices/system/cpu/(online|possible)"]
+note = "glibc get_nprocs, thread pools and allocators; fall back to sched_getaffinity"
+
+[[group]]
+name = "cgroup v2 limits: /sys/fs/cgroup, cpu.max, memory.max"
+features = ["path:/sys/fs/cgroup.*", "path:/proc/cgroups"]
+note = "sizes of heaps and thread pools; without it programs use /proc/meminfo"
+
+[[group]]
+name = "prctl PR_SET_VMA (names of anonymous memory)"
+features = ["prctl:SET_VMA"]
+note = "only for debugging; the reference host rejects it too"
+
+[[group]]
+name = "NETLINK_ROUTE sockets"
+features = ["socket:PF_NETLINK/SOCK_RAW:NETLINK_ROUTE"]
+note = "getifaddrs, glibc address sorting, libuv; read-only link and address dumps are enough"
+
+[[group]]
+name = "Transparent huge page files in /sys/kernel/mm"
+features = ["path:/sys/kernel/mm/.*"]
+note = "Java, Go, Bun, Redis; answer 'never'"
+
+[[group]]
+name = "TCGETS2 terminal ioctls"
+features = ["ioctl:0x802c542a"]
+blocks = ["terminal-glibc-new"]
+note = "glibc 2.42 and later has no other isatty or tcgetattr: terminals look like files, no line editing or colours; in kernel-fixes.patch"
+
+[[group]]
+name = "madvise MADV_GUARD_INSTALL and MADV_POPULATE_WRITE"
+features = ["madvise:0x66", "madvise:MADV_POPULATE_WRITE"]
+note = "guard pages for thread stacks without splitting mappings; falls back to mprotect"
+
+[[group]]
+name = "splice"
+features = ["syscall:splice"]
+note = "EINVAL today; Bun and Deno fall back to read and write"
+
+[[group]]
+name = "io_uring"
+features = ["syscall:io_uring_.*"]
+note = "libuv asks and falls back; many container runtimes block it, so ENOSYS is fine"
+
+[[group]]
+name = "NUMA policy: mbind"
+features = ["syscall:mbind"]
+note = "OpenBLAS in numpy; one node, so return 0"
+
+[[group]]
+name = "Small /proc and /sys files"
+features = ["path:/proc/sys/vm/mmap_min_addr", "path:/proc/self/coredump_filter", "path:/sys/(bus|class)", "path:/sys/devices/system/clocksource/.*"]
+note = "constants"
+
+[[group]]
+name = "inotify"
+features = ["syscall:inotify_.*", "path:/proc/sys/fs/inotify/.*"]
+note = "Chromium here; also file watchers of development servers, which no test covers"
+
+[[group]]
+name = "Linux AIO: io_setup"
+features = ["syscall:io_setup"]
+note = "nginx start-up; only used with `aio on`"
+
+[[group]]
+name = "Landlock"
+features = ["syscall:landlock_.*"]
+note = "Chromium asks for the version and carries on"
+
+[[group]]
+name = "NETLINK_KOBJECT_UEVENT sockets"
+features = ["socket:PF_NETLINK/SOCK_RAW:NETLINK_KOBJECT_UEVENT"]
+note = "device events in Chromium; not needed"

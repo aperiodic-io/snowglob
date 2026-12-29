@@ -1,0 +1,275 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] Read the relcache init file with one read()
+
+Every new backend loads two of these files.  stdio with a 1 kB buffer turned
+that into 170 readv() calls.
+---
+ src/backend/utils/cache/relcache.c | 110 +++++++++++++++++++++--------
+ 1 file changed, 82 insertions(+), 28 deletions(-)
+
+diff --git a/src/backend/utils/cache/relcache.c b/src/backend/utils/cache/relcache.c
+index 485fd49..98c0d11 100644
+--- a/src/backend/utils/cache/relcache.c
++++ b/src/backend/utils/cache/relcache.c
+@@ -27,6 +27,7 @@
+ #include "postgres.h"
+ 
+ #include <sys/file.h>
++#include <sys/stat.h>
+ #include <fcntl.h>
+ #include <unistd.h>
+ 
+@@ -6089,6 +6090,59 @@ errtableconstraint(Relation rel, const char *conname)
+ }
+ 
+ 
++/*
++ * The init file is read in one go and then taken apart in memory.  It has about
++ * 5000 fields, and is read by every backend that starts: through stdio (1 kB
++ * buffer in musl) that means 170 system calls and an extra copy.
++ */
++typedef struct InitFile
++{
++	char	   *data;
++	size_t		size;
++	size_t		pos;
++} InitFile;
++
++static bool
++initfile_open(InitFile *f, const char *name)
++{
++	struct stat st;
++	int			fd = OpenTransientFile(name, O_RDONLY | PG_BINARY);
++
++	if (fd < 0)
++		return false;
++	f->pos = f->size = 0;
++	f->data = NULL;
++	if (fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size < MaxAllocSize)
++	{
++		f->data = palloc(st.st_size);
++		while (f->size < st.st_size)
++		{
++			ssize_t		n = read(fd, f->data + f->size, st.st_size - f->size);
++
++			if (n < 0 && errno == EINTR)
++				continue;
++			if (n <= 0)
++				break;			/* a short file is noticed by the caller */
++			f->size += n;
++		}
++	}
++	CloseTransientFile(fd);
++	return f->data != NULL;
++}
++
++/* like fread(), so that a truncated file is handled the same way */
++static inline size_t
++initfile_read(void *dst, size_t size, size_t n, InitFile *f)
++{
++	size_t		len = size * n;
++
++	if (len > f->size - f->pos)
++		len = f->size - f->pos;
++	memcpy(dst, f->data + f->pos, len);
++	f->pos += len;
++	return len / size;
++}
++
+ /*
+  *	load_relcache_init_file, write_relcache_init_file
+  *
+@@ -6146,7 +6200,8 @@ errtableconstraint(Relation rel, const char *conname)
+ static bool
+ load_relcache_init_file(bool shared)
+ {
+-	FILE	   *fp;
++	InitFile	file;
++	InitFile   *fp = &file;
+ 	char		initfilename[MAXPGPATH];
+ 	Relation   *rels;
+ 	int			relno,
+@@ -6164,8 +6219,7 @@ load_relcache_init_file(bool shared)
+ 		snprintf(initfilename, sizeof(initfilename), "%s/%s",
+ 				 DatabasePath, RELCACHE_INIT_FILENAME);
+ 
+-	fp = AllocateFile(initfilename, PG_BINARY_R);
+-	if (fp == NULL)
++	if (!initfile_open(fp, initfilename))
+ 		return false;
+ 
+ 	/*
+@@ -6179,7 +6233,7 @@ load_relcache_init_file(bool shared)
+ 	nailed_rels = nailed_indexes = 0;
+ 
+ 	/* check for correct magic number (compatible version) */
+-	if (fread(&magic, 1, sizeof(magic), fp) != sizeof(magic))
++	if (initfile_read(&magic, 1, sizeof(magic), fp) != sizeof(magic))
+ 		goto read_failed;
+ 	if (magic != RELCACHE_INIT_FILEMAGIC)
+ 		goto read_failed;
+@@ -6193,7 +6247,7 @@ load_relcache_init_file(bool shared)
+ 		bool		has_not_null;
+ 
+ 		/* first read the relation descriptor length */
+-		nread = fread(&len, 1, sizeof(len), fp);
++		nread = initfile_read(&len, 1, sizeof(len), fp);
+ 		if (nread != sizeof(len))
+ 		{
+ 			if (nread == 0)
+@@ -6215,15 +6269,15 @@ load_relcache_init_file(bool shared)
+ 		rel = rels[num_rels++] = (Relation) palloc(len);
+ 
+ 		/* then, read the Relation structure */
+-		if (fread(rel, 1, len, fp) != len)
++		if (initfile_read(rel, 1, len, fp) != len)
+ 			goto read_failed;
+ 
+ 		/* next read the relation tuple form */
+-		if (fread(&len, 1, sizeof(len), fp) != sizeof(len))
++		if (initfile_read(&len, 1, sizeof(len), fp) != sizeof(len))
+ 			goto read_failed;
+ 
+ 		relform = (Form_pg_class) palloc(len);
+-		if (fread(relform, 1, len, fp) != len)
++		if (initfile_read(relform, 1, len, fp) != len)
+ 			goto read_failed;
+ 
+ 		rel->rd_rel = relform;
+@@ -6241,23 +6295,23 @@ load_relcache_init_file(bool shared)
+ 		{
+ 			Form_pg_attribute attr = TupleDescAttr(rel->rd_att, i);
+ 
+-			if (fread(&len, 1, sizeof(len), fp) != sizeof(len))
++			if (initfile_read(&len, 1, sizeof(len), fp) != sizeof(len))
+ 				goto read_failed;
+ 			if (len != ATTRIBUTE_FIXED_PART_SIZE)
+ 				goto read_failed;
+-			if (fread(attr, 1, len, fp) != len)
++			if (initfile_read(attr, 1, len, fp) != len)
+ 				goto read_failed;
+ 
+ 			has_not_null |= attr->attnotnull;
+ 		}
+ 
+ 		/* next read the access method specific field */
+-		if (fread(&len, 1, sizeof(len), fp) != sizeof(len))
++		if (initfile_read(&len, 1, sizeof(len), fp) != sizeof(len))
+ 			goto read_failed;
+ 		if (len > 0)
+ 		{
+ 			rel->rd_options = palloc(len);
+-			if (fread(rel->rd_options, 1, len, fp) != len)
++			if (initfile_read(rel->rd_options, 1, len, fp) != len)
+ 				goto read_failed;
+ 			if (len != VARSIZE(rel->rd_options))
+ 				goto read_failed;	/* sanity check */
+@@ -6295,11 +6349,11 @@ load_relcache_init_file(bool shared)
+ 				nailed_indexes++;
+ 
+ 			/* read the pg_index tuple */
+-			if (fread(&len, 1, sizeof(len), fp) != sizeof(len))
++			if (initfile_read(&len, 1, sizeof(len), fp) != sizeof(len))
+ 				goto read_failed;
+ 
+ 			rel->rd_indextuple = (HeapTuple) palloc(len);
+-			if (fread(rel->rd_indextuple, 1, len, fp) != len)
++			if (initfile_read(rel->rd_indextuple, 1, len, fp) != len)
+ 				goto read_failed;
+ 
+ 			/* Fix up internal pointers in the tuple -- see heap_copytuple */
+@@ -6326,50 +6380,50 @@ load_relcache_init_file(bool shared)
+ 			InitIndexAmRoutine(rel);
+ 
+ 			/* read the vector of opfamily OIDs */
+-			if (fread(&len, 1, sizeof(len), fp) != sizeof(len))
++			if (initfile_read(&len, 1, sizeof(len), fp) != sizeof(len))
+ 				goto read_failed;
+ 
+ 			opfamily = (Oid *) MemoryContextAlloc(indexcxt, len);
+-			if (fread(opfamily, 1, len, fp) != len)
++			if (initfile_read(opfamily, 1, len, fp) != len)
+ 				goto read_failed;
+ 
+ 			rel->rd_opfamily = opfamily;
+ 
+ 			/* read the vector of opcintype OIDs */
+-			if (fread(&len, 1, sizeof(len), fp) != sizeof(len))
++			if (initfile_read(&len, 1, sizeof(len), fp) != sizeof(len))
+ 				goto read_failed;
+ 
+ 			opcintype = (Oid *) MemoryContextAlloc(indexcxt, len);
+-			if (fread(opcintype, 1, len, fp) != len)
++			if (initfile_read(opcintype, 1, len, fp) != len)
+ 				goto read_failed;
+ 
+ 			rel->rd_opcintype = opcintype;
+ 
+ 			/* read the vector of support procedure OIDs */
+-			if (fread(&len, 1, sizeof(len), fp) != sizeof(len))
++			if (initfile_read(&len, 1, sizeof(len), fp) != sizeof(len))
+ 				goto read_failed;
+ 			support = (RegProcedure *) MemoryContextAlloc(indexcxt, len);
+-			if (fread(support, 1, len, fp) != len)
++			if (initfile_read(support, 1, len, fp) != len)
+ 				goto read_failed;
+ 
+ 			rel->rd_support = support;
+ 
+ 			/* read the vector of collation OIDs */
+-			if (fread(&len, 1, sizeof(len), fp) != sizeof(len))
++			if (initfile_read(&len, 1, sizeof(len), fp) != sizeof(len))
+ 				goto read_failed;
+ 
+ 			indcollation = (Oid *) MemoryContextAlloc(indexcxt, len);
+-			if (fread(indcollation, 1, len, fp) != len)
++			if (initfile_read(indcollation, 1, len, fp) != len)
+ 				goto read_failed;
+ 
+ 			rel->rd_indcollation = indcollation;
+ 
+ 			/* read the vector of indoption values */
+-			if (fread(&len, 1, sizeof(len), fp) != sizeof(len))
++			if (initfile_read(&len, 1, sizeof(len), fp) != sizeof(len))
+ 				goto read_failed;
+ 
+ 			indoption = (int16 *) MemoryContextAlloc(indexcxt, len);
+-			if (fread(indoption, 1, len, fp) != len)
++			if (initfile_read(indoption, 1, len, fp) != len)
+ 				goto read_failed;
+ 
+ 			rel->rd_indoption = indoption;
+@@ -6380,13 +6434,13 @@ load_relcache_init_file(bool shared)
+ 
+ 			for (i = 0; i < relform->relnatts; i++)
+ 			{
+-				if (fread(&len, 1, sizeof(len), fp) != sizeof(len))
++				if (initfile_read(&len, 1, sizeof(len), fp) != sizeof(len))
+ 					goto read_failed;
+ 
+ 				if (len > 0)
+ 				{
+ 					rel->rd_opcoptions[i] = (bytea *) MemoryContextAlloc(indexcxt, len);
+-					if (fread(rel->rd_opcoptions[i], 1, len, fp) != len)
++					if (initfile_read(rel->rd_opcoptions[i], 1, len, fp) != len)
+ 						goto read_failed;
+ 				}
+ 			}
+@@ -6539,7 +6593,7 @@ load_relcache_init_file(bool shared)
+ 	}
+ 
+ 	pfree(rels);
+-	FreeFile(fp);
++	pfree(fp->data);
+ 
+ 	if (shared)
+ 		criticalSharedRelcachesBuilt = true;
+@@ -6554,7 +6608,7 @@ load_relcache_init_file(bool shared)
+ 	 */
+ read_failed:
+ 	pfree(rels);
+-	FreeFile(fp);
++	pfree(fp->data);
+ 
+ 	return false;
+ }

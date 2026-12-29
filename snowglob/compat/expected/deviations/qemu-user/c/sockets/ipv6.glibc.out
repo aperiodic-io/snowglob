@@ -1,0 +1,2 @@
+setup: socket(AF_INET6, SOCK_STREAM, 0): EAFNOSUPPORT
+[exit 98]

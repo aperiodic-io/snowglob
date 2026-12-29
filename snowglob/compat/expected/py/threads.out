@@ -1,0 +1,13 @@
+40000
+2646700
+False True
+False False
+[0, 1, 2]
+200
+5050 [1, 2, 4, 8, 16]
+ZeroDivisionError('division by zero')
+[False] True
+[True]
+[True, 'alarm']
+timer
+[exit 0]

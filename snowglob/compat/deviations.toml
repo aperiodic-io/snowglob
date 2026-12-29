@@ -1,0 +1,115 @@
+# Where an adapter is known to differ from real Linux. The committed expected result is always the
+# one of real Linux; expected/deviations/<adapter>/ holds what the adapter prints instead, and the
+# runner reports an exact match with that as "known". Anything else is a failure.
+#
+# evidence:
+#   vm      a real riscv64 Linux 7.3.11 (Alpine linux-lts), ./run --batch adapters/linux-vm
+#   native  the same source built for x86-64 on the host kernel, Linux 6.18.44, ./run --native
+
+[[deviation]]
+test = "c/errors/bad_flags"
+adapter = "qemu-user"
+reason = "qemu translates flags bit by bit and drops the ones it does not know, so pipe2, madvise and socket succeed; mremap to size 0 gives ENOMEM, nanosleep from a bad pointer EINVAL"
+evidence = ["vm", "native"]
+
+[[deviation]]
+test = "c/perms/dropped"
+adapter = "qemu-user"
+reason = "qemu changes ids with raw per-thread system calls in most places but uses its libc for setreuid and setegid, which aborts when its own second thread still has other ids"
+evidence = ["vm", "native"]
+
+[[deviation]]
+test = "c/process/clone"
+adapter = "qemu-user"
+reason = "qemu supports only fork-like and pthread-like clone: CLONE_VM without CLONE_THREAD, and an exit signal other than SIGCHLD, give EINVAL"
+evidence = ["vm", "native"]
+
+[[deviation]]
+test = "c/process/comm"
+adapter = "qemu-user"
+reason = "the kernel names the process after the emulator binary, not the guest program"
+evidence = ["vm", "native"]
+
+[[deviation]]
+test = "c/process/spawn"
+adapter = "qemu-user"
+reason = "vfork is run as fork, so the child's writes are not seen; glibc's posix_spawn reports exec errors through that shared memory and therefore returns 0 (musl uses a pipe and is right)"
+evidence = ["vm", "native"]
+
+[[deviation]]
+test = "c/signals/rt_order"
+adapter = "qemu-user"
+reason = "pending real-time signals are not delivered lowest number first"
+evidence = ["vm", "native"]
+
+[[deviation]]
+test = "c/signals/sa_mask"
+adapter = "qemu-user"
+reason = "a signal in sa_mask is delivered inside the handler when it was raised there"
+evidence = ["vm", "native"]
+
+[[deviation]]
+test = "c/signals/stack_overflow"
+adapter = "qemu-user"
+reason = "the guest stack has a PROT_NONE guard page, so the fault is SEGV_ACCERR; Linux has nothing mapped there and reports SEGV_MAPERR"
+evidence = ["vm", "native"]
+
+[[deviation]]
+test = "c/proc/self"
+adapter = "qemu-user"
+reason = "qemu has a second thread of its own and fakes only some fields of /proc/self/stat (42 separators, no process group)"
+evidence = ["vm", "native"]
+
+[[deviation]]
+test = "c/sockets/ipv6"
+adapter = "qemu-user"
+reason = "not qemu: the kernel of the machine used here is built without IPv6; passes elsewhere"
+evidence = ["vm"]
+
+[[deviation]]
+test = "c/threads/exec_exit"
+adapter = "qemu-user"
+reason = "/proc/self/status counts qemu's own second thread"
+evidence = ["vm", "native"]
+
+[[deviation]]
+test = "c/threads/robust"
+adapter = "qemu-user"
+reason = "set_robust_list is not implemented, so a mutex whose owner died stays locked"
+evidence = ["vm", "native"]
+
+[[deviation]]
+test = "py/memory_limit"
+adapter = "qemu-user"
+reason = "RLIMIT_AS set by the guest is remembered but not enforced (it would limit the emulator too)"
+evidence = ["vm"]
+
+[[deviation]]
+test = "cpython/test_asyncio.test_events"
+adapter = "qemu-user"
+reason = "not qemu: 6 IPv6 tests are skipped, the kernel of the machine used here is built without it"
+evidence = ["vm"]
+
+[[deviation]]
+test = "cpython/test_os"
+adapter = "qemu-user"
+reason = "Python warns about fork() in a threaded process by the thread count in /proc/self/stat, one of the fields qemu fakes"
+evidence = ["vm"]
+
+[[deviation]]
+test = "cpython/test_posix"
+adapter = "qemu-user"
+reason = "fexecve fails with ENOENT and preadv2 with ENOSYS; a program started with descriptor 0 closed finds it open, because the emulator opened the program file there"
+evidence = ["vm"]
+
+[[deviation]]
+test = "cpython/test_signal"
+adapter = "qemu-user"
+reason = "the emulator itself crashes (exit 139) in StressTest.test_stress_modifying_handlers, where handlers change while signals arrive"
+evidence = ["vm"]
+
+[[deviation]]
+test = "cpython/test_socket"
+adapter = "qemu-user"
+reason = "ancillary data that does not fit the buffer is cut at other lengths than Linux uses (testCmsgTruncLen*); more tests are skipped, for want of IPv6 and other protocols on this machine's kernel"
+evidence = ["vm"]

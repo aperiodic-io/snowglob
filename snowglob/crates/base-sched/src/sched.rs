@@ -1,0 +1,656 @@
+//! Who runs which machine, and on what. There are as many execution slots as cores. A request thread
+//! that finds a free slot runs the machine itself, so the common path has no thread hand-off; the
+//! worker threads pick up long runs, timers and everything that found no slot.
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{fence, AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
+
+use crate::lock;
+
+/// What the scheduler needs of a machine. The server's session is one; a test can bring its own.
+pub trait Machine: Send + Sync + Sized + 'static {
+    /// What a machine runs on: one for each worker, made again after a panic.
+    type Slot;
+    /// Where in the list its timers are.
+    fn armed(&self) -> &Arc<Armed>;
+    /// Its time has come: it is told, and queued again if it was idle. Called without any lock of the scheduler held.
+    fn wake(self: &Arc<Self>, s: &Sched<Self>);
+}
+
+pub type Job = Box<dyn FnOnce() + Send>;
+enum Work<M> {
+    Machine(Arc<M>),
+    Job(Job),
+}
+pub type MakeSlot<S> = Box<dyn Fn() -> S + Send + Sync>;
+
+/// What a worker takes next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Job,
+    Machine,
+    Nothing,
+}
+/// How many machines may go before a job that waits: jobs are slow work of the server (copies, timers' errands), machines are
+/// what clients wait for.
+pub const MACHINES_PER_JOB: u32 = 8;
+/// Whether a worker takes a job or a machine, with `ready` machines and `jobs` jobs waiting, and `since_job` machines taken since the
+/// last job. A job waits for at most `MACHINES_PER_JOB` machines; nobody waits while a worker is free.
+pub fn pick(ready: usize, jobs: usize, since_job: u32) -> Pick {
+    if jobs > 0 && (ready == 0 || since_job >= MACHINES_PER_JOB) {
+        Pick::Job
+    } else if ready > 0 {
+        Pick::Machine
+    } else {
+        Pick::Nothing
+    }
+}
+/// Whether one more may store a machine while `storing` others do, with `slots` slots. Storing a large machine can take seconds,
+/// its pages may first have to come from the disk, and all copies of one key that ran unseen are stored at the same moment: they
+/// would hold every slot, and nobody else's machine would run. One slot stays for the machines; with one slot there is none to keep.
+pub fn may_store(storing: usize, slots: usize) -> bool {
+    storing == 0 || storing + 1 < slots
+}
+/// Whether `me`, the ticket and key of a machine that waits to be stored, may go now, with `storing` stores going and `slots` slots,
+/// `held(k)` turns held by key k and `waiting` the tickets and keys of all that wait (`me` among them or not). [`may_store`] must give a
+/// turn, and nobody may wait who comes first: a key that holds fewer turns, then the older ticket. So a machine of another key waits
+/// for one store at most, not for all of the many of one key, and those of one key go in the order in which they came.
+pub fn store_first(
+    me: (u64, u16),
+    storing: usize,
+    slots: usize,
+    held: impl Fn(u16) -> usize,
+    waiting: impl IntoIterator<Item = (u64, u16)>,
+) -> bool {
+    let rank = |(ticket, key): (u64, u16)| (held(key), ticket);
+    may_store(storing, slots) && waiting.into_iter().all(|w| w.0 == me.0 || rank(w) > rank(me))
+}
+/// A ticket that nobody asked with for this long is dropped: its machine was stored another way, or is gone. They ask every 100 ms.
+pub const STORE_TICKET_FOR: Duration = Duration::from_secs(1);
+/// Who stores, and who waits to: [`store_first`]. An ask costs a few steps for each key that waits, not for each ticket.
+#[derive(Default)]
+struct Stores {
+    /// Turns held, by key.
+    held: BTreeMap<u16, usize>,
+    storing: usize,
+    /// By ticket: the key, and when it last asked.
+    waiting: BTreeMap<u64, (u16, Instant)>,
+    /// The tickets of each key that waits, the oldest first: only that one can come first.
+    of_key: BTreeMap<u16, BTreeSet<u64>>,
+    /// The tickets by when they last asked, to drop those that stopped.
+    asked: BTreeSet<(Instant, u64)>,
+    made: u64,
+}
+impl Stores {
+    fn drop_ticket(&mut self, t: u64) {
+        if let Some((key, at)) = self.waiting.remove(&t) {
+            self.asked.remove(&(at, t));
+            if let Some(k) = self.of_key.get_mut(&key) {
+                k.remove(&t);
+                if k.is_empty() {
+                    self.of_key.remove(&key);
+                }
+            }
+        }
+    }
+    fn ask(&mut self, t: u64, key: u16, now: Instant) {
+        if let Some((_, at)) = self.waiting.insert(t, (key, now)) {
+            self.asked.remove(&(at, t));
+        }
+        self.asked.insert((now, t));
+        self.of_key.entry(key).or_default().insert(t);
+    }
+}
+/// A turn to store a machine, given by [`Sched::store_turn`]. It ends when it is dropped.
+pub struct StoreTurn<'a>(&'a Mutex<Stores>, u16);
+impl Drop for StoreTurn<'_> {
+    fn drop(&mut self) {
+        let mut s = lock(self.0);
+        s.storing -= 1;
+        if let Some(n) = s.held.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                s.held.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// Which of the ready machines goes next: the first, round robin. Here, and only here, taking turns between keys would be added
+/// (README.md): one function of the queue, which has the machines in the order in which they became ready.
+fn take_ready<M>(ready: &mut VecDeque<Arc<M>>) -> Option<Arc<M>> {
+    ready.pop_front()
+}
+
+/// What a machine wants to be woken for. A newer timer of the same kind takes the place of the older one.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    /// The machine's own timers.
+    Guest,
+    /// Work of the session that can wait a little.
+    Later,
+    /// The time a command may take.
+    Deadline,
+}
+/// Where in the list a machine's timer of each kind is: its time and number.
+pub type Armed = Mutex<[Option<(Instant, u64)>; 3]>;
+
+/// Timers, the next one first. A machine has at most one of each kind in here, whatever its guest does. Those of machines that
+/// are gone may stay for a while, but not until their time comes, which can take a year.
+struct Timers<T> {
+    all: BTreeMap<(Instant, u64), (Kind, Arc<Armed>, Weak<T>)>,
+    made: u64,
+    /// With so many of them we look for machines that are gone.
+    look: usize,
+}
+impl<T> Default for Timers<T> {
+    fn default() -> Timers<T> {
+        Timers { all: BTreeMap::new(), made: 0, look: Timers::<T>::FEW }
+    }
+}
+impl<T> Timers<T> {
+    const FEW: usize = 256;
+    fn push(&mut self, t: Instant, k: Kind, armed: &Arc<Armed>, who: Weak<T>) {
+        self.made += 1;
+        let at = (t, self.made);
+        if let Some(old) = lock(armed)[k as usize].replace(at) {
+            // Not there if its time has come.
+            self.all.remove(&old);
+        }
+        self.all.insert(at, (k, armed.clone(), who));
+        if self.all.len() >= self.look {
+            self.all.retain(|_, t| t.2.strong_count() > 0);
+            self.look = Self::FEW.max(2 * self.all.len());
+        }
+    }
+    fn next(&self) -> Option<Instant> {
+        self.all.first_key_value().map(|(k, _)| k.0)
+    }
+    /// Who is to be woken now. May name somebody more than once.
+    fn due(&mut self, now: Instant) -> Vec<Arc<T>> {
+        let mut due = Vec::new();
+        while self.next().is_some_and(|t| t <= now) {
+            let (_, (k, armed, who)) = self.all.pop_first().unwrap();
+            lock(&armed)[k as usize] = None;
+            due.extend(who.upgrade());
+        }
+        due
+    }
+}
+
+struct Queues<M> {
+    /// Round robin over machines. Tenants live in separate processes, so the host kernel arbitrates
+    /// between them.
+    ready: VecDeque<Arc<M>>,
+    jobs: VecDeque<Job>,
+    timers: Timers<M>,
+    /// When a sleeping worker will next look at the timers. `None` if none is going to.
+    next: Option<Instant>,
+    /// `next` was set for a worker that is being woken, and none has taken it over yet.
+    moved: bool,
+    /// Machines taken since the last job.
+    since_job: u32,
+}
+impl<M> Default for Queues<M> {
+    fn default() -> Queues<M> {
+        Queues { ready: VecDeque::new(), jobs: VecDeque::new(), timers: Timers::default(), next: None, moved: false, since_job: 0 }
+    }
+}
+pub struct Sched<M: Machine> {
+    q: Mutex<Queues<M>>,
+    cv: Condvar,
+    /// Machines and jobs that wait for a worker or a slot.
+    queued: AtomicUsize,
+    /// The first timer, in nanoseconds after `born`; `u64::MAX` without one.
+    due: AtomicU64,
+    born: Instant,
+    slots: Vec<Mutex<Option<M::Slot>>>,
+    /// Threads that wait for a slot. They go before threads that come later.
+    waiting: AtomicUsize,
+    line: Mutex<()>,
+    freed: Condvar,
+    make: MakeSlot<M::Slot>,
+    pub quit: AtomicBool,
+    /// Who stores a machine now, and who waits to: [`store_first`].
+    stores: Mutex<Stores>,
+}
+
+pub struct SlotGuard<'a, M: Machine> {
+    /// There until the guard is dropped.
+    g: Option<MutexGuard<'a, Option<M::Slot>>>,
+    of: &'a Sched<M>,
+}
+impl<M: Machine> std::ops::Deref for SlotGuard<'_, M> {
+    type Target = M::Slot;
+    fn deref(&self) -> &M::Slot {
+        self.g.as_ref().unwrap().as_ref().unwrap()
+    }
+}
+impl<M: Machine> std::ops::DerefMut for SlotGuard<'_, M> {
+    fn deref_mut(&mut self) -> &mut M::Slot {
+        self.g.as_mut().unwrap().as_mut().unwrap()
+    }
+}
+impl<M: Machine> Drop for SlotGuard<'_, M> {
+    fn drop(&mut self) {
+        if let Some(mut g) = self.g.take() {
+            if std::thread::panicking() {
+                // Whatever the engine was doing did not finish; start over with clean caches.
+                *g = None;
+            }
+        }
+        // Free now. Either a waiting thread sees that, or it is seen here; pairs with `slot`.
+        fence(SeqCst);
+        if self.of.waiting.load(Relaxed) > 0 {
+            drop(lock(&self.of.line));
+            self.of.freed.notify_one();
+        }
+    }
+}
+
+impl<M: Machine> Sched<M> {
+    pub fn new(n: usize, make: MakeSlot<M::Slot>) -> Sched<M> {
+        let slots = (0..n).map(|_| Mutex::new(Some(make()))).collect();
+        Sched {
+            q: Mutex::default(),
+            cv: Condvar::new(),
+            queued: AtomicUsize::new(0),
+            due: AtomicU64::new(u64::MAX),
+            born: Instant::now(),
+            slots,
+            waiting: AtomicUsize::new(0),
+            line: Mutex::default(),
+            freed: Condvar::new(),
+            make,
+            quit: AtomicBool::new(false),
+            stores: Mutex::default(),
+        }
+    }
+    /// A turn to store a machine of `key`, if [`store_first`] gives one. `ticket` is the machine's place in the line: taken at the
+    /// first time it asks, given back with the turn. Without a turn it asks again soon, with the same ticket.
+    pub fn store_turn(&self, key: u16, ticket: &mut Option<u64>) -> Option<StoreTurn<'_>> {
+        let now = Instant::now();
+        let mut s = lock(&self.stores);
+        while let Some(&(_, old)) = s.asked.first().filter(|(at, _)| now.saturating_duration_since(*at) >= STORE_TICKET_FOR) {
+            s.drop_ticket(old);
+        }
+        let t = match *ticket {
+            Some(t) => t,
+            None => {
+                s.made += 1;
+                s.made
+            }
+        };
+        *ticket = Some(t);
+        s.ask(t, key, now);
+        let held = |k: u16| s.held.get(&k).copied().unwrap_or(0);
+        // Of each key only the oldest ticket can come first: `store_first` over those says the same as over all.
+        let oldest = s.of_key.iter().filter_map(|(k, ts)| ts.first().map(|t| (*t, *k)));
+        if !store_first((t, key), s.storing, self.slots.len(), held, oldest) {
+            return None;
+        }
+        s.drop_ticket(t);
+        *ticket = None;
+        s.storing += 1;
+        *s.held.entry(key).or_default() += 1;
+        Some(StoreTurn(&self.stores, key))
+    }
+    /// The machine with this ticket was stored without a turn, or is gone: nobody need wait for it.
+    pub fn store_withdraw(&self, ticket: &mut Option<u64>) {
+        if let Some(t) = ticket.take() {
+            lock(&self.stores).drop_ticket(t);
+        }
+    }
+    /// A slot outside the pool, for work that must not hold up requests.
+    pub fn spare(&self) -> M::Slot {
+        (self.make)()
+    }
+    pub fn slots(&self) -> usize {
+        self.slots.len()
+    }
+    /// Whether a worker should end the turn of its machine. Guests that never rest may hold all workers,
+    /// so whatever else needs one must show here, timers included.
+    pub fn busy(&self) -> bool {
+        self.queued.load(Relaxed) > 0 || self.quit.load(Relaxed) || self.since_born(Instant::now()) >= self.due.load(Relaxed)
+    }
+    fn since_born(&self, t: Instant) -> u64 {
+        t.saturating_duration_since(self.born).as_nanos() as u64
+    }
+    fn set_due(&self, q: &Queues<M>) {
+        self.due.store(q.timers.next().map_or(u64::MAX, |t| self.since_born(t)), Relaxed);
+    }
+    /// A free slot, preferring the one this affinity used before so its caches are warm.
+    pub fn slot(&self, affinity: usize, block: bool) -> Option<SlotGuard<'_, M>> {
+        // A lock alone would not do: whoever returns a slot and wants one again is faster than a thread
+        // that has to wake up first, and with busy guests that goes on for seconds.
+        if self.waiting.load(Relaxed) == 0 {
+            if let Some(s) = self.free_slot(affinity) {
+                return Some(s);
+            }
+        }
+        if !block {
+            return None;
+        }
+        let mut line = lock(&self.line);
+        self.waiting.fetch_add(1, Relaxed);
+        // Whoever holds a slot gives it back when somebody waits, see `busy`.
+        self.queued.fetch_add(1, Relaxed);
+        fence(SeqCst);
+        let s = loop {
+            if let Some(s) = self.free_slot(affinity) {
+                break s;
+            }
+            line = self.freed.wait(line).unwrap_or_else(|e| e.into_inner());
+        };
+        self.waiting.fetch_sub(1, Relaxed);
+        self.queued.fetch_sub(1, Relaxed);
+        Some(s)
+    }
+    fn free_slot(&self, affinity: usize) -> Option<SlotGuard<'_, M>> {
+        let n = self.slots.len();
+        (0..n).find_map(|i| {
+            let mut g = match self.slots[(affinity + i) % n].try_lock() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(_) => return None,
+            };
+            if g.is_none() {
+                *g = Some((self.make)());
+            }
+            Some(SlotGuard { g: Some(g), of: self })
+        })
+    }
+    pub fn enqueue(&self, c: Arc<M>) {
+        let mut q = lock(&self.q);
+        q.ready.push_back(c);
+        self.queued.fetch_add(1, Relaxed);
+        drop(q);
+        self.cv.notify_one();
+    }
+    /// Run something on a worker thread, without holding up the machines that are waiting.
+    pub fn job(&self, j: Job) {
+        lock(&self.q).jobs.push_back(j);
+        self.queued.fetch_add(1, Relaxed);
+        self.cv.notify_one();
+    }
+    pub fn wake_at(&self, t: Instant, k: Kind, c: &Arc<M>) {
+        let mut q = lock(&self.q);
+        q.timers.push(t, k, c.armed(), Arc::downgrade(c));
+        self.set_due(&q);
+        if q.next.is_none_or(|n| t < n) {
+            q.next = Some(t);
+            q.moved = true;
+            drop(q);
+            self.cv.notify_one();
+        }
+    }
+    /// Next machine to run; `None` when shutting down.
+    fn next(&self) -> Option<Work<M>> {
+        let mut q = lock(&self.q);
+        loop {
+            if self.quit.load(Relaxed) {
+                return None;
+            }
+            let now = Instant::now();
+            let due = q.timers.due(now);
+            self.set_due(&q);
+            if !due.is_empty() {
+                // `tick` takes the machine's mailbox lock and may enqueue, so not under ours.
+                drop(q);
+                due.iter().for_each(|c| c.wake(self));
+                q = lock(&self.q);
+                continue;
+            }
+            let work = match pick(q.ready.len(), q.jobs.len(), q.since_job) {
+                Pick::Job => {
+                    q.since_job = 0;
+                    q.jobs.pop_front().map(Work::Job)
+                }
+                Pick::Machine => take_ready(&mut q.ready).map(Work::Machine),
+                Pick::Nothing => None,
+            };
+            if let Some(w) = work {
+                q.since_job += matches!(w, Work::Machine(_)) as u32;
+                self.queued.fetch_sub(1, Relaxed);
+                // If this thread was the one that watched the timers, another has to.
+                if q.next.is_none() && q.timers.next().is_some() {
+                    self.cv.notify_one();
+                }
+                return Some(w);
+            }
+            let next = q.timers.next();
+            q.next = next;
+            let wait = next.map_or(Duration::from_secs(1), |t| t.saturating_duration_since(now));
+            q = self.cv.wait_timeout(q, wait).unwrap_or_else(|e| e.into_inner()).0;
+            // This thread may leave with work now, so it no longer counts as watching.
+            if q.next == next || std::mem::take(&mut q.moved) {
+                q.next = None;
+            }
+        }
+    }
+    pub fn work(&self, mut drive: impl FnMut(Arc<M>)) {
+        while let Some(w) = self.next() {
+            match w {
+                Work::Machine(c) => drive(c),
+                Work::Job(j) => j(),
+            }
+        }
+    }
+    pub fn stop(&self) {
+        self.quit.store(true, Relaxed);
+        drop(lock(&self.q));
+        self.cv.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// However many want to store at once, one slot stays for the machines, if there are two or more; and a turn that ends is given again.
+    #[test]
+    fn storing_leaves_a_slot() {
+        for slots in 1..=16 {
+            let mut storing = 0;
+            while may_store(storing, slots) {
+                storing += 1;
+                assert!(storing <= slots, "{slots} slots");
+            }
+            assert_eq!(storing, (slots - 1).max(1), "{slots} slots");
+            assert!(may_store(storing - 1, slots));
+        }
+        let s: Sched<Nobody> = Sched::new(4, Box::new(|| ()));
+        let mut turns: Vec<_> = std::iter::from_fn(|| s.store_turn(1, &mut None)).take(10).collect();
+        assert_eq!(turns.len(), 3);
+        // The 7 that found no turn hold tickets, which nobody gave back: until they are dropped, a newcomer of the same key waits.
+        assert!(s.store_turn(1, &mut None).is_none());
+        let mut t = None;
+        assert!(s.store_turn(2, &mut t).is_none(), "no turn is free");
+        // One is given back. Key 2 holds none and key 1 two: key 2 goes first, although key 1's tickets are older.
+        turns.pop();
+        let first = s.store_turn(2, &mut t).expect("a key with fewer turns goes first");
+        assert!(t.is_none(), "the ticket goes with the turn");
+        drop((first, turns));
+        std::thread::sleep(STORE_TICKET_FOR);
+        let again: Vec<_> = std::iter::from_fn(|| s.store_turn(1, &mut None)).take(10).collect();
+        assert_eq!(again.len(), 3, "the tickets of those who stopped asking are dropped");
+    }
+    /// Review 4's model (arch/review/results/gate/store-turn-38ac5f7d/starve.py), with the rule itself: 50 machines of one key each
+    /// store for 3 s and want to again 30 s later, on 4 slots; each that waits asks again every 100 ms. A machine of another key wants
+    /// one store. With `store_first` it waits for one store at most; the control, `may_store` alone, lets it wait half a minute.
+    #[test]
+    fn a_store_of_another_key_waits_for_one_store_at_most() {
+        let waits = |ordered: bool| -> Vec<u64> { (0..40).map(|seed| neighbour_waits(seed, ordered)).collect() };
+        let (ordered, control) = (waits(true), waits(false));
+        let most = *ordered.iter().max().unwrap();
+        println!("the neighbour waited at most {most} ms with store_first; with may_store alone: {control:?} ms");
+        assert!(most <= STORE + 200, "the neighbour waited {most} ms: {ordered:?}");
+        let mut c = control.clone();
+        c.sort();
+        assert!(c[c.len() / 2] > 5 * STORE, "the control found nothing: {control:?}");
+    }
+    const STORE: u64 = 3000;
+    /// In ms: how long the machine of the other key waits for its turn (`u64::MAX` for never, in 10 minutes).
+    fn neighbour_waits(seed: u64, ordered: bool) -> u64 {
+        const N: usize = 50;
+        let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut r = move |n: u64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 33) % n
+        };
+        // Machine N is the neighbour, of key 2; the others are of key 1.
+        let key = |i: usize| if i == N { 2 } else { 1 };
+        let mut want: Vec<u64> = (0..N).map(|_| r(1000)).collect();
+        let from = 60_000 + r(60_000);
+        want.push(from);
+        let phase: Vec<u64> = (0..=N).map(|_| r(10) * 10).collect();
+        let (mut busy, mut ticket, mut made) = (Vec::<(u64, u16)>::new(), vec![None::<u64>; N + 1], 0);
+        let mut t = 0;
+        while t < 600_000 {
+            busy.retain(|b| b.0 > t);
+            let mut asks: Vec<usize> = (0..=N).filter(|&i| want[i] <= t && (t + 100 - phase[i]).is_multiple_of(100)).collect();
+            for i in (1..asks.len()).rev() {
+                asks.swap(i, r(i as u64 + 1) as usize);
+            }
+            for i in asks {
+                let me = (
+                    *ticket[i].get_or_insert_with(|| {
+                        made += 1;
+                        made
+                    }),
+                    key(i),
+                );
+                let waiting: Vec<(u64, u16)> = (0..=N).filter_map(|j| ticket[j].map(|t| (t, key(j)))).collect();
+                let held = |k: u16| busy.iter().filter(|b| b.1 == k).count();
+                let go = if ordered { store_first(me, busy.len(), 4, held, waiting) } else { may_store(busy.len(), 4) };
+                if go {
+                    busy.push((t + STORE, key(i)));
+                    ticket[i] = None;
+                    if i == N {
+                        return t - from;
+                    }
+                    want[i] = t + STORE + 30_000;
+                }
+            }
+            t += 10;
+        }
+        u64::MAX
+    }
+    /// Review 4: each ask looked at every ticket that waits, under one lock, and each waiting machine asks every 100 ms. With 10,000 of
+    /// one key waiting that held the lock for 5 to 7 CPU-seconds a second. One round of asks by 10,000 waiting machines must take
+    /// little: here at most 100 ms, where looking at all tickets each time takes seconds.
+    #[test]
+    fn many_that_wait_cost_little() {
+        const N: usize = 10_000;
+        let s: Sched<Nobody> = Sched::new(4, Box::new(|| ()));
+        let held: Vec<_> = (0..3).map(|_| s.store_turn(1, &mut None).unwrap()).collect();
+        let mut tickets = vec![None; N];
+        for t in tickets.iter_mut() {
+            assert!(s.store_turn(1, t).is_none());
+        }
+        let t0 = Instant::now();
+        for t in tickets.iter_mut() {
+            assert!(s.store_turn(1, t).is_none());
+        }
+        let took = t0.elapsed();
+        println!("{N} asks with {N} waiting: {took:?}");
+        assert!(took < Duration::from_millis(100), "{N} asks with {N} waiting took {took:?}");
+        // They still go in order once there is a turn: the oldest first, and another key before them all.
+        drop(held);
+        let mut other = None;
+        assert!(s.store_turn(1, &mut tickets[1]).is_none(), "ticket 1 comes after ticket 0");
+        let first = s.store_turn(1, &mut tickets[0]).expect("the oldest goes first");
+        assert!(s.store_turn(2, &mut other).is_some(), "a key with fewer turns goes before the many");
+        drop(first);
+    }
+    struct Nobody(Arc<Armed>);
+    impl Machine for Nobody {
+        type Slot = ();
+        fn armed(&self) -> &Arc<Armed> {
+            &self.0
+        }
+        fn wake(self: &Arc<Self>, _: &Sched<Self>) {}
+    }
+
+    /// Machines come and go, and those that stay ask to be woken again and again, always in a year: for the same moment or another.
+    #[test]
+    fn timers_nobody_needs_do_not_pile_up() {
+        let (now, year) = (Instant::now(), Duration::from_secs(365 * 86400));
+        let mut q = Timers::default();
+        let stay: Vec<(Arc<u32>, Arc<Armed>)> = (0..100).map(|i| (Arc::new(i), Arc::default())).collect();
+        for i in 0..20_000u64 {
+            let (c, a) = &stay[i as usize % 100];
+            q.push(now + year + Duration::from_secs(i), Kind::Guest, a, Arc::downgrade(c));
+            q.push(now + year, Kind::Deadline, a, Arc::downgrade(c));
+            // One that is deleted at once.
+            q.push(now + year, Kind::Deadline, &Arc::default(), Arc::downgrade(&Arc::new(0)));
+            let alive = if i % 100 == 0 { q.all.values().filter(|t| t.2.strong_count() > 0).count() } else { 0 };
+            assert!(alive <= 200, "{alive} timers of 100 machines, two kinds");
+            assert!(q.all.len() <= 2 * 201, "{} timers", q.all.len());
+        }
+        // Those that count are all there, each once, and at the last time it was given.
+        let mut woken = |s| {
+            let mut l: Vec<u32> = q.due(now + year + Duration::from_secs(s)).iter().map(|c| **c).collect();
+            l.sort_unstable();
+            l
+        };
+        let all: Vec<u32> = (0..100).collect();
+        assert_eq!((woken(0), woken(19_899), woken(20_000)), (all.clone(), vec![], all));
+        assert_eq!(q.all.len(), 0);
+    }
+    /// The rule as it was written in `next` before it became a function: a job if no machine is ready or eight went since the last job.
+    #[test]
+    fn pick_is_the_rule_of_next() {
+        for (ready, jobs, since) in (0..4).flat_map(|r| (0..4).flat_map(move |j| (0..12).map(move |s| (r, j, s)))) {
+            let job = (ready == 0 || since >= 8) && jobs > 0;
+            let was = if job {
+                Pick::Job
+            } else if ready > 0 {
+                Pick::Machine
+            } else {
+                Pick::Nothing
+            };
+            assert_eq!(pick(ready, jobs, since), was, "{ready} ready, {jobs} jobs, {since} since the last");
+        }
+    }
+    /// Machines that are always ready don't keep a job waiting for more than eight of them, with one worker.
+    #[test]
+    fn a_job_waits_for_eight_machines_at_most() {
+        struct M(Arc<Armed>, AtomicUsize);
+        impl Machine for M {
+            type Slot = ();
+            fn armed(&self) -> &Arc<Armed> {
+                &self.0
+            }
+            fn wake(self: &Arc<M>, _: &Sched<M>) {}
+        }
+        let s: Arc<Sched<M>> = Arc::new(Sched::new(1, Box::new(|| ())));
+        let m = Arc::new(M(Arc::default(), AtomicUsize::new(0)));
+        (0..20).for_each(|_| s.enqueue(m.clone()));
+        let s2 = s.clone();
+        s.job(Box::new(move || s2.stop()));
+        s.work(|m| {
+            m.1.fetch_add(1, Relaxed);
+        });
+        assert_eq!(m.1.load(Relaxed), 8, "machines before the job that stops");
+    }
+    /// A timer of one kind does not take the place of another, and an earlier one counts although a later one is there.
+    #[test]
+    fn each_kind_has_its_own_timer() {
+        let now = Instant::now();
+        let mut q = Timers::default();
+        let (c, a) = (Arc::new(1), Arc::default());
+        let at = |s| now + Duration::from_secs(s);
+        q.push(at(1), Kind::Deadline, &a, Arc::downgrade(&c));
+        q.push(at(2), Kind::Later, &a, Arc::downgrade(&c));
+        q.push(at(9), Kind::Guest, &a, Arc::downgrade(&c));
+        q.push(at(3), Kind::Guest, &a, Arc::downgrade(&c));
+        let many: Vec<Arc<i32>> = (0..1000).map(Arc::new).collect();
+        many.iter().for_each(|c| q.push(at(100), Kind::Guest, &Arc::default(), Arc::downgrade(c)));
+        assert_eq!([1, 2, 3, 99].map(|s| q.due(at(s)).len()), [1, 1, 1, 0]);
+        // What has rung can be set again.
+        q.push(at(101), Kind::Guest, &a, Arc::downgrade(&c));
+        assert_eq!(q.due(at(101)).len(), 1001);
+    }
+}

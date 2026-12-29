@@ -1,0 +1,96 @@
+# Releasing snowglob
+
+Everything here runs on our own machines and stays there: no script uploads anything.
+
+## Build
+`cargo build --release -p snowglob-base-server` builds the program `snowglob` as `target/release/snowglob`. With `--target x86_64-unknown-linux-musl` (needs
+`musl-tools`) it is static and runs on hosts with an older C library than the build machine's. snowglob is for amd64 only ([PORTING.md](PORTING.md)).
+
+Installing is in [INSTALL.md](INSTALL.md), running it in [OPERATING.md](OPERATING.md). Which kernels and
+distributions were tried: [host-kernels.md](lab/host-kernels.md); other targets: [PORTING.md](PORTING.md).
+
+## Versions
+`snowglob version` prints the engine version, `snowglob-PACKAGE/native-FINGERPRINT` with a hash over the sources of the mem, cpu, fs and kernel crates,
+then the build. It is written into every log, to say who wrote it. **It is no wall:** a server goes on with what another version stored as long
+as both lay a machine out in the same way.
+
+The **guest version** (`GUEST_VERSION` in `crates/crystal/src/lib.rs`) is a number raised by hand when guests are meant to see something else.
+
+Whether machines move to another version depends on the layout of the stored state, the line `data` of `snowglob version` (also in
+`MANIFEST.json`): the same line reads the other's machines, in both directions, another one refuses them. The notes of a release must say
+which it is. What an operator does is in [OPERATING.md](OPERATING.md#update).
+
+Checkpoints carry the name of their layout, `state/N/HASH`. The hash is over the stored fields with their types and the
+functions that write them (`crates/base-server/layout.rs`): each one called `encode` or `enc` in `fs`, `kernel`, `net` and `server`, and each
+use of `Enc` in the server, so a new writer counts by itself; comments, checks, tests and readers do not. The records of the store below
+(`crates/storage/src/tree.rs`) count too. Raise N in
+`crates/base-server/src/hub.rs` when a stored value gets another meaning. A server given another layout does not start and changes
+no file. If the text of a writer changes but not one byte of what it writes, `SAME` in `layout.rs` keeps the old name; show that with
+`crates/base-server/tests/upgrade.py OLD NEW DIR`, which stores with one program and goes on with the other, in both directions.
+
+**From a version with the RISC-V engines** (until December 2026: `--engine jit` or `interp`, the default then): its sessions hold programs for
+another processor and can't be taken over. The new server refuses the data directory, names the reason and changes nothing. Fetch files out
+of the sessions with the old version, and start the new one with another directory.
+
+**From any version before the fourth train** (906fdedf, 25 December 2026), those with `--engine native` too: more of a machine is stored now
+(threads that are traced, waiting connections, what of a session was never stored, limits), so its layout has another name. The new server
+doesn't start on an older directory, says so and changes nothing in it; the old version goes on with it. An older server refuses a new
+directory in the same way. To take work along, fetch the files with the old version and start the new one with another directory.
+
+**No way back from images of more than 4 GiB** (after f9de542c). Copies of sessions are stored in a way older versions can't read, and so are images of
+more than 4 GiB. Older versions don't start on a directory that has one of them ("written as state/large-..."), and change nothing in it. In a
+directory without them they start as before; with `--store tree` one copy made is enough, also when it is deleted again. This version reads the
+directories of older ones with the same layout. **Not marked:** directories written by builds between those two, which nobody was given.
+
+**From before the shares of the disk** (`data` line `state/8/...`, and the log has another first line), 906fdedf included: stored machines of older versions are refused
+and left alone, by the new server as by older ones the other way round. The way out is the same as above; templates are pulled again.
+
+**From before gifts were removed** (26 December 2026, after dea16571): a list that only they used is no longer stored with a machine, so the layout has another name again. The same way out.
+
+## Making a release
+```
+scripts/check.sh full
+packaging/release.sh --verify            # artifacts in target/dist
+packaging/try.sh                         # installs them as their README says, and uses them
+packaging/update.sh OLD NEW              # for each version in use, with its snowglob
+```
+`release.sh` builds from an export of the commit, never from the working tree. The toolchain is pinned in
+`packaging/toolchain`, dependencies in `Cargo.lock`; build paths are mapped away and all times are the
+commit's, so the same commit gives the same bytes. `--verify` builds twice in different directories and
+compares. Anyone can check a published binary by running it on the commit in `MANIFEST.json`.
+
+| artifact (per processor) | contents |
+|---|---|
+| `snowglob-V-ARCH-linux.tar.gz` | static program, Python wheels, examples, systemd files, SBOM, licences, and INSTALL (as README), OPERATING, LIMITS, HTTP_API and SDK |
+| `….image.tar` | container image, OCI layout |
+| `….deb` | the same program, unit and user for Debian and Ubuntu |
+| `….sbom.cdx.json` | CycloneDX 1.5: crates with checksums, Rust's library, musl, fonts |
+| `….debug.gz` | debug symbols of the stripped program |
+| `MANIFEST.json`, `SHA256SUMS` | versions, commit, toolchain, checksums |
+
+`SHA256SUMS` proves nothing about origin. Signing needs a key only the owner should hold, for example
+`ssh-keygen -Y sign -n snowglob -f KEY SHA256SUMS`.
+
+## What a release still needs from the owner
+Everything else is built and tried here; these are decisions or need an account.
+
+1. A **licence** for snowglob itself (below).
+2. A **signing key**, and a place where its public half can be found.
+3. **Where to get it**: a download page, a container registry, package sites for `snowglob-sdk` and `snowglob-mcp` (Python) and `snowglob-sdk` (npm). The names
+   there have not been checked.
+4. An address for **reports of security holes** and for questions.
+
+## Open before a release
+The list of December 2026 was made with the engines for RISC-V. `scripts/check.sh full` as a whole has not been run since they are gone.
+
+## Licences
+`packaging/deny.toml` allows permissive licences only, with one exception: `imbl` and `imbl-sized-chunks`
+are MPL-2.0. That does not affect our own code, but recipients must be told where to get the source of those
+two crates, and any patch to them must be published. `THIRD-PARTY.txt` carries the notice and every licence
+text; `inventory.py` fails if a crate comes without one (texts missing from crates are in
+`packaging/licences/`). The console's fonts are under the OFL-1.1.
+
+snowglob itself has no licence file yet. The owner has to choose one before anything is published.
+
+`packaging/advisories.sh` matches `Cargo.lock` against a local copy of the RustSec database, so the list
+of dependencies is not sent anywhere.

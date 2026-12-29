@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Run the compatibility suite through an adapter and compare with the committed results.
+
+  ./run                                  everything, on qemu-user
+  ./run --adapter 'mote run-root'        everything, on mote (any command that follows the contract)
+  ./run c/files sh py/sqlite3            only these areas or ids
+  ./run --variant musl -j 8 --timeout-scale 5
+  ./run --list
+  ./run --bless [prefix]                 write what this adapter prints as the expected result
+
+Exit status 0 if nothing failed. README.md describes the adapter contract and the statuses.
+"""
+import argparse, collections, concurrent.futures, difflib, json, os, pathlib, re, shlex, shutil
+import signal, subprocess, sys, tempfile, threading, time, tomllib
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOTS = HERE / "build" / "roots"
+EXP = HERE / "expected"
+
+Test = collections.namedtuple("Test", "id area variant root argv timeout")
+
+
+def header_timeout(path, default):
+    m = re.search(rb"timeout: (\d+)", path.read_bytes()[:400])
+    return int(m[1]) if m else default
+
+
+def discover(native):
+    tests = []
+    for f in sorted(HERE.glob("c/*/*.c")):
+        name = f.relative_to(HERE / "c").with_suffix("").as_posix()
+        for v in ["glibc"] if native else ["glibc", "musl"]:
+            tests.append(Test(f"c/{name}", "c/" + f.parent.name, v, "c-native" if native else "c",
+                              (f"/{v}/{name}",), header_timeout(f, 20)))
+    if native:
+        return tests
+    for f in sorted(HERE.glob("sh/*.sh")):
+        tests.append(Test(f"sh/{f.stem}", "sh", "", "alpine", ("/bin/sh", f"/compat/sh/{f.name}"),
+                          header_timeout(f, 60)))
+    for f in sorted(HERE.glob("py/*.py")):
+        tests.append(Test(f"py/{f.stem}", "py", "", "python", ("python3", f"/compat/py/{f.name}"),
+                          header_timeout(f, 120)))
+    lst = HERE / "cpython.txt"
+    for line in lst.read_text().splitlines() if lst.exists() else []:
+        line = line.split("#")[0].split()
+        if line:
+            tests.append(Test(f"cpython/{line[0]}", "cpython", "", "python",
+                              ("python3", "/compat/cpython_run.py", *line), 600))
+    return tests
+
+
+def install():
+    """Copy the scripts into the image roots (the C programs are built there by ./bundle)."""
+    for d in ("c", "c-native"):
+        r = ROOTS / d
+        if r.exists():
+            (r / "etc").mkdir(exist_ok=True)
+            (r / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000::/:/bin/sh\n")
+            (r / "etc/group").write_text("root:x:0:\nuser:x:1000:\n")
+    for root, sub in (("alpine", "sh"), ("python", "py")):
+        r = ROOTS / root
+        if r.exists() and (HERE / sub).exists():
+            shutil.rmtree(r / "compat" / sub, ignore_errors=True)
+            shutil.copytree(HERE / sub, r / "compat" / sub, ignore=shutil.ignore_patterns("__pycache__"))
+    r = ROOTS / "python"
+    if r.exists():
+        (r / "compat").mkdir(exist_ok=True)
+        shutil.copy(HERE / "cpython_run.py", r / "compat")
+        # The image ships without the `test` package; tests start interpreters that import it.
+        lib = r / "usr/local/lib/python3.12/test"
+        if (HERE / "build/cpython/test").exists() and not lib.exists():
+            shutil.copytree(HERE / "build/cpython/test", lib)
+
+
+ENV = ["TZ=UTC", "PYTHONDONTWRITEBYTECODE=1"]
+CWD = "/tmp/t"
+LIMIT = 1 << 20  # bytes of output kept per stream; a test that prints more is stopped
+
+
+def finish(o, rc):
+    o = o.decode("utf-8", "backslashreplace")
+    if o and not o.endswith("\n"):
+        o += "\n[no newline at end]\n"
+    return o + (rc if isinstance(rc, str) else f"[exit {rc}]\n")
+
+
+def execute(adapter, t, scale):
+    cmd = [*adapter, *(x for e in ENV for x in ("--env", e)), "--cwd", CWD, str(ROOTS / t.root), *t.argv]
+    t0 = time.monotonic()
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, start_new_session=True)
+    data = [bytearray(), bytearray()]
+    why = []
+
+    def kill(reason):
+        why.append(reason)
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    def pump(f, buf):
+        while b := f.read1(65536):
+            if len(buf) < LIMIT:
+                buf += b
+            elif not why:
+                kill("[too much output]\n")
+
+    threads = [threading.Thread(target=pump, args=x) for x in ((p.stdout, data[0]), (p.stderr, data[1]))]
+    timer = threading.Timer(t.timeout * scale, kill, ["[timeout]\n"])
+    for x in (*threads, timer):
+        x.start()
+    p.wait()
+    timer.cancel()
+    for x in threads:
+        x.join()
+    return finish(data[0], why[0] if why else p.returncode), data[1].decode("utf-8", "replace"), time.monotonic() - t0
+
+
+def batch(cmd, tests, scale):
+    """A batch adapter gets a directory with jobs.json and leaves N.out, N.err and N.rc ("status seconds")."""
+    with tempfile.TemporaryDirectory(dir=HERE / "build") as d:
+        d = pathlib.Path(d)
+        (d / "jobs.json").write_text(json.dumps([dict(
+            id=t.id, root=t.root, argv=t.argv, env=ENV, cwd=CWD, timeout=t.timeout * scale) for t in tests]))
+        r = subprocess.run([*cmd, str(d)])
+        if (d / "console.log").exists():
+            shutil.copy(d / "console.log", HERE / "results")
+        if r.returncode:
+            sys.exit(r.returncode)
+        res = {}
+        for i, t in enumerate(tests):
+            rc, secs = (d / f"{i}.rc").read_text().split()
+            res[t] = (finish((d / f"{i}.out").read_bytes(), "[timeout]\n" if int(secs) >= t.timeout * scale else int(rc)),
+                      (d / f"{i}.err").read_text(errors="replace"), float(secs))
+        return res
+
+
+def expected(t, adapter_name):
+    """(correct result, known deviation of this adapter), either may be None. A libc-specific file wins."""
+    def read(base):
+        for n in ([f"{t.id}.{t.variant}.out"] if t.variant else []) + [f"{t.id}.out"]:
+            if (base / n).exists():
+                return (base / n).read_text()
+    return read(EXP), read(EXP / "deviations" / adapter_name)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("prefix", nargs="*")
+    ap.add_argument("--adapter", default=str(HERE / "adapters/qemu-user"))
+    ap.add_argument("--batch", metavar="CMD", help="a batch adapter, such as adapters/linux-vm")
+    ap.add_argument("--name", help="adapter name for deviations (default: file name of the command)")
+    ap.add_argument("-j", type=int, default=os.cpu_count())
+    ap.add_argument("--timeout-scale", type=float, default=1)
+    ap.add_argument("--variant", choices=["glibc", "musl"])
+    ap.add_argument("--native", action="store_true", help="the x86-64 builds of the C tests")
+    ap.add_argument("--repeat", type=int, default=1, help="run each test N times; all must agree")
+    ap.add_argument("--bless", action="store_true")
+    ap.add_argument("--bless-deviation", action="store_true",
+                    help="record failures as known deviations of this adapter; each needs an entry in deviations.toml")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--install", action="store_true", help="only copy the scripts into the roots")
+    ap.add_argument("--out", default=str(HERE / "results"))
+    a = ap.parse_args()
+    # A background shell starts us with these ignored, and an ignored signal is inherited by exec.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+
+    adapter = shlex.split(a.batch or a.adapter)
+    name = a.name or os.path.basename(adapter[0])
+    pick = lambda i: not a.prefix or any(i == p or i.startswith(p.rstrip('/') + '/') for p in a.prefix)
+    tests = [t for t in discover(a.native) if pick(t.id) and a.variant in (None, t.variant)]
+    if a.list:
+        print("\n".join(f"{t.id} {t.variant}".strip() for t in tests))
+        return 0
+    if a.install:
+        install()
+        return 0
+    if not tests:
+        sys.exit("no test matches")
+    install()
+    missing = [t for t in tests if not (ROOTS / t.root).exists()
+               or t.id.startswith("c/") and not (ROOTS / t.root / t.argv[0][1:]).exists()]
+    if missing:
+        sys.exit(f"{len(missing)} tests have no program or root (first: {missing[0].id}); run ./bundle")
+
+    out = pathlib.Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    if not a.prefix:
+        for f in out.glob("*.txt"):  # logs of the previous full run
+            f.unlink()
+    quirks = {q["test"]: q for q in tomllib.loads((HERE / "deviations.toml").read_text())["deviation"] if q["adapter"] == name}
+
+    done = batch(adapter, tests, a.timeout_scale) if a.batch else None
+
+    def one(t):
+        good, dev = expected(t, name)
+        status, got, err, dt = None, "", "", 0
+        for _ in range(a.repeat):
+            got, err, d = done[t] if done else execute(adapter, t, a.timeout_scale)
+            dt = max(dt, d)
+            if a.bless:
+                return t, "bless", got, err, dt, good
+            s = ("pass" if got == good else "known" if got == dev and t.id in quirks else "new" if good is None else
+                 "timeout" if got.endswith("[timeout]\n") else "fail")
+            if s != "pass" and status in (None, "pass", "known") or status is None:
+                status = s
+                if s not in ("pass", "known"):
+                    break
+        return t, status, got, err, dt, good
+
+    results = []
+    # Long tests first, so that none of them is left running alone at the end.
+    order = sorted(tests, key=lambda t: -t.timeout)
+    with concurrent.futures.ThreadPoolExecutor(a.j) as ex:
+        for t, status, got, err, dt, good in ex.map(one, order):
+            label = f"{t.id} {t.variant}".strip()
+            results.append(dict(id=t.id, variant=t.variant, area=t.area, status=status, seconds=round(dt, 2)))
+            log = out / (t.id.replace("/", "_") + ("." + t.variant if t.variant else "") + ".txt")
+            log.unlink(missing_ok=True)
+            if status == "bless" and err:
+                log.write_text(err)
+            if status in ("fail", "timeout", "new"):
+                diff = "".join(difflib.unified_diff((good or "").splitlines(True), got.splitlines(True),
+                                                    "expected", name))
+                log.write_text(diff + "\n--- stderr\n" + err)
+                print(f"{status.upper():8}{label}  ({dt:.1f}s)  {log}")
+
+            if a.bless_deviation and status in ("fail", "timeout"):
+                if t.id not in quirks:
+                    print("  not recorded: no entry in deviations.toml")
+                else:
+                    f = EXP / "deviations" / name / f"{t.id}{'.' + t.variant if t.variant else ''}.out"
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_text(got)
+            if status == "bless":
+                f = EXP / f"{t.id}.out"
+                f.parent.mkdir(parents=True, exist_ok=True)
+                if t.variant == "musl" and f.exists() and f.read_text() != got:
+                    f = EXP / f"{t.id}.musl.out"
+                    print("libc-specific result:", label)
+                f.write_text(got)
+
+    areas = collections.defaultdict(collections.Counter)
+    for r in results:
+        areas[r["area"]][r["status"]] += 1
+        areas["total"][r["status"]] += 1
+    cols = ["pass", "known", "fail", "timeout", "new"] if not a.bless else ["bless"]
+    total = areas.pop("total")
+    lines = [f"| area | {' | '.join(cols)} | total |", "|---|" + "---:|" * (len(cols) + 1)]
+    for k, c in [*sorted(areas.items()), ("**total**", total)]:
+        lines.append(f"| {k} | {' | '.join(str(c[s]) for s in cols)} | {sum(c.values())} |")
+    table = "\n".join(lines)
+    results.sort(key=lambda r: (r["id"], r["variant"]))
+    detail = "\n".join(f"* {r['status']}: `{r['id']}` {r['variant']}" + (
+        f": {quirks[r['id']]['reason']}" if r["status"] == "known" and r["id"] in quirks else "")
+        for r in results if r["status"] not in ("pass", "bless"))
+    (out / "table.md").write_text(f"# {name}\n\n{table}\n\n{detail}\n")
+    (out / "results.json").write_text(json.dumps(results, indent=1))
+    print(table)
+    return 0 if not (total["fail"] + total["timeout"] + total["new"]) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

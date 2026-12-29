@@ -1,0 +1,79 @@
+tcp, two users on one port
+  root, shared: ok
+  root again: ok
+  user 1000, shared: EADDRINUSE
+  user 1000, another address: EADDRINUSE
+  user 1000, alone: EADDRINUSE
+  user 1000, shared: ok
+  root, on the port of 1000: EADDRINUSE
+  user 1001: EADDRINUSE
+  user 1000, another process: ok
+tcp, two user namespaces, one network
+  0 in one, 1000 outside: ok
+  0 in another, 1001 outside: EADDRINUSE
+  1000 outside: ok
+  0 in a third, 1000 outside: ok
+  0 outside: EADDRINUSE
+tcp, two networks
+  first: ok
+  second: ok
+  of 64 from the second: 64 there, 0 in the first
+  of 64 from the first: 64 there
+  from a third, where nobody has it: ECONNREFUSED
+  a socket from the first, in the second: EADDRINUSE
+  and one that connects: ok
+  first, shared: ok
+  second, shared: ok
+  of 64 from the second: 64 there, 0 in the first
+  of 64 from the first: 64 there
+  from a third, where nobody has it: ECONNREFUSED
+  a socket from the first, in the second: ok
+  and one that connects: ok
+tcp, ports of the kernel's choice
+  another user on it: EADDRINUSE
+  in another network: ok
+udp, two users on one port
+  root, shared: ok
+  root again: ok
+  user 1000, shared: EADDRINUSE
+  user 1000, another address: EADDRINUSE
+  user 1000, alone: EADDRINUSE
+  user 1000, shared: ok
+  root, on the port of 1000: EADDRINUSE
+  user 1001: EADDRINUSE
+  user 1000, another process: ok
+udp, two user namespaces, one network
+  0 in one, 1000 outside: ok
+  0 in another, 1001 outside: EADDRINUSE
+  1000 outside: ok
+  0 in a third, 1000 outside: ok
+  0 outside: EADDRINUSE
+udp, two networks
+  first: ok
+  second: ok
+  of 64 from the second: 64 there, 0 in the first
+  of 64 from the first: 64 there
+  from a third, where nobody has it: ECONNREFUSED
+  a socket from the first, in the second: EADDRINUSE
+  and one that connects: ok
+  first, shared: ok
+  second, shared: ok
+  of 64 from the second: 64 there, 0 in the first
+  of 64 from the first: 64 there
+  from a third, where nobody has it: ECONNREFUSED
+  a socket from the first, in the second: ok
+  and one that connects: ok
+udp, ports of the kernel's choice
+  another user on it: EADDRINUSE
+  in another network: ok
+names without a file, two networks
+  first: ok
+  again: EADDRINUSE
+  connect from the second: ECONNREFUSED
+  with a socket of the first: ok
+  the same name in the second: ok
+  now with a new socket: ok
+  and with one of the first: ok
+  arrived in the second: ok
+  and more: EAGAIN
+  arrived in the first: ok, ok, EAGAIN

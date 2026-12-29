@@ -1,0 +1,36 @@
+semctl(id, 0, SETALL, u) = 0
+op(id, 0, -1, 0) = 0
+op(id, 0, -1, IPC_NOWAIT) = -1 EAGAIN
+op(id, 1, 5, 0) = 0
+semctl(id, 1, GETVAL) = 7
+op(id, 9, 1, 0) = -1 EFBIG
+op(id, 2, 0, 0) = 0
+op(id, 1, 0, IPC_NOWAIT) = -1 EAGAIN
+semop(id, both, 2) = -1 EAGAIN
+semctl(id, 1, GETVAL) = 7
+semtimedop(id, &b, 1, &t) = -1 EAGAIN
+op(id, 0, -1, 0) = 0
+semctl(id, 2, GETVAL) = 1
+child: exit 0
+semctl(id, 2, GETVAL) = 0
+semctl(id, 0, IPC_RMID) = 0
+waiter: -1 EIDRM
+waiter: exit 0
+semctl(id, 0, GETVAL) = -1 EINVAL
+msgsnd(q, &m, 10, 0) = 0
+msgsnd(q, &m, 10, 0) = 0
+msgsnd(q, &m, 10, 0) = 0
+msgrcv(q, &m, 32, 2, 0) = 10
+message 2
+msgrcv(q, &m, 4, 0, 0) = -1 E2BIG
+msgrcv(q, &m, 4, 0, MSG_NOERROR) = 4
+m.t = 1
+msgrcv(q, &m, 32, -5, 0) = 10
+m.t = 3
+msgrcv(q, &m, 32, 0, IPC_NOWAIT) = -1 ENOMSG
+msgsnd(q, &m, 1, 0) = -1 EINVAL
+msgctl(q, IPC_STAT, &d) = 0
+d.msg_qnum = 0
+msgctl(q, IPC_RMID, 0) = 0
+msgsnd(q, &m, 1, 0) = -1 EINVAL
+[exit 0]

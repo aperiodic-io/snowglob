@@ -1,0 +1,23 @@
+{
+  "name": "prisma-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "prisma generate",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "^7",
+    "@prisma/client": "^7",
+    "pg": "^8"
+  },
+  "devDependencies": {
+    "snowglob-testkit": "file:../../js",
+    "prisma": "^7",
+    "vitest": "^5"
+  },
+  "snowglob-testkit": {
+    "seed": "npx prisma migrate deploy && npx prisma db seed",
+    "inputs": ["prisma/**", "prisma.config.ts"]
+  }
+}

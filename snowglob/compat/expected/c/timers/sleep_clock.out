@@ -1,0 +1,39 @@
+clock_gettime(id[i], &a) = 0
+back = 0
+a.tv_nsec >= 0 && a.tv_nsec < 1000000000: yes
+clock_gettime(id[i], &a) = 0
+back = 0
+a.tv_nsec >= 0 && a.tv_nsec < 1000000000: yes
+clock_gettime(id[i], &a) = 0
+back = 0
+a.tv_nsec >= 0 && a.tv_nsec < 1000000000: yes
+clock_gettime(id[i], &a) = 0
+back = 0
+a.tv_nsec >= 0 && a.tv_nsec < 1000000000: yes
+clock_gettime(id[i], &a) = 0
+back = 0
+a.tv_nsec >= 0 && a.tv_nsec < 1000000000: yes
+clock_gettime(id[i], &a) = 0
+back = 0
+a.tv_nsec >= 0 && a.tv_nsec < 1000000000: yes
+clock_gettime(id[i], &a) = 0
+back = 0
+a.tv_nsec >= 0 && a.tv_nsec < 1000000000: yes
+clock_gettime(id[i], &a) = 0
+back = 0
+a.tv_nsec >= 0 && a.tv_nsec < 1000000000: yes
+clock_gettime(77, &a) = -1 EINVAL
+clock_getres(CLOCK_MONOTONIC, &a) = 0
+a.tv_sec == 0 && a.tv_nsec >= 1: yes
+now_ms() - t >= 29: yes
+now_ms() - t < 2000: yes
+clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &a, 0) = 0
+now_ms() - t >= 28: yes
+clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &a, 0) = 0
+nanosleep(&a, 0) = -1 EINVAL
+nanosleep(&a, 0) = -1 EINVAL
+time(0) > 1500000000: yes
+gettimeofday(&tv, 0) = 0
+labs(b.tv_sec - tv.tv_sec) <= 1: yes
+(b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 45: yes
+[exit 0]

@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+snowglob-flake = { path = "crates/flake" }
+snowglob-glint = { path = "crates/glint" }
+snowglob-flurry = { path = "crates/flurry" }
+snowglob-fs = { path = "crates/fs" }
+snowglob-crystal = { path = "crates/crystal" }
+snowglob-storage = { path = "crates/storage" }
+snowglob-mold = { path = "crates/mold" }
+snowglob-base-sched = { path = "crates/base-sched" }
+snowglob-base-edge = { path = "crates/base-edge" }
+snowglob-dome = { path = "crates/dome" }
+snowglob-seal = { path = "crates/seal" }
+libc = "0.2"
+imbl = "7"
+
+[profile.release]
+debug = 1
+panic = "unwind"
+# What a guest, a helper or a client hands us is decoded there: a slip in its arithmetic must stop, not give a wrong value.
+[profile.release.package.snowglob-seal]
+overflow-checks = true
+[profile.dev]
+opt-level = 1

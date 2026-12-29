@@ -1,0 +1,32 @@
+wait(NULL) = -1 ECHILD
+waitpid(p, &st, 0) == p: yes
+exit(300): exit 44
+waitpid(p, &st, 0) = -1 ECHILD
+waitpid(p, &st, WNOHANG) = 0
+waitpid(-1, &st, WNOHANG) = 0
+child: exit 1
+self kill: killed by SIGKILL
+abort: killed by SIGABRT
+segv: killed by SIGSEGV
+term: killed by SIGTERM
+waitpid(1, &st, 0) = -1 ECHILD
+waitpid(-1, &st, 0x1000000) = -1 EINVAL
+waitpid(-1, &st, 0) = -1 ECHILD
+code = 210
+waitid(P_PID, p, &si, WEXITED | WNOWAIT) = 0
+si.si_pid == p: yes
+si.si_code == CLD_EXITED: yes
+si.si_status = 7
+si.si_signo == SIGCHLD: yes
+waitid(P_PID, p, &si, WEXITED) = 0
+waitid(P_PID, p, &si, WEXITED) = -1 ECHILD
+waitid(P_ALL, 0, &si, 0) = -1 EINVAL
+waitid(P_ALL, 0, &si, WEXITED) = 0
+si.si_code == CLD_KILLED: yes
+si.si_status == SIGUSR1: yes
+parent of orphan: exit 0
+read(pi[0], b, 15) = 7
+adopted
+wait(NULL) = -1 ECHILD
+waitpid(p, &st, 0) = -1 ECHILD
+[exit 0]

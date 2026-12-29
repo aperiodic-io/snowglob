@@ -1,0 +1,51 @@
+link("a", "b") = 0
+nlink("a") = 2
+link("a", "b") = -1 EEXIST
+link("nope", "z") = -1 ENOENT
+link("d", "d2") = -1 EPERM
+nlink("d") = 2
+nlink("d") = 3
+s.st_ino == t.st_ino: yes
+unlink("a") = 0
+b: "A"
+nlink("b") = 1
+unlink("b") = 0
+fstat(fd, &s) = 0
+s.st_nlink = 0
+read(fd, b, 10) = 1
+symlink("target-name", "l") = 0
+readlink("l", b, sizeof b) = 11
+target-name
+readlink("l", b, 3) = 3
+tar
+readlink("c", b, sizeof b) = -1 EINVAL
+lstat("l", &s) = 0
+120777 11
+symlink("x", "l") = -1 EEXIST
+symlink("loop1", "loop2") = 0
+symlink("loop2", "loop1") = 0
+open("loop1", O_RDONLY) = -1 ELOOP
+link("l", "l-hard") = 0
+nlink("l") = 2
+rename("p", "c") = 0
+c: "P"
+p: ENOENT
+rename("nope", "c") = -1 ENOENT
+rename("c", "d") = -1 EISDIR
+rename("d", "c") = -1 ENOTDIR
+rename("d", "d/s/inside") = -1 EINVAL
+rename("empty", "d") = -1 ENOTEMPTY
+rename("empty", "d/s") = 0
+rename("c", "c") = 0
+rn2("c", "q", RENAME_NOREPLACE) = -1 EEXIST
+rn2("c", "q", RENAME_EXCHANGE) = 0
+c: "Q"
+q: "P"
+rn2("c", "none", RENAME_EXCHANGE) = -1 ENOENT
+rn2("c", "q", RENAME_EXCHANGE | RENAME_NOREPLACE) = -1 EINVAL
+rename("q", "q2") = 0
+q: "P"
+unlink("nope") = -1 ENOENT
+unlink("") = -1 ENOENT
+rename("c", "/proc/x") = -1 EXDEV
+[exit 0]

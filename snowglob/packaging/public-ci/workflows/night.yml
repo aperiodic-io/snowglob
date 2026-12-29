@@ -1,0 +1,231 @@
+name: night
+# The public night run, prepared in the private repository and switched on only in snowglob (see
+# snowglob/packaging/public-ci/README.md). On the newest main, every night and on demand. Everything on
+# GitHub's ubuntu-latest; each part is its own job with its own timeout-minutes, all under 6 hours.
+# Each job writes the image's version and uname -r into its log, so a change of results can be told
+# from a change of host. Logs are public: they show only what the runners are.
+#
+# Speed on shared machines: the first run measures the noise of perf-gate.sh
+# against itself, and says in its log that it reports without gating until the noise is known. The
+# same holds for the instruction counts. Nothing is measured in the private repository.
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+concurrency:
+  group: night-main
+  cancel-in-progress: false
+permissions: { contents: read }
+defaults: { run: { working-directory: snowglob } }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+jobs:
+  # The proofs: Kani, Verus, TLC, heart.py. verify/tools.sh installs the provers, each at one version
+  # and checked by its hash; without them a step is skipped and says so (exit 77), which the job
+  # reports as not run, not as a pass.
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/snowglob-verify
+          key: verify-tools-${{ hashFiles('snowglob/verify/tools.sh') }}
+      - name: The provers
+        run: |
+          sudo apt-get install -qq -y default-jdk > /dev/null
+          verify/tools.sh
+      - name: heart.py (Verus)
+        run: |
+          rc=0; python3 -I verify/heart.py || rc=$?
+          [ $rc = 77 ] && { echo "heart.py: NOT RUN (Verus is not installed)"; exit 0; }
+          exit $rc
+      - name: Kani (the edges)
+        run: |
+          rc=0; python3 -I verify/edges/kani.py --jobs 4 || rc=$?
+          [ $rc = 77 ] && { echo "kani.py: NOT RUN (Kani is not installed)"; exit 0; }
+          exit $rc
+      - name: TLC (the model of pages)
+        run: |
+          rc=0; python3 -I verify/pages/run.py || rc=$?
+          [ $rc = 77 ] && { echo "pages/run.py: NOT RUN (TLC is not installed)"; exit 0; }
+          exit $rc
+      - uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/snowglob-verify
+          key: verify-tools-${{ hashFiles('snowglob/verify/tools.sh') }}
+
+  # The tests with real images, from public registries, kept in the Actions cache so that a night
+  # downloads only what changed. SNOWGLOB_REAL_DATA names the cache directory; nothing private may be in
+  # it. Needs Docker.
+  real-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m; df -h . /tmp
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, cache-on-failure: true, save-if: "true" }
+      - uses: actions/cache/restore@v4
+        with:
+          path: snowglob/target/real-data
+          key: real-images-${{ github.sha }}
+          restore-keys: |
+            real-images-
+      - name: The tests
+        run: |
+          mkdir -p target/real-data
+          rc=0
+          sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never \
+              SNOWGLOB_REAL_DATA="$GITHUB_WORKSPACE/snowglob/target/real-data" \
+              sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 100m cargo test --locked --release -p snowglob-base-server --test real -- --include-ignored --show-output --test-threads=1' || rc=$?
+          sudo chown -R "$(id -u):$(id -g)" target 2> /dev/null || true
+          echo "exit $rc"; exit $rc
+      - uses: actions/cache/save@v4
+        with:
+          path: snowglob/target/real-data
+          key: real-images-${{ github.sha }}
+
+  # The native kernel's hostile and snapshot tests in full (tests/native/test.sh ""), not the quick
+  # set: about 25 minutes on a quiet machine, longer on a shared one. The containers come from
+  # packaging/public-ci/roots.sh (Alpine's public package server alone).
+  native-full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m; date +%T
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, save-if: "true" }
+      - run: cargo build --locked --release -p pk --features hostile
+      - name: The containers
+        run: |
+          sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
+          for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
+          sudo sh tests/native/guest/setup.sh; date +%T
+      - name: The full set
+        run: |
+          sudo env PATH="$PATH" sh -c 'ulimit -c 0; exec timeout -k 20 80m tests/native/test.sh ""' 2>&1 | tee native.log
+          grep -q "ALL AS EXPECTED" native.log
+
+  # One customer against the memory of all (packaging/memory.py), in a control group as the host.
+  # Needs root and Docker.
+  memory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, save-if: "true" }
+      - run: cargo build --locked --release -p snowglob-base-server
+      - name: The memory tests
+        run: |
+          rc=0
+          for how in "--times 2" "--how rewrite" "--how files" "--multi"; do
+            sudo env PATH="$PATH" HOME="$HOME" sh -c "ulimit -c 0; exec packaging/memory.py target/release/snowglob $how" || rc=1
+          done
+          # The control: without the limits the same attack ends the server.
+          if sudo env PATH="$PATH" HOME="$HOME" packaging/memory.py target/release/snowglob -- --memory-reserve-mib 0 --tenant-mib 100000; then
+            echo "the control did not fail"; rc=1
+          fi
+          exit $rc
+
+  # The performance gate against the last night, both sides in one job so that they share the runner
+  # (the rule: both sides on the same machine, alternating, 5 rounds). The last night's commit is kept
+  # in the Actions cache; on the first run there is none, and the gate compares the commit with itself
+  # to measure the noise of a shared runner. Until the noise is known, this job REPORTS WITHOUT GATING
+  # and says so aloud in its log.
+  perf-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, save-if: "true" }
+      - name: The containers
+        run: |
+          sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
+          for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
+          sudo sh tests/native/guest/setup.sh
+      - uses: actions/cache/restore@v4
+        id: last-night
+        with:
+          path: snowglob/target/last-night-sha
+          key: night-sha-${{ github.sha }}
+          restore-keys: |
+            night-sha-
+      - name: The gate
+        run: |
+          echo "image: $(. /etc/os-release && echo "$PRETTY_NAME")  kernel: $(uname -r)"
+          if [ -f target/last-night-sha/sha ]; then
+            against=$(cat target/last-night-sha/sha)
+            echo "perf-gate.sh --against $against (the last night)"
+          else
+            against=HEAD
+            echo "perf-gate.sh --against HEAD: the FIRST run measures the noise against itself."
+            echo "REPORTS WITHOUT GATING until the noise of a shared runner is known."
+          fi
+          rc=0
+          sudo env PATH="$PATH" HOME="$HOME" sh -c "ulimit -c 0; exec timeout -k 20 160m scripts/perf-gate.sh --against $against" || rc=$?
+          if [ ! -f target/last-night-sha/sha ]; then
+            echo "first run: the noise above is what a shared runner adds; the gate is not active yet."
+            exit 0
+          fi
+          exit $rc
+      - name: Keep this night's commit for the next
+        run: |
+          mkdir -p target/last-night-sha
+          git rev-parse HEAD > target/last-night-sha/sha
+      - uses: actions/cache/save@v4
+        with:
+          path: snowglob/target/last-night-sha
+          key: night-sha-${{ github.sha }}
+
+  # gitleaks over the tree: no secret reaches the public repository.
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"
+      - name: gitleaks
+        run: |
+          # The SHA-256 of the release's archive, as gitleaks_8.24.3_checksums.txt of the same release gives it (28 December 2026).
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz
+          echo "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c
+          tar xf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --log-opts="--all" .

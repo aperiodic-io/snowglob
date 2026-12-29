@@ -1,0 +1,22 @@
+read(p[0], b, 1) = -1 EINTR
+hits = 1
+child: exit 0
+read(p[0], b, 1) = 1
+read(p[0], b, 1) = 1
+hits = 2
+child: exit 0
+waitpid(c, &st, 0) = -1 EINTR
+child: exit 0
+waitpid(c, &st, 0) == c: yes
+poll(&f, 1, 5000) = -1 EINTR
+child: exit 0
+nanosleep(&t, &rem) = -1 EINTR
+rem.tv_sec == 4 && rem.tv_nsec > 0: yes
+child: exit 0
+clock_nanosleep(CLOCK_MONOTONIC, 0, &t, &rem) = EINTR
+child: exit 0
+pause() = -1 EINTR
+child: exit 0
+read(p[0], b, 1) = 1
+child: exit 0
+[exit 0]

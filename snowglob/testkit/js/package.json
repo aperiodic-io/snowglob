@@ -1,0 +1,70 @@
+{
+  "name": "snowglob-testkit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Every test gets its own copy of a seeded Postgres: Vitest, Jest and anything else on Node",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./setup": {
+      "types": "./src/setup.d.ts",
+      "default": "./src/setup.js"
+    },
+    "./vitest": {
+      "types": "./src/vitest.d.ts",
+      "default": "./src/vitest.js"
+    },
+    "./vitest-file": {
+      "types": "./src/empty.d.ts",
+      "default": "./src/vitest-file.js"
+    },
+    "./teardown": {
+      "types": "./src/teardown.d.ts",
+      "default": "./src/teardown.js"
+    },
+    "./jest": {
+      "types": "./src/jest.d.ts",
+      "default": "./src/jest.js"
+    }
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "peerDependencies": {
+    "jest-environment-node": "*",
+    "snowglob-sdk": "*",
+    "pg": ">=8",
+    "vitest": ">=2"
+  },
+  "peerDependenciesMeta": {
+    "jest-environment-node": {
+      "optional": true
+    },
+    "snowglob-sdk": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    },
+    "vitest": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "jest": "^30",
+    "pg": "^8",
+    "vitest": "^5",
+    "typescript": ">=5.5",
+    "@types/node": "^22"
+  }
+}

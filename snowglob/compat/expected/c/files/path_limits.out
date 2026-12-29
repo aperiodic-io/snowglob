@@ -1,0 +1,16 @@
+open(n, O_CREAT | O_WRONLY, 0644) = ok
+unlink(n) = 0
+open(n, O_CREAT | O_WRONLY, 0644) = -1 ENAMETOOLONG
+mkdir(n, 0755) = -1 ENAMETOOLONG
+open(p, O_RDONLY) = -1 ENAMETOOLONG
+open(p, O_RDONLY) = ok
+open(p, O_RDONLY) = -1 ENAMETOOLONG
+open("d////f", O_RDONLY) = ok
+open(".//d/./../d/f", O_RDONLY) = ok
+open("odd \n\xff\x01name", O_CREAT | O_WRONLY, 0644) = ok
+access("odd \n\xff\x01name", F_OK) = 0
+s40: "deep"
+s41: ELOOP
+pathconf(".", _PC_NAME_MAX) = 255
+pathconf(".", _PC_PATH_MAX) = 4096
+[exit 0]

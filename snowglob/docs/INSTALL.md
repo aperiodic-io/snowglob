@@ -1,0 +1,206 @@
+# Installing snowglob
+
+snowglob runs whole Linux programs in small machines that can be copied while they run. It needs no KVM and no root.
+
+**You need** a Linux host with an x86-64 processor, a kernel with Landlock (5.13 or later; which ones we tried is in
+[LIMITS.md](LIMITS.md)), 2 GB of memory and a few GB of disk. The program is static: no library, no container engine.
+There is no version for ARM.
+
+**Whose code may run in it:** your own. For strangers' code read [LIMITS.md](LIMITS.md) first.
+
+**Don't start snowglob as root.** It gives up root's rights before a guest runs, and its data directory then has to belong to root; but a user of its own leaves
+less to lose if there is a fault in snowglob. The service, the package and the image below have one. By hand: `setpriv --reuid UID --regid GID --clear-groups snowglob
+serve ...`. Only `--network-user`, which gives the process that connects a user besides snowglob's, needs a start as root.
+
+## Try it, as an ordinary user
+
+In a directory with the archive and `SHA256SUMS`:
+
+<!-- try: start -->
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+tar xzf snowglob-*-x86_64-linux.tar.gz
+cd snowglob-*-x86_64-linux
+./snowglob check                                              # what this host lacks, if anything
+./snowglob serve --console                                    # --console: the web console too, not only the API
+```
+
+The first start fetches `python:3.12-alpine` from Docker Hub and prints an API key. Wait for `template default is ready`. No
+access to Docker Hub? See [Images](#images). Then, in a second terminal:
+
+<!-- try: first -->
+```sh
+cd snowglob-*-x86_64-linux
+export SNOWGLOB_API_KEY=$(./snowglob keys add me | head -n 1)     # or the key that the server printed
+./snowglob exec 'uname -a; python3 --version'                 # in a machine that is thrown away
+./snowglob exec -s demo 'echo hello > f'                      # in one named demo, which stays
+./snowglob exec -s demo 'cat f'
+```
+
+From Python 3.9 or later, with the copying that snowglob is for:
+
+<!-- try: python -->
+```sh
+python3 -m venv ~/snowglob-venv
+~/snowglob-venv/bin/pip install python/snowglob_sdk-*.whl
+~/snowglob-venv/bin/python - <<'PY'
+from snowglob import Snowglob
+with Snowglob() as snowglob, snowglob.machine() as m:
+    m.exec("echo prepared > state").check()
+    with m.fork(3) as copies:
+        print(copies.run(["cat state", "echo changed > state; cat state", "ls"]))
+    print(m.exec("cat state").output)
+PY
+```
+
+Your machines are in `~/.local/share/snowglob` and survive a restart of the server. Ctrl-C stops it.
+
+**An agent**, with a scripted model in the place of yours: tools that run in a machine, and a bad step that is undone.
+
+<!-- try: agent -->
+```sh
+~/snowglob-venv/bin/python examples/agent.py
+```
+
+**A test suite with Postgres**, in which each test gets a running server of its own: a copy of one that was prepared once.
+
+<!-- try: tests -->
+```sh
+~/snowglob-venv/bin/pip install pytest 'psycopg[binary]'
+~/snowglob-venv/bin/pytest -v examples/postgres_tests
+```
+
+`conftest.py` there is what you would take over. An agent that speaks MCP: `python/snowglob_mcp-*.whl`. The web console is at the
+address the server prints, as it was started with `--console`; sign in with the admin token. Without the option there is none.
+
+## As a service
+
+On Debian and Ubuntu:
+
+<!-- try: deb -->
+```sh
+sudo apt-get install ./snowglob-*-x86_64-linux.deb
+sudo systemctl enable --now snowglob
+sudo journalctl -u snowglob -o cat                            # the keys, shown once; and whether the template is ready
+```
+
+Elsewhere, from the unpacked archive:
+
+<!-- try: unit -->
+```sh
+sudo install -m 755 snowglob /usr/bin/
+sudo install -Dm 644 systemd/snowglob.sysusers.conf /usr/lib/sysusers.d/snowglob.conf
+sudo systemd-sysusers snowglob.conf
+sudo install -Dm 644 systemd/snowglob.service /etc/systemd/system/snowglob.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now snowglob
+```
+
+The service runs as the user `snowglob` without capabilities, listens on 127.0.0.1:8787 and writes only to `/var/lib/snowglob`. Other
+commands find that directory with `--data`, as this user:
+
+<!-- try: service -->
+```sh
+sudo -u snowglob snowglob keys add me --data /var/lib/snowglob
+```
+
+Options go into `sudo systemctl edit snowglob`. Clear `ExecStart=` first, then give it with the options; set `MemoryMax=` for the host.
+
+## As a container
+
+<!-- try: image -->
+```sh
+docker load -i snowglob-*-x86_64-linux.image.tar
+docker run -d --name snowglob --read-only --cap-drop ALL --security-opt no-new-privileges \
+    -v snowglob:/data -p 127.0.0.1:8787:8787 snowglob:0.1.0
+docker logs snowglob                                          # the keys, shown once
+```
+
+The image holds the static program, its licences and SBOM, and nothing else; it runs as uid 65532. A bind-mounted
+`/data` must be writable by that user. Other commands: `docker exec snowglob snowglob keys add me --data /data`.
+
+## Machines that may reach the internet
+
+**Experimental.** A machine reaches nothing outside, so `pip install` or `git clone` fail in it, until two have agreed. You write down what is allowed, `rules.json`:
+
+```json
+{"allow": [{"preset": "pypi"}, {"preset": "npm"}, {"preset": "github"}, {"host": "api.example.com"}]}
+```
+
+and start with `snowglob serve --network rules.json`. A client then asks for what it needs of that:
+
+```python
+with snowglob.machine(network={"allow": [{"preset": "pypi"}]}) as m:
+    m.exec("pip install -q requests", timeout=120, check=True)
+```
+
+* As a service: the file goes to `/etc/snowglob-network.json`, readable by the user `snowglob`; add `--network /etc/snowglob-network.json` to `ExecStart=`.
+* In the container: `-v ./rules.json:/rules.json:ro -v snowglob-network:/data.network`, and the whole command after the image's name:
+  `serve --listen 0.0.0.0:8787 --data /data --network /rules.json`.
+* Private addresses, plain connections, limits, secrets that a machine uses without seeing them, and the log: [NETWORK.md](NETWORK.md).
+
+## Images
+
+snowglob runs linux/amd64 images of any registry. Give `--image` to `snowglob serve` for the default template, or make
+templates over the API.
+
+**An image without a registry**, one that you built yourself for instance:
+
+<!-- try: load -->
+```sh
+docker save myteam/app:1 | ./snowglob image load -            # or: ./snowglob image load app.tar
+./snowglob serve --image local:myteam/app:1
+```
+
+* Everywhere an image is asked for its name is `local:` and the name it had in Docker. `snowglob image list` shows them, `snowglob image rm local:myteam/app:1` removes one;
+  machines that were made from it go on.
+* It works beside a running server. Templates over the API take these names too.
+* `docker save`, `podman save` and OCI layouts, compressed or not. Not `docker export`: that has the files, but not what to start and with which variables.
+* With `--data` as everywhere. As a service: `docker save myteam/app:1 | sudo -u snowglob snowglob image load - --data /var/lib/snowglob`. In a container:
+  `docker save myteam/app:1 | docker exec -i snowglob snowglob image load - --data /data`. With `--multi` also `--tenant NAME`: customers don't see each other's.
+* **Large images:** up to 32 GiB unpacked (4 GiB with `--multi` or `--demo`, `--image-mib` allows more). A template over the API takes 2 GiB unless it says more:
+  `"size_mib": 8192`. While a template is made it needs twice the unpacked size and the layers on the disk of the data directory.
+
+**A registry of your own** is named once, by whoever runs the server. Until then snowglob refuses to visit private addresses,
+because clients choose the images. The password or token comes from standard input:
+
+<!-- try: registry -->
+```sh
+./snowglob registry add registry.example.com --user robot
+./snowglob serve --image registry.example.com/team/python:1
+```
+
+* It counts for every image of this registry from then on, also without a restart, for every client with a key.
+* The login is in `registries.json` in the data directory, in clear text and readable for this user only. Use a token that can only pull.
+* Without `--user` for a registry that wants no login. `--plain-http` for one without TLS, which sends the login in clear text.
+* A certificate of your own authority has to be in the host's store, or in the file that `SSL_CERT_FILE` names. A certificate signed by itself is refused.
+* `snowglob registry add docker.io --user NAME` gets you Docker Hub's limits for signed-in users.
+* As a service and in a container, add `--data` as above.
+
+**Docker Hub limits anonymous pulls** by address. `SNOWGLOB_DOCKER_MIRROR=mirror.gcr.io` in the environment of the server takes its
+public images from a mirror; one on a private address has to be added as above.
+
+**Behind a proxy** set `HTTPS_PROXY` and `NO_PROXY` for the server.
+
+## Build from source
+
+From a clone, in `snowglob/`. [rustup](https://rustup.rs) fetches the Rust version, the musl target and the components that
+`rust-toolchain.toml` names on the first `cargo`; what rustup can't install is a C compiler for musl and Python 3:
+
+    sudo apt-get install musl-tools python3      # Debian, Ubuntu; elsewhere the package that has musl-gcc
+    packaging/release.sh --quick                 # the archive in target/dist; without --quick fully optimised, slower
+    cargo build --release --bin snowglob             # or only the program, for the host's own C library
+
+`packaging/try.sh` (as root, with Docker) then tries the archive the way a new user meets it.
+
+## When it does not start
+
+| you see | do |
+|---|---|
+| `template default failed: ...` | the reason follows. The server goes on; repair it and restart, or make another template |
+| `cannot listen on ...` | something else has the port: `--listen 127.0.0.1:8790`, and `SNOWGLOB_URL` for clients |
+| `... is in use by another snowglob` | one server for each data directory: `--data DIR` for a second one |
+| `this host cannot run it`, or something about Landlock | `snowglob check` names what is missing and what to do. `--allow-no-landlock` runs with one wall less |
+| `template 'default' is still building` | wait for `template default is ready` |
+| the old image, although you gave `--image` | it counts for a new data directory only. Make a template of the other image ([HTTP_API.md](HTTP_API.md)), or use another `--data` |
+| few confined processes at the start | raise the limit for open files (`ulimit -Hn`, `LimitNOFILE=`) to 20,000 or more |

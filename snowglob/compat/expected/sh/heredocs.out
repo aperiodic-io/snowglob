@@ -1,0 +1,14 @@
+plain value sub 42 $v
+quoted $v $(echo sub) \$v
+tabs removed
+  spaces kept
+first
+second
+line: 1
+line: 2
+in function arg
+script from stdin
+x=
+168894
+PIPED
+[exit 0]

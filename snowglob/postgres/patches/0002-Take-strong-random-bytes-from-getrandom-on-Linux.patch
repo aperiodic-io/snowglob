@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] Take strong random bytes from getrandom() on Linux
+
+Correct when a machine image is resumed several times, and cheaper: OpenSSL's
+generator reseeds itself in every forked child.
+---
+ src/port/pg_strong_random.c | 41 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/src/port/pg_strong_random.c b/src/port/pg_strong_random.c
+index 5f2b248..2eaadc9 100644
+--- a/src/port/pg_strong_random.c
++++ b/src/port/pg_strong_random.c
+@@ -48,7 +48,46 @@
+ 
+ 
+ 
+-#ifdef USE_OPENSSL
++#if defined(__linux__)
++
++#include <sys/random.h>
++
++/*
++ * Ask the kernel each time instead of keeping a generator in process memory.
++ *
++ * A process may be part of a machine that is snapshotted and resumed more than
++ * once.  A user-space generator (OpenSSL's DRBG) would then hand out the same
++ * SCRAM nonces, cancel keys and UUIDs in every copy; the kernel's generator is
++ * the one thing the host can reseed.  It is also cheaper for the few bytes we
++ * need: OpenSSL reseeds itself in every forked child.
++ */
++void
++pg_strong_random_init(void)
++{
++}
++
++bool
++pg_strong_random(void *buf, size_t len)
++{
++	char	   *p = buf;
++
++	while (len > 0)
++	{
++		ssize_t		res = getrandom(p, len, 0);
++
++		if (res < 0)
++		{
++			if (errno == EINTR)
++				continue;
++			return false;
++		}
++		p += res;
++		len -= res;
++	}
++	return true;
++}
++
++#elif defined(USE_OPENSSL)
+ 
+ #include <openssl/rand.h>
+ 

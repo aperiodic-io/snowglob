@@ -1,0 +1,36 @@
+poll(a, 5, 0) = 3
+0: 
+1: OUT 
+2: IN OUT 
+3: 
+4: NVAL 
+poll(a, 1, -1) = 1
+IN 
+poll(a, 1, 0) = 1
+IN HUP 
+poll(a, 1, 0) = 1
+HUP 
+poll(a, 1, 0) = 1
+OUT ERR 
+poll(a, 1, 30) = 0
+now_ms() - t >= 29: yes
+poll(0, 0, 10) = 0
+poll((void *)8, 1, 0) = -1 EFAULT
+poll(big, 2000, 0) = -1 EINVAL
+poll(a, 1, 5000) = 1
+writer: exit 0
+select(20, &r, &w, 0, &tv) = 1
+FD_ISSET(q[0], &r) != 0 = 0
+FD_ISSET(q[1], &w) != 0 = 1
+select(20, &r, 0, 0, &tv) = 0
+tv.tv_usec = 20000
+FD_ISSET(q[0], &r) != 0 = 0
+select(901, &r, 0, 0, &tv) = 0
+select(-1, 0, 0, 0, &tv) = -1 EINVAL
+hits = 0
+ppoll(a, 1, &ts, &o) = -1 EINTR
+hits = 1
+pselect(20, &r, 0, 0, &ts, &o) = -1 EINTR
+hits = 2
+ppoll(a, 1, &ts, 0) = 0
+[exit 0]

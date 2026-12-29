@@ -1,0 +1,39 @@
+read(e, &v, 8) = 8
+v = 3
+read(e, &v, 8) = -1 EAGAIN
+write(e, &v, 8) = 8
+write(e, &v, 8) = 8
+read(e, &v, 8) = 8
+v = 11
+read(e, &v, 4) = -1 EINVAL
+write(e, &v, 4) = -1 EINVAL
+write(e, &v, 8) = -1 EINVAL
+write(e, &v, 8) = 8
+write(e, &v, 8) = -1 EAGAIN
+poll(&p, 1, 0) = 1
+p.revents == POLLIN = 1
+poll(&p, 1, 0) = 1
+p.revents == POLLOUT = 1
+read(s, &v, 8) = 8
+v = 1
+read(s, &v, 8) = 8
+read(s, &v, 8) = -1 EAGAIN
+read(b, &v, 8) = 8
+v = 9
+child: exit 0
+read(f, i, sizeof i) = -1 EAGAIN
+poll(&p, 1, 1000) = 1
+read(f, i, sizeof i) / sizeof *i = 2
+SIGUSR1 then rt 42
+i[0].ssi_pid == getpid(): yes
+read(f, i, sizeof i) = -1 EAGAIN
+read(f, i, 10) = -1 EINVAL
+poll(&p, 1, 5000) = 1
+read(f, i, sizeof i) / sizeof *i = 1
+i[0].ssi_pid == c: yes
+i[0].ssi_status = 12
+child: exit 12
+signalfd(f, &m, 0) == f = 1
+read(f, i, sizeof i) = -1 EAGAIN
+signalfd(0, &m, 0) = -1 EINVAL
+[exit 0]

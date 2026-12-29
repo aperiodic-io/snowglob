@@ -1,0 +1,356 @@
+# What each thread of a running snowglob may ask of the host kernel, on x86-64. prove.py shows that this is, for every call there can be,
+# exactly what the host does with the filters of that thread, read back from the host.
+#
+#   role NAME: PROCESS THREADS...    whose filters these are; `open` instead of rules: there is no filter, and why that is so
+#   holds PROCESS: N=NAME... *=NAME  exactly these descriptors, and any number of the last kind. This is looked at in the captured processes, it is no proof
+#   elsewhere THREADS...: REASON      names in our code of threads that `snowglob serve` never has
+#   as ROLE                           the rules of that role, which stands above, and nothing else
+#   otherwise RESULT                 every call that no line names or whose lines do not fit; and every call of another architecture
+#   RESULT: CALLS... [if CONDITION]  the first line with this call whose condition holds decides
+#
+# Results: allow; notify (the call is not made, our kernel is told and answers); refuse ERRNO; trap (not made, SIGSYS); kill (the process).
+# Conditions: a0 to a5 are the arguments, 64 bits; low(x) is the lower half, where the host takes an int; ip is where the call was
+# made from (behind the instruction). All of these are whole numbers that do not wrap: a0 + a1 can be above 2^64. OWN is the process'
+# own number, STOP and BACK two places in the code of the confined process, found in it by their bytes.
+#
+# The filters see every call except these two, which Linux makes without asking (seccomp_uprobe_exception, seen on 6.18): the ends of a
+# probe that a debugger put into a program. Called from anywhere else than the host's own page for probes they do nothing, and this
+# is how that ends. kernel.py tries all numbers below 2048 and fails if there is a third, or if one of these ends in another way.
+#   unasked NUMBER=HOW...
+unasked 335=SIGILL 336=ENXIO
+
+let PROT_WRITE = 2
+let PROT_EXEC = 4
+let MAP_SHARED = 1
+let MAP_FIXED = 0x10
+let MAP_ANONYMOUS = 0x20
+let MAP_POPULATE = 0x8000
+let O_TRUNC = 0o1000
+let O_CREAT = 0o100
+let ACCESS = 3
+let WRITING = 1
+let BOTH = 2
+let CLONE_THREAD = 0x10000
+let AF_INET = 2
+let AF_INET6 = 10
+let AF_NETLINK = 16
+let NETLINK_ROUTE = 0
+let KIND = 0xf
+let SOCK_STREAM = 1
+let SOCK_DGRAM = 2
+# Of getsockopt and setsockopt: a descriptor for the process at the other end of a socket.
+let SO_PASSPIDFD = 76
+let SO_PEERPIDFD = 77
+let F_DUPFD = 0
+let F_GETFD = 1
+let F_SETFL = 4
+let F_DUPFD_CLOEXEC = 1030
+let FIONBIO = 0x5421
+let FIONREAD = 0x541b
+let PR_SET_NAME = 15
+let PR_SET_NO_NEW_PRIVS = 38
+let PR_GET_DUMPABLE = 3
+let PR_GET_SECUREBITS = 27
+# Clocks from here on belong to a process or a thread, whose number is in them.
+let CLOCKS = 16
+let PRIO_PROCESS = 0
+# How the zygote starts a process (SIGCHLD, CLONE_PIDFD) and that its second thread (the VM, FS, FILES, SIGHAND, THREAD and SYSVSEM of it shared).
+let PROCESS = 0x1011
+let THREAD = 0x50f00
+let SIGKILL = 9
+let F_SETSIG = 10
+let F_SETOWN_EX = 15
+let F_SETPIPE_SZ = 1031
+let PR_SET_PDEATHSIG = 1
+let PR_SET_TSC = 26
+let ARCH_SET_CPUID = 0x1012
+let SECCOMP_SET_MODE_FILTER = 1
+# Of a listener: take a stop, answer it, and how it wakes.
+let NOTIF_RECV = 0xc0502100
+let NOTIF_SEND = 0xc0182101
+let NOTIF_SET_FLAGS = 0x40082104
+# Guest memory ends here (VA_LIMIT).
+let LIMIT = 0x700000000000
+
+# ---- The confined process that runs the guest's code -------------------------------------------------------------------------
+
+# The memory of the guests of this one tenant; nothing else of the host is within reach of a call that names a descriptor. And for each
+# thread the end of a pipe: our kernel writes to the other end, and the host interrupts that lane or ends this process. No call here takes it.
+holds stub: 3=frames *=pipe
+# And the process that it started last.
+holds stub-parent: 3=frames 4=ctl 5=cmd 6=socket *=pidfd
+
+# Threads that run guest code. The guest can jump anywhere and call anything; only two instructions of ours lead to the host.
+role lane: stub lane
+otherwise trap
+# The number is getppid's; the host never sees that call.
+notify: 110 if ip == STOP
+allow: rt_sigreturn if ip == BACK
+
+# The thread that changes the guest's mappings, on orders from our kernel. It can touch nothing from LIMIT on, where our own code
+# and pages are, and maps nothing but frames (descriptor 3).
+role helper: stub helper
+otherwise kill
+notify: 111 102
+allow: munmap if a0 < LIMIT and a0 + a1 <= LIMIT
+allow: mprotect if a0 < LIMIT and a0 + a1 <= LIMIT and a2 <= 7
+allow: mmap if a0 < LIMIT and a0 + a1 <= LIMIT and a2 <= 7 and (a3 == MAP_SHARED | MAP_FIXED or a3 == MAP_SHARED | MAP_FIXED | MAP_POPULATE) and low(a4) == 3
+
+role zygote: stub-parent stub
+otherwise trap
+# It starts confined processes, which have this filter below their own; what those may do beyond their own work is therefore nothing here
+# either. The three numbers are the stops of the guest's threads: here they are what Linux means by them, questions about itself.
+allow: 110 111 102 rt_sigreturn close wait4 pipe2 getpid gettid sched_yield rt_sigaction rt_sigprocmask sigaltstack exit exit_group
+# Only the pages of our kernel: frames, control and orders.
+allow: mmap if (low(a4) == 3 or low(a4) == 4 or low(a4) == 5) and (low(a3) == MAP_SHARED | MAP_FIXED or low(a3) == MAP_SHARED | MAP_FIXED | MAP_POPULATE)
+allow: munmap mprotect
+allow: clone if low(a0) == PROCESS or low(a0) == THREAD
+allow: recvfrom sendto sendmsg if low(a0) == 6
+allow: pidfd_send_signal if low(a1) == SIGKILL
+allow: fcntl if low(a1) == F_SETFL or low(a1) == F_SETSIG or low(a1) == F_SETOWN_EX or low(a1) == F_SETPIPE_SZ
+allow: prctl if low(a0) == PR_SET_PDEATHSIG or low(a0) == PR_SET_TSC
+allow: arch_prctl if low(a0) == ARCH_SET_CPUID
+allow: seccomp if low(a0) == SECCOMP_SET_MODE_FILTER
+
+# ---- A server: our kernel, one per tenant ------------------------------------------------------------------------------------
+
+role server: server snowglob exe nurse bind clerk net-out net-in wal ckpt store store-notes forks load build janitor http-start accept socket-accept socket-start room pause keys
+otherwise kill
+# Bytes on descriptors, and waiting for them.
+allow: read write readv writev pread64 pwrite64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg accept accept4 copy_file_range
+allow: epoll_create1 epoll_ctl epoll_pwait epoll_wait poll ppoll eventfd2 pipe2 dup dup2 dup3 lseek
+# Sockets: the internet, and pairs. No name of a Unix socket can be reached with these.
+allow: bind listen connect getsockname getpeername
+refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
+refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
+allow: getsockopt setsockopt
+allow: socket if (low(a0) == AF_INET or low(a0) == AF_INET6) and (low(a1) & KIND == SOCK_STREAM or low(a1) & KIND == SOCK_DGRAM)
+refuse EAFNOSUPPORT: socket
+allow: socketpair if low(a1) & KIND == SOCK_STREAM
+# Files; which ones is up to Landlock. Before Linux 6.2 that does not see that a file is emptied, unless it is opened to be written.
+allow: openat if low(a2) & O_TRUNC == 0 or low(a2) & ACCESS == WRITING or low(a2) & ACCESS == BOTH
+refuse EACCES: openat
+allow: open if low(a1) & O_TRUNC == 0 or low(a1) & ACCESS == WRITING or low(a1) & ACCESS == BOTH
+refuse EACCES: open
+allow: mkdir mkdirat unlink unlinkat rmdir rename renameat renameat2 linkat fsync fdatasync fallocate ftruncate flock fadvise64
+allow: getdents64 stat lstat fstat newfstatat statx access faccessat faccessat2 readlink readlinkat getcwd statfs fstatfs
+# Memory, and no code: libraries are loaded before the filter.
+allow: mmap if low(a2) & PROT_EXEC == 0
+refuse EACCES: mmap if low(a2) & PROT_WRITE == 0
+allow: mprotect if low(a2) & PROT_EXEC == 0
+allow: munmap madvise mremap brk memfd_create
+refuse ENOSYS: membarrier
+refuse ENOMEM: mincore
+refuse EPERM: msync
+# Threads, clocks, what a process asks about itself.
+allow: clone if low(a0) & CLONE_THREAD != 0
+refuse ENOSYS: clone3
+allow: futex exit exit_group sched_yield set_robust_list rseq restart_syscall set_tid_address arch_prctl seccomp
+allow: prctl if low(a0) == PR_SET_NAME or low(a0) == PR_SET_NO_NEW_PRIVS or low(a0) == PR_GET_DUMPABLE or low(a0) == PR_GET_SECUREBITS
+refuse EINVAL: prctl
+allow: clock_gettime clock_getres clock_nanosleep if low(a0) < CLOCKS
+refuse EINVAL: clock_gettime clock_getres clock_nanosleep
+allow: nanosleep gettimeofday time setitimer
+allow: rt_sigreturn rt_sigprocmask rt_sigaction rt_sigtimedwait sigaltstack
+allow: gettid getpid getppid getuid geteuid getgid getegid getcpu getrusage sysinfo uname getrandom
+allow: prlimit64 if low(a0) == 0 and a2 == 0
+allow: setpriority if low(a0) == PRIO_PROCESS and low(a1) == 0
+# These ask about a process, and it has to be this one. The C library puts up with an answer that there is no such call.
+allow: sched_getaffinity sched_getparam sched_getscheduler if low(a0) == 0
+refuse ENOSYS: sched_getaffinity
+refuse EPERM: sched_getparam sched_getscheduler
+# Signals: to itself. Confined processes are interrupted and ended by writing to pipes of theirs.
+allow: tgkill if low(a0) == OWN
+allow: ioctl if low(a1) == FIONBIO or low(a1) == NOTIF_RECV or low(a1) == NOTIF_SEND or low(a1) == NOTIF_SET_FLAGS
+refuse ENOTTY: ioctl
+allow: fcntl if low(a1) <= F_SETFL or low(a1) == F_DUPFD_CLOEXEC
+
+# Its threads that run guests, translate what a guest left, or read what a client sends.
+role server-guest: server watch empty net worker door http cpu alarms ready arm give trim first socket socket-op start warm
+otherwise kill
+# Pages of a large image are read when a guest first looks at them, from files that are open already.
+allow: pread64
+allow: read write readv writev close shutdown sendto recvfrom recvmsg accept4 getsockname getpeername
+refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
+refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
+allow: getsockopt setsockopt
+allow: epoll_ctl epoll_pwait epoll_wait poll ppoll
+allow: mmap if low(a2) & PROT_EXEC == 0 and low(a3) & MAP_ANONYMOUS != 0
+allow: mprotect if low(a2) & PROT_EXEC == 0
+allow: munmap madvise mremap brk
+refuse ENOSYS: membarrier
+allow: futex exit exit_group sched_yield set_robust_list rseq restart_syscall
+allow: sched_getaffinity if low(a0) == 0
+refuse ENOSYS: sched_getaffinity
+allow: clock_gettime clock_getres clock_nanosleep if low(a0) < CLOCKS
+refuse EINVAL: clock_gettime clock_getres clock_nanosleep
+allow: nanosleep gettimeofday time
+allow: rt_sigreturn rt_sigprocmask rt_sigaction sigaltstack gettid getpid getcpu sysinfo getrandom
+allow: tgkill if low(a0) == OWN
+allow: ioctl if low(a1) == FIONBIO or low(a1) == NOTIF_RECV or low(a1) == NOTIF_SEND or low(a1) == NOTIF_SET_FLAGS
+refuse ENOTTY: ioctl
+allow: fcntl if low(a1) == F_GETFD
+# What a library may try by itself.
+refuse EACCES: openat open readlink readlinkat stat lstat newfstatat statx fstat access faccessat faccessat2 getcwd getdents64 statfs
+refuse ESPIPE: lseek
+refuse EINVAL: prctl
+refuse EPERM: uname getrusage sched_getparam sched_getscheduler msync
+refuse ENOMEM: mincore
+refuse EPERM: prlimit64 if low(a0) == 0 and a2 == 0
+
+# ---- The starter of the image helpers, one for each server --------------------------------------------------------------------------
+# A child of the server from before its filter. It reads single bytes from the server, starts this program again as a helper that
+# fetches one image, and ends it. A helper lives under this filter and one of its own, which is that of a server; before that one is up it
+# maps its libraries, sets its limits and installs Landlock. That is what the calls without a condition are for. So of these two this
+# is the one that holds less back: files are up to its Landlock rules, and it is not root and has no capability.
+
+role image-starter: image-starter snowglob exe
+otherwise kill
+# Starting helpers and ending them. Signals go to processes of its own user only, but to any of these.
+allow: fork clone execve setpgid wait4 waitid kill tgkill
+allow: landlock_create_ruleset landlock_add_rule landlock_restrict_self seccomp prctl prlimit64 capget capset setpriority
+allow: mmap mprotect munmap madvise mremap brk memfd_create mincore msync
+refuse ENOSYS: membarrier clone3
+allow: read write readv writev pread64 pwrite64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg accept accept4 copy_file_range
+allow: epoll_create1 epoll_ctl epoll_pwait epoll_wait poll ppoll eventfd2 pipe2 dup dup2 dup3 lseek fcntl ioctl
+allow: socket socketpair bind listen connect getsockname getpeername getsockopt setsockopt
+allow: openat open mkdir mkdirat unlink unlinkat rmdir rename renameat renameat2 linkat fsync fdatasync fallocate ftruncate flock fadvise64
+allow: getdents64 stat lstat fstat newfstatat statx access faccessat faccessat2 readlink readlinkat getcwd statfs fstatfs
+allow: futex exit exit_group sched_yield set_robust_list rseq restart_syscall set_tid_address arch_prctl
+allow: clock_gettime clock_getres clock_nanosleep nanosleep gettimeofday time setitimer
+allow: rt_sigreturn rt_sigprocmask rt_sigaction rt_sigtimedwait sigaltstack
+allow: gettid getpid getppid getuid geteuid getgid getegid getcpu getrusage sysinfo uname getrandom
+allow: sched_getaffinity sched_getparam sched_getscheduler
+
+# It reads what a registry sends. New programs and processes, which its starter may make, its own filter doesn't let it have.
+role image-helper: image-helper exe
+as server
+
+# ---- The front of `serve --multi`: finds out whose a connection is and hands it to that tenant's server ----------------------------
+
+role front: front snowglob starter http-start accept
+otherwise kill
+allow: read write readv writev pread64 pwrite64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg accept accept4 copy_file_range
+allow: epoll_create1 epoll_ctl epoll_pwait epoll_wait poll ppoll eventfd2 pipe2 dup dup2 dup3 lseek
+# It has its listener. It makes no socket, not even to look somebody up.
+allow: getsockname getpeername
+refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
+refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
+allow: getsockopt setsockopt
+refuse EAFNOSUPPORT: socket
+allow: socketpair if low(a1) & KIND == SOCK_STREAM
+allow: openat if low(a2) & O_TRUNC == 0 or low(a2) & ACCESS == WRITING or low(a2) & ACCESS == BOTH
+refuse EACCES: openat
+allow: open if low(a1) & O_TRUNC == 0 or low(a1) & ACCESS == WRITING or low(a1) & ACCESS == BOTH
+refuse EACCES: open
+allow: mkdir mkdirat unlink unlinkat rmdir rename renameat renameat2 linkat fsync fdatasync fallocate ftruncate flock fadvise64
+allow: getdents64 stat lstat fstat newfstatat statx access faccessat faccessat2 readlink readlinkat getcwd statfs fstatfs
+allow: mmap if low(a2) & PROT_EXEC == 0
+refuse EACCES: mmap if low(a2) & PROT_WRITE == 0
+allow: mprotect if low(a2) & PROT_EXEC == 0
+allow: munmap madvise mremap brk memfd_create
+refuse ENOSYS: membarrier
+refuse ENOMEM: mincore
+refuse EPERM: msync
+allow: clone if low(a0) & CLONE_THREAD != 0
+refuse ENOSYS: clone3
+allow: futex exit exit_group sched_yield set_robust_list rseq restart_syscall set_tid_address arch_prctl seccomp
+allow: prctl if low(a0) == PR_SET_NAME or low(a0) == PR_SET_NO_NEW_PRIVS or low(a0) == PR_GET_DUMPABLE or low(a0) == PR_GET_SECUREBITS
+refuse EINVAL: prctl
+allow: clock_gettime clock_getres clock_nanosleep if low(a0) < CLOCKS
+refuse EINVAL: clock_gettime clock_getres clock_nanosleep
+allow: nanosleep gettimeofday time setitimer
+allow: rt_sigreturn rt_sigprocmask rt_sigaction rt_sigtimedwait sigaltstack
+allow: gettid getpid getppid getuid geteuid getgid getegid getcpu getrusage sysinfo uname getrandom
+allow: prlimit64 if low(a0) == 0 and a2 == 0
+allow: setpriority if low(a0) == PRIO_PROCESS and low(a1) == 0
+allow: sched_getaffinity sched_getparam sched_getscheduler if low(a0) == 0
+refuse ENOSYS: sched_getaffinity
+refuse EPERM: sched_getparam sched_getscheduler
+allow: tgkill if low(a0) == OWN
+allow: ioctl if low(a1) == FIONBIO
+refuse ENOTTY: ioctl
+allow: fcntl if low(a1) <= F_SETFL or low(a1) == F_DUPFD_CLOEXEC
+
+# Its threads that read what a client sends. They look for the client's key in the key files.
+role front-door: front door http
+otherwise kill
+allow: read write readv writev close shutdown sendto recvfrom sendmsg recvmsg accept4 getsockname getpeername
+refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
+refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
+allow: getsockopt setsockopt
+allow: epoll_ctl epoll_pwait epoll_wait poll ppoll lseek
+allow: openat if low(a2) & (ACCESS | O_TRUNC | O_CREAT) == 0
+allow: open if low(a1) & (ACCESS | O_TRUNC | O_CREAT) == 0
+allow: getdents64 stat lstat fstat newfstatat statx
+allow: mmap if low(a2) & PROT_EXEC == 0 and low(a3) & MAP_ANONYMOUS != 0
+allow: mprotect if low(a2) & PROT_EXEC == 0
+allow: munmap madvise mremap brk
+refuse ENOSYS: membarrier
+allow: futex exit exit_group sched_yield set_robust_list rseq restart_syscall
+allow: sched_getaffinity if low(a0) == 0
+refuse ENOSYS: sched_getaffinity
+allow: clock_gettime clock_getres clock_nanosleep if low(a0) < CLOCKS
+refuse EINVAL: clock_gettime clock_getres clock_nanosleep
+allow: nanosleep gettimeofday time
+allow: rt_sigreturn rt_sigprocmask rt_sigaction sigaltstack gettid getpid getcpu sysinfo getrandom
+allow: tgkill if low(a0) == OWN
+allow: ioctl if low(a1) == FIONBIO
+refuse ENOTTY: ioctl
+allow: fcntl if low(a1) <= F_SETFL or low(a1) == F_DUPFD_CLOEXEC
+refuse EACCES: openat open readlink readlinkat access faccessat faccessat2 getcwd statfs
+refuse EINVAL: prctl
+refuse EPERM: uname getrusage sched_getparam sched_getscheduler msync
+refuse ENOMEM: mincore
+refuse EPERM: prlimit64 if low(a0) == 0 and a2 == 0
+
+role starter: starter snowglob
+open: it starts servers when the front names a tenant and checks that name; Landlock only, as the servers would inherit a filter
+
+# ---- The broker: the network of the guests, with the operator's secrets ------------------------------------------------------------
+
+role broker: broker exe dial
+otherwise kill
+allow: read write readv writev pread64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg poll ppoll lseek
+allow: connect bind getsockname getpeername
+refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
+refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
+allow: getsockopt setsockopt
+allow: socketpair if low(a1) & KIND == SOCK_STREAM
+# Netlink is for its own addresses and routes, which the C library asks for.
+allow: socket if low(a0) == AF_INET or low(a0) == AF_INET6 or low(a0) == AF_NETLINK and low(a2) == NETLINK_ROUTE
+refuse EAFNOSUPPORT: socket
+allow: openat open stat lstat fstat newfstatat statx access faccessat faccessat2 readlink readlinkat getdents64
+# How much room its disk has, asked of the log that is open already.
+allow: fstatfs
+allow: fsync fdatasync rename renameat renameat2 unlink unlinkat
+allow: mmap if low(a2) & PROT_EXEC == 0
+refuse EACCES: mmap
+allow: mprotect if low(a2) & PROT_EXEC == 0
+refuse EACCES: mprotect
+allow: munmap madvise mremap brk
+refuse ENOSYS: membarrier
+allow: clone if low(a0) & CLONE_THREAD != 0
+refuse ENOSYS: clone3
+allow: futex exit exit_group sched_yield set_robust_list rseq restart_syscall
+allow: sched_getaffinity if low(a0) == 0
+refuse ENOSYS: sched_getaffinity
+allow: clock_gettime clock_getres clock_nanosleep if low(a0) < CLOCKS
+refuse EINVAL: clock_gettime clock_getres clock_nanosleep
+allow: nanosleep gettimeofday
+allow: rt_sigreturn rt_sigprocmask rt_sigaction sigaltstack gettid getpid getuid geteuid getgid getegid sysinfo uname getrandom
+allow: tgkill if low(a0) == OWN
+allow: fcntl if low(a1) <= F_SETFL or low(a1) == F_DUPFD_CLOEXEC
+allow: prctl if low(a0) == PR_SET_NAME
+refuse EINVAL: prctl
+allow: ioctl if low(a1) == FIONBIO or low(a1) == FIONREAD
+refuse ENOTTY: ioctl
+allow: prlimit64 if low(a0) == 0 and a2 == 0
+refuse EPERM: prlimit64
+
+elsewhere output: of `snowglob run`, which has no server
+elsewhere heap: ends before there is a filter, and whoever installs one looks that no other thread runs
+elsewhere zygote: native.rs `lasting` makes it where not a main thread asks first for a process (tests, programs around the kernel); a server asks on its main thread. If one had it, prove.py would stop at it
+
+role launcher: launcher exe
+open: it starts the broker as a user of its own and hears only single bytes from the server

@@ -1,0 +1,39 @@
+# Which hosts snowglob runs on
+
+**Linux on amd64 (x86-64), and nothing else.** Guest programs run natively, so images are `linux/amd64` too. On another processor the build stops
+with a message that says so. arm64 was tried under emulation only: the engine carries over with about 800 added lines, 4 KiB pages only
+([arch-arm64.md](lab/arch-arm64.md)); nothing of it is in the product. Until December 2026 an interpreter for RISC-V programs also ran on arm64
+hosts; it is gone, and with it every test on such a host ([removal.md](lab/removal.md)).
+
+| target | status |
+|---|---|
+| `x86_64-unknown-linux-gnu` | development target |
+| `x86_64-unknown-linux-musl` | released, static |
+
+Kernels that were tried, and what each feature needs: [host-kernels.md](lab/host-kernels.md). `snowglob check` says on the host itself what works.
+
+## Checking
+| script | checks |
+|---|---|
+| `snowglob check` | whether this host can run guests, what is slower or limited here |
+| `scripts/restricted.sh BINARY` | no root, no capabilities, small address space, few descriptors, no W+X memory, no /proc, Docker's seccomp profile |
+| `scripts/ordering.sh` | memory ordering of page reference counts, exhaustively, under the C11 model |
+| `scripts/check.sh full` | all of these and each test suite |
+
+Build needs beyond Rust: `gcc`, and `musl-tools` for the static program (`ring`, a dependency of the TLS library, contains C code).
+
+## Host assumptions
+
+| assumption | effect | where |
+|---|---|---|
+| seccomp filters that notify, `memfd`, and a kernel that lets a user confine itself | without them no guest runs; `snowglob check` and the start of the server name what is missing | `crates/flurry/src/native.rs` |
+| 130 GiB of address space can be reserved | with `ulimit -v`, `LimitAS=` or `vm.overcommit_memory=2` the arena is smaller; snowglob says so once | `affordable` in `crates/flake/src/slab.rs` |
+| a full arena is fatal | after shrinking to fit a limit, guests can exhaust it: `out of 4096-byte cells` panics. Keep the sum of `--memory-mib` below the size printed at start | `crates/flake/src/slab.rs` |
+| `posix_fallocate` works | without it (some network filesystems, musl does not emulate it) commits are slower, nothing else | `crates/storage/src/wal.rs` |
+| huge pages | without THP only slower: the `madvise` result is ignored | `crates/flake/src/slab.rs` |
+| Landlock (Linux 5.13) | without it `snowglob serve` refuses to start, unless `--allow-no-landlock` accepts that files are guarded by the system call filter alone | `crates/dome/src/walls.rs` |
+
+Memory ordering in `crates/flake`: counts are taken with `Relaxed`, dropped with `AcqRel`, and in-place writes follow an `Acquire` load of 1; the
+free list is under a mutex. `scripts/ordering.sh` checks every execution the C11 model allows of that protocol, and shows that a weaker load or
+drop would be caught. That covers this protocol only: everything else was run on processors with amd64's strong order, and a port to arm64 has
+to look at each atomic access again.

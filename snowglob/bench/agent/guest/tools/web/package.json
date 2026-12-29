@@ -1,0 +1,7 @@
+{
+  "name": "shop-web", "version": "1.0.0", "private": true,
+  "scripts": {"build": "tsc -p .", "test": "jest --runInBand --ci"},
+  "dependencies": {"zod": "4.1.12"},
+  "devDependencies": {"@types/jest": "30.0.0", "@types/lodash": "4.17.20", "jest": "30.2.0", "lodash": "4.17.21", "typescript": "5.9.3"},
+  "jest": {"testEnvironment": "node", "roots": ["<rootDir>/dist"], "cacheDirectory": "/tmp/jest"}
+}

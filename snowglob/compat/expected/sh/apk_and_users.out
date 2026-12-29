@@ -1,0 +1,17 @@
+apk-tools
+busybox
+musl
+apk-tools
+alpine
+uid=1234(tester) gid=1234(tester) groups=1234(tester)
+tester:x:1234:1234::/home/tester:/bin/sh
+/home/tester
+tester
+tester grp
+1
+0
+/lib/ld-musl-riscv64.so.1
+libc.musl-riscv64.so.1
+ld-musl-riscv64.so.1
+login UTF-8
+[exit 0]

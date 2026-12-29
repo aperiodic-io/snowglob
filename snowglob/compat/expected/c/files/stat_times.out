@@ -1,0 +1,31 @@
+stat("f", &s) = 0
+mode 100640 size 5 nlink 1 uid 0 gid 0
+s.st_blksize >= 512: yes
+s.st_blocks > 0: yes
+umask(022) == 027: yes
+utimensat(AT_FDCWD, "f", ts, 0) = 0
+stat("f", &s) = 0
+1000000000.123456789 1500000000.987654321
+utimensat(AT_FDCWD, "f", ts, 0) = 0
+stat("f", &s) = 0
+1000000000.123456789 5.000000006
+utimensat(AT_FDCWD, "f", ts, 0) = -1 EINVAL
+utimensat(AT_FDCWD, "f", NULL, 0) = 0
+stat("f", &s) = 0
+llabs((long long)s.st_mtim.tv_sec - time(NULL)) < 5: yes
+newer(t.st_mtim, s.st_mtim) && newer(t.st_ctim, s.st_ctim): yes
+!newer(s.st_mtim, t.st_mtim) && newer(s.st_ctim, t.st_ctim): yes
+newer(t.st_mtim, s.st_mtim): yes
+stat("f/", &s) = -1 ENOTDIR
+stat("d/", &s) = 0
+stat("d/../f", &s) = 0
+stat("missing/../f", &s) = -1 ENOENT
+stat("/dev/null", &s) = 0
+20666 1,3
+statx(AT_FDCWD, "f", 0, STATX_BASIC_STATS, &x) = 0
+100600 5
+(x.stx_mask & STATX_BASIC_STATS) == STATX_BASIC_STATS: yes
+fstatat(fd, "", &s, AT_EMPTY_PATH) = 0
+fstatat(fd, "", &s, 0) = -1 ENOENT
+fstatat(AT_FDCWD, "f", &s, 0x40000000) = -1 EINVAL
+[exit 0]

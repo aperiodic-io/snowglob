@@ -1,0 +1,12 @@
+FAILED test.test_socket.RecvmsgIntoSCMRightsStreamTest.testCmsgTruncLen0
+FAILED test.test_socket.RecvmsgIntoSCMRightsStreamTest.testCmsgTruncLen0Minus1
+FAILED test.test_socket.RecvmsgIntoSCMRightsStreamTest.testCmsgTruncLen0Plus1
+FAILED test.test_socket.RecvmsgIntoSCMRightsStreamTest.testCmsgTruncLen1
+FAILED test.test_socket.RecvmsgIntoSCMRightsStreamTest.testCmsgTruncLen2Minus1
+FAILED test.test_socket.RecvmsgSCMRightsStreamTest.testCmsgTruncLen0
+FAILED test.test_socket.RecvmsgSCMRightsStreamTest.testCmsgTruncLen0Minus1
+FAILED test.test_socket.RecvmsgSCMRightsStreamTest.testCmsgTruncLen0Plus1
+FAILED test.test_socket.RecvmsgSCMRightsStreamTest.testCmsgTruncLen1
+FAILED test.test_socket.RecvmsgSCMRightsStreamTest.testCmsgTruncLen2Minus1
+ran 732 skipped 272 failed 10
+[exit 1]

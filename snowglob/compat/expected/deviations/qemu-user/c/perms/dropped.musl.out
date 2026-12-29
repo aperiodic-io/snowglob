@@ -1,0 +1,6 @@
+setresuid(1000, 1001, 1002) = 0
+child: killed by SIGABRT
+setresgid(100, 101, 102) = 0
+setresuid(1000, 1000, 1000) = 0
+child: killed by SIGABRT
+[exit 0]

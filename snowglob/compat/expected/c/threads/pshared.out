@@ -1,0 +1,7 @@
+pthread_mutexattr_setpshared(&ma, PTHREAD_PROCESS_SHARED) = 0
+pthread_condattr_setpshared(&ca, PTHREAD_PROCESS_SHARED) = 0
+s->n = 8004
+r = 31
+atfork child: exit 101
+1 1 0
+[exit 0]

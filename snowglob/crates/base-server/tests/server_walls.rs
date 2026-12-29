@@ -1,0 +1,307 @@
+//! End-to-end tests against a real server process running the scripted guest, on one subject:
+//! the host and the walls of the server.
+//! What all of them share is in serving/mod.rs. Until December 2026 they were one file, tests/server.rs.
+#[allow(dead_code, unused_imports)]
+mod serving;
+use serving::*;
+
+#[test]
+fn every_thread_is_confined() {
+    let s = Server::new("confined", "delta");
+    exec(&mut s.client(), "a", "echo x").unwrap();
+    let mut all = threads(s.child.id());
+    assert!(all.len() > 4 && all.iter().all(|t| t.1 >= 1), "{all:?}");
+    // A thread takes connections only after it has added its own filter; one that is just starting may be seen before.
+    let done =
+        |a: &[(String, u32)]| a.iter().filter(|t| t.0 == "http").count() >= 8 && a.iter().filter(|t| t.0 == "http").all(|t| t.1 >= 2);
+    let t = Instant::now();
+    while !done(&all) && t.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(20));
+        all = threads(s.child.id());
+        assert!(all.iter().all(|t| t.1 >= 1), "{all:?}");
+    }
+    assert!(done(&all), "{all:?}");
+}
+
+/// Where the kernel has no Landlock, only an explicit choice starts the server.
+#[test]
+fn no_landlock_no_server() {
+    use std::os::unix::process::CommandExt;
+    let dir = std::env::temp_dir().join(format!("snowglob-e2e-nolandlock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let port = free_port();
+    let exe = fakeserve();
+    let start = |more: &[&str], mode: &str| {
+        let mut c = Command::new(&exe);
+        c.arg(&dir).arg(port.to_string()).arg(mode).args(more).stdout(Stdio::null()).stderr(Stdio::piped());
+        // SAFETY: plain system calls on local data between fork and exec.
+        unsafe {
+            c.pre_exec(|| {
+                let f = |code: u32, jf: u8, k: u32| libc::sock_filter { code: code as u16, jt: 0, jf, k };
+                // landlock_create_ruleset fails with ENOSYS, everything else works.
+                let mut p = [f(0x20, 0, 0), f(0x15, 1, 444), f(0x06, 0, 0x0005_0000 | libc::ENOSYS as u32), f(0x06, 0, 0x7fff_0000)];
+                let g = libc::sock_fprog { len: 4, filter: p.as_mut_ptr() };
+                libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+                match libc::syscall(libc::SYS_seccomp, 1, 0, &g) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            });
+        }
+        c.spawn().unwrap()
+    };
+    for mode in ["delta", "multi"] {
+        let o = start(&[], mode).wait_with_output().unwrap();
+        let e = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(!o.status.success() && e.contains("--allow-no-landlock"), "{mode}: {e}");
+    }
+    let mut c = start(&["--allow-no-landlock"], "delta");
+    let t = Instant::now();
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(c.try_wait().unwrap().is_none() && t.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    c.kill().unwrap();
+    c.wait().unwrap();
+    // The broker of the outbound network asks the same question, and gets the operator's answer.
+    std::fs::write(dir.join("rules.json"), "{}").unwrap();
+    // SAFETY: a plain query.
+    let user: &[&str] = if unsafe { libc::geteuid() } == 0 { &["--network-user", "54321"] } else { &[] };
+    let (listen, data) = (format!("127.0.0.1:{port}"), dir.join("data").to_str().unwrap().to_string());
+    let rules = dir.join("rules.json").to_str().unwrap().to_string();
+    // No socket can have such a long name, so the server ends right after its broker started.
+    let long = format!("/{}", "x".repeat(200));
+    for lax in [true, false] {
+        let mut args = vec!["serve", "--listen", &listen, "--data", &data, "--network", &rules, "--socket", &long];
+        args.extend(user);
+        args.extend(lax.then_some("--allow-no-landlock"));
+        let (_, text) = snowglob_without(444, 0, libc::ENOSYS, &args);
+        assert_eq!(text.contains("outbound network by"), lax, "{text}");
+        assert!(lax || text.contains("--allow-no-landlock"), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The operator hears at the start how far Landlock guards the files: the host's version decides what it sees (emptying a file from 3 on,
+/// ports from 4, signals and sockets of others from 6), and a server without any says so in other words (security-layers.md, A4).
+/// The control is a host whose Landlock is hidden: there the version may not be named, or the line would be said whatever was reached.
+#[test]
+fn the_landlock_version_is_told() {
+    let v = snowglob_net::walls::version();
+    if v < 1 {
+        eprintln!("NOT RUN: tests/server_walls.rs: the_landlock_version_is_told: this host has no Landlock");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("snowglob-e2e-llversion-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = dir.join("data").to_str().unwrap().to_string();
+    let plain = ["serve", "--listen", "127.0.0.1:0", "--data", &data, "--allow-no-landlock"];
+    // What the server says until it is confined and has said what it reached, or ends, or listens; then it is stopped.
+    let start_as = |args: &[&str], with: u32, err: i32| {
+        let log = dir.join("log");
+        let mut c = snowglob_cmd(false, libc::SYS_landlock_create_ruleset, with, err, args);
+        c.stdout(std::fs::File::create(&log).unwrap()).stderr(std::fs::File::options().append(true).open(&log).unwrap());
+        let mut c = c.spawn().unwrap();
+        let t = Instant::now();
+        let done = |s: &str| ["Landlock version", "has no Landlock", "listening on"].iter().any(|w| s.contains(w));
+        while !done(&std::fs::read_to_string(&log).unwrap()) && c.try_wait().unwrap().is_none() && t.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = c.kill();
+        c.wait().unwrap();
+        std::fs::read_to_string(&log).unwrap()
+    };
+    let start = |with: u32, err: i32| start_as(&plain, with, err);
+    // Nothing asks for 1 << 30 bytes: a host as it is.
+    let text = start(1 << 30, libc::EINVAL);
+    assert!(text.contains(&format!("Landlock version {v}")), "{text}");
+    // What is said is what the rules that were made handle, not what the version could (review 3): a server reaches any port, for
+    // services and images, so its rules leave ports alone. The front's take them (from version 4).
+    let line = |t: &str, who: &str| t.lines().find(|l| l.contains(&format!("{who} confined"))).unwrap_or_default().to_string();
+    let said = line(&text, "the server");
+    assert!(said.contains("files") && said.contains("any port"), "the server: {said}");
+    if v >= 4 {
+        let multi = ["serve", "--multi", "--listen", "127.0.0.1:0", "--data", &data, "--allow-no-landlock"];
+        let said = line(&start_as(&multi, 1 << 30, libc::EINVAL), "the front");
+        assert!(said.contains("no port") && !said.contains("any port"), "the front: {said}");
+    } else {
+        eprintln!("NOT RUN: tests/server_walls.rs: the_landlock_version_is_told: the front's ports need Landlock version 4");
+    }
+    let text = start(0, libc::ENOSYS);
+    assert!(!text.contains("Landlock version") && text.contains("has no Landlock"), "control: {text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `snowglob` on a host where the system call `nr` fails with `err`, if its second argument has the bits `with`;
+/// for mmap and madvise the third, the rights or the advice.
+/// 0 instead of a call: another program answers calls of this process already, as some container managers do.
+fn snowglob_without(nr: i64, with: u32, err: i32, args: &[&str]) -> (Option<i32>, String) {
+    snowglob_as(false, nr, with, err, args)
+}
+/// The same; `plain`: without any capability, as an ordinary user is.
+fn snowglob_as(plain: bool, nr: i64, with: u32, err: i32, args: &[&str]) -> (Option<i32>, String) {
+    let o = snowglob_cmd(plain, nr, with, err, args).output().unwrap();
+    (o.status.code(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+}
+/// The same as a command to start.
+fn snowglob_cmd(plain: bool, nr: i64, with: u32, err: i32, args: &[&str]) -> Command {
+    use std::os::unix::process::CommandExt;
+    let at = if [libc::SYS_mmap, libc::SYS_madvise].contains(&nr) { 32 } else { 24 };
+    let mut c = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_snowglob")));
+    c.args(args);
+    // SAFETY: plain system calls on local data between fork and exec.
+    unsafe {
+        c.pre_exec(move || {
+            let f = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter { code: code as u16, jt, jf, k };
+            let all = f(0x06, 0, 0, 0x7fff_0000);
+            let mut p = [
+                f(0x20, 0, 0, 0),
+                f(0x15, 0, 4, nr as u32),
+                f(0x20, 0, 0, at),
+                f(0x54, 0, 0, with),
+                f(0x15, 0, 1, with),
+                f(0x06, 0, 0, 0x0005_0000 | err as u32),
+                all,
+            ];
+            let from = if nr == 0 { 6 } else { 0 };
+            let g = libc::sock_fprog { len: 7 - from as u16, filter: p[from..].as_mut_ptr() };
+            if plain {
+                // exec gives them back to root unless none may be had at all.
+                (0..64).for_each(|i| _ = libc::prctl(libc::PR_CAPBSET_DROP, i, 0, 0, 0));
+                if libc::syscall(libc::SYS_capset, &[0x2008_0522u32, 0], &[0u32; 6]) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            match libc::syscall(libc::SYS_seccomp, 1, if nr == 0 { 8 } else { 0 }, &g) {
+                -1 => Err(std::io::Error::last_os_error()),
+                // Whoever answers has to be there: a copy that outlives exec.
+                fd if nr == 0 && libc::dup(fd as i32) < 0 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        });
+    }
+    c
+}
+/// With `--multi` other tenants' kernels run as the same user. Our filter lets nobody name them; that signals stay at home (Landlock from
+/// Linux 6.12 on) is the wall behind it. Where that is missing, the operator hears of it.
+#[test]
+fn tenants_with_one_wall_of_two_are_told() {
+    let dir = std::env::temp_dir().join(format!("snowglob-e2e-scope-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // The port is taken, so that it ends by itself.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().to_string();
+    let told = |hide: u32| {
+        let args = ["serve", "--multi", "--listen", &port, "--data", dir.to_str().unwrap()];
+        let (code, text) = snowglob_without(libc::SYS_landlock_create_ruleset, hide, libc::EINVAL, &args);
+        assert!(code != Some(0) && text.contains("in use"), "{text}");
+        text.contains("one wall of two") && text.contains("6.12")
+    };
+    // A set of rules of 24 bytes is one with scopes.
+    assert!(told(24), "nothing was said");
+    if snowglob_net::walls::version() >= 6 {
+        // Nothing asks for 1 << 30 bytes.
+        assert!(!told(1 << 30), "said on a host that has it");
+    } else {
+        eprintln!("SKIPPED the control: this host has no scope for signals");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a host lacks is said in words, and nothing starts without it: neither with a panic later, nor without a word.
+#[test]
+fn the_host_is_checked() {
+    let check = |nr, with, err, more: &[&str]| snowglob_without(nr, with, err, &[&["check"], more].concat());
+    // A call that nobody makes: this host as it is.
+    let (code, text) = check(9999, 0, 0, &[]);
+    assert!(code == Some(0) && text.contains("snowglob runs here.\n"), "{text}");
+    let (landlock, seccomp) = (libc::SYS_landlock_create_ruleset, libc::SYS_seccomp);
+    for err in [libc::ENOSYS, libc::EPERM, libc::EOPNOTSUPP] {
+        let (code, text) = check(landlock, 0, err, &[]);
+        assert!(code == Some(1) && text.contains("NO WALL") && text.contains("--allow-no-landlock"), "{text}");
+        assert!((err == libc::EOPNOTSUPP) == text.contains("lsm="), "{text}");
+    }
+    let (code, text) = check(landlock, 0, libc::ENOSYS, &["--allow-no-landlock"]);
+    assert!(code == Some(0) && text.contains("WITHOUT a wall"), "{text}");
+    // Setting a filter at all.
+    let (code, text) = check(seccomp, 0, libc::EPERM, &[]);
+    assert!(code == Some(1) && text.contains("snowglob cannot run here"), "{text}");
+    #[cfg(feature = "native")]
+    {
+        let dir = std::env::temp_dir().join(format!("snowglob-e2e-check-{}", std::process::id()));
+        let port = format!("127.0.0.1:{}", free_port());
+        // Notifications, but no other filter; and what the engine needs besides.
+        for (nr, with, err, word) in [
+            (0, 0, 0, "another program already"),
+            (seccomp, 8, libc::EINVAL, "seccomp notifications"),
+            // No process can be started any more, so nothing can be tried: the C libraries use different calls.
+            (if cfg!(target_env = "musl") { libc::SYS_fork } else { libc::SYS_clone }, 0, libc::EAGAIN, "ulimit -u"),
+            (libc::SYS_fcntl, 10, libc::EINVAL, "is interrupted when its time is up"),
+            (libc::SYS_pidfd_send_signal, 0, libc::ENOSYS, "pidfd_send_signal"),
+            (libc::SYS_close_range, 0, libc::ENOSYS, "close_range"),
+            (libc::SYS_madvise, 9, libc::EINVAL, "MADV_REMOVE"),
+            (libc::SYS_memfd_create, 0, libc::EACCES, "memfd_create"),
+        ] {
+            let serve = ["serve", "--listen", &port, "--data", dir.to_str().unwrap()];
+            for args in [&["check"][..], &serve] {
+                let (code, text) = snowglob_without(nr, with, err, args);
+                assert!(code == Some(1) && text.contains(word) && !text.contains("panicked"), "{word}, {args:?}: {code:?} {text}");
+            }
+        }
+        // A service whose filter has no @privileged calls: nothing to give up, so not being allowed to is no harm. Whoever holds
+        // capabilities has to be able to.
+        let (code, text) = snowglob_as(true, libc::SYS_capset, 0, libc::EPERM, &["check"]);
+        assert!(code == Some(0) && text.contains("snowglob runs here"), "{text}");
+        // SAFETY: a plain call.
+        if unsafe { libc::geteuid() } == 0 {
+            let (code, text) = check(libc::SYS_capset, 0, libc::EPERM, &[]);
+            assert!(code == Some(1) && text.contains("capset"), "{text}");
+            // Root gives up root's rights, and then can't write what belongs to others.
+            assert!(check(9999, 0, 0, &[]).1.contains("started as root"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::os::unix::fs::chown(&dir, Some(54321), Some(54322)).unwrap();
+            let (code, text) = snowglob_without(9999, 0, 0, &["serve", "--listen", &port, "--data", dir.to_str().unwrap()]);
+            assert!(code == Some(1) && text.contains("setpriv --reuid 54321 --regid 54322"), "{code:?} {text}");
+        }
+        // What MemoryDenyWriteExecute=yes does to a service: nothing is writable and executable at once.
+        let (code, text) = snowglob_without(libc::SYS_mmap, 6, libc::EPERM, &["check"]);
+        assert!(code == Some(0) && text.contains("limited") && text.contains("Node and Java"), "{text}");
+        // Linux before 6.6 wakes the other side on any processor.
+        let (code, text) = check(libc::SYS_ioctl, 0x4008_2104, libc::EINVAL, &[]);
+        assert!(code == Some(0) && text.contains("slower "), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// No thread at all at the start: it says why it ends, and has touched nothing.
+#[test]
+fn no_threads_at_the_start() {
+    if !fail::POSSIBLE {
+        return does_not_apply("a static server takes no faults");
+    }
+    let mut s = Server::new("fail-s", "delta");
+    assert_eq!(exec(&mut s.client(), "a", "append /work/f 1").unwrap().0, 0);
+    s.crash();
+    let bad = Failing::new(&s.dir.with_extension("lib"));
+    for rate in [1, 2, 2, 2, 2, 3, 3, 3, 3] {
+        bad.set(Call::Thread, rate);
+        let mut c = Command::new(Server::binary());
+        c.arg(&s.dir).arg(s.port.to_string()).arg(s.mode).stdout(Stdio::null());
+        c.stderr(std::fs::File::options().append(true).open(s.dir.with_extension("log")).unwrap());
+        bad.command(&mut c);
+        s.child = c.spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        bad.set(Call::Thread, 0);
+        // It ended, or it works.
+        if s.child.try_wait().unwrap().is_none() {
+            assert_eq!(exec(&mut s.client(), "a", "cat /work/f").unwrap().1, "1", "{}", log_of(&s.dir));
+        }
+        s.crash();
+    }
+    assert!(bad.count(Call::Thread).1 > 0, "no thread was refused: this shows nothing");
+    assert!(!log_of(&s.dir).contains("panicked"), "a panic");
+    s.restart();
+    assert_eq!(exec(&mut s.client(), "a", "cat /work/f").unwrap().1, "1");
+}

@@ -1,0 +1,40 @@
+[package]
+name = "snowglob-base-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["native"]
+# Always on; the name stays until the switches in the code are gone.
+native = ["snowglob-flake/native", "snowglob-base-sched/native", "snowglob-flurry/native", "snowglob-fs/native", "snowglob-crystal/native", "snowglob-storage/native", "snowglob-dome/native"]
+# For tests only: switches that take protections away (`snowglob_flake::switch`), for controls. Never in a program that is given to anybody.
+hostile = ["native", "snowglob-crystal/hostile", "snowglob-dome/hostile"]
+
+[dependencies]
+snowglob-glint.workspace = true
+snowglob-flake.workspace = true
+snowglob-flurry.workspace = true
+snowglob-fs.workspace = true
+snowglob-crystal.workspace = true
+snowglob-mold.workspace = true
+snowglob-storage.workspace = true
+snowglob-base-sched.workspace = true
+snowglob-base-edge.workspace = true
+snowglob-net = { path = "../net" }
+snowglob-dome.workspace = true
+libc.workspace = true
+# The one that rustls uses in snowglob-net: linked anyway.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+
+[[bin]]
+name = "snowglob"
+path = "src/main.rs"
+
+[dev-dependencies]
+# The model of a disk that loses power, for tests/disk and tests/real.rs.
+snowglob-storage = { workspace = true, features = ["model", "fake"] }
+# A registry with a certificate authority of its own, for tests/pull.rs: the versions snowglob-net takes.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

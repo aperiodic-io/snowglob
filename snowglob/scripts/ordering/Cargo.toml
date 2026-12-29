@@ -1,0 +1,11 @@
+# Stand-alone: exhaustive model of the reference counts in crates/flake/src/slab.rs.
+[package]
+name = "snowglob-ordering"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+loom = "0.7"
+
+[workspace]

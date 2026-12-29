@@ -1,0 +1,830 @@
+# Smoke tests: a command per image and the exact stdout expected (exit status 0).
+# `./smoke.py` runs them on qemu-user or mote; see README.md.
+# `run` is given to `sh -c` in the image; `argv` replaces it for images without a shell.
+# `root` names an entry of roots.toml. `task = true`: part of the traced workloads of the demand matrix,
+# `software` is its row there.
+
+[[test]]
+id = "python-basic"
+software = "Python"
+root = "pyalpine"
+task = true
+run = '''
+cat > /tmp/a.py <<'P'
+import json, sqlite3, subprocess, threading, tempfile, os, hashlib
+r = []
+ts = [threading.Thread(target=lambda i=i: r.append(i * i)) for i in range(8)]
+[t.start() for t in ts]; [t.join() for t in ts]
+print(sum(r), subprocess.check_output(["echo", "child"], text=True).strip())
+db = sqlite3.connect(os.path.join(tempfile.mkdtemp(), "x.db"))
+db.execute("create table t(a)"); db.executemany("insert into t values(?)", [(i,) for i in range(100)]); db.commit()
+print(json.dumps({"sum": db.execute("select sum(a) from t").fetchone()[0]}), hashlib.sha256(b"mote").hexdigest()[:8])
+P
+python3 /tmp/a.py'''
+expect = '''
+140 child
+{"sum": 4950} e93326ce
+'''
+
+[[test]]
+id = "python-numpy"
+software = "numpy"
+root = "pysci"
+task = true
+run = '''python3 -c "
+import numpy as np
+a = np.arange(160000, dtype=float).reshape(400, 400) / 1000
+print((a @ a.T).shape, round(float(np.linalg.det(np.eye(5) * 2)), 6), int(np.sort(np.arange(1000)[::-1])[10]))"'''
+expect = '''
+(400, 400) 32.0 10
+'''
+
+[[test]]
+id = "python-pandas"
+software = "pandas"
+root = "pysci"
+task = true
+run = '''
+printf 'k,v\na,1\nb,2\na,3\n' > /tmp/x.csv
+python3 -c "
+import pandas as pd
+print(pd.read_csv('/tmp/x.csv').groupby('k').v.sum().to_dict())"'''
+expect = '''
+{'a': 4, 'b': 2}
+'''
+
+[[test]]
+id = "python-requests"
+software = "requests"
+root = "pysci"
+task = true
+run = '''
+cat > /tmp/a.py <<'P'
+import http.server, threading, requests
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(s):
+        b = s.rfile.read(int(s.headers["content-length"])); s.send_response(200); s.send_header("content-length", str(len(b))); s.end_headers(); s.wfile.write(b)
+    def log_message(s, *a): pass
+h = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+threading.Thread(target=h.serve_forever, daemon=True).start()
+with requests.Session() as s:
+    for i in range(3): r = s.post(f"http://127.0.0.1:{h.server_port}/", json={"n": i}, timeout=10)
+print(r.status_code, r.json())
+h.shutdown()
+P
+python3 /tmp/a.py'''
+expect = '''
+200 {'n': 2}
+'''
+
+[[test]]
+id = "duckdb"
+software = "duckdb"
+root = "pysci"
+task = true
+run = '''python3 -c "
+import duckdb
+c = duckdb.connect('/tmp/d.db')
+c.execute('create table t as select range i, range % 7 g from range(200000)')
+print(c.execute('select g, count(*), sum(i) from t group by g order by g limit 2').fetchall())"'''
+expect = '''
+[(0, 28572, 2857157142), (1, 28572, 2857185714)]
+'''
+
+[[test]]
+id = "pip-install"
+software = "pip install"
+root = "pysci"
+task = true
+run = '''pip install --quiet --no-index --find-links /wheels --target /tmp/t --root-user-action ignore --disable-pip-version-check six && PYTHONPATH=/tmp/t python3 -c "import six; print(six.__version__)"'''
+expect = '''
+1.17.0
+'''
+
+[[test]]
+id = "uv-install"
+software = "uv install"
+root = "pysci"
+task = true
+run = '''uv venv --quiet /tmp/v && VIRTUAL_ENV=/tmp/v uv pip install --quiet --no-index --find-links /wheels six && /tmp/v/bin/python -c "import six; print(six.__version__)"'''
+expect = '''
+1.17.0
+'''
+
+[[test]]
+id = "node"
+software = "Node"
+root = "node"
+task = true
+run = '''
+cat > /tmp/a.js <<'P'
+const http = require('http'), fs = require('fs'), cp = require('child_process'), { Worker } = require('worker_threads'), crypto = require('crypto')
+let x = 0; for (let i = 0; i < 2e5; i++) x = (x * 31 + i) % 1000003
+const s = http.createServer((q, r) => { let b = ''; q.on('data', d => b += d).on('end', () => r.end(b.toUpperCase())) })
+s.listen(0, '127.0.0.1', async () => {
+  const t = await (await fetch(`http://127.0.0.1:${s.address().port}`, { method: 'POST', body: 'http' })).text()
+  fs.writeFileSync('/tmp/f', 'file'); const f = await fs.promises.readFile('/tmp/f', 'utf8')
+  const w = new Worker("require('worker_threads').parentPort.postMessage(6*7)", { eval: true })
+  w.on('message', m => { console.log(x, t, f, m, cp.execSync('echo child').toString().trim(), crypto.createHash('sha256').update('mote').digest('hex').slice(0, 8)); process.exit(0) })
+})
+P
+node /tmp/a.js'''
+expect = '''
+796956 HTTP file 42 child e93326ce
+'''
+
+[[test]]
+id = "node-alpine"
+root = "apkdev"
+run = '''node -e "console.log(process.arch, [3,1,2].sort().join())"'''
+expect = '''
+riscv64 1,2,3
+'''
+
+[[test]]
+id = "npm-install"
+software = "npm install"
+root = "node"
+task = true
+run = '''
+mkdir -p /tmp/dep /tmp/app && cd /tmp/dep && echo '{"name":"dep","version":"1.0.0"}' > package.json && echo 'module.exports=5' > index.js && npm pack --silent >/dev/null
+cd /tmp/app && npm init -y >/dev/null && npm install --silent --offline --no-audit --no-fund /tmp/dep/dep-1.0.0.tgz && node -p "require('dep')"'''
+expect = '''
+5
+'''
+
+[[test]]
+id = "go"
+software = "Go"
+root = "golang"
+task = true
+timeout = 400
+run = '''
+mkdir -p /tmp/g && cd /tmp/g && cat > main.go <<'P'
+package main
+import ("fmt"; "io"; "net"; "net/http"; "sync"; "os/exec"; "strings")
+func main() {
+	var wg sync.WaitGroup; var mu sync.Mutex; n := 0
+	for i := 0; i < 1000; i++ { wg.Add(1); go func() { defer wg.Done(); mu.Lock(); n += i; mu.Unlock() }() }
+	wg.Wait()
+	l, _ := net.Listen("tcp", "127.0.0.1:0")
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(w, r.Body) }))
+	r, err := http.Post("http://"+l.Addr().String(), "text/plain", strings.NewReader("http"))
+	if err != nil { panic(err) }
+	b, _ := io.ReadAll(r.Body); o, _ := exec.Command("echo", "child").Output()
+	fmt.Println(n, string(b), strings.TrimSpace(string(o)))
+}
+P
+go mod init x 2>/dev/null; go build -p 2 -o x . && ./x'''
+expect = '''
+499500 http child
+'''
+
+[[test]]
+id = "go-binary"
+root = "gobin"
+argv = ["/app"]
+expect_line = "499500 http "  # no third word: the image has no other program to start
+
+[[test]]
+id = "rust"
+software = "Rust"
+root = "rust"
+task = true
+timeout = 300
+run = '''
+cd /tmp && cat > a.rs <<'P'
+use std::{io::{Read, Write}, net::{TcpListener, TcpStream}, sync::mpsc, thread, process::Command};
+fn main() {
+    let (t, r) = mpsc::channel();
+    for i in 0..8u64 { let t = t.clone(); thread::spawn(move || t.send(i * i).unwrap()); }
+    drop(t); let s: u64 = r.iter().sum();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap(); let a = l.local_addr().unwrap();
+    let h = thread::spawn(move || { let mut b = [0; 4]; l.accept().unwrap().0.read_exact(&mut b).unwrap(); b });
+    TcpStream::connect(a).unwrap().write_all(b"mote").unwrap();
+    let o = Command::new("echo").arg("child").output().unwrap();
+    println!("{s} {} {}", String::from_utf8_lossy(&h.join().unwrap()), String::from_utf8_lossy(&o.stdout).trim());
+}
+P
+rustc -O a.rs && ./a'''
+expect = '''
+140 mote child
+'''
+
+[[test]]
+id = "java"
+software = "Java"
+root = "java"
+task = true
+timeout = 300
+run = '''
+cd /tmp && cat > A.java <<'P'
+import java.net.*; import java.net.http.*; import java.util.stream.*; import java.nio.file.*;
+public class A { public static void main(String[] x) throws Exception {
+  var s = com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+  s.createContext("/", e -> { e.sendResponseHeaders(200, 4); e.getResponseBody().write("http".getBytes()); e.close(); }); s.start();
+  var r = HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.getAddress().getPort())).build(), HttpResponse.BodyHandlers.ofString());
+  Files.writeString(Path.of("/tmp/f"), "file");
+  var c = new String(new ProcessBuilder("echo", "child").start().getInputStream().readAllBytes()).trim();
+  System.out.println(LongStream.range(0, 100000).parallel().sum() + " " + r.body() + " " + Files.readString(Path.of("/tmp/f")) + " " + c); System.exit(0); } }
+P
+java A.java'''
+expect = '''
+4999950000 http file child
+'''
+
+[[test]]
+id = "ruby"
+software = "Ruby"
+root = "ruby"
+task = true
+run = '''ruby -rsocket -rjson -rdigest -e '
+s = TCPServer.new("127.0.0.1", 0); t = Thread.new { c = s.accept; c.puts c.gets.upcase; c.close }
+c = TCPSocket.new("127.0.0.1", s.addr[1]); c.puts "http"; r = c.gets.strip; t.join
+pid = fork { exit 3 }; Process.wait pid
+puts [(1..8).map { |i| Thread.new { i * i } }.sum(&:value), r, $?.exitstatus, `echo child`.strip, Digest::SHA256.hexdigest("mote")[0, 8]].to_json' '''
+expect = '''
+[204,"HTTP",3,"child","e93326ce"]
+'''
+
+[[test]]
+id = "ruby-alpine"
+root = "rubyalpine"
+run = '''ruby -e 'puts RUBY_PLATFORM[0, 7], [3, 1, 2].sort.inspect' '''
+expect = '''
+riscv64
+[1, 2, 3]
+'''
+
+[[test]]
+id = "perl"
+software = "Perl"
+root = "perl"
+task = true
+run = '''perl -MIO::Socket::INET -MDigest::SHA=sha256_hex -MFile::Temp=tempfile -e '
+my $l = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1") or die; my $p = fork;
+if (!$p) { my $c = $l->accept; print $c uc(<$c>); exit 0 }
+my $c = IO::Socket::INET->new("127.0.0.1:" . $l->sockport) or die; print $c "http\n"; chomp(my $r = <$c>); waitpid $p, 0;
+my ($f, $n) = tempfile(); print $f "x" x 10; close $f;
+local $SIG{ALRM} = sub { print "alarm\n" }; alarm 1; select undef, undef, undef, 3;
+print "$r ", -s $n, " ", `echo child` =~ s/\n//r, " ", substr(sha256_hex("mote"), 0, 8), "\n"' '''
+expect = '''
+alarm
+HTTP 10 child e93326ce
+'''
+
+[[test]]
+id = "php"
+software = "PHP"
+root = "php"
+task = true
+run = '''
+echo '<?php echo strtoupper($_GET["q"]);' > /tmp/i.php
+php -S 127.0.0.1:8099 -t /tmp >/dev/null 2>&1 & p=$!
+sleep 3
+php -r '
+$d = new PDO("sqlite:/tmp/p.db"); $d->exec("create table t(a)"); $d->exec("insert into t values(5),(6)");
+echo file_get_contents("http://127.0.0.1:8099/i.php?q=http"), " ", $d->query("select sum(a) from t")->fetchColumn(), " ", trim(shell_exec("echo child")), " ", substr(hash("sha256", "mote"), 0, 8), "\n";'
+kill $p'''
+expect = '''
+HTTP 11 child e93326ce
+'''
+
+[[test]]
+id = "php-alpine"
+root = "phpalpine"
+run = '''php -r 'echo php_uname("m"), array_sum(range(1, 10)), "\n";' '''
+expect = '''
+riscv6455
+'''
+
+[[test]]
+id = "gcc-make"
+software = "gcc/make"
+root = "bpd"
+task = true
+run = '''
+mkdir -p /tmp/c && cd /tmp/c
+printf '#include <stdio.h>\nint f(int);int main(void){printf("%%d\\n",f(6));}\n' > a.c; echo 'int f(int x){return x*7;}' > b.c
+printf 'x: a.o b.o\n\tgcc -o $@ $^\n%%.o: %%.c\n\tgcc -O2 -c $<\n' > Makefile
+make -s -j2 && ./x'''
+expect = '''
+42
+'''
+
+[[test]]
+id = "gcc-alpine"
+root = "apkdev"
+run = '''cd /tmp && echo 'int puts(const char*);int main(void){puts("musl");}' > a.c && gcc -O2 a.c && ./a.out'''
+expect = '''
+musl
+'''
+
+[[test]]
+id = "git"
+software = "git"
+root = "bpd"
+task = true
+run = '''
+export GIT_CONFIG_GLOBAL=/tmp/gc; git config --global user.name a; git config --global user.email a@example.invalid; git config --global init.defaultBranch main
+mkdir /tmp/r && cd /tmp/r && git init -q && for i in 1 2 3; do echo $i > f$i; git add .; git commit -qm c$i; done
+git clone -q file:///tmp/r /tmp/s && cd /tmp/s && git gc -q && git log --format=%s | tr '\n' ' ' && git status --short | wc -l'''
+expect = '''
+c3 c2 c1 0
+'''
+
+[[test]]
+id = "git-alpine"
+root = "apkdev"
+run = '''git init -q /tmp/r && cd /tmp/r && echo a > a && git add a && git -c user.name=a -c user.email=a@example.invalid commit -qm m && git log --format=%s'''
+expect = '''
+m
+'''
+
+[[test]]
+id = "redis"
+software = "redis"
+root = "redis"
+task = true
+run = '''
+cd /data; redis-server --appendonly yes --port 6399 >/tmp/log 2>&1 &
+until redis-cli -p 6399 ping >/dev/null 2>&1; do sleep 0.2; done
+redis-cli -p 6399 set k v; redis-cli -p 6399 incrby n 41 >/dev/null; redis-cli -p 6399 incr n; redis-cli -p 6399 eval "return redis.call('get','k')" 0
+redis-cli -p 6399 bgsave >/dev/null; sleep 1; redis-cli -p 6399 shutdown nosave; wait; ls dump.rdb'''
+expect = '''
+OK
+42
+v
+dump.rdb
+'''
+
+[[test]]
+id = "redis-alpine"
+root = "redisalpine"
+run = '''
+redis-server --save "" --port 6399 >/tmp/log 2>&1 &
+until redis-cli -p 6399 ping 2>/dev/null; do sleep 0.2; done; redis-cli -p 6399 shutdown nosave'''
+expect = '''
+PONG
+'''
+
+[[test]]
+id = "sqlite"
+software = "sqlite"
+root = "bpd"
+task = true
+run = '''sqlite3 /tmp/a.db "pragma journal_mode=wal; create table t(a,b); with recursive c(x) as (select 1 union all select x+1 from c where x<10000) insert into t select x, hex(x*7) from c; create index i on t(b); select count(*), sum(a) from t; pragma integrity_check;"'''
+expect = '''
+wal
+10000|50005000
+ok
+'''
+
+[[test]]
+id = "nginx"
+software = "nginx"
+root = "nginx"
+task = true
+run = '''
+echo hello > /usr/share/nginx/html/a.txt
+nginx >/dev/null 2>&1; curl -s --retry 5 --retry-connrefused http://127.0.0.1/a.txt; curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1/none; nginx -s quit 2>/dev/null'''
+expect = '''
+hello
+404
+'''
+
+[[test]]
+id = "nginx-alpine"
+root = "nginxalpine"
+run = '''nginx >/dev/null 2>&1; sleep 1; wget -qO- http://127.0.0.1/ | grep -c 'Welcome to nginx'; nginx -s quit 2>/dev/null'''
+expect = '''
+2
+'''
+
+[[test]]
+id = "alpine"
+root = "alpine"
+run = '''. /etc/os-release; echo $ID; uname -m; seq 5 | awk '{s+=$1} END {print s}' '''
+expect = '''
+alpine
+riscv64
+15
+'''
+
+[[test]]
+id = "busybox"
+root = "busybox"
+run = '''echo a b c | cut -d' ' -f2; expr 6 \* 7'''
+expect = '''
+b
+42
+'''
+
+[[test]]
+id = "debian"
+root = "debian"
+run = '''dpkg --print-architecture; printf '3\n1\n2\n' | sort | tr '\n' ' '; echo; perl -e 'print 6*7, "\n"' '''
+expect = '''
+riscv64
+1 2 3 
+42
+'''
+
+[[test]]
+id = "ubuntu-24.04"
+root = "ubuntu24"
+run = '''. /etc/os-release; echo $VERSION_ID; dpkg --print-architecture'''
+expect = '''
+24.04
+riscv64
+'''
+
+[[test]]
+id = "ubuntu-latest"
+root = "ubuntu"
+run = '''. /etc/os-release; echo $ID; dpkg --print-architecture'''
+expect = '''
+ubuntu
+riscv64
+'''
+
+[[test]]
+id = "rockylinux"
+root = "rocky"
+run = '''. /etc/os-release; echo $ID; uname -m; rpm -q --qf '%{ARCH}\n' bash'''
+expect = '''
+rocky
+riscv64
+riscv64
+'''
+
+[[test]]
+id = "bash"
+root = "bash"
+argv = ["bash", "-c", "a=(3 1 2); echo ${#a[@]} ${BASH_VERSINFO[4]}; [[ abc =~ b(c) ]] && echo ${BASH_REMATCH[1]}"]
+expect = '''
+3 release
+c
+'''
+
+[[test]]
+id = "hello-world"
+root = "hello"
+argv = ["/hello"]
+expect_line = "Hello from Docker!"
+
+[[test]]
+id = "memcached"
+root = "memcached"
+run = '''
+memcached -u root -p 11299 -l 127.0.0.1 & sleep 1
+perl -MIO::Socket::INET -e '$s = IO::Socket::INET->new("127.0.0.1:11299") or die $!; print $s "set k 0 0 5\r\nhello\r\n"; print scalar <$s>; print $s "get k\r\n"; <$s>; print scalar <$s>' | tr -d '\r'; kill $!'''
+expect = '''
+STORED
+hello
+'''
+
+[[test]]
+id = "httpd"
+root = "httpd"
+run = '''httpd -k start 2>/dev/null; sleep 1; perl -MIO::Socket::INET -e '$s = IO::Socket::INET->new("127.0.0.1:80") or die $!; print $s "GET / HTTP/1.0\r\n\r\n"; print scalar <$s>' | tr -d '\r'; httpd -k stop 2>/dev/null'''
+expect = '''
+HTTP/1.1 200 OK
+'''
+
+[[test]]
+id = "haproxy"
+root = "haproxy"
+run = '''
+cat > /tmp/h.cfg <<'P'
+defaults
+ mode http
+ timeout client 5s
+ timeout server 5s
+ timeout connect 5s
+frontend f
+ bind 127.0.0.1:8088
+ http-request return status 200 content-type text/plain string "proxied\n"
+P
+haproxy -D -p /tmp/pid -f /tmp/h.cfg 2>/dev/null; sleep 1
+perl -MIO::Socket::INET -e '$s = IO::Socket::INET->new("127.0.0.1:8088") or die $!; print $s "GET / HTTP/1.0\r\n\r\n"; @l = <$s>; print $l[-1]'; kill $(cat /tmp/pid)'''
+expect = '''
+proxied
+'''
+
+[[test]]
+id = "caddy"
+root = "caddy"
+run = '''caddy respond --listen 127.0.0.1:8088 "from caddy" >/dev/null 2>&1 & sleep 4; wget -qO- http://127.0.0.1:8088/; echo; kill $!'''
+expect = '''
+from caddy
+'''
+
+[[test]]
+id = "traefik"
+root = "traefik"
+run = '''traefik --entrypoints.web.address=127.0.0.1:8088 --ping=true --ping.entrypoint=web >/dev/null 2>&1 & sleep 5; wget -qO- http://127.0.0.1:8088/ping; echo; kill $!'''
+expect = '''
+OK
+'''
+
+[[test]]
+id = "registry"
+root = "registry"
+run = '''registry serve /etc/distribution/config.yml >/dev/null 2>&1 & sleep 4; wget -qO- http://127.0.0.1:5000/v2/_catalog; kill $!'''
+expect = '''
+{"repositories":[]}
+'''
+
+[[test]]
+id = "prometheus"
+root = "prometheus"
+argv = ["/bin/promtool", "check", "config", "/etc/prometheus/prometheus.yml"]
+expect_line = " SUCCESS: /etc/prometheus/prometheus.yml is valid prometheus config file syntax"
+
+[[test]]
+id = "docker-cli"
+root = "docker"
+run = '''docker --version | cut -d' ' -f1-2'''
+expect = '''
+Docker version
+'''
+
+[[test]]
+id = "composer"
+root = "composer"
+run = '''cd /tmp && echo '{"name":"a/b","description":"d","license":"MIT","require":{"php":">=8"}}' > composer.json && composer validate --no-interaction 2>/dev/null'''
+expect = '''
+./composer.json is valid
+'''
+
+[[test]]
+id = "adminer"
+root = "adminer"
+run = '''cd /var/www/html && ls index.php && php -l adminer.php'''
+expect = '''
+index.php
+No syntax errors detected in adminer.php
+'''
+
+[[test]]
+id = "wordpress"
+root = "wordpress"
+run = '''php -r 'require "/usr/src/wordpress/wp-includes/version.php"; echo extension_loaded("mysqli") ? "mysqli" : "none", " ", (int)$wp_version > 5 ? "ok" : "old", "\n";' '''
+expect = '''
+mysqli ok
+'''
+
+[[test]]
+id = "phpmyadmin"
+root = "phpmyadmin"
+run = '''php -l /var/www/html/index.php; php -r 'echo extension_loaded("mysqli") ? "mysqli\n" : "none\n";' '''
+expect = '''
+No syntax errors detected in /var/www/html/index.php
+mysqli
+'''
+
+[[test]]
+id = "drupal"
+root = "drupal"
+run = '''cd /opt/drupal && php -r 'require "vendor/autoload.php"; echo (int)Drupal::VERSION >= 10 ? "ok\n" : "old\n";' '''
+expect = '''
+ok
+'''
+
+[[test]]
+id = "matomo"
+root = "matomo"
+run = '''php -l /usr/src/matomo/index.php; php -m | grep -c -E '^(gd|pdo_mysql|redis)$' '''
+expect = '''
+No syntax errors detected in /usr/src/matomo/index.php
+3
+'''
+
+[[test]]
+id = "nextcloud"
+root = "nextcloud"
+run = '''php -l /usr/src/nextcloud/index.php; php -m | grep -c -E '^(gd|imagick|pgsql|redis)$' '''
+expect = '''
+No syntax errors detected in /usr/src/nextcloud/index.php
+3
+'''
+
+[[test]]
+id = "rabbitmq"
+root = "rabbitmq"
+timeout = 200
+run = '''erl -noshell -eval 'S = self(), [spawn(fun() -> S ! X * X end) || X <- lists:seq(1, 8)], io:format("~p ~p~n", [lists:sum([receive Y -> Y end || _ <- lists:seq(1, 8)]), erlang:system_info(wordsize)]), halt().' '''
+expect = '''
+204 8
+'''
+
+[[test]]
+id = "maven"
+root = "maven"
+timeout = 200
+run = '''mvn -v 2>/dev/null | grep -o 'arch: "riscv64"' '''
+expect = '''
+arch: "riscv64"
+'''
+
+[[test]]
+id = "gradle"
+root = "gradle"
+timeout = 200
+run = '''gradle --version 2>/dev/null | grep -c '^Gradle [0-9]' '''
+expect = '''
+1
+'''
+
+[[test]]
+id = "tomcat"
+root = "tomcat"
+timeout = 200
+run = '''cd /usr/local/tomcat && catalina.sh configtest >/tmp/o 2>&1; echo $?; bin/version.sh | grep -c 'riscv64' '''
+expect = '''
+0
+1
+'''
+
+[[test]]
+id = "solr"
+root = "solr"
+timeout = 200
+run = '''java -XshowSettings:properties -version 2>&1 | grep -c 'os.arch = riscv64'; ls /opt/solr/bin/solr'''
+expect = '''
+1
+/opt/solr/bin/solr
+'''
+
+[[test]]
+id = "dart"
+root = "dart"
+timeout = 200
+run = '''cd /tmp && echo 'void main() { print([3, 1, 2]..sort()); }' > a.dart && dart run a.dart && dart compile exe a.dart -o a >/dev/null && ./a'''
+expect = '''
+[1, 2, 3]
+[1, 2, 3]
+'''
+
+[[test]]
+id = "bun"
+software = "Bun"
+root = "arch"
+task = true
+run = '''
+cat > /tmp/a.ts <<'P'
+const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async q => new Response((await q.text()).toUpperCase()) })
+const t: string = await (await fetch(s.url, { method: "POST", body: "http" })).text()
+await Bun.write("/tmp/f", "file")
+console.log(t, await Bun.file("/tmp/f").text(), Bun.spawnSync(["echo", "child"]).stdout.toString().trim())
+process.exit(0)
+P
+bun /tmp/a.ts'''
+expect = '''
+HTTP file child
+'''
+
+[[test]]
+id = "deno"
+software = "Deno"
+root = "arch"
+task = true
+run = '''
+cat > /tmp/a.ts <<'P'
+const s = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, async q => new Response((await q.text()).toUpperCase()))
+const t: string = await (await fetch(`http://127.0.0.1:${s.addr.port}`, { method: "POST", body: "http" })).text()
+await Deno.writeTextFile("/tmp/f", "file")
+console.log(t, await Deno.readTextFile("/tmp/f"), new TextDecoder().decode((await new Deno.Command("echo", { args: ["child"] }).output()).stdout).trim())
+Deno.exit(0)
+P
+NO_COLOR=1 deno run --allow-all /tmp/a.ts'''
+expect = '''
+HTTP file child
+'''
+
+[[test]]
+id = "chromium"
+software = "Chromium"
+root = "arch"
+task = true
+timeout = 280
+run = '''chromium --headless --no-sandbox --no-zygote --disable-gpu --dump-dom 'data:text/html,<p id=a></p><script>a.textContent=6*7</script>' 2>/dev/null'''
+expect_line = '<html><head></head><body><p id="a">42</p><script>a.textContent=6*7</script></body></html>'
+
+# The rest needs the Internet: `smoke.py --net`. On mote they wait for outbound networking (docs/NETWORK.md).
+
+[[test]]
+id = "net-dns"
+software = "DNS lookup (glibc)"
+root = "pysci"
+net = true
+run = '''python3 -c "
+import socket
+try: print(len(socket.getaddrinfo('pypi.org', 443, type=socket.SOCK_STREAM)) > 0)
+except socket.gaierror as e: print('gaierror', e.errno)"'''
+expect = '''
+True
+'''
+
+[[test]]
+id = "net-dns-musl"
+software = "DNS lookup (musl)"
+root = "pyalpine"
+net = true
+run = '''python3 -c "
+import socket
+try: print(len(socket.getaddrinfo('pypi.org', 443, type=socket.SOCK_STREAM)) > 0)
+except socket.gaierror as e: print('gaierror', e.errno)"'''
+expect = '''
+True
+'''
+
+[[test]]
+id = "net-pip"
+software = "pip install (network)"
+root = "pysci"
+net = true
+run = '''pip install --quiet --target /tmp/t --root-user-action ignore --disable-pip-version-check six==1.17.0 && PYTHONPATH=/tmp/t python3 -c "import six; print(six.__version__)"'''
+expect = '''
+1.17.0
+'''
+
+[[test]]
+id = "net-uv"
+software = "uv install (network)"
+root = "pysci"
+net = true
+run = '''uv venv --quiet /tmp/v && VIRTUAL_ENV=/tmp/v uv pip install --quiet --system-certs six==1.17.0 && /tmp/v/bin/python -c "import six; print(six.__version__)"'''
+expect = '''
+1.17.0
+'''
+
+[[test]]
+id = "net-npm"
+software = "npm install (network)"
+root = "node"
+net = true
+run = '''mkdir /tmp/a && cd /tmp/a && npm init -y >/dev/null && npm install --silent --no-audit --no-fund is-odd@3.0.1 && node -p "require('is-odd')(3)"'''
+expect = '''
+true
+'''
+
+[[test]]
+id = "net-git"
+software = "git clone (HTTPS)"
+root = "bpd"
+net = true
+run = '''git clone -q --depth 1 https://gitlab.com/gitlab-org/gitlab-test.git /tmp/r && git -C /tmp/r log --oneline | wc -l'''
+expect = '''
+1
+'''
+
+[[test]]
+id = "net-curl"
+software = "HTTPS API (curl)"
+root = "bpd"
+net = true
+run = '''curl -s https://pypi.org/pypi/six/1.17.0/json | grep -o '"version": *"1.17.0"' | head -1 | tr -d ' ' '''
+expect = '''
+"version":"1.17.0"
+'''
+
+[[test]]
+id = "pgvector-postgis"
+root = "pgext"
+timeout = 200
+run = '''
+cat > /tmp/a.sql <<'P'
+create extension vector;
+create extension postgis;
+select '[1,2]'::vector <-> '[4,6]';
+select st_astext(st_buffer(st_point(0,0), 1, 1));
+P
+chown postgres /tmp/a.sql; mkdir /tmp/d; chown postgres /tmp/d
+export PATH=$PATH:/usr/lib/postgresql/17/bin
+gosu postgres initdb -D /tmp/d >/dev/null 2>&1
+gosu postgres postgres --single -D /tmp/d postgres < /tmp/a.sql 2>&1 | grep -oE '= "[^"]*"' '''
+expect = '''
+= "5"
+= "POLYGON((1 0,0 -1,-1 0,0 1,1 0))"
+'''
+
+# glibc 2.42 and later knows terminals only through the TCGETS2 family of ioctls.
+[[test]]
+id = "terminal-glibc-new"
+root = "arch"
+run = '''script -qc "test -t 1 && stty -echo && stty -a | grep -oE 'speed [0-9]+|-echo ' " /dev/null | tr -d '\r' '''
+expect = '''
+speed 38400
+-echo 
+'''
+
+[[test]]
+id = "terminal"
+root = "bpd"
+run = '''script -qc "test -t 1 && stty -echo && stty -a | grep -oE 'speed [0-9]+|-echo ' " /dev/null | tr -d '\r' '''
+expect = '''
+speed 38400
+-echo 
+'''

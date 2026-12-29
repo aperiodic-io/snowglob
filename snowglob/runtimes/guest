@@ -1,0 +1,74 @@
+#!/bin/sh
+# Run a linux/riscv64 program of an unpacked image under qemu-user, in its own namespaces.
+#
+#   guest [--rw] [--net] [--trace DIR] [--cpu CPU] [--log ITEMS] [--env K=V]... [--cwd DIR] [--uid N] ROOT PROGRAM [ARG]...
+#
+# Like compat/adapters/qemu-user, plus: --rw writes into ROOT instead of a throwaway overlay, --net keeps
+# the host's network and passes the proxy settings and CA bundle on (for package installs), --trace writes one -strace
+# log per process (or everything into DIR/fifo if that is a pipe) and --log other qemu log items (for example in_asm). /sys is the host's, read-only.
+set -eu
+rw= net=--net trace= cpu= envs= cwd=/ log=strace uid=0
+nl='
+'
+while :; do case "${1-}" in
+    --rw) rw=1; shift;;
+    --net) net=; shift;;
+    --trace) mkdir -p "$2"; chmod 1777 "$2"; trace=$(cd "$2" && pwd); shift 2;;
+    --log) log=$2; shift 2;;
+    --cpu) cpu=$2; shift 2;;
+    --env) envs="$envs$2$nl"; shift 2;;
+    --cwd) cwd=$2; shift 2;;
+    --uid) uid=$2; shift 2;;
+    *) break;;
+esac; done
+root=$(cd "$1" && pwd); shift
+B=/proc/sys/fs/binfmt_misc
+[ -e $B/register ] || mount -t binfmt_misc none $B 2>/dev/null || :
+if [ ! -e $B/mote-compat-riscv64 ]; then
+    q=${QEMU:-$(command -v qemu-riscv64-static)}
+    printf '%s' ":mote-compat-riscv64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xf3\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:$q:PFC" \
+        > $B/register 2>/dev/null || [ -e $B/mote-compat-riscv64 ]
+fi
+[ -z "$cpu" ] || envs="${envs}QEMU_CPU=$cpu$nl"
+[ -z "$trace" ] || { [ -p "$trace/fifo" ] && envs="${envs}QEMU_LOG=$log${nl}QEMU_LOG_FILENAME=/.trace/fifo$nl"; } ||
+    envs="${envs}QEMU_LOG=$log,tid${nl}QEMU_LOG_FILENAME=/.trace/%d.log$nl"
+if [ -z "$net" ]; then
+    ca=/etc/ssl/certs/ca-certificates.crt
+    envs="${envs}HTTPS_PROXY=${HTTPS_PROXY-}${nl}https_proxy=${HTTPS_PROXY-}${nl}SSL_CERT_FILE=/.ca.crt${nl}PIP_CERT=/.ca.crt${nl}REQUESTS_CA_BUNDLE=/.ca.crt${nl}NODE_EXTRA_CA_CERTS=/.ca.crt${nl}GIT_SSL_CAINFO=/.ca.crt${nl}CURL_CA_BUNDLE=/.ca.crt$nl"
+fi
+export G_ROOT="$root" G_ENVS="$envs" G_CWD="$cwd" G_RW="$rw" G_NET="$net" G_TRACE="$trace" G_UID="$uid"
+exec unshare --mount --pid $net --ipc --uts --fork --kill-child -- /bin/sh -c '
+set -eu
+umask 022
+n=/mnt
+mount --make-rprivate /
+mount -t tmpfs -o mode=755 none $n
+mkdir $n/up $n/work $n/r
+r=$n/r
+if [ "$G_RW" ]; then mount --bind "$G_ROOT" $r
+else mount -t overlay -o lowerdir="$G_ROOT",upperdir=$n/up,workdir=$n/work none $r; fi
+mkdir -p $r/proc $r/dev $r/tmp $r/sys
+mount -t proc proc $r/proc
+mount --bind /sys $r/sys; mount -o remount,ro,bind $r/sys
+mount -t tmpfs -o mode=1777 none $r/tmp
+mount -t tmpfs -o mode=755 none $r/dev
+for d in null zero full random urandom tty; do : > $r/dev/$d; mount --bind /dev/$d $r/dev/$d; done
+mkdir -m 1777 $r/dev/shm; mount -t tmpfs -o mode=1777 none $r/dev/shm
+mkdir $r/dev/pts; mount -t devpts -o newinstance,ptmxmode=0666,mode=620 none $r/dev/pts
+ln -s pts/ptmx $r/dev/ptmx
+ln -s /proc/self/fd $r/dev/fd
+for i in 0:stdin 1:stdout 2:stderr; do ln -s /proc/self/fd/${i%%:*} $r/dev/${i#*:}; done
+if [ "$G_TRACE" ]; then mkdir -p $r/.trace; mount --bind "$G_TRACE" $r/.trace; fi
+if [ -z "$G_NET" ]; then cat /etc/ssl/certs/ca-certificates.crt /root/.ccr/ca-bundle.crt > $r/.ca.crt 2>/dev/null || :; cat /etc/resolv.conf > $r/etc/resolv.conf
+else hostname mote; ip link set lo up; printf "127.0.0.1\tlocalhost mote\n" > $r/etc/hosts 2>/dev/null || :; fi
+mkdir -p $r$G_CWD
+ulimit -c 0; ulimit -n 1024
+IFS="
+"
+set -f
+e=$G_ENVS u=$(command -v unshare) c=$G_CWD i=$G_UID
+set +e
+setsid -w env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin:/usr/local/cargo/bin:/opt/java/openjdk/bin HOME=/root $e \
+    "$u" --root="$r" --wd="$c" --setuid $i --setgid $i -- "$@"
+exit $?
+' sh "$@"

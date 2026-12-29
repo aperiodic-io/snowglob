@@ -1,0 +1,43 @@
+fcntl(ep, F_GETFD) = 1
+ctl(EPOLL_CTL_ADD, p[0], EPOLLIN, 1) = 0
+ctl(EPOLL_CTL_ADD, p[0], EPOLLIN, 1) = -1 EEXIST
+empty: 0
+level: 1 [1 in]
+level again: 1 [1 in]
+one left: 1 [1 in]
+drained: 0
+ctl(EPOLL_CTL_MOD, p[0], EPOLLIN | EPOLLET, 2) = 0
+edge: 1 [2 in]
+edge again: 0
+edge after more data: 1 [2 in]
+ctl(EPOLL_CTL_MOD, p[0], EPOLLIN | EPOLLONESHOT, 3) = 0
+oneshot: 1 [3 in]
+oneshot again: 0
+ctl(EPOLL_CTL_MOD, p[0], EPOLLIN | EPOLLONESHOT, 4) = 0
+rearmed: 1 [4 in]
+ctl(EPOLL_CTL_ADD, p[1], EPOLLOUT, 5) = 0
+writable: 1 [5 out]
+ctl(EPOLL_CTL_DEL, p[1], 0, 0) = 0
+ctl(EPOLL_CTL_DEL, p[1], 0, 0) = -1 ENOENT
+ctl(EPOLL_CTL_MOD, q[0], EPOLLIN, 0) = -1 ENOENT
+deleted: 0
+ctl(EPOLL_CTL_ADD, 999, EPOLLIN, 0) = -1 EBADF
+ctl(EPOLL_CTL_ADD, f, EPOLLIN, 0) = -1 EPERM
+ctl(EPOLL_CTL_ADD, ep, EPOLLIN, 0) = -1 EINVAL
+ctl(77, p[0], 0, 0) = -1 EINVAL
+epoll_wait(ep, e, 0, 0) = -1 EINVAL
+epoll_wait(p[0], e, 1, 0) = -1 EINVAL
+ctl(EPOLL_CTL_ADD, q[0], EPOLLIN, 6) = 0
+hangup: 1 [6 hup]
+closed but duplicated: 1 [6 hup]
+closed: 0
+ctl(EPOLL_CTL_ADD, q[0], EPOLLIN, 7) = 0
+epoll_ctl(outer, EPOLL_CTL_ADD, ep, &x) = 0
+epoll_wait(outer, e, 9, 0) = 0
+epoll_wait(outer, e, 9, 0) = 1
+epoll_wait(ep, e, 9, 5000) = 1
+writer: exit 0
+epoll_wait(ep, e, 9, 30) = 0
+now_ms() - t >= 29: yes
+total = 20
+[exit 0]

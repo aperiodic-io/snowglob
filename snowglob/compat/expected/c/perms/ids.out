@@ -1,0 +1,37 @@
+uid 0 0 0 gid 0 0 0
+setgroups(3, g) = 0
+getgroups(0, NULL) = 3
+getgroups(8, h) = 3
+5 6 1000
+getgroups(1, h) = -1 EINVAL
+setresgid(100, 101, 102) = 0
+setresuid(1000, 1001, 1002) = 0
+uid 1000 1001 1002 gid 100 101 102
+setuid(1002) = 0
+uid 1000 1002 1002 gid 100 101 102
+seteuid(1000) = 0
+uid 1000 1000 1002 gid 100 101 102
+setresuid(1002, 1002, 1002) = 0
+uid 1002 1002 1002 gid 100 101 102
+setresuid(-1, 1000, -1) = -1 EPERM
+child: exit 0
+seteuid(1000) = 0
+uid 0 1000 0 gid 0 0 0
+seteuid(0) = 0
+uid 0 0 0 gid 0 0 0
+setuid(1000) = 0
+uid 1000 1000 1000 gid 0 0 0
+seteuid(0) = -1 EPERM
+child: exit 0
+106755
+5 6 100755
+file gid 77
+dir gid 77 mode 42755
+writer: exit 0
+after write by another user 100777
+lchown("l", 9, 9) = 0
+s.st_uid = 5
+s.st_uid = 9
+chmod("nope", 0) = -1 ENOENT
+fchmodat(AT_FDCWD, "f", 0644, 0) = 0
+[exit 0]

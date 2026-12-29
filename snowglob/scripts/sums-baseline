@@ -1,0 +1,286 @@
+# sums.py: sums that were read, one line for each place
+crates/flurry/src/place.rs: (Pages { at: behind(self.at[CTL], lane_off(i)), len: CTL_SIZE as usize }, CTL_VA + lane_off(i) as u64)
+crates/flurry/src/place.rs: LANES as usize * CTL_SIZE as usize
+crates/flurry/src/place.rs: assert!(at <= self.len && len <= self.len - at, "outside of a place");
+crates/flurry/src/place.rs: at & !(self.len - 8) == 0
+crates/flurry/src/place.rs: at: [behind(self.at[CTL], n * part_len(CTL)), behind(self.at[CMD], n * part_len(CMD))],
+crates/flurry/src/place.rs: at: [behind(self.at[CTL], n * part_len(CTL)), behind(self.at[CMD], n * part_len(CMD))],
+crates/flurry/src/place.rs: i * CTL_SIZE as usize
+crates/flurry/src/place.rs: let at = std::array::from_fn(|i| map(&files[i], MOST * part_len(i)));
+crates/flurry/src/place.rs: let files = std::array::from_fn(|i| memfd(NAMES[i], MOST * part_len(i)));
+crates/flurry/src/place.rs: let ours = |p: &Place| (p.at[CTL] as usize).wrapping_sub(all.at[CTL] as usize) < MOST * part_len(CTL);
+crates/flurry/src/place.rs: self.next += 1;
+crates/flurry/src/place.rs: tries -= 1;
+crates/flurry/src/place.rs: tries -= 1;
+crates/crystal/src/amd64.rs: 7 | 23 | 33 | 37 | 78 | 132 | 158 | 201 | 235 | 261 => (2000 + nr, a),
+crates/crystal/src/amd64.rs: _ => (table().get(nr as usize).map_or(10000 + nr, |&g| if g == u16::MAX { 10000 + nr } else { g as u64 }), a),
+crates/crystal/src/amd64.rs: _ => (table().get(nr as usize).map_or(10000 + nr, |&g| if g == u16::MAX { 10000 + nr } else { g as u64 }), a),
+crates/crystal/src/amd64.rs: b[FRAME as usize - 128..].copy_from_slice(&s.to_bytes());
+crates/crystal/src/amd64.rs: let at = if a[0] as u32 == 0 { 0 } else { now + a[0] as u32 as u64 * 1_000_000_000 };
+crates/crystal/src/amd64.rs: let fp = sp.wrapping_sub(n as u64 + 4) & !63;
+crates/crystal/src/amd64.rs: let mut w = |o: usize, v: u64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+crates/crystal/src/amd64.rs: let r = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+crates/crystal/src/amd64.rs: self.put(fp + n as u64, &0x4650_5845u32.to_le_bytes())?;
+crates/crystal/src/amd64.rs: w(u + 16, base);
+crates/crystal/src/amd64.rs: w(u + 168, r.pc);
+crates/crystal/src/amd64.rs: w(u + 184, 0x002b_0000_0000_0033);
+crates/crystal/src/amd64.rs: w(u + 192, fault[0]);
+crates/crystal/src/amd64.rs: w(u + 200, fault[1]);
+crates/crystal/src/amd64.rs: w(u + 208, mask);
+crates/crystal/src/amd64.rs: w(u + 216, fault[2]);
+crates/crystal/src/amd64.rs: w(u + 224, fp);
+crates/crystal/src/amd64.rs: w(u + 24, fl as u64);
+crates/crystal/src/amd64.rs: w(u + 296, mask);
+crates/crystal/src/amd64.rs: w(u + 32, size);
+crates/crystal/src/amd64.rs: w(u + o, r.x[x]);
+crates/crystal/src/amd64.rs: x[11] = at + UC + UC_LEN as u64;
+crates/crystal/src/amd64.rs: x[12] = at + UC;
+crates/crystal/src/io.rs: (0..n.div_ceil(PIPE_BUF)).map(move |i| (n - i * PIPE_BUF).min(PIPE_BUF) as u32)
+crates/crystal/src/io.rs: *p -= gone as u32;
+crates/crystal/src/io.rs: 9 => Ok(if f.owner < 0 { -(self.vp(f.owner.unsigned_abs()) as i64) } else { self.vp(f.owner as u32) as i64 } as u64),
+crates/crystal/src/io.rs: Iov::one(out, max as u64 * crate::arch::EPOLL.0 as u64).outside()?;
+crates/crystal/src/io.rs: Ok(n) => done += n,
+crates/crystal/src/io.rs: Ok(n) => done += n,
+crates/crystal/src/io.rs: Ok(n) if n < left.min(room) => return Ok((done + n) as u64),
+crates/crystal/src/io.rs: buf.drain(..(n - got.min(n)).min(buf.len()));
+crates/crystal/src/io.rs: buf.truncate(had + r.unwrap_or(0));
+crates/crystal/src/io.rs: done += k as u64;
+crates/crystal/src/io.rs: done += k;
+crates/crystal/src/io.rs: done += n as u64;
+crates/crystal/src/io.rs: ev.count += v;
+crates/crystal/src/io.rs: ev.count -= v;
+crates/crystal/src/io.rs: ev.gen += 1;
+crates/crystal/src/io.rs: ev.gen += 1;
+crates/crystal/src/io.rs: f.pos += n as u64;
+crates/crystal/src/io.rs: f.pos = dst + done as u64;
+crates/crystal/src/io.rs: f.pos = dst + n as u64;
+crates/crystal/src/io.rs: f.pos = pos + n;
+crates/crystal/src/io.rs: f.pos = pos + n;
+crates/crystal/src/io.rs: f.pos = src + done as u64;
+crates/crystal/src/io.rs: f.pos = src + n as u64;
+crates/crystal/src/io.rs: gone -= *p as usize;
+crates/crystal/src/io.rs: if done - start >= HOST_CHUNK && done < len && okind != FileKind::Reg {
+crates/crystal/src/io.rs: if done - start >= STEP as usize && done < len {
+crates/crystal/src/io.rs: if n < want || done + n >= iov.len() {
+crates/crystal/src/io.rs: if pos.checked_add((iov.len() - did as usize) as u64).is_none_or(|e| e > i64::MAX as u64) {
+crates/crystal/src/io.rs: if v > u64::MAX - 1 - ev.count {
+crates/crystal/src/io.rs: if want > q.cap && (want > 1 << 20 || !roomy || others + want > ALL) {
+crates/crystal/src/io.rs: let (end, len) = (done + n, iov.len());
+crates/crystal/src/io.rs: let (from, to) = if end < first { (0, first) } else { (end - (end - first) % step, end - (end - first) % step + step) };
+crates/crystal/src/io.rs: let (from, to) = if end < first { (0, first) } else { (end - (end - first) % step, end - (end - first) % step + step) };
+crates/crystal/src/io.rs: let (ino, pos) = (f.ino, at.map_or(f.pos, |a| a + did));
+crates/crystal/src/io.rs: let (m, r, w) = self.poll_file(i.file, depth + 1);
+crates/crystal/src/io.rs: let all = self.did() + n;
+crates/crystal/src/io.rs: let b = &b[..want - a.len()];
+crates/crystal/src/io.rs: let bytes = n.div_ceil(64) * 8;
+crates/crystal/src/io.rs: let first = if had % PIPE_BUF != 0 && had % PIPE_BUF + len % PIPE_BUF <= PIPE_BUF { len % PIPE_BUF } else { PIPE_BUF };
+crates/crystal/src/io.rs: let left = len - done;
+crates/crystal/src/io.rs: let len = if l.end == u64::MAX { 0 } else { l.end - l.start };
+crates/crystal/src/io.rs: let mut b = vec![0u8; n as usize * 8];
+crates/crystal/src/io.rs: let mut out = Vec::with_capacity(self.m.locks.len() + 2);
+crates/crystal/src/io.rs: let mut pos = at.map_or(f.pos, |a| a + did);
+crates/crystal/src/io.rs: let mut w = |o: usize, d: &[u8]| b[o..o + d.len()].copy_from_slice(d);
+crates/crystal/src/io.rs: let n = (left - done).min(4096);
+crates/crystal/src/io.rs: let n = (n as u64).min(limit - pos - done).min(STEP - done) as usize;
+crates/crystal/src/io.rs: let n = (n as u64).min(limit - pos - done).min(STEP - done) as usize;
+crates/crystal/src/io.rs: let n = n.min((size - pos - done).min(4096).min(STEP - done) as usize);
+crates/crystal/src/io.rs: let n = n.min((size - pos - done).min(4096).min(STEP - done) as usize);
+crates/crystal/src/io.rs: let r = self.fsw().write_at(ino, pos, &b[..(end - pos) as usize]);
+crates/crystal/src/io.rs: let r = self.store_file(va, n, ino, pos + done, alias);
+crates/crystal/src/io.rs: let want = (iov.len() - done.min(iov.len())).min(HOST_CHUNK);
+crates/crystal/src/io.rs: let want = (len - done).min(b.len());
+crates/crystal/src/io.rs: match self.load_file(va, n, ino, pos + done, alias) {
+crates/crystal/src/io.rs: match self.scatter(iov, did + done, &b[..n]) {
+crates/crystal/src/io.rs: n += 128;
+crates/crystal/src/io.rs: n += self.scatter(iov, skip + n, b).unwrap_or(0);
+crates/crystal/src/io.rs: n -= n % step;
+crates/crystal/src/io.rs: q.readers += r as u32;
+crates/crystal/src/io.rs: q.rgen += 1;
+crates/crystal/src/io.rs: q.rgen += 1;
+crates/crystal/src/io.rs: q.ropens += r as u64;
+crates/crystal/src/io.rs: q.wgen += 1;
+crates/crystal/src/io.rs: q.wgen += 1;
+crates/crystal/src/io.rs: q.wopens += w as u64;
+crates/crystal/src/io.rs: q.writers += w as u32;
+crates/crystal/src/io.rs: ready += (r != 0) as u64;
+crates/crystal/src/io.rs: ready += 1;
+crates/crystal/src/io.rs: self.cpu.icount += b.len() as u64 >> COPY_SHIFT;
+crates/crystal/src/io.rs: self.cpu.icount += done >> COPY_SHIFT;
+crates/crystal/src/io.rs: self.cpu.icount += done >> COPY_SHIFT;
+crates/crystal/src/io.rs: self.cpu.icount += len as u64 / 4;
+crates/crystal/src/io.rs: self.cpu.icount += n as u64 >> COPY_SHIFT;
+crates/crystal/src/io.rs: self.cpu.icount += n as u64;
+crates/crystal/src/io.rs: self.done = (done + n) as u64;
+crates/crystal/src/io.rs: self.done = (p as u64 + 1) << 32 | if r { q.wopens } else { q.ropens } as u32 as u64;
+crates/crystal/src/io.rs: self.put(out.wrapping_add((k * LEN) as u64), &b)?;
+crates/crystal/src/io.rs: self.put_u64(off_in, src + done as u64)?;
+crates/crystal/src/io.rs: self.put_u64(off_in, src + n as u64)?;
+crates/crystal/src/io.rs: self.put_u64(off_out, dst + done as u64)?;
+crates/crystal/src/io.rs: self.put_u64(off_out, dst + n as u64)?;
+crates/crystal/src/io.rs: self.wait_file(i.file, i.events, depth + 1);
+crates/crystal/src/io.rs: v.rotate_left(got[got.len() - 1].0 + 1);
+crates/crystal/src/io.rs: while n + 128 <= len {
+crates/crystal/src/kern.rs: (self.load_was, self.load_at) = (now, now + 1_000_000_000);
+crates/crystal/src/kern.rs: Err(e) => -(e.0 as i64) as u64,
+crates/crystal/src/kern.rs: FileKind::Event(e) => self.inotifies -= self.eventfds.remove(e).is_some_and(|e| e.notes.is_some()) as u32,
+crates/crystal/src/kern.rs: FutexKey { shared: true, space: v.ino, off: va - v.start + v.off }
+crates/crystal/src/kern.rs: if self.pipes.len() + self.socks.len() < 512 {
+crates/crystal/src/kern.rs: left = left.min(r.0.saturating_mul(1_000_000_000).saturating_sub(now) / n);
+crates/crystal/src/kern.rs: left = left.min(t.at.saturating_sub(now) / n);
+crates/crystal/src/kern.rs: let at = ra - v.start + v.off;
+crates/crystal/src/kern.rs: let n = (now - t.at) / t.every + 1;
+crates/crystal/src/kern.rs: let n = 1 + self.m.on.iter().filter(|o| o.0 != 0 && self.m.tasks.get(o.0).is_some_and(|t| t.pid == p.pid)).count() as u64;
+crates/crystal/src/kern.rs: let shm: Vec<u32> = mm.vmas().iter().filter(|v| v.shm != 0).map(|v| v.shm - 1).collect();
+crates/crystal/src/kern.rs: let status = if status & 0x7f != 0 { 128 + (status & 0x7f) } else { status >> 8 & 0xff };
+crates/crystal/src/kern.rs: p.count.io[w + 2] = p.count.io[w + 2].saturating_add(1);
+crates/crystal/src/kern.rs: p.count.io[w + 2] = p.count.io[w + 2].saturating_add(1);
+crates/crystal/src/kern.rs: p.cpu += used;
+crates/crystal/src/kern.rs: p.cpu += used;
+crates/crystal/src/kern.rs: p.rgen += 1;
+crates/crystal/src/kern.rs: p.wgen += 1;
+crates/crystal/src/kern.rs: q.child_cpu += p.cpu + p.child_cpu;
+crates/crystal/src/kern.rs: r.0 = soft + 1;
+crates/crystal/src/kern.rs: self.freed += mm.freed + mm.present() as u64;
+crates/crystal/src/kern.rs: self.futex_done(tid, -(Errno::ETIMEDOUT.0 as i64) as u64);
+crates/crystal/src/kern.rs: self.m.freed += files.saturating_sub(self.m.fs.usage().bytes) / 4096;
+crates/crystal/src/kern.rs: self.m.freed += std::mem::take(&mut mm.freed);
+crates/crystal/src/kern.rs: self.m.slice_end = self.cpu.icount + SLICE;
+crates/crystal/src/kern.rs: self.m.slice_end = self.cpu.icount + SLICE;
+crates/crystal/src/kern.rs: self.m.syscalls += 1;
+crates/crystal/src/kern.rs: self.m.used.resize(i + 1, 0);
+crates/crystal/src/kern.rs: self.mem_used = (self.mem_used + own).saturating_sub(mm.charged);
+crates/crystal/src/kern.rs: self.next_pid = if p >= 32767 { 300 } else { p + 1 };
+crates/crystal/src/kern.rs: self.on.iter().filter(|o| !matches!(o.0, 0 | GONE) && o.0 != self.cur).count() + (self.cur != 0) as usize + self.runq.len()
+crates/crystal/src/kern.rs: self.out_bytes += 64
+crates/crystal/src/kern.rs: self.out_bytes += data.len();
+crates/crystal/src/kern.rs: self.out_bytes += data.len();
+crates/crystal/src/kern.rs: steps -= 1;
+crates/crystal/src/kern.rs: t.cpu += used;
+crates/crystal/src/kern.rs: t.gen += 1;
+crates/crystal/src/kern.rs: t.over = if waiting { t.over.saturating_add(n) } else { n - 1 };
+crates/crystal/src/kern.rs: t.over = if waiting { t.over.saturating_add(n) } else { n - 1 };
+crates/crystal/src/net.rs: (a, b) => a.map_or(16384, |_| s.sndbuf()) + b.map_or(cap, |_| q.rcvbuf()),
+crates/crystal/src/net.rs: (len + 320).next_power_of_two().max(512) + 256
+crates/crystal/src/net.rs: 16640 + (len - 16064).next_multiple_of(4096)
+crates/crystal/src/net.rs: Out::Taken(n) => return Ok((done + n) as u64),
+crates/crystal/src/net.rs: _ => s.family != UNIX || s.wmem * 4 <= self.m.sndbuf(s),
+crates/crystal/src/net.rs: a.2 += n;
+crates/crystal/src/net.rs: done += 1;
+crates/crystal/src/net.rs: done += n;
+crates/crystal/src/net.rs: held + self.queue_room(room.saturating_sub(held), held)
+crates/crystal/src/net.rs: if len > self.s(id)?.sndbuf() - 32 {
+crates/crystal/src/net.rs: if n < room.min(len - (done - n)) {
+crates/crystal/src/net.rs: let (max, files, lies_at, cred) = s.piece((len - out.n) as u64);
+crates/crystal/src/net.rs: let at = vec.wrapping_add(i * 64);
+crates/crystal/src/net.rs: let h: [u64; 6] = std::array::from_fn(|i| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap()));
+crates/crystal/src/net.rs: let h: [u64; 6] = std::array::from_fn(|i| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap()));
+crates/crystal/src/net.rs: let n = rx.len().min(len - out.n);
+crates/crystal/src/net.rs: let out = match self.stream_out(id, if done > 0 { MSG_NOSIGNAL } else { flags }, len - done) {
+crates/crystal/src/net.rs: let r = r.and_then(|n| self.pieces(iov, done, n, room.min(len - done), (step, step)));
+crates/crystal/src/net.rs: let serial = self.m.syscalls * 2;
+crates/crystal/src/net.rs: n.serial = self.m.syscalls * 2;
+crates/crystal/src/net.rs: out.n += n;
+crates/crystal/src/net.rs: q.rgen += 1;
+crates/crystal/src/net.rs: q.rgen += 1;
+crates/crystal/src/net.rs: q.rgen += 1;
+crates/crystal/src/net.rs: q.rgen += 1;
+crates/crystal/src/net.rs: q.rq_bytes += len + MSG_COST;
+crates/crystal/src/net.rs: q.wgen += 1;
+crates/crystal/src/net.rs: return (m, s.rgen, s.wgen + self.m.socks.get(p).map_or(0, |q| q.qgen));
+crates/crystal/src/net.rs: rx.truncate(at as usize + r.unwrap_or(0));
+crates/crystal/src/net.rs: s.qgen += 1;
+crates/crystal/src/net.rs: s.rgen += 1;
+crates/crystal/src/net.rs: s.rq_bytes = s.rq_bytes.saturating_sub(m.data.len() + MSG_COST);
+crates/crystal/src/net.rs: s.serial = self.m.syscalls * 2;
+crates/crystal/src/net.rs: s.serial = serial + (x < y) as u64;
+crates/crystal/src/net.rs: s.wgen += 1;
+crates/crystal/src/net.rs: s.wgen += 1;
+crates/crystal/src/net.rs: s.wgen += 1;
+crates/crystal/src/net.rs: s.wgen += 1;
+crates/crystal/src/net.rs: s.wmem += truesize(len);
+crates/crystal/src/net.rs: self.cpu.icount += c.len() as u64 >> crate::kern::COPY_SHIFT;
+crates/crystal/src/net.rs: self.cpu.icount += self.m.socks.len() as u64 / 2;
+crates/crystal/src/net.rs: self.rx.len() + self.anc.len() * 64
+crates/crystal/src/net/inet.rs: let cap = self.buf_cap().min(held + self.queue_room(65536, held));
+crates/crystal/src/net/inet.rs: s.rgen += 1;
+crates/crystal/src/net/inet.rs: s.rgen += 1;
+crates/crystal/src/net/inet.rs: s.rgen += 1;
+crates/crystal/src/net/inet.rs: s.wgen += 1;
+crates/crystal/src/net/inet.rs: s.wgen += 1;
+crates/crystal/src/net/inet.rs: s.wgen += 1;
+crates/crystal/src/net/inet.rs: self.cpu.icount += self.m.conns.len() as u64 / 2; // `close` will look for it
+crates/crystal/src/net/inet.rs: self.m.next_conn += 1;
+crates/crystal/src/net/inet.rs: self.next_conn += 1;
+crates/crystal/src/net/inet.rs: self.next_port = if p >= 60999 { 32768 } else { p + 1 };
+crates/crystal/src/net/udp.rs: && s.errs.iter().map(Trouble::cost).sum::<usize>() + s.rq_bytes + t.cost() <= s.rcvbuf().min(QUEUE_MAX)
+crates/crystal/src/net/udp.rs: if !fits || q.rq_bytes > 0 && q.rq_bytes + d.len() + MSG_COST > limit {
+crates/crystal/src/net/udp.rs: if !fits || s.rq_bytes + data.len() + MSG_COST > cap * 2 {
+crates/crystal/src/net/udp.rs: if !fits || s.rq_bytes + data.len() + MSG_COST > cap * 2 {
+crates/crystal/src/net/udp.rs: if c.data.len() + len > UDP_MAX {
+crates/crystal/src/net/udp.rs: if seg + 28 > mtu || data.len() > seg * 128 || self.s(id)?.flag(1, 11) {
+crates/crystal/src/net/udp.rs: if seg + 28 > mtu || data.len() > seg * 128 || self.s(id)?.flag(1, 11) {
+crates/crystal/src/net/udp.rs: let fits = self.m.message_fits(data.len() + MSG_COST * data.len().checked_div(seg).unwrap_or(0), self.s(target)?.rq_bytes);
+crates/crystal/src/net/udp.rs: let limit = if cap < 65536 { q.rcvbuf().min(cap * 2) } else { q.rcvbuf() };
+crates/crystal/src/net/udp.rs: q.rgen += 1;
+crates/crystal/src/net/udp.rs: q.rq_bytes += d.len() + MSG_COST;
+crates/crystal/src/net/udp.rs: s.rgen += 1;
+crates/crystal/src/net/udp.rs: s.rq_bytes += data.len() + MSG_COST;
+crates/crystal/src/net/udp.rs: s.wgen += 1;
+crates/crystal/src/net/udp.rs: self.cpu.icount += self.m.socks.len() as u64 / 2 + ((all.len() * data.len()) as u64 >> crate::kern::COPY_SHIFT);
+crates/crystal/src/net/udp.rs: self.m.next_query += 1;
+crates/crystal/src/net/unix.rs: (s.peer, s.wgen) = (Peer::Gone, s.wgen + 1);
+crates/crystal/src/net/unix.rs: .inspect(|(_, s)| seen += 1 + s.rq.len() as u64)
+crates/crystal/src/net/unix.rs: s.wgen += 1; // it need not wait for the old one's queue any more
+crates/crystal/src/net/unix.rs: self.cpu.icount += seen * 4;
+crates/crystal/src/procfs.rs: "statm" => writeln!(s, "{} {rss} {} {} 0 {} 0", size >> 12, files + memory, exe >> 12, (data + stack) >> 12),
+crates/crystal/src/procfs.rs: "statm" => writeln!(s, "{} {rss} {} {} 0 {} 0", size >> 12, files + memory, exe >> 12, (data + stack) >> 12),
+crates/crystal/src/procfs.rs: ("Shared_Clean", files + memory),
+crates/crystal/src/procfs.rs: .for_each(|(n, v)| _ = writeln!(s, "{:<15}{:>9} kB", format!("{n}:"), v * 4));
+crates/crystal/src/procfs.rs: 1 => ign |= 1 << (i - 1),
+crates/crystal/src/procfs.rs: 1 => ign |= 1 << (i - 1),
+crates/crystal/src/procfs.rs: FileKind::Pipe(p, ..) if f.ino == 0 => format!("pipe:[{}]", p * 2 + 1).into_bytes(),
+crates/crystal/src/procfs.rs: FileKind::Sock(s) => format!("socket:[{}]", s * 2 + 2).into_bytes(),
+crates/crystal/src/procfs.rs: P::PidFile(i, f) if (UID_MAP..UID_MAP + 3).contains(&f) => Some((f - UID_MAP, self.creds_of(self.procs.get(i)?).cred().ns)),
+crates/crystal/src/procfs.rs: P::TaskDir(i) => 2 + self.m.procs.get(i).map_or(0, |p| p.threads.len() as u32),
+crates/crystal/src/procfs.rs: P::TaskFile(i, t, f) => (18 + f as u32, t, i),
+crates/crystal/src/procfs.rs: _ => cgt |= 1 << (i - 1),
+crates/crystal/src/procfs.rs: _ => cgt |= 1 << (i - 1),
+crates/crystal/src/procfs.rs: _ => v.push(format!("{i}-{}", i + n - 1)),
+crates/crystal/src/procfs.rs: _ if v.shm != 0 => format!("/SYSV{:08x} (deleted)", self.m.shms.get(v.shm - 1).map_or(0, |s| s.key)),
+crates/crystal/src/procfs.rs: b[i * 65..i * 65 + n].copy_from_slice(&f[..n]);
+crates/crystal/src/procfs.rs: b[i * 65..i * 65 + n].copy_from_slice(&f[..n]);
+crates/crystal/src/procfs.rs: i += n + 1;
+crates/crystal/src/procfs.rs: if p.exit.is_some() { 0 } else { self.m.fsc(p).umask }, v(p.ppid), lead.and_then(|t| self.m.tasks.get(t.trace.by)).map_or(0, |t| v(t.pid)), p.fds.len(), g.join(" "), rss * 4, anon * 4, files * 4, memory * 4, data / 1024, stack / 1024, exe / 1024, lib / 1024, p.threads.len(),
+crates/crystal/src/procfs.rs: if p.exit.is_some() { 0 } else { self.m.fsc(p).umask }, v(p.ppid), lead.and_then(|t| self.m.tasks.get(t.trace.by)).map_or(0, |t| v(t.pid)), p.fds.len(), g.join(" "), rss * 4, anon * 4, files * 4, memory * 4, data / 1024, stack / 1024, exe / 1024, lib / 1024, p.threads.len(),
+crates/crystal/src/procfs.rs: if p.exit.is_some() { 0 } else { self.m.fsc(p).umask }, v(p.ppid), lead.and_then(|t| self.m.tasks.get(t.trace.by)).map_or(0, |t| v(t.pid)), p.fds.len(), g.join(" "), rss * 4, anon * 4, files * 4, memory * 4, data / 1024, stack / 1024, exe / 1024, lib / 1024, p.threads.len(),
+crates/crystal/src/procfs.rs: if p.exit.is_some() { 0 } else { self.m.fsc(p).umask }, v(p.ppid), lead.and_then(|t| self.m.tasks.get(t.trace.by)).map_or(0, |t| v(t.pid)), p.fds.len(), g.join(" "), rss * 4, anon * 4, files * 4, memory * 4, data / 1024, stack / 1024, exe / 1024, lib / 1024, p.threads.len(),
+crates/crystal/src/procfs.rs: kb(files + self.m.mem_used), kb(self.m.mem_used), kb(total / 2)
+crates/crystal/src/procfs.rs: lead.map_or(0, |t| if t.strict { 1 } else { 2 * !t.filters.is_empty() as u8 }), lead.map_or(0, |t| t.filters.len()), lead.map_or(0, |t| t.count.waits), lead.map_or(0, |t| t.count.turns),
+crates/crystal/src/procfs.rs: let _ = writeln!(s, "Size: {:>18} kB", (v.end - v.start) / 1024);
+crates/crystal/src/procfs.rs: let _ = writeln!(s, "{i:016x}: 00000002 00000000 {fl:08X} {:04X} {st:02} {:5} {path}", k.ty, i * 2 + 2);
+crates/crystal/src/procfs.rs: let idle = (now / 10_000_000 * crate::ncpu() as u64)
+crates/crystal/src/procfs.rs: let kb = |n: u64| n * 4;
+crates/crystal/src/procfs.rs: let kb = |p: usize| p as u64 * 4;
+crates/crystal/src/procfs.rs: let rss = anon + files + memory;
+crates/crystal/src/procfs.rs: let there = own
+crates/crystal/src/procfs.rs: line("cpu ".into(), used.iter().sum(), now / 10_000_000 * n as u64, s);
+crates/crystal/src/procfs.rs: m.pages.for_each(v.start >> 12..v.end >> 12, |_, _| n += 1);
+crates/crystal/src/procfs.rs: self.m.on.get(i).filter(|o| o.0 != 0 && o.0 != self.m.cur).map_or(0, |o| self.cpu.icount.saturating_sub(o.1))
+crates/crystal/src/procfs.rs: self.m.pidns.get(ns).filter(|_| ns != 0).map_or(self.m.next_pid, |n| n.next) - 1
+crates/crystal/src/procfs.rs: tid = v(own), pid = v(p.pid), ru = self.vuid(who.ruid()), eu = self.vuid(who.cred().uid), su = self.vuid(who.suid()), rg = self.vgid(who.rgid()), eg = self.vgid(who.cred().gid), sg = self.vgid(who.sgid()), fu = self.vuid(who.fs().0), fg = self.vgid(who.fs().1), lck = mm.map_or(0, |m| m.locked() / 1024), kb = size / 1024, hwm = (mm.map_or(0, |m| m.most() as u64) + files + memory) * 4,
+crates/crystal/src/procfs.rs: v(own), v(p.ppid), v(p.pgid), v(p.sid), p.count.faults, p.child_count.faults, p.child_cpu / 10_000_000, 20 + nice, nice, p.threads.len(), p.started / 10_000_000, p.exit_sig & 0xff, lead.map_or(0, |t| t.policy))
+crates/crystal/src/procfs.rs: |what: String, user: u64, all: u64, s: &mut String| _ = writeln!(s, "{what} {user} 0 0 {} 0 0 0 0 0 0", all - user);
+crates/net/src/dns.rs: Some((name, at + 4))
+crates/net/src/dns.rs: Some(Ipv4Addr::from(BASE + 1 + i as u32))
+crates/net/src/dns.rs: at += 1;
+crates/net/src/dns.rs: at += n;
+crates/net/src/dns.rs: if n > 63 || name.len() + n > 254 {
+crates/net/src/dns.rs: let (question, kind, class) = (&q[12..end], &q[end - 4..end - 2], &q[end - 2..end]);
+crates/net/src/dns.rs: let (question, kind, class) = (&q[12..end], &q[end - 4..end - 2], &q[end - 2..end]);
+crates/net/src/dns.rs: let (question, kind, class) = (&q[12..end], &q[end - 4..end - 2], &q[end - 2..end]);
+crates/net/src/dns.rs: let count = |i: usize| u16::from_be_bytes([head[i], head[i + 1]]);
+crates/net/src/dns.rs: let i = (u32::from(a) - BASE).checked_sub(1)?;
+crates/net/src/dns.rs: let l = q.get(at..at + n)?;
+crates/net/src/dns.rs: let mut p = Vec::with_capacity(12 + question.len() + 16);
+crates/net/src/dns.rs: q.get(at..at + 4)?;
+crates/net/src/dns.rs: self.0.len() - 1

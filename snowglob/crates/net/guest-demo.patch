@@ -1,0 +1,181 @@
+diff --git a/mote/Cargo.lock b/mote/Cargo.lock
+index 74bb9dd..9d1e9ae 100644
+--- a/mote/Cargo.lock
++++ b/mote/Cargo.lock
+@@ -667,6 +667,7 @@ dependencies = [
+  "mote-fs",
+  "mote-jit",
+  "mote-mem",
++ "mote-net",
+  "mote-oci",
+ ]
+ 
+diff --git a/mote/crates/kernel/Cargo.toml b/mote/crates/kernel/Cargo.toml
+index 7791fa4..191e0e3 100644
+--- a/mote/crates/kernel/Cargo.toml
++++ b/mote/crates/kernel/Cargo.toml
+@@ -11,6 +11,7 @@ mote-fs.workspace = true
+ imbl.workspace = true
+ 
+ [dev-dependencies]
++mote-net = { path = "../net" }
+ mote-oci.workspace = true
+ mote-jit.workspace = true
+ libc.workspace = true
+diff --git a/mote/crates/kernel/examples/net.rs b/mote/crates/kernel/examples/net.rs
+new file mode 100644
+index 0000000..7491a7e
+--- /dev/null
++++ b/mote/crates/kernel/examples/net.rs
+@@ -0,0 +1,151 @@
++//! Run a command in an unpacked image with outbound networking:
++//!     net [-j] BROKER OPERATOR.json SESSION.json STATE-DIR LAYER_DIR ARGV...
++//! BROKER is the `mote-broker` program; as root it gets user 54321. `EXTRA_CA=FILE` adds to the guest's trust.
++#[path = "../tests/common/mod.rs"]
++mod common;
++use common::*;
++use mote_kernel::*;
++use mote_net::proto::{Frames, Message, ToBroker, ToWorker};
++use mote_net::{ca, process, Effective, Names, Operator, Policy};
++use std::collections::{HashMap, VecDeque};
++use std::io::{Read, Write};
++use std::path::Path;
++use std::sync::{atomic::AtomicBool, mpsc, Arc};
++use std::time::{Duration, Instant};
++
++#[derive(Default)]
++struct Conn {
++    id: ConnId,
++    buf: VecDeque<u8>,
++    /// What comes after `buf`: Some(false) is the end, Some(true) a reset.
++    end: Option<bool>,
++}
++
++fn main() {
++    let mut a = std::env::args().skip(1).peekable();
++    let jit = a.next_if(|a| a == "-j").is_some();
++    let mut arg = || a.next().expect("see the top of this file");
++    let (program, op, session, dir) = (arg(), arg(), std::fs::read_to_string(arg()).unwrap(), arg());
++    let root = std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m)).unwrap() == 0;
++    let (mut link, mut broker) = process::start(&[&program], root.then_some((54321, 54321)), Path::new(&op), Path::new(&dir)).unwrap();
++    let (tx, rx) = mpsc::channel();
++    let mut rd = link.try_clone().unwrap();
++    std::thread::spawn(move || {
++        let (mut f, mut b) = (Frames::default(), vec![0; 64 << 10]);
++        while let Ok(n @ 1..) = rd.read(&mut b) {
++            f.push(&b[..n]);
++            while let Some(m) = f.take::<ToWorker>().unwrap() {
++                let _ = tx.send(m);
++            }
++        }
++    });
++    let Ok(ToWorker::Hello { certificate, operator }) = rx.recv() else { panic!("the broker did not start") };
++    let policy = Effective::new(Arc::new(Operator::without_keys(&operator).unwrap()), Policy::parse(&session).unwrap()).unwrap();
++    let mut fs = rootfs(&a.next().unwrap());
++    put_file(&mut fs, "/etc/resolv.conf", b"nameserver 10.0.2.3\n", 0o644);
++    let extra = std::env::var("EXTRA_CA").map_or(String::new(), |p| std::fs::read_to_string(p).unwrap());
++    let bundle = "/etc/ssl/certs/mote.pem";
++    let system = std::fs::read_to_string("/etc/ssl/certs/ca-certificates.crt").unwrap();
++    put_file(&mut fs, bundle, format!("{system}\n{}", certificate + &extra).as_bytes(), 0o644);
++    let mut s = spawn(&[]);
++    s.env.extend(ca::BUNDLE_ENV.iter().map(|v| format!("{v}={bundle}").into_bytes()));
++    s.argv = a.map(|a| a.into_bytes()).collect();
++    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
++    let mut m = Machine::new(fs, Config { wall_ns: wall, ..config() });
++    m.set_outbound(true);
++
++    let mut send = |m: ToBroker| {
++        let mut b = vec![];
++        m.encode(&mut b);
++        link.write_all(&b).unwrap();
++    };
++    send(ToBroker::Session { id: 1, label: "demo".into(), policies: vec![session] });
++
++    let pid = m.spawn(s).unwrap();
++    let (t0, start) = (Instant::now(), m.now());
++    let mut vm = if jit { Vm::with(m, Box::new(mote_jit::Jit::new(Default::default()).unwrap())) } else { Vm::new(m) };
++    let (mut names, mut conns, mut next) = (Names::default(), HashMap::<u64, Conn>::new(), 0u64);
++    let code = 'l: loop {
++        vm.m.advance_to(start + t0.elapsed().as_nanos() as u64);
++        let r = vm.m.run_on(&mut vm.cpu, &mut *vm.eng, 5_000_000, &AtomicBool::new(false));
++        let token = |conns: &HashMap<u64, Conn>, c: ConnId| conns.iter().find(|x| x.1.id == c).map(|x| *x.0);
++        for e in vm.m.events() {
++            match e {
++                Event::Output { fd: 2, data, .. } => std::io::stderr().write_all(&data).unwrap(),
++                Event::Output { data, .. } => std::io::stdout().write_all(&data).unwrap(),
++                Event::Exit { pid: p, status, .. } if p == pid => break 'l status,
++                Event::Datagram { id, data, .. } => {
++                    if let Some(a) = names.answer(&data, |n| policy.knows(n)) {
++                        if let Some(name) = a.denied {
++                            send(ToBroker::Denied { session: 1, name });
++                        }
++                        vm.m.reply(id, &a.packet);
++                    }
++                }
++                Event::Dial { conn, addr } => match names.target(addr.ip()) {
++                    None => vm.m.dialed(conn, 13),
++                    Some(t) => {
++                        next += 1;
++                        conns.insert(next, Conn { id: conn, ..Default::default() });
++                        send(ToBroker::Open { conn: next, session: 1, host: t.to_string(), port: addr.port() });
++                    }
++                },
++                Event::ConnData { conn, data } => drop(token(&conns, conn).map(|conn| send(ToBroker::Data { conn, data }))),
++                Event::ConnClosed { conn } => drop(token(&conns, conn).map(|conn| send(ToBroker::Fin { conn }))),
++                Event::ConnGone { conn } => {
++                    if let Some(conn) = token(&conns, conn) {
++                        conns.remove(&conn);
++                        send(ToBroker::Cut { conn });
++                    }
++                }
++                _ => {}
++            }
++        }
++        let wait = match r {
++            Run::Idle { wake_at } => {
++                wake_at.map_or(Duration::from_secs(1), |t| Duration::from_nanos(t.saturating_sub(vm.m.now())).min(Duration::from_secs(1)))
++            }
++            _ => Duration::ZERO,
++        };
++        let mut msg = rx.recv_timeout(wait).ok();
++        while let Some(m) = msg {
++            match m {
++                ToWorker::Ready { error, .. } => assert_eq!(error, ""),
++                ToWorker::Hello { .. } => {}
++                ToWorker::Opened { conn, errno } => {
++                    if let Some(c) = conns.get(&conn) {
++                        vm.m.dialed(c.id, errno);
++                    }
++                }
++                ToWorker::Data { conn, data } => drop(conns.get_mut(&conn).map(|c| c.buf.extend(data))),
++                ToWorker::Fin { conn } => drop(conns.get_mut(&conn).map(|c| c.end = Some(false))),
++                ToWorker::Reset { conn, why } => {
++                    eprintln!("[reset: {why}]");
++                    if let Some(c) = conns.get_mut(&conn) {
++                        c.end = Some(true);
++                    }
++                }
++                ToWorker::Sent { conn, n } => drop(conns.get(&conn).map(|c| vm.m.conn_sent(c.id, n as usize))),
++            }
++            msg = rx.try_recv().ok();
++        }
++        for (conn, c) in conns.iter_mut() {
++            let n = vm.m.conn_send(c.id, c.buf.make_contiguous());
++            if n > 0 {
++                c.buf.drain(..n);
++                send(ToBroker::Taken { conn: *conn, n: n as u32 });
++            }
++            if c.buf.is_empty() {
++                match c.end.take() {
++                    Some(true) => vm.m.conn_reset(c.id),
++                    Some(false) => vm.m.conn_shutdown(c.id),
++                    None => {}
++                }
++            }
++        }
++    };
++    eprintln!("[exit {code} after {:.1} s, {} connections]", t0.elapsed().as_secs_f64(), next);
++    link.shutdown(std::net::Shutdown::Both).unwrap();
++    assert!(broker.wait().unwrap().success());
++    std::process::exit(code);
++}

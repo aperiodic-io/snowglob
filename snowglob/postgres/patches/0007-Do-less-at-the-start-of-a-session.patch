@@ -1,0 +1,277 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] Do less at the start of a session
+
+In every backend: don't search all configuration variables for those that are
+reported to the client, the postmaster has done so; and don't scan
+pg_db_role_setting four times if it is empty.
+
+In a spare backend: read the row of our database from the catalog cache
+instead of by two index scans, don't check the database directory again, and
+let the first report of statistics wait as long as later ones do.
+---
+ src/backend/postmaster/postmaster.c |  3 ++
+ src/backend/utils/activity/pgstat.c | 15 +++++++-
+ src/backend/utils/init/postinit.c   | 35 ++++++++++++++-----
+ src/backend/utils/misc/guc.c        | 51 ++++++++++++++++++++++------
+ src/include/pgstat.h                |  1 +
+ src/include/utils/guc.h             |  1 +
+ 6 files changed, 86 insertions(+), 20 deletions(-)
+
+diff --git a/src/backend/postmaster/postmaster.c b/src/backend/postmaster/postmaster.c
+index ab52170..a2bb47a 100644
+--- a/src/backend/postmaster/postmaster.c
++++ b/src/backend/postmaster/postmaster.c
+@@ -1414,6 +1414,9 @@ PostmasterMain(int argc, char *argv[])
+ 
+ 	WarmUpCrypto();
+ 
++	/* Sessions inherit the result */
++	CollectReportedGUCOptions();
++
+ 	status = ServerLoop();
+ 
+ 	/*
+diff --git a/src/backend/utils/activity/pgstat.c b/src/backend/utils/activity/pgstat.c
+index b7cf6fa..79dd134 100644
+--- a/src/backend/utils/activity/pgstat.c
++++ b/src/backend/utils/activity/pgstat.c
+@@ -561,6 +561,20 @@ pgstat_initialize(void)
+  * ------------------------------------------------------------
+  */
+ 
++/* When did we last flush pending stats? */
++static TimestampTz last_flush = 0;
++
++/*
++ * Treat pending stats as just flushed, so that the next flush waits for
++ * PGSTAT_MIN_INTERVAL as between any two of them, or for the end of the
++ * session.  Meant for a session's start, where a client waits for us.
++ */
++void
++pgstat_defer_report(void)
++{
++	last_flush = GetCurrentTimestamp();
++}
++
+ /*
+  * Must be called by processes that performs DML: tcop/postgres.c, logical
+  * receiver processes, SPI worker, etc. to flush pending statistics updates to
+@@ -584,7 +598,6 @@ long
+ pgstat_report_stat(bool force)
+ {
+ 	static TimestampTz pending_since = 0;
+-	static TimestampTz last_flush = 0;
+ 	bool		partial_flush;
+ 	TimestampTz now;
+ 	bool		nowait;
+diff --git a/src/backend/utils/init/postinit.c b/src/backend/utils/init/postinit.c
+index 878be99..4538c1c 100644
+--- a/src/backend/utils/init/postinit.c
++++ b/src/backend/utils/init/postinit.c
+@@ -962,6 +962,8 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 		BackendInitialize(MyClientSocket, CAC_OK);
+ 		in_dbname = MyProcPort->database_name;
+ 		username = MyProcPort->user_name;
++		/* The client is waiting; our statistics can wait a second */
++		pgstat_defer_report();
+ 	}
+ #endif
+ 
+@@ -1138,6 +1140,11 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 		dboid = Template1DbOid;
+ 		MyDatabaseTableSpace = DEFAULTTABLESPACE_OID;
+ 	}
++	else if (am_spare_backend)
++	{
++		/* Our client asked for our database; its name is rechecked below */
++		dboid = MyDatabaseId;
++	}
+ 	else if (in_dbname != NULL)
+ 	{
+ 		HeapTuple	tuple;
+@@ -1201,7 +1208,11 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 		HeapTuple	tuple;
+ 		Form_pg_database datform;
+ 
+-		tuple = GetDatabaseTupleByOid(dboid);
++		/* The lock made us process invalidations, so the cache is current */
++		if (am_spare_backend)
++			tuple = SearchSysCacheCopy1(DATABASEOID, ObjectIdGetDatum(dboid));
++		else
++			tuple = GetDatabaseTupleByOid(dboid);
+ 		if (HeapTupleIsValid(tuple))
+ 			datform = (Form_pg_database) GETSTRUCT(tuple);
+ 
+@@ -1229,6 +1240,11 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 					errhint("Use DROP DATABASE to drop invalid databases."));
+ 		}
+ 
++		if (am_spare_backend && MyDatabaseTableSpace != datform->dattablespace)
++			ereport(FATAL,
++					(errcode(ERRCODE_OBJECT_IN_USE),
++					 errmsg("database \"%s\" was moved during connection startup",
++							dbname)));
+ 		MyDatabaseTableSpace = datform->dattablespace;
+ 		MyDatabaseHasLoginEventTriggers = datform->dathasloginevt;
+ 		/* pass the database name back to the caller */
+@@ -1247,11 +1263,6 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 	 * callback, which could confuse other code paths like the autovacuum
+ 	 * scheduler.
+ 	 */
+-	if (am_spare_backend && MyDatabaseId != dboid)
+-		ereport(FATAL,
+-				(errcode(ERRCODE_OBJECT_IN_USE),
+-				 errmsg("database \"%s\" was replaced during connection startup",
+-						dbname)));
+ 	MyDatabaseId = dboid;
+ 
+ 	/*
+@@ -1278,11 +1289,12 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 
+ 	/*
+ 	 * Now we should be able to access the database directory safely. Verify
+-	 * it's there and looks reasonable.
++	 * it's there and looks reasonable.  A spare backend has done so, and has
++	 * held on to the database since.
+ 	 */
+ 	fullpath = GetDatabasePath(MyDatabaseId, MyDatabaseTableSpace);
+ 
+-	if (!bootstrap)
++	if (!bootstrap && !am_spare_backend)
+ 	{
+ 		if (access(fullpath, F_OK) == -1)
+ 		{
+@@ -1459,6 +1471,13 @@ process_settings(Oid databaseid, Oid roleid)
+ 
+ 	relsetting = table_open(DbRoleSettingRelationId, AccessShareLock);
+ 
++	/* Often nobody ever used ALTER ROLE or DATABASE ... SET */
++	if (RelationGetNumberOfBlocks(relsetting) == 0)
++	{
++		table_close(relsetting, AccessShareLock);
++		return;
++	}
++
+ 	/* read all the settings under the same snapshot for efficiency */
+ 	snapshot = RegisterSnapshot(GetCatalogSnapshot(DbRoleSettingRelationId));
+ 
+diff --git a/src/backend/utils/misc/guc.c b/src/backend/utils/misc/guc.c
+index 29a8972..6e29fd0 100644
+--- a/src/backend/utils/misc/guc.c
++++ b/src/backend/utils/misc/guc.c
+@@ -213,6 +213,12 @@ typedef struct
+ 
+ static HTAB *guc_hashtab;		/* entries are GUCHashEntrys */
+ 
++/* The variables marked GUC_REPORT; see CollectReportedGUCOptions */
++static struct config_generic **guc_reported = NULL;
++static int	guc_num_reported = 0;
++static bool guc_reported_valid = false;
++
++
+ /*
+  * In addition to the hash table, variables having certain properties are
+  * linked into these lists, so that we can find them without scanning the
+@@ -1064,6 +1070,7 @@ add_guc_variable(struct config_generic *var, int elevel)
+ 	}
+ 	Assert(!found);
+ 	hentry->gucvar = var;
++	guc_reported_valid = false;
+ 	return true;
+ }
+ 
+@@ -2541,15 +2548,41 @@ AtEOXact_GUC(bool isCommit, int nestLevel)
+ 
+ 
+ /*
+- * Start up automatic reporting of changes to variables marked GUC_REPORT.
+- * This is executed at completion of backend startup.
++ * Find the variables marked GUC_REPORT, unless we know them already.
++ *
++ * The postmaster does this once, so that not every new session has to go
++ * through all variables to find a few.
+  */
+ void
+-BeginReportingGUCOptions(void)
++CollectReportedGUCOptions(void)
+ {
+ 	HASH_SEQ_STATUS status;
+ 	GUCHashEntry *hentry;
++	int			n = 0;
++
++	if (guc_reported_valid)
++		return;
++
++	guc_reported = (struct config_generic **)
++		guc_realloc(ERROR, guc_reported,
++					hash_get_num_entries(guc_hashtab) * sizeof(struct config_generic *));
++	hash_seq_init(&status, guc_hashtab);
++	while ((hentry = (GUCHashEntry *) hash_seq_search(&status)) != NULL)
++	{
++		if (hentry->gucvar->flags & GUC_REPORT)
++			guc_reported[n++] = hentry->gucvar;
++	}
++	guc_num_reported = n;
++	guc_reported_valid = true;
++}
+ 
++/*
++ * Start up automatic reporting of changes to variables marked GUC_REPORT.
++ * This is executed at completion of backend startup.
++ */
++void
++BeginReportingGUCOptions(void)
++{
+ 	/*
+ 	 * Don't do anything unless talking to an interactive frontend.
+ 	 */
+@@ -2571,14 +2604,9 @@ BeginReportingGUCOptions(void)
+ 						PGC_INTERNAL, PGC_S_OVERRIDE);
+ 
+ 	/* Transmit initial values of interesting variables */
+-	hash_seq_init(&status, guc_hashtab);
+-	while ((hentry = (GUCHashEntry *) hash_seq_search(&status)) != NULL)
+-	{
+-		struct config_generic *conf = hentry->gucvar;
+-
+-		if (conf->flags & GUC_REPORT)
+-			ReportGUCOption(conf);
+-	}
++	CollectReportedGUCOptions();
++	for (int i = 0; i < guc_num_reported; i++)
++		ReportGUCOption(guc_reported[i]);
+ }
+ 
+ /*
+@@ -4987,6 +5015,7 @@ define_custom_variable(struct config_generic *variable)
+ 	 */
+ 	hentry->gucname = name;
+ 	hentry->gucvar = variable;
++	guc_reported_valid = false;
+ 
+ 	/*
+ 	 * Remove the placeholder from any lists it's in, too.
+diff --git a/src/include/pgstat.h b/src/include/pgstat.h
+index 2136239..676d1c7 100644
+--- a/src/include/pgstat.h
++++ b/src/include/pgstat.h
+@@ -475,6 +475,7 @@ extern void pgstat_initialize(void);
+ 
+ /* Functions called from backends */
+ extern long pgstat_report_stat(bool force);
++extern void pgstat_defer_report(void);
+ extern void pgstat_force_next_flush(void);
+ 
+ extern void pgstat_reset_counters(void);
+diff --git a/src/include/utils/guc.h b/src/include/utils/guc.h
+index 946a630..102de4c 100644
+--- a/src/include/utils/guc.h
++++ b/src/include/utils/guc.h
+@@ -375,6 +375,7 @@ extern void AtStart_GUC(void);
+ extern int	NewGUCNestLevel(void);
+ extern void RestrictSearchPath(void);
+ extern void AtEOXact_GUC(bool isCommit, int nestLevel);
++extern void CollectReportedGUCOptions(void);
+ extern void BeginReportingGUCOptions(void);
+ extern void ReportChangedGUCOptions(void);
+ extern void ParseLongOption(const char *string, char **name, char **value);

@@ -1,0 +1,35 @@
+SIGHUP: killed by SIGHUP
+SIGINT: killed by SIGINT
+SIGQUIT: killed by SIGQUIT
+SIGILL: killed by SIGILL
+SIGTRAP: killed by SIGTRAP
+SIGABRT: killed by SIGABRT
+SIGBUS: killed by SIGBUS
+SIGFPE: killed by SIGFPE
+SIGKILL: killed by SIGKILL
+SIGUSR1: killed by SIGUSR1
+SIGSEGV: killed by SIGSEGV
+SIGUSR2: killed by SIGUSR2
+SIGPIPE: killed by SIGPIPE
+SIGALRM: killed by SIGALRM
+SIGTERM: killed by SIGTERM
+signal 16: killed by signal 16
+SIGCHLD: exit 0
+SIGCONT: exit 0
+SIGSTOP: stopped by SIGSTOP
+SIGTSTP: stopped by SIGTSTP
+SIGTTIN: stopped by SIGTTIN
+SIGTTOU: stopped by SIGTTOU
+SIGURG: exit 0
+SIGXCPU: killed by SIGXCPU
+SIGXFSZ: killed by SIGXFSZ
+SIGVTALRM: killed by SIGVTALRM
+SIGPROF: killed by SIGPROF
+SIGWINCH: exit 0
+SIGIO: killed by SIGIO
+SIGPWR: killed by SIGPWR
+SIGSYS: killed by SIGSYS
+SIGRTMIN: killed by SIGRTMIN+0
+orphaned group: not stopped
+orphaned group: exit 0
+[exit 0]

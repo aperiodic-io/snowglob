@@ -1,0 +1,5540 @@
+{
+ "software": {
+  "Python": {
+   "test": "python-basic",
+   "root": "pyalpine",
+   "on_mote": "pass"
+  },
+  "numpy": {
+   "test": "python-numpy",
+   "root": "pysci",
+   "on_mote": "pass"
+  },
+  "pandas": {
+   "test": "python-pandas",
+   "root": "pysci",
+   "on_mote": "pass"
+  },
+  "requests": {
+   "test": "python-requests",
+   "root": "pysci",
+   "on_mote": "pass"
+  },
+  "duckdb": {
+   "test": "duckdb",
+   "root": "pysci",
+   "on_mote": "pass"
+  },
+  "pip install": {
+   "test": "pip-install",
+   "root": "pysci",
+   "on_mote": "pass"
+  },
+  "uv install": {
+   "test": "uv-install",
+   "root": "pysci",
+   "on_mote": "pass"
+  },
+  "Node": {
+   "test": "node",
+   "root": "node",
+   "on_mote": "pass"
+  },
+  "npm install": {
+   "test": "npm-install",
+   "root": "node",
+   "on_mote": "pass"
+  },
+  "Go": {
+   "test": "go",
+   "root": "golang",
+   "on_mote": "pass"
+  },
+  "Rust": {
+   "test": "rust",
+   "root": "rust",
+   "on_mote": "pass"
+  },
+  "Java": {
+   "test": "java",
+   "root": "java",
+   "on_mote": "pass"
+  },
+  "Ruby": {
+   "test": "ruby",
+   "root": "ruby",
+   "on_mote": "pass"
+  },
+  "Perl": {
+   "test": "perl",
+   "root": "perl",
+   "on_mote": "pass"
+  },
+  "PHP": {
+   "test": "php",
+   "root": "php",
+   "on_mote": "pass"
+  },
+  "gcc/make": {
+   "test": "gcc-make",
+   "root": "bpd",
+   "on_mote": "pass"
+  },
+  "git": {
+   "test": "git",
+   "root": "bpd",
+   "on_mote": "pass"
+  },
+  "redis": {
+   "test": "redis",
+   "root": "redis",
+   "on_mote": "pass"
+  },
+  "sqlite": {
+   "test": "sqlite",
+   "root": "bpd",
+   "on_mote": "pass"
+  },
+  "nginx": {
+   "test": "nginx",
+   "root": "nginx",
+   "on_mote": "pass"
+  },
+  "Bun": {
+   "test": "bun",
+   "root": "arch",
+   "on_mote": "pass"
+  },
+  "Deno": {
+   "test": "deno",
+   "root": "arch",
+   "on_mote": "pass"
+  },
+  "Chromium": {
+   "test": "chromium",
+   "root": "arch",
+   "on_mote": "pass"
+  },
+  "DNS lookup (glibc)": {
+   "test": "net-dns",
+   "root": "pysci",
+   "on_mote": "fail"
+  },
+  "DNS lookup (musl)": {
+   "test": "net-dns-musl",
+   "root": "pyalpine",
+   "on_mote": "fail"
+  },
+  "pip install (network)": {
+   "test": "net-pip",
+   "root": "pysci",
+   "on_mote": "fail"
+  },
+  "uv install (network)": {
+   "test": "net-uv",
+   "root": "pysci",
+   "on_mote": "fail"
+  },
+  "npm install (network)": {
+   "test": "net-npm",
+   "root": "node",
+   "on_mote": "fail"
+  },
+  "git clone (HTTPS)": {
+   "test": "net-git",
+   "root": "bpd",
+   "on_mote": "fail"
+  },
+  "HTTPS API (curl)": {
+   "test": "net-curl",
+   "root": "bpd",
+   "on_mote": "fail"
+  }
+ },
+ "features": {
+  "clone:CLONE_DETACHED": {
+   "mote": "yes",
+   "by": {
+    "Python": 8
+   }
+  },
+  "clone:CLONE_PIDFD": {
+   "mote": "yes",
+   "by": {
+    "Go": 3
+   }
+  },
+  "clone:fork": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "Rust": 1,
+    "Ruby": 2,
+    "Perl": 2,
+    "PHP": 1,
+    "git": 22,
+    "redis": 2,
+    "nginx": 5,
+    "Chromium": 15,
+    "git clone (HTTPS)": 6,
+    "HTTPS API (curl)": 4
+   }
+  },
+  "clone:thread": {
+   "mote": "yes",
+   "by": {
+    "Python": 8,
+    "numpy": 3,
+    "pandas": 3,
+    "requests": 4,
+    "duckdb": 19,
+    "uv install": 12,
+    "Node": 12,
+    "npm install": 39,
+    "Go": 1110,
+    "Rust": 24,
+    "Java": 39,
+    "Ruby": 12,
+    "git": 6,
+    "redis": 5,
+    "Bun": 7,
+    "Deno": 8,
+    "Chromium": 161,
+    "uv install (network)": 14,
+    "npm install (network)": 28,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "clone:vfork": {
+   "mote": "yes",
+   "by": {
+    "Python": 1,
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 2,
+    "duckdb": 1,
+    "pip install": 4,
+    "uv install": 7,
+    "Node": 2,
+    "npm install": 5,
+    "Go": 256,
+    "Rust": 6,
+    "Java": 3,
+    "Ruby": 1,
+    "Perl": 1,
+    "PHP": 3,
+    "gcc/make": 12,
+    "git": 14,
+    "redis": 11,
+    "sqlite": 1,
+    "nginx": 4,
+    "Bun": 1,
+    "Deno": 1,
+    "DNS lookup (glibc)": 1,
+    "pip install (network)": 4,
+    "uv install (network)": 7,
+    "npm install (network)": 4,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "enosys:io_setup": {
+   "mote": "yes",
+   "by": {
+    "nginx": 4
+   }
+  },
+  "enosys:mbind": {
+   "mote": "yes",
+   "by": {
+    "numpy": 5,
+    "pandas": 4
+   }
+  },
+  "enosys:set_robust_list": {
+   "mote": "yes",
+   "by": {
+    "numpy": 2,
+    "pandas": 2,
+    "requests": 3,
+    "duckdb": 2,
+    "pip install": 4,
+    "uv install": 6,
+    "Node": 5,
+    "npm install": 6,
+    "Rust": 9,
+    "Java": 4,
+    "Ruby": 5,
+    "Perl": 5,
+    "PHP": 6,
+    "gcc/make": 13,
+    "git": 56,
+    "redis": 15,
+    "sqlite": 2,
+    "nginx": 10,
+    "Bun": 3,
+    "Deno": 3,
+    "Chromium": 30,
+    "DNS lookup (glibc)": 2,
+    "pip install (network)": 4,
+    "uv install (network)": 6,
+    "npm install (network)": 5,
+    "git clone (HTTPS)": 14,
+    "HTTPS API (curl)": 9
+   }
+  },
+  "exec:anonymous RWX": {
+   "mote": "yes",
+   "by": {
+    "Java": 28
+   }
+  },
+  "exec:mprotect to RWX": {
+   "mote": "yes",
+   "by": {
+    "uv install": 2,
+    "Node": 6,
+    "npm install": 4,
+    "Java": 1,
+    "Deno": 1,
+    "Chromium": 12,
+    "uv install (network)": 2,
+    "npm install (network)": 3
+   }
+  },
+  "exec:mprotect to RX": {
+   "mote": "yes",
+   "by": {
+    "uv install": 2,
+    "uv install (network)": 2
+   }
+  },
+  "fcntl:F_ADD_SEALS": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 168
+   }
+  },
+  "fcntl:F_DUPFD": {
+   "mote": "yes",
+   "by": {
+    "pandas": 1,
+    "requests": 2,
+    "Node": 2,
+    "npm install": 4,
+    "Rust": 2,
+    "Java": 2,
+    "PHP": 3,
+    "gcc/make": 3,
+    "git": 3,
+    "redis": 7,
+    "nginx": 4,
+    "npm install (network)": 1
+   }
+  },
+  "fcntl:F_DUPFD_CLOEXEC": {
+   "mote": "yes",
+   "by": {
+    "pip install": 7,
+    "uv install": 4,
+    "Bun": 1,
+    "Deno": 4,
+    "Chromium": 13,
+    "pip install (network)": 9,
+    "uv install (network)": 4
+   }
+  },
+  "fcntl:F_GETFD": {
+   "mote": "yes",
+   "by": {
+    "Python": 4,
+    "numpy": 4,
+    "pandas": 4,
+    "requests": 4,
+    "duckdb": 4,
+    "pip install": 8,
+    "uv install": 14,
+    "Go": 765,
+    "Rust": 44,
+    "Java": 1,
+    "Ruby": 3,
+    "Perl": 4,
+    "gcc/make": 30,
+    "git": 18,
+    "redis": 2,
+    "nginx": 6,
+    "Chromium": 3,
+    "DNS lookup (glibc)": 4,
+    "DNS lookup (musl)": 4,
+    "pip install (network)": 8,
+    "uv install (network)": 14,
+    "git clone (HTTPS)": 6,
+    "HTTPS API (curl)": 3
+   }
+  },
+  "fcntl:F_GETFL": {
+   "mote": "yes",
+   "by": {
+    "Python": 14,
+    "pip install": 7,
+    "uv install": 6,
+    "Node": 11,
+    "npm install": 33,
+    "Go": 24514,
+    "Rust": 3,
+    "Java": 14,
+    "Ruby": 15,
+    "PHP": 3,
+    "gcc/make": 2,
+    "git": 15,
+    "redis": 17,
+    "nginx": 2,
+    "Bun": 4,
+    "Deno": 3,
+    "Chromium": 708,
+    "pip install (network)": 9,
+    "uv install (network)": 8,
+    "npm install (network)": 26,
+    "git clone (HTTPS)": 304
+   }
+  },
+  "fcntl:F_GETLK": {
+   "mote": "yes",
+   "by": {
+    "sqlite": 1,
+    "Deno": 3
+   }
+  },
+  "fcntl:F_SETFD": {
+   "mote": "yes",
+   "by": {
+    "Python": 124,
+    "pandas": 1,
+    "requests": 2,
+    "pip install": 7,
+    "uv install": 8,
+    "Node": 19,
+    "npm install": 72,
+    "Rust": 49,
+    "Java": 5,
+    "Ruby": 11,
+    "Perl": 10,
+    "PHP": 4,
+    "gcc/make": 30,
+    "git": 21,
+    "redis": 10,
+    "nginx": 14,
+    "Chromium": 79,
+    "DNS lookup (musl)": 58,
+    "pip install (network)": 9,
+    "uv install (network)": 8,
+    "npm install (network)": 52,
+    "git clone (HTTPS)": 6
+   }
+  },
+  "fcntl:F_SETFL": {
+   "mote": "yes",
+   "by": {
+    "Node": 2,
+    "npm install": 6,
+    "Go": 23501,
+    "Rust": 2,
+    "Java": 7,
+    "Ruby": 2,
+    "PHP": 4,
+    "gcc/make": 2,
+    "redis": 18,
+    "Bun": 2,
+    "Deno": 4,
+    "Chromium": 114,
+    "uv install (network)": 2,
+    "npm install (network)": 5
+   }
+  },
+  "fcntl:F_SETLK": {
+   "mote": "yes",
+   "by": {
+    "Python": 26,
+    "duckdb": 2,
+    "PHP": 31,
+    "sqlite": 59,
+    "Deno": 300,
+    "Chromium": 404
+   }
+  },
+  "fcntl:F_SETLKW": {
+   "mote": "yes",
+   "by": {
+    "PHP": 5
+   }
+  },
+  "fcntl:F_SETOWN": {
+   "mote": "yes",
+   "by": {
+    "nginx": 4
+   }
+  },
+  "fcntl:F_SETPIPE_SZ": {
+   "mote": "yes",
+   "by": {
+    "Bun": 1,
+    "Deno": 1
+   }
+  },
+  "futex:FUTEX_CLOCK_REALTIME|FUTEX_WAIT_BITSET": {
+   "mote": "yes",
+   "by": {
+    "numpy": 7,
+    "pandas": 3,
+    "requests": 5,
+    "duckdb": 82,
+    "uv install": 3,
+    "Node": 82,
+    "npm install": 926,
+    "Rust": 3,
+    "Java": 224,
+    "Ruby": 12,
+    "git": 7,
+    "redis": 7,
+    "Bun": 76,
+    "Deno": 11,
+    "Chromium": 204,
+    "uv install (network)": 3,
+    "npm install (network)": 739
+   }
+  },
+  "futex:FUTEX_WAIT": {
+   "mote": "yes",
+   "by": {
+    "Python": 30,
+    "numpy": 1,
+    "pandas": 3,
+    "requests": 5,
+    "duckdb": 13,
+    "uv install": 10,
+    "Node": 42,
+    "npm install": 699,
+    "Go": 30992,
+    "Rust": 54,
+    "Java": 1961,
+    "Ruby": 6,
+    "git": 6,
+    "Bun": 22,
+    "Deno": 23,
+    "Chromium": 973,
+    "uv install (network)": 19,
+    "npm install (network)": 533
+   }
+  },
+  "futex:FUTEX_WAIT_BITSET": {
+   "mote": "yes",
+   "by": {
+    "requests": 10,
+    "duckdb": 12,
+    "uv install": 23,
+    "Rust": 48,
+    "Java": 2185,
+    "Chromium": 1970,
+    "uv install (network)": 18
+   }
+  },
+  "futex:FUTEX_WAKE": {
+   "mote": "yes",
+   "by": {
+    "Python": 29,
+    "numpy": 15,
+    "pandas": 29,
+    "requests": 51,
+    "duckdb": 109,
+    "pip install": 28,
+    "uv install": 38,
+    "Node": 215,
+    "npm install": 2569,
+    "Go": 28131,
+    "Rust": 774,
+    "Java": 5224,
+    "Ruby": 30,
+    "PHP": 42,
+    "gcc/make": 5,
+    "git": 14,
+    "redis": 20,
+    "nginx": 80,
+    "Bun": 185,
+    "Deno": 41,
+    "Chromium": 5273,
+    "DNS lookup (glibc)": 3,
+    "pip install (network)": 28,
+    "uv install (network)": 73,
+    "npm install (network)": 2041,
+    "git clone (HTTPS)": 2,
+    "HTTPS API (curl)": 25
+   }
+  },
+  "getrlimit:RLIMIT_AS": {
+   "mote": "yes",
+   "by": {
+    "Node": 4,
+    "npm install": 8,
+    "Java": 3,
+    "gcc/make": 6,
+    "npm install (network)": 6
+   }
+  },
+  "getrlimit:RLIMIT_DATA": {
+   "mote": "yes",
+   "by": {
+    "Node": 3,
+    "npm install": 4,
+    "Chromium": 9,
+    "npm install (network)": 3
+   }
+  },
+  "getrlimit:RLIMIT_NOFILE": {
+   "mote": "yes",
+   "by": {
+    "duckdb": 1,
+    "uv install": 26,
+    "Node": 1,
+    "npm install": 4,
+    "Go": 255,
+    "Rust": 7,
+    "Java": 2,
+    "PHP": 2,
+    "gcc/make": 5,
+    "git": 9,
+    "redis": 1,
+    "nginx": 3,
+    "Bun": 1,
+    "Deno": 7,
+    "Chromium": 19,
+    "uv install (network)": 26,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 3
+   }
+  },
+  "getrlimit:RLIMIT_NPROC": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 118
+   }
+  },
+  "getrlimit:RLIMIT_RSS": {
+   "mote": "yes",
+   "by": {
+    "gcc/make": 2
+   }
+  },
+  "getrlimit:RLIMIT_STACK": {
+   "mote": "yes",
+   "by": {
+    "numpy": 2,
+    "pandas": 2,
+    "requests": 3,
+    "duckdb": 2,
+    "pip install": 4,
+    "uv install": 8,
+    "Node": 11,
+    "npm install": 33,
+    "Rust": 12,
+    "Java": 4,
+    "Ruby": 4,
+    "Perl": 3,
+    "PHP": 9,
+    "gcc/make": 18,
+    "git": 34,
+    "redis": 13,
+    "sqlite": 2,
+    "nginx": 5,
+    "Bun": 7,
+    "Deno": 5,
+    "Chromium": 43,
+    "DNS lookup (glibc)": 2,
+    "pip install (network)": 4,
+    "uv install (network)": 8,
+    "npm install (network)": 25,
+    "git clone (HTTPS)": 8,
+    "HTTPS API (curl)": 5
+   }
+  },
+  "getsockopt:1/56": {
+   "mote": "yes",
+   "by": {
+    "Java": 1
+   }
+  },
+  "getsockopt:SO_ERROR": {
+   "mote": "yes",
+   "by": {
+    "requests": 3,
+    "Node": 1,
+    "Go": 1,
+    "Java": 1,
+    "Ruby": 2,
+    "PHP": 1,
+    "redis": 2,
+    "nginx": 2,
+    "Bun": 2,
+    "Deno": 1,
+    "pip install (network)": 1,
+    "uv install (network)": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "getsockopt:SO_PASSCRED": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 2
+   }
+  },
+  "getsockopt:SO_RCVBUF": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 4
+   }
+  },
+  "getsockopt:SO_TYPE": {
+   "mote": "yes",
+   "by": {
+    "pip install (network)": 1
+   }
+  },
+  "getsockopt:TCP_KEEPCNT": {
+   "mote": "yes",
+   "by": {
+    "Java": 1
+   }
+  },
+  "getsockopt:TCP_KEEPIDLE": {
+   "mote": "yes",
+   "by": {
+    "Java": 1
+   }
+  },
+  "getsockopt:TCP_KEEPINTVL": {
+   "mote": "yes",
+   "by": {
+    "Java": 1
+   }
+  },
+  "getsockopt:TCP_QUICKACK": {
+   "mote": "yes",
+   "by": {
+    "Java": 1
+   }
+  },
+  "handles:32": {
+   "mote": "yes",
+   "by": {
+    "uv install": 4,
+    "Rust": 3,
+    "Java": 1,
+    "PHP": 1,
+    "gcc/make": 9,
+    "Deno": 1,
+    "uv install (network)": 4
+   }
+  },
+  "handles:33": {
+   "mote": "yes",
+   "by": {
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 1,
+    "duckdb": 1,
+    "uv install": 6,
+    "Node": 1,
+    "npm install": 4,
+    "Go": 508,
+    "Rust": 5,
+    "Java": 2,
+    "Ruby": 1,
+    "PHP": 1,
+    "gcc/make": 9,
+    "git": 4,
+    "redis": 1,
+    "Bun": 1,
+    "Deno": 2,
+    "Chromium": 14,
+    "uv install (network)": 6,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "handles:34": {
+   "mote": "yes",
+   "by": {
+    "Ruby": 1,
+    "PHP": 3,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:35": {
+   "mote": "yes",
+   "by": {
+    "Go": 507,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:36": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:37": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:38": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "redis": 2,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:39": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:40": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:41": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:42": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:43": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:44": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:45": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:46": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:47": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:48": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:49": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:50": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:51": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:52": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:53": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:54": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:55": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:56": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:57": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:58": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:59": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:60": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:61": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:62": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Java": 1,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:63": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:64": {
+   "mote": "yes",
+   "by": {
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGALRM": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "npm install": 3,
+    "Go": 508,
+    "Rust": 3,
+    "Ruby": 2,
+    "Perl": 2,
+    "gcc/make": 3,
+    "git": 15,
+    "redis": 1,
+    "nginx": 1,
+    "Bun": 1,
+    "Chromium": 15,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGBUS": {
+   "mote": "yes",
+   "by": {
+    "uv install": 6,
+    "Node": 1,
+    "Go": 508,
+    "Rust": 7,
+    "Java": 2,
+    "Ruby": 2,
+    "gcc/make": 7,
+    "git": 15,
+    "redis": 1,
+    "Bun": 3,
+    "Deno": 2,
+    "Chromium": 41,
+    "uv install (network)": 6,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGCHLD": {
+   "mote": "yes",
+   "by": {
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 1,
+    "duckdb": 1,
+    "pip install": 1,
+    "uv install": 1,
+    "Node": 5,
+    "npm install": 1,
+    "Go": 508,
+    "Rust": 3,
+    "Java": 2,
+    "Ruby": 3,
+    "Perl": 1,
+    "PHP": 2,
+    "gcc/make": 10,
+    "git": 18,
+    "redis": 1,
+    "sqlite": 1,
+    "nginx": 2,
+    "Bun": 1,
+    "Chromium": 18,
+    "DNS lookup (glibc)": 1,
+    "pip install (network)": 1,
+    "uv install (network)": 1,
+    "npm install (network)": 1,
+    "git clone (HTTPS)": 5,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "handles:SIGCONT": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGFPE": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "Go": 508,
+    "Java": 2,
+    "Ruby": 1,
+    "Perl": 2,
+    "gcc/make": 4,
+    "git": 15,
+    "redis": 1,
+    "Bun": 2,
+    "Chromium": 41,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGHUP": {
+   "mote": "yes",
+   "by": {
+    "Node": 2,
+    "npm install": 7,
+    "Rust": 2,
+    "Ruby": 4,
+    "gcc/make": 6,
+    "git": 36,
+    "redis": 1,
+    "nginx": 1,
+    "Bun": 1,
+    "Deno": 2,
+    "Chromium": 27,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 7
+   }
+  },
+  "handles:SIGILL": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "Go": 508,
+    "Rust": 1,
+    "Java": 2,
+    "Ruby": 2,
+    "gcc/make": 4,
+    "git": 15,
+    "redis": 1,
+    "Bun": 2,
+    "Chromium": 41,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGINT": {
+   "mote": "yes",
+   "by": {
+    "Python": 3,
+    "numpy": 3,
+    "pandas": 3,
+    "requests": 3,
+    "duckdb": 3,
+    "pip install": 7,
+    "uv install": 7,
+    "Node": 4,
+    "npm install": 8,
+    "Go": 479,
+    "Rust": 8,
+    "Java": 3,
+    "Ruby": 7,
+    "Perl": 1,
+    "PHP": 4,
+    "gcc/make": 19,
+    "git": 38,
+    "redis": 3,
+    "sqlite": 2,
+    "nginx": 2,
+    "Bun": 1,
+    "Deno": 2,
+    "Chromium": 45,
+    "DNS lookup (glibc)": 3,
+    "DNS lookup (musl)": 2,
+    "pip install (network)": 7,
+    "uv install (network)": 7,
+    "npm install (network)": 7,
+    "git clone (HTTPS)": 8,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "handles:SIGIO": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "npm install": 3,
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "nginx": 1,
+    "Bun": 1,
+    "Chromium": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGIOT": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "npm install": 3,
+    "Go": 507,
+    "Ruby": 2,
+    "gcc/make": 4,
+    "git": 15,
+    "redis": 1,
+    "Bun": 2,
+    "Chromium": 41,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGKILL": {
+   "mote": "yes",
+   "by": {
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGPIPE": {
+   "mote": "yes",
+   "by": {
+    "Python": 2,
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 1,
+    "duckdb": 1,
+    "pip install": 4,
+    "uv install": 9,
+    "Node": 2,
+    "npm install": 5,
+    "Go": 508,
+    "Rust": 9,
+    "Java": 2,
+    "Ruby": 2,
+    "PHP": 3,
+    "gcc/make": 18,
+    "git": 70,
+    "redis": 1,
+    "nginx": 35,
+    "Bun": 2,
+    "Deno": 2,
+    "Chromium": 17,
+    "DNS lookup (glibc)": 1,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 4,
+    "uv install (network)": 9,
+    "npm install (network)": 4,
+    "git clone (HTTPS)": 20,
+    "HTTPS API (curl)": 23
+   }
+  },
+  "handles:SIGPROF": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "Chromium": 2,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGPWR": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "npm install": 3,
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 2,
+    "Chromium": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGQUIT": {
+   "mote": "yes",
+   "by": {
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 1,
+    "duckdb": 1,
+    "pip install": 1,
+    "uv install": 1,
+    "Node": 3,
+    "npm install": 4,
+    "Go": 504,
+    "Rust": 4,
+    "Java": 3,
+    "Ruby": 3,
+    "Perl": 1,
+    "PHP": 3,
+    "gcc/make": 8,
+    "git": 38,
+    "redis": 2,
+    "sqlite": 1,
+    "nginx": 2,
+    "Bun": 1,
+    "Chromium": 33,
+    "DNS lookup (glibc)": 1,
+    "pip install (network)": 1,
+    "uv install (network)": 1,
+    "npm install (network)": 4,
+    "git clone (HTTPS)": 8,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "handles:SIGSEGV": {
+   "mote": "yes",
+   "by": {
+    "uv install": 6,
+    "Node": 2,
+    "npm install": 4,
+    "Go": 508,
+    "Rust": 7,
+    "Java": 2,
+    "Ruby": 2,
+    "gcc/make": 7,
+    "git": 15,
+    "redis": 1,
+    "Bun": 3,
+    "Deno": 2,
+    "Chromium": 41,
+    "uv install (network)": 6,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 4,
+    "HTTPS API (curl)": 2
+   }
+  },
+  "handles:SIGSTKFLT": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "npm install": 3,
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "Chromium": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGSTOP": {
+   "mote": "yes",
+   "by": {
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGSYS": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "npm install": 3,
+    "Go": 508,
+    "Ruby": 2,
+    "git": 15,
+    "nginx": 1,
+    "Bun": 1,
+    "Chromium": 16,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGTERM": {
+   "mote": "yes",
+   "by": {
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 1,
+    "duckdb": 1,
+    "pip install": 1,
+    "uv install": 1,
+    "Node": 4,
+    "npm install": 8,
+    "Go": 508,
+    "Rust": 7,
+    "Java": 3,
+    "Ruby": 3,
+    "Perl": 1,
+    "PHP": 2,
+    "gcc/make": 19,
+    "git": 38,
+    "redis": 2,
+    "sqlite": 1,
+    "nginx": 2,
+    "Bun": 1,
+    "Deno": 2,
+    "Chromium": 28,
+    "DNS lookup (glibc)": 1,
+    "pip install (network)": 1,
+    "uv install (network)": 1,
+    "npm install (network)": 7,
+    "git clone (HTTPS)": 8,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "handles:SIGTRAP": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "npm install": 3,
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 2,
+    "Chromium": 29,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGTSTP": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "Chromium": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGTTIN": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "Chromium": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGTTOU": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "Chromium": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGURG": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGUSR1": {
+   "mote": "yes",
+   "by": {
+    "Node": 2,
+    "npm install": 4,
+    "Go": 508,
+    "Rust": 1,
+    "Ruby": 2,
+    "gcc/make": 4,
+    "git": 15,
+    "redis": 1,
+    "nginx": 1,
+    "Bun": 1,
+    "Deno": 2,
+    "Chromium": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGUSR2": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "npm install": 3,
+    "Go": 508,
+    "Java": 2,
+    "Ruby": 2,
+    "git": 15,
+    "redis": 1,
+    "nginx": 1,
+    "Bun": 1,
+    "Chromium": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGVTALRM": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "npm install": 3,
+    "Go": 508,
+    "Ruby": 2,
+    "git": 15,
+    "Bun": 1,
+    "Chromium": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGWINCH": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "Go": 508,
+    "Ruby": 1,
+    "git": 15,
+    "nginx": 1,
+    "Bun": 1,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGXCPU": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "npm install": 3,
+    "Go": 508,
+    "Ruby": 1,
+    "gcc/make": 4,
+    "git": 15,
+    "Bun": 1,
+    "Chromium": 16,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "handles:SIGXFSZ": {
+   "mote": "yes",
+   "by": {
+    "Python": 2,
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 1,
+    "duckdb": 1,
+    "pip install": 4,
+    "uv install": 3,
+    "Node": 2,
+    "npm install": 8,
+    "Go": 508,
+    "Java": 2,
+    "Ruby": 1,
+    "gcc/make": 4,
+    "git": 15,
+    "Bun": 2,
+    "Chromium": 16,
+    "DNS lookup (glibc)": 1,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 4,
+    "uv install (network)": 3,
+    "npm install (network)": 7,
+    "git clone (HTTPS)": 4
+   }
+  },
+  "ioctl:0x8004f50c": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 20
+   }
+  },
+  "ioctl:0x802c542a": {
+   "mote": "no",
+   "by": {
+    "Bun": 3,
+    "Deno": 7,
+    "Chromium": 29
+   }
+  },
+  "ioctl:FICLONE": {
+   "mote": "no",
+   "by": {
+    "uv install": 1,
+    "uv install (network)": 1
+   }
+  },
+  "ioctl:FIOASYNC": {
+   "mote": "yes",
+   "by": {
+    "nginx": 4
+   }
+  },
+  "ioctl:FIOCLEX": {
+   "mote": "yes",
+   "by": {
+    "Python": 1,
+    "requests": 1,
+    "pip install": 3,
+    "pip install (network)": 4
+   }
+  },
+  "ioctl:FIONBIO": {
+   "mote": "yes",
+   "by": {
+    "requests": 6,
+    "uv install": 9,
+    "Node": 5,
+    "npm install": 6,
+    "Rust": 6,
+    "nginx": 13,
+    "pip install (network)": 5,
+    "uv install (network)": 9,
+    "npm install (network)": 5
+   }
+  },
+  "ioctl:FIONREAD": {
+   "mote": "yes",
+   "by": {
+    "Java": 3,
+    "DNS lookup (glibc)": 2,
+    "git clone (HTTPS)": 2
+   }
+  },
+  "ioctl:TCGETS": {
+   "mote": "yes",
+   "by": {
+    "numpy": 128,
+    "pandas": 463,
+    "requests": 186,
+    "duckdb": 125,
+    "pip install": 540,
+    "uv install": 125,
+    "Node": 7,
+    "npm install": 59,
+    "Rust": 19,
+    "Java": 3,
+    "Ruby": 55,
+    "Perl": 48,
+    "PHP": 2,
+    "gcc/make": 20,
+    "git": 12,
+    "redis": 14,
+    "sqlite": 3,
+    "nginx": 2,
+    "DNS lookup (glibc)": 27,
+    "pip install (network)": 559,
+    "uv install (network)": 125,
+    "npm install (network)": 42,
+    "git clone (HTTPS)": 6,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "ioctl:TIOCGPGRP": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 2
+   }
+  },
+  "ioctl:TIOCGWINSZ": {
+   "mote": "yes",
+   "by": {
+    "Python": 51,
+    "pip install": 2,
+    "nginx": 2,
+    "Chromium": 1,
+    "DNS lookup (musl)": 27,
+    "pip install (network)": 2,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "isa:V": {
+   "mote": "no",
+   "by": {
+    "numpy": 122,
+    "pandas": 38,
+    "Node": 57,
+    "Go": 83580,
+    "Bun": 401,
+    "Deno": 446,
+    "Chromium": 4323
+   }
+  },
+  "isa:Zba": {
+   "mote": "yes",
+   "by": {
+    "Node": 30,
+    "npm install": 71,
+    "Java": 443,
+    "Chromium": 3
+   }
+  },
+  "isa:Zbb": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "Go": 3716,
+    "Java": 25
+   }
+  },
+  "isa:Zbs": {
+   "mote": "yes",
+   "by": {
+    "Java": 123
+   }
+  },
+  "madvise:0x66": {
+   "mote": "no",
+   "by": {
+    "Bun": 7,
+    "Deno": 8,
+    "Chromium": 158
+   }
+  },
+  "madvise:0xffffffff": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 14,
+    "uv install (network)": 1
+   }
+  },
+  "madvise:MADV_DODUMP": {
+   "mote": "yes",
+   "by": {
+    "Deno": 29,
+    "Chromium": 169
+   }
+  },
+  "madvise:MADV_DOFORK": {
+   "mote": "yes",
+   "by": {
+    "Bun": 1
+   }
+  },
+  "madvise:MADV_DONTFORK": {
+   "mote": "yes",
+   "by": {
+    "Node": 110,
+    "npm install": 455,
+    "Bun": 1,
+    "Deno": 31,
+    "npm install (network)": 322
+   }
+  },
+  "madvise:MADV_DONTNEED": {
+   "mote": "yes",
+   "by": {
+    "numpy": 3,
+    "pandas": 3,
+    "requests": 4,
+    "duckdb": 179,
+    "uv install": 8,
+    "Node": 20,
+    "npm install": 75,
+    "Go": 1667,
+    "Rust": 31,
+    "Java": 14,
+    "Ruby": 12,
+    "git": 6,
+    "redis": 11,
+    "Bun": 63,
+    "Deno": 1,
+    "Chromium": 1014,
+    "uv install (network)": 10,
+    "npm install (network)": 54,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "madvise:MADV_FREE": {
+   "mote": "yes",
+   "by": {
+    "duckdb": 1,
+    "redis": 9
+   }
+  },
+  "madvise:MADV_NOHUGEPAGE": {
+   "mote": "yes",
+   "by": {
+    "Go": 510,
+    "Bun": 2
+   }
+  },
+  "madvise:MADV_POPULATE_WRITE": {
+   "mote": "no",
+   "by": {
+    "Java": 1
+   }
+  },
+  "mmap:MAP_DENYWRITE": {
+   "mote": "yes",
+   "by": {
+    "numpy": 37,
+    "pandas": 195,
+    "requests": 70,
+    "duckdb": 70,
+    "pip install": 94,
+    "uv install": 74,
+    "Node": 14,
+    "npm install": 40,
+    "Rust": 44,
+    "Java": 30,
+    "Ruby": 32,
+    "Perl": 24,
+    "PHP": 170,
+    "gcc/make": 92,
+    "git": 188,
+    "redis": 126,
+    "sqlite": 14,
+    "nginx": 158,
+    "Bun": 18,
+    "Deno": 24,
+    "Chromium": 2552,
+    "DNS lookup (glibc)": 18,
+    "pip install (network)": 94,
+    "uv install (network)": 74,
+    "npm install (network)": 32,
+    "git clone (HTTPS)": 104,
+    "HTTPS API (curl)": 74
+   }
+  },
+  "mmap:MAP_FIXED": {
+   "mote": "yes",
+   "by": {
+    "Python": 26,
+    "numpy": 26,
+    "pandas": 137,
+    "requests": 42,
+    "duckdb": 42,
+    "pip install": 54,
+    "uv install": 46,
+    "Node": 13,
+    "npm install": 34,
+    "Go": 3096,
+    "Rust": 33,
+    "Java": 379,
+    "Ruby": 21,
+    "Perl": 17,
+    "PHP": 102,
+    "gcc/make": 65,
+    "git": 129,
+    "redis": 87,
+    "sqlite": 10,
+    "nginx": 96,
+    "Bun": 15,
+    "Deno": 30,
+    "Chromium": 1626,
+    "DNS lookup (glibc)": 12,
+    "DNS lookup (musl)": 8,
+    "pip install (network)": 54,
+    "uv install (network)": 46,
+    "npm install (network)": 28,
+    "git clone (HTTPS)": 65,
+    "HTTPS API (curl)": 46
+   }
+  },
+  "mmap:MAP_FIXED_NOREPLACE": {
+   "mote": "yes",
+   "by": {
+    "Java": 2
+   }
+  },
+  "mmap:MAP_HUGETLB": {
+   "mote": "no",
+   "by": {
+    "PHP": 1
+   }
+  },
+  "mmap:MAP_NORESERVE": {
+   "mote": "yes",
+   "by": {
+    "duckdb": 20,
+    "Node": 11,
+    "npm install": 18,
+    "Java": 23,
+    "redis": 67,
+    "Bun": 6,
+    "Deno": 4,
+    "Chromium": 21,
+    "npm install (network)": 14
+   }
+  },
+  "mmap:MAP_SHARED": {
+   "mote": "yes",
+   "by": {
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 2,
+    "duckdb": 1,
+    "pip install": 3,
+    "uv install": 3,
+    "Go": 1557,
+    "Java": 2,
+    "Ruby": 2,
+    "PHP": 4,
+    "sqlite": 1,
+    "nginx": 1,
+    "Deno": 3,
+    "Chromium": 514,
+    "DNS lookup (glibc)": 1,
+    "pip install (network)": 3,
+    "uv install (network)": 3
+   }
+  },
+  "mmap:MAP_STACK": {
+   "mote": "yes",
+   "by": {
+    "numpy": 3,
+    "pandas": 3,
+    "requests": 2,
+    "duckdb": 19,
+    "uv install": 28,
+    "Node": 12,
+    "npm install": 39,
+    "Rust": 45,
+    "Java": 31,
+    "Ruby": 10,
+    "PHP": 1,
+    "gcc/make": 9,
+    "git": 6,
+    "redis": 5,
+    "Bun": 7,
+    "Deno": 14,
+    "Chromium": 158,
+    "uv install (network)": 32,
+    "npm install (network)": 28,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "mprotect:RW": {
+   "mote": "yes",
+   "by": {
+    "Python": 8,
+    "numpy": 3,
+    "pandas": 3,
+    "requests": 4,
+    "duckdb": 54,
+    "uv install": 102,
+    "Node": 274,
+    "npm install": 1080,
+    "Rust": 3822,
+    "Java": 1103,
+    "Ruby": 13,
+    "git": 10,
+    "redis": 6,
+    "Bun": 7,
+    "Deno": 32,
+    "Chromium": 4312,
+    "uv install (network)": 325,
+    "npm install (network)": 1353,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "path:/dev": {
+   "mote": "yes",
+   "by": {
+    "Java": 6,
+    "Chromium": 2
+   }
+  },
+  "path:/dev/null": {
+   "mote": "yes",
+   "by": {
+    "pip install": 2,
+    "uv install": 5,
+    "Node": 2,
+    "npm install": 6,
+    "Go": 255,
+    "Rust": 1,
+    "Perl": 1,
+    "PHP": 2,
+    "git": 34,
+    "redis": 5,
+    "nginx": 5,
+    "Bun": 1,
+    "Deno": 1,
+    "Chromium": 21,
+    "pip install (network)": 2,
+    "uv install (network)": 5,
+    "npm install (network)": 4,
+    "git clone (HTTPS)": 7
+   }
+  },
+  "path:/dev/random": {
+   "mote": "yes",
+   "by": {
+    "Java": 8
+   }
+  },
+  "path:/dev/shm": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 1
+   }
+  },
+  "path:/dev/sysgenid": {
+   "mote": "yes",
+   "by": {
+    "uv install (network)": 1
+   }
+  },
+  "path:/dev/tty": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 1
+   }
+  },
+  "path:/dev/urandom": {
+   "mote": "yes",
+   "by": {
+    "Python": 1,
+    "Java": 7,
+    "PHP": 1,
+    "git": 26,
+    "redis": 1,
+    "sqlite": 1,
+    "Deno": 6,
+    "Chromium": 3,
+    "git clone (HTTPS)": 3
+   }
+  },
+  "path:/proc/": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 2
+   }
+  },
+  "path:/proc/PID/clear_refs": {
+   "mote": "?",
+   "by": {
+    "Chromium": 1
+   }
+  },
+  "path:/proc/PID/comm": {
+   "mote": "yes",
+   "by": {
+    "uv install": 1,
+    "uv install (network)": 1
+   }
+  },
+  "path:/proc/PID/exe": {
+   "mote": "yes",
+   "by": {
+    "uv install": 1,
+    "uv install (network)": 1
+   }
+  },
+  "path:/proc/PID/oom_score_adj": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 26
+   }
+  },
+  "path:/proc/PID/stat": {
+   "mote": "yes",
+   "by": {
+    "Java": 2,
+    "Chromium": 101
+   }
+  },
+  "path:/proc/PID/statm": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 9
+   }
+  },
+  "path:/proc/PID/status": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 24
+   }
+  },
+  "path:/proc/PID/task": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 14
+   }
+  },
+  "path:/proc/PID/task/TID/status": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 178
+   }
+  },
+  "path:/proc/cgroups": {
+   "mote": "no",
+   "by": {
+    "Java": 1
+   }
+  },
+  "path:/proc/cpuinfo": {
+   "mote": "yes",
+   "by": {
+    "Node": 2,
+    "npm install": 8,
+    "Java": 1,
+    "Bun": 1,
+    "Deno": 2,
+    "Chromium": 28,
+    "npm install (network)": 6
+   }
+  },
+  "path:/proc/filesystems": {
+   "mote": "yes",
+   "by": {
+    "npm install": 1,
+    "gcc/make": 1,
+    "git": 1,
+    "redis": 1,
+    "npm install (network)": 1
+   }
+  },
+  "path:/proc/meminfo": {
+   "mote": "yes",
+   "by": {
+    "Node": 3,
+    "npm install": 4,
+    "Java": 1,
+    "Deno": 1,
+    "npm install (network)": 3
+   }
+  },
+  "path:/proc/self/cgroup": {
+   "mote": "yes",
+   "by": {
+    "duckdb": 12,
+    "uv install": 11,
+    "Node": 3,
+    "npm install": 7,
+    "Go": 255,
+    "Rust": 1,
+    "Java": 1,
+    "Bun": 2,
+    "Deno": 4,
+    "uv install (network)": 11,
+    "npm install (network)": 5
+   }
+  },
+  "path:/proc/self/cmdline": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 24
+   }
+  },
+  "path:/proc/self/coredump_filter": {
+   "mote": "no",
+   "by": {
+    "Java": 2
+   }
+  },
+  "path:/proc/self/exe": {
+   "mote": "yes",
+   "by": {
+    "Python": 1,
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 1,
+    "duckdb": 1,
+    "pip install": 2,
+    "uv install": 5,
+    "Node": 2,
+    "npm install": 4,
+    "Go": 4,
+    "Rust": 1,
+    "Java": 2,
+    "Perl": 1,
+    "Deno": 1,
+    "Chromium": 41,
+    "DNS lookup (glibc)": 1,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 2,
+    "uv install (network)": 5,
+    "npm install (network)": 3
+   }
+  },
+  "path:/proc/self/fd": {
+   "mote": "yes",
+   "by": {
+    "Python": 1,
+    "Chromium": 14
+   }
+  },
+  "path:/proc/self/fd/N": {
+   "mote": "yes",
+   "by": {
+    "Bun": 1,
+    "Chromium": 37
+   }
+  },
+  "path:/proc/self/maps": {
+   "mote": "yes",
+   "by": {
+    "uv install": 2,
+    "Node": 1,
+    "npm install": 4,
+    "Rust": 2,
+    "Ruby": 1,
+    "PHP": 2,
+    "Bun": 2,
+    "Deno": 2,
+    "Chromium": 27,
+    "uv install (network)": 2,
+    "npm install (network)": 3,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "path:/proc/self/mountinfo": {
+   "mote": "yes",
+   "by": {
+    "uv install": 11,
+    "Go": 255,
+    "Rust": 1,
+    "Java": 1,
+    "Deno": 4,
+    "Chromium": 2,
+    "uv install (network)": 11
+   }
+  },
+  "path:/proc/self/smaps": {
+   "mote": "yes",
+   "by": {
+    "redis": 2
+   }
+  },
+  "path:/proc/self/stat": {
+   "mote": "yes",
+   "by": {
+    "redis": 18,
+    "Chromium": 17
+   }
+  },
+  "path:/proc/self/statm": {
+   "mote": "yes",
+   "by": {
+    "Rust": 1,
+    "Bun": 2
+   }
+  },
+  "path:/proc/self/status": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 12
+   }
+  },
+  "path:/proc/stat": {
+   "mote": "yes",
+   "by": {
+    "Java": 2,
+    "Chromium": 19
+   }
+  },
+  "path:/proc/sys/fs/inotify/max_user_watches": {
+   "mote": "no",
+   "by": {
+    "Chromium": 2
+   }
+  },
+  "path:/proc/sys/kernel/ngroups_max": {
+   "mote": "yes",
+   "by": {
+    "nginx": 4
+   }
+  },
+  "path:/proc/sys/kernel/osrelease": {
+   "mote": "yes",
+   "by": {
+    "Deno": 1
+   }
+  },
+  "path:/proc/sys/kernel/yama/ptrace_scope": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 2
+   }
+  },
+  "path:/proc/sys/net/core/somaxconn": {
+   "mote": "yes",
+   "by": {
+    "Go": 1,
+    "redis": 1
+   }
+  },
+  "path:/proc/sys/vm/mmap_min_addr": {
+   "mote": "no",
+   "by": {
+    "Java": 1,
+    "Bun": 1
+   }
+  },
+  "path:/proc/sys/vm/overcommit_memory": {
+   "mote": "yes",
+   "by": {
+    "duckdb": 1,
+    "Node": 1,
+    "npm install": 3,
+    "Rust": 1,
+    "redis": 10,
+    "Bun": 1,
+    "npm install (network)": 2
+   }
+  },
+  "path:/proc/version_signature": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "npm install": 4,
+    "npm install (network)": 3
+   }
+  },
+  "path:/sys/bus": {
+   "mote": "no",
+   "by": {
+    "Chromium": 1
+   }
+  },
+  "path:/sys/class": {
+   "mote": "no",
+   "by": {
+    "Chromium": 1
+   }
+  },
+  "path:/sys/devices/system/clocksource/clocksource0/current_clocksource": {
+   "mote": "no",
+   "by": {
+    "redis": 1
+   }
+  },
+  "path:/sys/devices/system/cpu/cpuN/cpufreq/cpuinfo_max_freq": {
+   "mote": "yes",
+   "by": {
+    "Deno": 1,
+    "Chromium": 22
+   }
+  },
+  "path:/sys/devices/system/cpu/cpuN/tsc_freq_khz": {
+   "mote": "yes",
+   "by": {
+    "Deno": 1,
+    "Chromium": 9
+   }
+  },
+  "path:/sys/devices/system/cpu/online": {
+   "mote": "no",
+   "by": {
+    "pandas": 1,
+    "duckdb": 7,
+    "Node": 1,
+    "npm install": 4,
+    "Java": 1,
+    "git": 4,
+    "nginx": 2,
+    "Bun": 1,
+    "Deno": 2,
+    "Chromium": 12,
+    "uv install (network)": 1,
+    "npm install (network)": 4,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "path:/sys/devices/system/cpu/possible": {
+   "mote": "no",
+   "by": {
+    "numpy": 1,
+    "pandas": 1,
+    "Java": 1,
+    "Chromium": 13
+   }
+  },
+  "path:/sys/devices/system/node/nodeN": {
+   "mote": "no",
+   "by": {
+    "Bun": 5
+   }
+  },
+  "path:/sys/devices/virtual/dmi/id/product_name": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 1
+   }
+  },
+  "path:/sys/devices/virtual/dmi/id/sys_vendor": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 1
+   }
+  },
+  "path:/sys/fs/cgroup": {
+   "mote": "no",
+   "by": {
+    "Java": 1
+   }
+  },
+  "path:/sys/fs/cgroup/.../cpu.max": {
+   "mote": "no",
+   "by": {
+    "pandas": 1,
+    "duckdb": 8
+   }
+  },
+  "path:/sys/fs/cgroup/.../memory.max": {
+   "mote": "no",
+   "by": {
+    "duckdb": 4
+   }
+  },
+  "path:/sys/fs/cgroup/cpu,cpuacct/": {
+   "mote": "yes",
+   "by": {
+    "uv install": 11,
+    "Rust": 1,
+    "Deno": 3,
+    "uv install (network)": 11
+   }
+  },
+  "path:/sys/fs/cgroup/cpu/": {
+   "mote": "yes",
+   "by": {
+    "uv install": 11,
+    "Rust": 1,
+    "Deno": 3,
+    "uv install (network)": 11
+   }
+  },
+  "path:/sys/fs/cgroup/cpu/.../cpu.cfs_period_us": {
+   "mote": "no",
+   "by": {
+    "pandas": 1
+   }
+  },
+  "path:/sys/fs/cgroup/cpu/.../cpu.cfs_quota_us": {
+   "mote": "no",
+   "by": {
+    "pandas": 1,
+    "duckdb": 8,
+    "Bun": 1
+   }
+  },
+  "path:/sys/fs/cgroup/cpuset/chrome": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 123
+   }
+  },
+  "path:/sys/fs/cgroup/cpuset/chrome/urgent": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 71
+   }
+  },
+  "path:/sys/fs/cgroup/memory/.../memory.limit_in_bytes": {
+   "mote": "no",
+   "by": {
+    "duckdb": 4,
+    "Node": 6,
+    "npm install": 8,
+    "Bun": 2,
+    "npm install (network)": 6
+   }
+  },
+  "path:/sys/fs/cgroup/memory/.../memory.soft_limit_in_bytes": {
+   "mote": "no",
+   "by": {
+    "Node": 6,
+    "npm install": 8,
+    "Bun": 2,
+    "npm install (network)": 6
+   }
+  },
+  "path:/sys/fs/cgroup/schedtune/chrome": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 123
+   }
+  },
+  "path:/sys/fs/cgroup/schedtune/chrome/urgent": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 71
+   }
+  },
+  "path:/sys/fs/selinux": {
+   "mote": "yes",
+   "by": {
+    "npm install": 1,
+    "gcc/make": 1,
+    "git": 1,
+    "redis": 1,
+    "npm install (network)": 1
+   }
+  },
+  "path:/sys/kernel/mm/hugepages": {
+   "mote": "no",
+   "by": {
+    "Java": 1
+   }
+  },
+  "path:/sys/kernel/mm/transparent_hugepage/enabled": {
+   "mote": "no",
+   "by": {
+    "Java": 1,
+    "redis": 10,
+    "Bun": 1
+   }
+  },
+  "path:/sys/kernel/mm/transparent_hugepage/hpage_pmd_size": {
+   "mote": "no",
+   "by": {
+    "Go": 255,
+    "Java": 1
+   }
+  },
+  "path:/sys/kernel/mm/transparent_hugepage/shmem_enabled": {
+   "mote": "no",
+   "by": {
+    "Java": 1
+   }
+  },
+  "prctl:CAPBSET_READ": {
+   "mote": "yes",
+   "by": {
+    "redis": 12
+   }
+  },
+  "prctl:GET_NAME": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 168
+   }
+  },
+  "prctl:SET_DUMPABLE": {
+   "mote": "yes",
+   "by": {
+    "nginx": 3
+   }
+  },
+  "prctl:SET_NAME": {
+   "mote": "yes",
+   "by": {
+    "uv install": 5,
+    "Node": 12,
+    "npm install": 46,
+    "Rust": 17,
+    "Java": 40,
+    "Ruby": 9,
+    "redis": 5,
+    "Bun": 7,
+    "Deno": 7,
+    "Chromium": 169,
+    "uv install (network)": 7,
+    "npm install (network)": 33
+   }
+  },
+  "prctl:SET_THP_DISABLE": {
+   "mote": "yes",
+   "by": {
+    "Ruby": 1
+   }
+  },
+  "prctl:SET_VMA": {
+   "mote": "yes",
+   "by": {
+    "Node": 3,
+    "npm install": 12,
+    "Go": 255,
+    "Ruby": 34,
+    "PHP": 4,
+    "Bun": 5,
+    "Deno": 3,
+    "Chromium": 830,
+    "npm install (network)": 9
+   }
+  },
+  "reserve:>=1GiB": {
+   "mote": "yes",
+   "by": {
+    "Java": 1,
+    "Bun": 1
+   }
+  },
+  "sends:SIGKILL": {
+   "mote": "yes",
+   "by": {
+    "Deno": 1,
+    "Chromium": 4
+   }
+  },
+  "sends:SIGQUIT": {
+   "mote": "yes",
+   "by": {
+    "nginx": 1
+   }
+  },
+  "sends:SIGTERM": {
+   "mote": "yes",
+   "by": {
+    "PHP": 1,
+    "Chromium": 9
+   }
+  },
+  "sends:SIGURG": {
+   "mote": "yes",
+   "by": {
+    "Go": 44115
+   }
+  },
+  "sends:SIGUSR1": {
+   "mote": "yes",
+   "by": {
+    "Rust": 1
+   }
+  },
+  "sends:SIGVTALRM": {
+   "mote": "yes",
+   "by": {
+    "Ruby": 8
+   }
+  },
+  "setrlimit:RLIMIT_NOFILE": {
+   "mote": "yes",
+   "by": {
+    "Java": 1,
+    "redis": 563,
+    "Chromium": 2
+   }
+  },
+  "setrlimit:RLIMIT_STACK": {
+   "mote": "yes",
+   "by": {
+    "Rust": 1,
+    "gcc/make": 5
+   }
+  },
+  "setsockopt:1/26": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 2
+   }
+  },
+  "setsockopt:1/33": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 2
+   }
+  },
+  "setsockopt:IP_RECVERR": {
+   "mote": "yes",
+   "by": {
+    "npm install": 4,
+    "Chromium": 78,
+    "DNS lookup (glibc)": 1,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "setsockopt:SO_KEEPALIVE": {
+   "mote": "yes",
+   "by": {
+    "Node": 2,
+    "Go": 2,
+    "redis": 14,
+    "nginx": 2,
+    "Bun": 1,
+    "uv install (network)": 2,
+    "npm install (network)": 6,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "setsockopt:SO_PASSCRED": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 6
+   }
+  },
+  "setsockopt:SO_RCVBUF": {
+   "mote": "yes",
+   "by": {
+    "Node": 6,
+    "Chromium": 2
+   }
+  },
+  "setsockopt:SO_REUSEADDR": {
+   "mote": "yes",
+   "by": {
+    "requests": 1,
+    "Node": 1,
+    "Go": 1,
+    "Rust": 1,
+    "Java": 1,
+    "Ruby": 1,
+    "PHP": 1,
+    "redis": 1,
+    "nginx": 1,
+    "Bun": 1,
+    "Deno": 1
+   }
+  },
+  "setsockopt:SO_REUSEPORT": {
+   "mote": "yes",
+   "by": {
+    "Java": 1
+   }
+  },
+  "setsockopt:SO_SNDBUF": {
+   "mote": "yes",
+   "by": {
+    "Node": 6
+   }
+  },
+  "setsockopt:TCP_CORK": {
+   "mote": "yes",
+   "by": {
+    "Bun": 1
+   }
+  },
+  "setsockopt:TCP_DEFER_ACCEPT": {
+   "mote": "yes",
+   "by": {
+    "Bun": 1
+   }
+  },
+  "setsockopt:TCP_KEEPCNT": {
+   "mote": "yes",
+   "by": {
+    "Node": 2,
+    "Go": 2,
+    "redis": 14,
+    "nginx": 2,
+    "Bun": 1,
+    "uv install (network)": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "setsockopt:TCP_KEEPIDLE": {
+   "mote": "yes",
+   "by": {
+    "Node": 2,
+    "Go": 2,
+    "redis": 14,
+    "nginx": 2,
+    "Bun": 1,
+    "uv install (network)": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "setsockopt:TCP_KEEPINTVL": {
+   "mote": "yes",
+   "by": {
+    "Node": 2,
+    "Go": 2,
+    "redis": 14,
+    "nginx": 2,
+    "Bun": 1,
+    "uv install (network)": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "setsockopt:TCP_NODELAY": {
+   "mote": "yes",
+   "by": {
+    "requests": 3,
+    "Node": 3,
+    "Go": 2,
+    "Java": 1,
+    "redis": 14,
+    "nginx": 4,
+    "Bun": 3,
+    "Deno": 2,
+    "uv install (network)": 2,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "setsockopt:TCP_USER_TIMEOUT": {
+   "mote": "yes",
+   "by": {
+    "uv install (network)": 2
+   }
+  },
+  "socket:PF_INET/SOCK_DGRAM": {
+   "mote": "yes",
+   "by": {
+    "npm install": 4,
+    "Chromium": 78,
+    "DNS lookup (glibc)": 2,
+    "DNS lookup (musl)": 1,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "socket:PF_INET/SOCK_STREAM": {
+   "mote": "yes",
+   "by": {
+    "requests": 4,
+    "Node": 2,
+    "Go": 4,
+    "Rust": 2,
+    "Java": 9,
+    "Ruby": 2,
+    "Perl": 1,
+    "PHP": 2,
+    "redis": 10,
+    "nginx": 3,
+    "Bun": 2,
+    "Deno": 2,
+    "pip install (network)": 1,
+    "uv install (network)": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "socket:PF_INET6/SOCK_DGRAM": {
+   "mote": "yes",
+   "by": {
+    "PHP": 2,
+    "Chromium": 6
+   }
+  },
+  "socket:PF_INET6/SOCK_STREAM": {
+   "mote": "yes",
+   "by": {
+    "requests": 1,
+    "pip install": 1,
+    "Go": 2,
+    "Java": 6,
+    "redis": 1,
+    "pip install (network)": 1
+   }
+  },
+  "socket:PF_NETLINK/SOCK_RAW:NETLINK_KOBJECT_UEVENT": {
+   "mote": "no",
+   "by": {
+    "Chromium": 2
+   }
+  },
+  "socket:PF_NETLINK/SOCK_RAW:NETLINK_ROUTE": {
+   "mote": "no",
+   "by": {
+    "npm install": 4,
+    "Chromium": 2,
+    "DNS lookup (glibc)": 1,
+    "npm install (network)": 2
+   }
+  },
+  "socket:PF_UNIX/SOCK_STREAM": {
+   "mote": "yes",
+   "by": {
+    "requests": 2,
+    "npm install": 2,
+    "Java": 2,
+    "sqlite": 2,
+    "nginx": 12,
+    "Chromium": 21,
+    "DNS lookup (glibc)": 2,
+    "git clone (HTTPS)": 4,
+    "HTTPS API (curl)": 2
+   }
+  },
+  "syscall:accept": {
+   "mote": "yes",
+   "by": {
+    "Java": 1,
+    "PHP": 1
+   }
+  },
+  "syscall:accept4": {
+   "mote": "yes",
+   "by": {
+    "requests": 3,
+    "Node": 1,
+    "Go": 3,
+    "Rust": 1,
+    "Ruby": 2,
+    "Perl": 1,
+    "redis": 14,
+    "nginx": 2,
+    "Bun": 2,
+    "Deno": 2
+   }
+  },
+  "syscall:bind": {
+   "mote": "yes",
+   "by": {
+    "requests": 1,
+    "Node": 1,
+    "npm install": 4,
+    "Go": 1,
+    "Rust": 1,
+    "Java": 1,
+    "Ruby": 1,
+    "Perl": 1,
+    "PHP": 1,
+    "redis": 1,
+    "nginx": 1,
+    "Bun": 1,
+    "Deno": 1,
+    "Chromium": 5,
+    "DNS lookup (glibc)": 1,
+    "DNS lookup (musl)": 1,
+    "npm install (network)": 2
+   }
+  },
+  "syscall:brk": {
+   "mote": "yes",
+   "by": {
+    "Python": 11,
+    "numpy": 36,
+    "pandas": 102,
+    "requests": 47,
+    "duckdb": 84,
+    "pip install": 104,
+    "uv install": 165,
+    "Node": 175,
+    "npm install": 594,
+    "Go": 6,
+    "Rust": 175,
+    "Java": 13,
+    "Ruby": 36,
+    "Perl": 48,
+    "PHP": 67,
+    "gcc/make": 107,
+    "git": 196,
+    "redis": 41,
+    "sqlite": 10,
+    "nginx": 33,
+    "Bun": 9,
+    "Deno": 27,
+    "Chromium": 18,
+    "DNS lookup (glibc)": 21,
+    "DNS lookup (musl)": 5,
+    "pip install (network)": 108,
+    "uv install (network)": 165,
+    "npm install (network)": 425,
+    "git clone (HTTPS)": 103,
+    "HTTPS API (curl)": 39
+   }
+  },
+  "syscall:capget": {
+   "mote": "yes",
+   "by": {
+    "Node": 19,
+    "npm install": 75,
+    "npm install (network)": 56
+   }
+  },
+  "syscall:chdir": {
+   "mote": "yes",
+   "by": {
+    "npm install": 4,
+    "Go": 247,
+    "Rust": 1,
+    "Java": 1,
+    "PHP": 1,
+    "gcc/make": 3,
+    "git": 11,
+    "redis": 1,
+    "Deno": 1,
+    "npm install (network)": 1,
+    "git clone (HTTPS)": 2
+   }
+  },
+  "syscall:clock_getres": {
+   "mote": "yes",
+   "by": {
+    "Node": 1,
+    "npm install": 4,
+    "Chromium": 1,
+    "npm install (network)": 3
+   }
+  },
+  "syscall:clock_gettime": {
+   "mote": "yes",
+   "by": {
+    "Python": 27,
+    "numpy": 67357,
+    "pandas": 51325,
+    "requests": 2872,
+    "duckdb": 2114,
+    "pip install": 7270,
+    "uv install": 2301,
+    "Node": 4144,
+    "npm install": 20769,
+    "Go": 5141783,
+    "Rust": 35,
+    "Java": 105566,
+    "Ruby": 66,
+    "Perl": 1,
+    "PHP": 22,
+    "gcc/make": 3,
+    "git": 84,
+    "redis": 762,
+    "nginx": 149,
+    "Bun": 377,
+    "Deno": 405,
+    "Chromium": 204908,
+    "DNS lookup (glibc)": 531,
+    "DNS lookup (musl)": 5,
+    "pip install (network)": 7480,
+    "uv install (network)": 70713,
+    "npm install (network)": 15763,
+    "git clone (HTTPS)": 633,
+    "HTTPS API (curl)": 142
+   }
+  },
+  "syscall:clock_nanosleep": {
+   "mote": "yes",
+   "by": {
+    "Java": 49,
+    "PHP": 1,
+    "redis": 2,
+    "Chromium": 23
+   }
+  },
+  "syscall:clone": {
+   "mote": "yes",
+   "by": {
+    "Python": 9,
+    "numpy": 4,
+    "pandas": 4,
+    "requests": 6,
+    "duckdb": 20,
+    "pip install": 4,
+    "uv install": 19,
+    "Node": 15,
+    "npm install": 44,
+    "Go": 1366,
+    "Rust": 31,
+    "Java": 42,
+    "Ruby": 15,
+    "Perl": 3,
+    "PHP": 4,
+    "gcc/make": 12,
+    "git": 42,
+    "redis": 18,
+    "sqlite": 1,
+    "nginx": 9,
+    "Bun": 8,
+    "Deno": 9,
+    "Chromium": 176,
+    "DNS lookup (glibc)": 1,
+    "pip install (network)": 4,
+    "uv install (network)": 21,
+    "npm install (network)": 32,
+    "git clone (HTTPS)": 8,
+    "HTTPS API (curl)": 4
+   }
+  },
+  "syscall:clone3": {
+   "mote": "no",
+   "by": {
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 1,
+    "duckdb": 1,
+    "uv install": 6,
+    "Node": 1,
+    "npm install": 4,
+    "Rust": 5,
+    "Java": 2,
+    "Ruby": 1,
+    "PHP": 1,
+    "gcc/make": 9,
+    "git": 4,
+    "redis": 1,
+    "Bun": 1,
+    "Deno": 2,
+    "Chromium": 14,
+    "uv install (network)": 6,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "syscall:close": {
+   "mote": "yes",
+   "by": {
+    "Python": 133,
+    "numpy": 165,
+    "pandas": 648,
+    "requests": 291,
+    "duckdb": 210,
+    "pip install": 786,
+    "uv install": 344,
+    "Node": 67,
+    "npm install": 3849,
+    "Go": 13406,
+    "Rust": 177,
+    "Java": 107,
+    "Ruby": 235,
+    "Perl": 66,
+    "PHP": 130,
+    "gcc/make": 159,
+    "git": 996,
+    "redis": 173,
+    "sqlite": 20,
+    "nginx": 181,
+    "Bun": 45,
+    "Deno": 61,
+    "Chromium": 28953,
+    "DNS lookup (glibc)": 53,
+    "DNS lookup (musl)": 60,
+    "pip install (network)": 810,
+    "uv install (network)": 350,
+    "npm install (network)": 2607,
+    "git clone (HTTPS)": 621,
+    "HTTPS API (curl)": 75
+   }
+  },
+  "syscall:close_range": {
+   "mote": "yes",
+   "by": {
+    "pip install": 2,
+    "Bun": 2,
+    "pip install (network)": 2
+   }
+  },
+  "syscall:connect": {
+   "mote": "yes",
+   "by": {
+    "requests": 5,
+    "Node": 1,
+    "npm install": 6,
+    "Go": 1,
+    "Rust": 1,
+    "Java": 3,
+    "Ruby": 1,
+    "Perl": 1,
+    "PHP": 1,
+    "redis": 18,
+    "sqlite": 2,
+    "nginx": 14,
+    "Bun": 1,
+    "Deno": 1,
+    "Chromium": 97,
+    "DNS lookup (glibc)": 10,
+    "pip install (network)": 1,
+    "uv install (network)": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 6,
+    "HTTPS API (curl)": 3
+   }
+  },
+  "syscall:copy_file_range": {
+   "mote": "yes",
+   "by": {
+    "uv install": 6,
+    "Go": 1,
+    "uv install (network)": 6
+   }
+  },
+  "syscall:dup": {
+   "mote": "yes",
+   "by": {
+    "Rust": 14,
+    "Java": 3,
+    "git": 6,
+    "Chromium": 172,
+    "git clone (HTTPS)": 2
+   }
+  },
+  "syscall:dup3": {
+   "mote": "yes",
+   "by": {
+    "Python": 1,
+    "pandas": 2,
+    "requests": 4,
+    "pip install": 4,
+    "uv install": 12,
+    "Node": 7,
+    "npm install": 8,
+    "Go": 755,
+    "Rust": 9,
+    "Java": 4,
+    "Ruby": 1,
+    "Perl": 1,
+    "PHP": 5,
+    "gcc/make": 7,
+    "git": 23,
+    "redis": 14,
+    "nginx": 11,
+    "Bun": 3,
+    "Deno": 3,
+    "Chromium": 80,
+    "pip install (network)": 4,
+    "uv install (network)": 12,
+    "npm install (network)": 2,
+    "git clone (HTTPS)": 8,
+    "HTTPS API (curl)": 6
+   }
+  },
+  "syscall:epoll_create1": {
+   "mote": "yes",
+   "by": {
+    "Python": 1,
+    "pandas": 1,
+    "requests": 1,
+    "duckdb": 1,
+    "pip install": 1,
+    "uv install": 4,
+    "Node": 5,
+    "npm install": 12,
+    "Go": 255,
+    "Java": 2,
+    "Ruby": 2,
+    "PHP": 2,
+    "redis": 1,
+    "nginx": 6,
+    "Bun": 3,
+    "Deno": 1,
+    "Chromium": 53,
+    "DNS lookup (glibc)": 1,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 1,
+    "uv install (network)": 4,
+    "npm install (network)": 9
+   }
+  },
+  "syscall:epoll_ctl": {
+   "mote": "yes",
+   "by": {
+    "uv install": 4,
+    "Node": 22,
+    "npm install": 26,
+    "Go": 12650,
+    "Java": 9,
+    "Ruby": 2,
+    "redis": 16,
+    "nginx": 25,
+    "Bun": 19,
+    "Deno": 11,
+    "Chromium": 217,
+    "uv install (network)": 8,
+    "npm install (network)": 29
+   }
+  },
+  "syscall:epoll_pwait": {
+   "mote": "yes",
+   "by": {
+    "uv install": 11,
+    "Node": 29,
+    "npm install": 298,
+    "Go": 31759,
+    "Rust": 1,
+    "Java": 25,
+    "Ruby": 11,
+    "redis": 37,
+    "nginx": 17,
+    "Bun": 10,
+    "Deno": 9,
+    "Chromium": 10852,
+    "uv install (network)": 45,
+    "npm install (network)": 248
+   }
+  },
+  "syscall:epoll_pwait2": {
+   "mote": "yes",
+   "by": {
+    "Bun": 1
+   }
+  },
+  "syscall:eventfd2": {
+   "mote": "yes",
+   "by": {
+    "uv install": 2,
+    "Node": 5,
+    "npm install": 12,
+    "Go": 255,
+    "Java": 2,
+    "Ruby": 2,
+    "nginx": 10,
+    "Bun": 3,
+    "Deno": 1,
+    "Chromium": 69,
+    "uv install (network)": 2,
+    "npm install (network)": 9,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "syscall:execve": {
+   "mote": "yes",
+   "by": {
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 2,
+    "duckdb": 1,
+    "pip install": 1,
+    "uv install": 7,
+    "Node": 2,
+    "npm install": 5,
+    "Go": 252,
+    "Rust": 16,
+    "Java": 3,
+    "Ruby": 2,
+    "Perl": 5,
+    "PHP": 3,
+    "gcc/make": 18,
+    "git": 32,
+    "redis": 12,
+    "sqlite": 1,
+    "nginx": 4,
+    "Bun": 1,
+    "Deno": 1,
+    "Chromium": 1,
+    "DNS lookup (glibc)": 1,
+    "pip install (network)": 2,
+    "uv install (network)": 6,
+    "npm install (network)": 4,
+    "git clone (HTTPS)": 7,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "syscall:exit": {
+   "mote": "yes",
+   "by": {
+    "Python": 8,
+    "numpy": 3,
+    "pandas": 3,
+    "requests": 4,
+    "duckdb": 19,
+    "uv install": 8,
+    "Node": 11,
+    "npm install": 35,
+    "Rust": 23,
+    "Java": 14,
+    "Ruby": 12,
+    "git": 6,
+    "Chromium": 13,
+    "uv install (network)": 10,
+    "npm install (network)": 25,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "syscall:exit_group": {
+   "mote": "yes",
+   "by": {
+    "Python": 3,
+    "numpy": 2,
+    "pandas": 2,
+    "requests": 3,
+    "duckdb": 2,
+    "pip install": 4,
+    "uv install": 8,
+    "Node": 4,
+    "npm install": 6,
+    "Go": 258,
+    "Rust": 8,
+    "Java": 4,
+    "Ruby": 4,
+    "Perl": 4,
+    "PHP": 4,
+    "gcc/make": 13,
+    "git": 37,
+    "redis": 14,
+    "sqlite": 2,
+    "nginx": 5,
+    "Bun": 3,
+    "Deno": 3,
+    "Chromium": 12,
+    "DNS lookup (glibc)": 2,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 4,
+    "uv install (network)": 8,
+    "npm install (network)": 5,
+    "git clone (HTTPS)": 8,
+    "HTTPS API (curl)": 5
+   }
+  },
+  "syscall:faccessat": {
+   "mote": "yes",
+   "by": {
+    "numpy": 2,
+    "pandas": 2,
+    "requests": 3,
+    "duckdb": 2,
+    "pip install": 4,
+    "uv install": 7,
+    "Node": 4,
+    "npm install": 16,
+    "Rust": 52,
+    "Java": 29,
+    "Ruby": 4,
+    "Perl": 3,
+    "PHP": 7,
+    "gcc/make": 91,
+    "git": 454,
+    "redis": 14,
+    "sqlite": 3,
+    "nginx": 5,
+    "Bun": 8,
+    "Deno": 4,
+    "Chromium": 510,
+    "DNS lookup (glibc)": 2,
+    "pip install (network)": 4,
+    "uv install (network)": 7,
+    "npm install (network)": 15,
+    "git clone (HTTPS)": 127,
+    "HTTPS API (curl)": 5
+   }
+  },
+  "syscall:faccessat2": {
+   "mote": "yes",
+   "by": {
+    "Go": 4,
+    "Rust": 1,
+    "Java": 5,
+    "gcc/make": 2
+   }
+  },
+  "syscall:fadvise64": {
+   "mote": "yes",
+   "by": {
+    "requests": 1,
+    "Node": 1,
+    "Rust": 1,
+    "Java": 1,
+    "git": 2,
+    "redis": 4,
+    "Bun": 1,
+    "Deno": 1,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "syscall:fallocate": {
+   "mote": "yes",
+   "by": {
+    "Go": 2
+   }
+  },
+  "syscall:fchdir": {
+   "mote": "yes",
+   "by": {
+    "Java": 2
+   }
+  },
+  "syscall:fchmod": {
+   "mote": "yes",
+   "by": {
+    "uv install": 9,
+    "pip install (network)": 1,
+    "uv install (network)": 9
+   }
+  },
+  "syscall:fchmodat": {
+   "mote": "yes",
+   "by": {
+    "pip install": 2,
+    "Go": 1,
+    "Rust": 1,
+    "Perl": 1,
+    "gcc/make": 1,
+    "git": 21,
+    "pip install (network)": 2,
+    "git clone (HTTPS)": 11
+   }
+  },
+  "syscall:fchown": {
+   "mote": "yes",
+   "by": {
+    "Python": 2,
+    "PHP": 2,
+    "sqlite": 3,
+    "Deno": 9,
+    "Chromium": 28
+   }
+  },
+  "syscall:fchownat": {
+   "mote": "yes",
+   "by": {
+    "nginx": 5
+   }
+  },
+  "syscall:fcntl": {
+   "mote": "yes",
+   "by": {
+    "Python": 168,
+    "numpy": 4,
+    "pandas": 6,
+    "requests": 8,
+    "duckdb": 6,
+    "pip install": 29,
+    "uv install": 32,
+    "Node": 34,
+    "npm install": 115,
+    "Go": 48780,
+    "Rust": 100,
+    "Java": 29,
+    "Ruby": 31,
+    "Perl": 14,
+    "PHP": 50,
+    "gcc/make": 67,
+    "git": 57,
+    "redis": 54,
+    "sqlite": 60,
+    "nginx": 30,
+    "Bun": 8,
+    "Deno": 315,
+    "Chromium": 1490,
+    "DNS lookup (glibc)": 4,
+    "DNS lookup (musl)": 62,
+    "pip install (network)": 35,
+    "uv install (network)": 36,
+    "npm install (network)": 84,
+    "git clone (HTTPS)": 316,
+    "HTTPS API (curl)": 3
+   }
+  },
+  "syscall:fdatasync": {
+   "mote": "yes",
+   "by": {
+    "duckdb": 6,
+    "PHP": 8,
+    "redis": 8,
+    "sqlite": 11,
+    "Deno": 18,
+    "Chromium": 326
+   }
+  },
+  "syscall:flock": {
+   "mote": "yes",
+   "by": {
+    "uv install": 8,
+    "Go": 8,
+    "Java": 1,
+    "Chromium": 6,
+    "uv install (network)": 8
+   }
+  },
+  "syscall:fstat": {
+   "mote": "yes",
+   "by": {
+    "Python": 165,
+    "numpy": 291,
+    "pandas": 1102,
+    "requests": 460,
+    "duckdb": 337,
+    "pip install": 1278,
+    "uv install": 326,
+    "Node": 33,
+    "npm install": 156,
+    "Go": 1272,
+    "Rust": 173,
+    "Java": 114,
+    "Ruby": 222,
+    "Perl": 20,
+    "PHP": 128,
+    "gcc/make": 191,
+    "git": 802,
+    "redis": 96,
+    "sqlite": 28,
+    "nginx": 121,
+    "Bun": 23,
+    "Deno": 70,
+    "Chromium": 4538,
+    "DNS lookup (glibc)": 76,
+    "DNS lookup (musl)": 73,
+    "pip install (network)": 1311,
+    "uv install (network)": 326,
+    "npm install (network)": 112,
+    "git clone (HTTPS)": 835,
+    "HTTPS API (curl)": 56
+   }
+  },
+  "syscall:fstatfs": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 8
+   }
+  },
+  "syscall:fsync": {
+   "mote": "yes",
+   "by": {
+    "Python": 8,
+    "pip install": 2,
+    "git": 7,
+    "redis": 2,
+    "pip install (network)": 3,
+    "git clone (HTTPS)": 3
+   }
+  },
+  "syscall:ftruncate": {
+   "mote": "yes",
+   "by": {
+    "Go": 759,
+    "Java": 2,
+    "sqlite": 2,
+    "Bun": 1,
+    "Deno": 3,
+    "Chromium": 275
+   }
+  },
+  "syscall:futex": {
+   "mote": "yes",
+   "by": {
+    "Python": 59,
+    "numpy": 23,
+    "pandas": 35,
+    "requests": 71,
+    "duckdb": 216,
+    "pip install": 28,
+    "uv install": 74,
+    "Node": 339,
+    "npm install": 4194,
+    "Go": 59123,
+    "Rust": 879,
+    "Java": 9594,
+    "Ruby": 48,
+    "PHP": 42,
+    "gcc/make": 5,
+    "git": 27,
+    "redis": 27,
+    "nginx": 80,
+    "Bun": 283,
+    "Deno": 75,
+    "Chromium": 8420,
+    "DNS lookup (glibc)": 3,
+    "pip install (network)": 28,
+    "uv install (network)": 113,
+    "npm install (network)": 3313,
+    "git clone (HTTPS)": 2,
+    "HTTPS API (curl)": 25
+   }
+  },
+  "syscall:getcpu": {
+   "mote": "yes",
+   "by": {
+    "duckdb": 179,
+    "Java": 2
+   }
+  },
+  "syscall:getcwd": {
+   "mote": "yes",
+   "by": {
+    "Python": 1,
+    "numpy": 41,
+    "pandas": 120,
+    "requests": 1,
+    "duckdb": 90,
+    "pip install": 19,
+    "uv install": 18,
+    "Node": 2,
+    "npm install": 8,
+    "Rust": 54,
+    "Java": 3,
+    "Ruby": 4,
+    "Perl": 1,
+    "PHP": 3,
+    "gcc/make": 16,
+    "git": 141,
+    "redis": 3,
+    "sqlite": 1,
+    "nginx": 1,
+    "Bun": 2,
+    "Deno": 3,
+    "Chromium": 1,
+    "DNS lookup (glibc)": 18,
+    "DNS lookup (musl)": 17,
+    "pip install (network)": 18,
+    "uv install (network)": 18,
+    "npm install (network)": 6,
+    "git clone (HTTPS)": 17,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "syscall:getdents64": {
+   "mote": "yes",
+   "by": {
+    "Python": 28,
+    "numpy": 32,
+    "pandas": 138,
+    "requests": 52,
+    "duckdb": 48,
+    "pip install": 282,
+    "uv install": 92,
+    "npm install": 26,
+    "Go": 1676,
+    "Rust": 8,
+    "Java": 8,
+    "Ruby": 22,
+    "PHP": 4,
+    "gcc/make": 2,
+    "git": 176,
+    "nginx": 4,
+    "Bun": 4,
+    "Chromium": 2115,
+    "DNS lookup (glibc)": 16,
+    "DNS lookup (musl)": 23,
+    "pip install (network)": 284,
+    "uv install (network)": 92,
+    "npm install (network)": 16,
+    "git clone (HTTPS)": 34
+   }
+  },
+  "syscall:getegid": {
+   "mote": "yes",
+   "by": {
+    "Python": 2,
+    "numpy": 2,
+    "pandas": 2,
+    "requests": 2,
+    "duckdb": 2,
+    "pip install": 3,
+    "uv install": 1,
+    "Node": 21,
+    "npm install": 79,
+    "Rust": 1,
+    "Java": 1,
+    "Ruby": 4,
+    "Perl": 19,
+    "PHP": 2,
+    "gcc/make": 4,
+    "git": 2,
+    "redis": 1,
+    "sqlite": 1,
+    "nginx": 1,
+    "Chromium": 4,
+    "DNS lookup (glibc)": 2,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 3,
+    "uv install (network)": 1,
+    "npm install (network)": 59,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "syscall:geteuid": {
+   "mote": "yes",
+   "by": {
+    "Python": 4,
+    "numpy": 3,
+    "pandas": 3,
+    "requests": 3,
+    "duckdb": 3,
+    "pip install": 5,
+    "uv install": 2,
+    "Node": 23,
+    "npm install": 77,
+    "Rust": 2,
+    "Java": 4,
+    "Ruby": 5,
+    "Perl": 22,
+    "PHP": 6,
+    "gcc/make": 5,
+    "git": 45,
+    "redis": 2,
+    "sqlite": 5,
+    "nginx": 9,
+    "Deno": 9,
+    "Chromium": 62,
+    "DNS lookup (glibc)": 3,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 5,
+    "uv install (network)": 2,
+    "npm install (network)": 58,
+    "git clone (HTTPS)": 4,
+    "HTTPS API (curl)": 3
+   }
+  },
+  "syscall:getgid": {
+   "mote": "yes",
+   "by": {
+    "Python": 2,
+    "numpy": 2,
+    "pandas": 2,
+    "requests": 2,
+    "duckdb": 2,
+    "pip install": 3,
+    "uv install": 1,
+    "Node": 21,
+    "npm install": 79,
+    "Rust": 1,
+    "Java": 1,
+    "Ruby": 3,
+    "Perl": 19,
+    "PHP": 2,
+    "gcc/make": 4,
+    "git": 2,
+    "redis": 1,
+    "sqlite": 1,
+    "nginx": 1,
+    "Chromium": 4,
+    "DNS lookup (glibc)": 2,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 3,
+    "uv install (network)": 1,
+    "npm install (network)": 59,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "syscall:getgroups": {
+   "mote": "yes",
+   "by": {
+    "npm install": 6,
+    "npm install (network)": 4
+   }
+  },
+  "syscall:getpeername": {
+   "mote": "yes",
+   "by": {
+    "requests": 1,
+    "Go": 1,
+    "redis": 2,
+    "Deno": 2,
+    "pip install (network)": 1,
+    "uv install (network)": 2
+   }
+  },
+  "syscall:getpgid": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 1
+   }
+  },
+  "syscall:getpid": {
+   "mote": "yes",
+   "by": {
+    "Python": 7,
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 1,
+    "duckdb": 1,
+    "pip install": 32,
+    "uv install": 1,
+    "Node": 48,
+    "npm install": 168,
+    "Go": 44118,
+    "Rust": 2,
+    "Java": 6,
+    "Ruby": 9,
+    "Perl": 9,
+    "PHP": 16,
+    "gcc/make": 2,
+    "git": 103,
+    "redis": 68,
+    "sqlite": 6,
+    "nginx": 18,
+    "Bun": 7,
+    "Deno": 13,
+    "Chromium": 1533,
+    "DNS lookup (glibc)": 1,
+    "pip install (network)": 60,
+    "uv install (network)": 1,
+    "npm install (network)": 185,
+    "git clone (HTTPS)": 27,
+    "HTTPS API (curl)": 17
+   }
+  },
+  "syscall:getppid": {
+   "mote": "yes",
+   "by": {
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 1,
+    "duckdb": 1,
+    "pip install": 1,
+    "uv install": 2,
+    "Node": 2,
+    "npm install": 4,
+    "Rust": 1,
+    "Java": 1,
+    "Ruby": 1,
+    "Perl": 1,
+    "PHP": 2,
+    "gcc/make": 1,
+    "git": 2,
+    "redis": 1,
+    "sqlite": 1,
+    "nginx": 3,
+    "Chromium": 3,
+    "DNS lookup (glibc)": 1,
+    "pip install (network)": 1,
+    "uv install (network)": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "syscall:getpriority": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 9
+   }
+  },
+  "syscall:getrandom": {
+   "mote": "yes",
+   "by": {
+    "Python": 4,
+    "numpy": 3,
+    "pandas": 5,
+    "requests": 5,
+    "duckdb": 17,
+    "pip install": 10,
+    "uv install": 17,
+    "Node": 6,
+    "npm install": 609,
+    "Rust": 17,
+    "Java": 4,
+    "Ruby": 4,
+    "Perl": 6,
+    "PHP": 13,
+    "gcc/make": 18,
+    "git": 36,
+    "redis": 15,
+    "sqlite": 2,
+    "nginx": 9,
+    "Bun": 15,
+    "Deno": 11,
+    "Chromium": 2806,
+    "DNS lookup (glibc)": 3,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 10,
+    "uv install (network)": 35,
+    "npm install (network)": 597,
+    "git clone (HTTPS)": 11,
+    "HTTPS API (curl)": 7
+   }
+  },
+  "syscall:getresgid": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 2
+   }
+  },
+  "syscall:getresuid": {
+   "mote": "yes",
+   "by": {
+    "Ruby": 1,
+    "Chromium": 2
+   }
+  },
+  "syscall:getrusage": {
+   "mote": "yes",
+   "by": {
+    "Rust": 1,
+    "Java": 178,
+    "gcc/make": 3,
+    "redis": 45,
+    "Chromium": 2
+   }
+  },
+  "syscall:getsockname": {
+   "mote": "yes",
+   "by": {
+    "requests": 5,
+    "Node": 1,
+    "npm install": 4,
+    "Go": 3,
+    "Rust": 1,
+    "Java": 6,
+    "Ruby": 1,
+    "Perl": 1,
+    "nginx": 6,
+    "Bun": 1,
+    "Deno": 3,
+    "Chromium": 3,
+    "DNS lookup (glibc)": 5,
+    "pip install (network)": 1,
+    "uv install (network)": 2,
+    "npm install (network)": 2,
+    "git clone (HTTPS)": 3,
+    "HTTPS API (curl)": 3
+   }
+  },
+  "syscall:getsockopt": {
+   "mote": "yes",
+   "by": {
+    "requests": 3,
+    "Node": 1,
+    "Go": 1,
+    "Java": 6,
+    "Ruby": 2,
+    "PHP": 1,
+    "redis": 2,
+    "nginx": 2,
+    "Bun": 2,
+    "Deno": 1,
+    "Chromium": 6,
+    "pip install (network)": 2,
+    "uv install (network)": 2,
+    "npm install (network)": 3,
+    "git clone (HTTPS)": 1,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "syscall:gettid": {
+   "mote": "yes",
+   "by": {
+    "Python": 18,
+    "numpy": 1,
+    "pandas": 2,
+    "requests": 10,
+    "duckdb": 2,
+    "pip install": 3,
+    "uv install": 31,
+    "Node": 6,
+    "npm install": 20,
+    "Go": 2475,
+    "Rust": 59,
+    "Java": 49,
+    "Ruby": 19,
+    "PHP": 6,
+    "nginx": 26,
+    "Bun": 14,
+    "Deno": 26,
+    "Chromium": 5863,
+    "DNS lookup (glibc)": 1,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 3,
+    "uv install (network)": 35,
+    "npm install (network)": 15
+   }
+  },
+  "syscall:getuid": {
+   "mote": "yes",
+   "by": {
+    "Python": 4,
+    "numpy": 2,
+    "pandas": 2,
+    "requests": 2,
+    "duckdb": 2,
+    "pip install": 3,
+    "uv install": 1,
+    "Node": 21,
+    "npm install": 85,
+    "Go": 3,
+    "Rust": 1,
+    "Java": 2,
+    "Ruby": 3,
+    "Perl": 19,
+    "PHP": 2,
+    "gcc/make": 4,
+    "git": 2,
+    "redis": 1,
+    "sqlite": 2,
+    "nginx": 1,
+    "Chromium": 5,
+    "DNS lookup (glibc)": 2,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 3,
+    "uv install (network)": 1,
+    "npm install (network)": 62,
+    "git clone (HTTPS)": 3,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "syscall:inotify_add_watch": {
+   "mote": "no",
+   "by": {
+    "Chromium": 37
+   }
+  },
+  "syscall:inotify_init1": {
+   "mote": "no",
+   "by": {
+    "Chromium": 2
+   }
+  },
+  "syscall:io_setup": {
+   "mote": "no",
+   "by": {
+    "nginx": 4
+   }
+  },
+  "syscall:io_uring_setup": {
+   "mote": "no",
+   "by": {
+    "Node": 5,
+    "npm install": 12,
+    "npm install (network)": 9
+   }
+  },
+  "syscall:ioctl": {
+   "mote": "yes",
+   "by": {
+    "Python": 52,
+    "numpy": 128,
+    "pandas": 463,
+    "requests": 193,
+    "duckdb": 125,
+    "pip install": 545,
+    "uv install": 135,
+    "Node": 12,
+    "npm install": 65,
+    "Rust": 25,
+    "Java": 6,
+    "Ruby": 55,
+    "Perl": 48,
+    "PHP": 2,
+    "gcc/make": 20,
+    "git": 12,
+    "redis": 14,
+    "sqlite": 3,
+    "nginx": 21,
+    "Bun": 3,
+    "Deno": 7,
+    "Chromium": 52,
+    "DNS lookup (glibc)": 29,
+    "DNS lookup (musl)": 27,
+    "pip install (network)": 570,
+    "uv install (network)": 135,
+    "npm install (network)": 47,
+    "git clone (HTTPS)": 8,
+    "HTTPS API (curl)": 2
+   }
+  },
+  "syscall:kill": {
+   "mote": "yes",
+   "by": {
+    "PHP": 1,
+    "nginx": 1,
+    "Deno": 1,
+    "Chromium": 13
+   }
+  },
+  "syscall:landlock_create_ruleset": {
+   "mote": "no",
+   "by": {
+    "Chromium": 1
+   }
+  },
+  "syscall:linkat": {
+   "mote": "yes",
+   "by": {
+    "uv install": 2,
+    "git": 15,
+    "uv install (network)": 2,
+    "git clone (HTTPS)": 3
+   }
+  },
+  "syscall:listen": {
+   "mote": "yes",
+   "by": {
+    "requests": 1,
+    "Node": 1,
+    "Go": 1,
+    "Rust": 1,
+    "Java": 1,
+    "Ruby": 1,
+    "Perl": 1,
+    "PHP": 1,
+    "redis": 1,
+    "nginx": 2,
+    "Bun": 1,
+    "Deno": 1,
+    "Chromium": 1
+   }
+  },
+  "syscall:lseek": {
+   "mote": "yes",
+   "by": {
+    "Python": 100,
+    "numpy": 248,
+    "pandas": 916,
+    "requests": 372,
+    "duckdb": 242,
+    "pip install": 1143,
+    "uv install": 243,
+    "Node": 5,
+    "npm install": 16,
+    "Go": 7997,
+    "Rust": 10666,
+    "Java": 62,
+    "Ruby": 48,
+    "Perl": 98,
+    "PHP": 3,
+    "gcc/make": 680,
+    "git": 197,
+    "redis": 1,
+    "sqlite": 1,
+    "nginx": 11,
+    "Bun": 6,
+    "Deno": 13,
+    "Chromium": 477,
+    "DNS lookup (glibc)": 46,
+    "DNS lookup (musl)": 45,
+    "pip install (network)": 1177,
+    "uv install (network)": 235,
+    "npm install (network)": 10,
+    "git clone (HTTPS)": 463,
+    "HTTPS API (curl)": 5
+   }
+  },
+  "syscall:madvise": {
+   "mote": "yes",
+   "by": {
+    "numpy": 3,
+    "pandas": 3,
+    "requests": 4,
+    "duckdb": 180,
+    "uv install": 8,
+    "Node": 130,
+    "npm install": 530,
+    "Go": 2177,
+    "Rust": 31,
+    "Java": 15,
+    "Ruby": 12,
+    "git": 6,
+    "redis": 20,
+    "Bun": 74,
+    "Deno": 69,
+    "Chromium": 1355,
+    "uv install (network)": 11,
+    "npm install (network)": 376,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "syscall:mbind": {
+   "mote": "no",
+   "by": {
+    "numpy": 5,
+    "pandas": 4
+   }
+  },
+  "syscall:membarrier": {
+   "mote": "yes",
+   "by": {
+    "Python": 1
+   }
+  },
+  "syscall:memfd_create": {
+   "mote": "yes",
+   "by": {
+    "PHP": 1,
+    "Chromium": 182
+   }
+  },
+  "syscall:mkdirat": {
+   "mote": "yes",
+   "by": {
+    "Python": 1,
+    "pip install": 10,
+    "uv install": 39,
+    "npm install": 52,
+    "Go": 460,
+    "Rust": 3,
+    "Java": 1,
+    "gcc/make": 2,
+    "git": 44,
+    "redis": 1,
+    "nginx": 5,
+    "Deno": 11,
+    "Chromium": 112,
+    "pip install (network)": 13,
+    "uv install (network)": 42,
+    "npm install (network)": 58,
+    "git clone (HTTPS)": 39
+   }
+  },
+  "syscall:mknodat": {
+   "mote": "yes",
+   "by": {
+    "gcc/make": 1
+   }
+  },
+  "syscall:mmap": {
+   "mote": "yes",
+   "by": {
+    "Python": 3548,
+    "numpy": 77,
+    "pandas": 418,
+    "requests": 129,
+    "duckdb": 165,
+    "pip install": 207,
+    "uv install": 171,
+    "Node": 170,
+    "npm install": 630,
+    "Go": 10212,
+    "Rust": 261,
+    "Java": 513,
+    "Ruby": 178,
+    "Perl": 38,
+    "PHP": 239,
+    "gcc/make": 302,
+    "git": 448,
+    "redis": 281,
+    "sqlite": 26,
+    "nginx": 209,
+    "Bun": 50,
+    "Deno": 111,
+    "Chromium": 4645,
+    "DNS lookup (glibc)": 35,
+    "DNS lookup (musl)": 2341,
+    "pip install (network)": 207,
+    "uv install (network)": 179,
+    "npm install (network)": 458,
+    "git clone (HTTPS)": 172,
+    "HTTPS API (curl)": 105
+   }
+  },
+  "syscall:mprotect": {
+   "mote": "yes",
+   "by": {
+    "Python": 35,
+    "numpy": 26,
+    "pandas": 105,
+    "requests": 45,
+    "duckdb": 92,
+    "pip install": 55,
+    "uv install": 169,
+    "Node": 298,
+    "npm install": 1128,
+    "Go": 6,
+    "Rust": 3890,
+    "Java": 1158,
+    "Ruby": 67,
+    "Perl": 18,
+    "PHP": 95,
+    "gcc/make": 72,
+    "git": 172,
+    "redis": 95,
+    "sqlite": 11,
+    "nginx": 89,
+    "Bun": 23,
+    "Deno": 67,
+    "Chromium": 5772,
+    "DNS lookup (glibc)": 13,
+    "DNS lookup (musl)": 8,
+    "pip install (network)": 55,
+    "uv install (network)": 394,
+    "npm install (network)": 1391,
+    "git clone (HTTPS)": 69,
+    "HTTPS API (curl)": 47
+   }
+  },
+  "syscall:mremap": {
+   "mote": "yes",
+   "by": {
+    "Python": 7,
+    "pip install": 1,
+    "Rust": 1,
+    "sqlite": 2,
+    "Deno": 1,
+    "Chromium": 21,
+    "DNS lookup (musl)": 5,
+    "pip install (network)": 1
+   }
+  },
+  "syscall:munmap": {
+   "mote": "yes",
+   "by": {
+    "Python": 3481,
+    "numpy": 16,
+    "pandas": 151,
+    "requests": 19,
+    "duckdb": 87,
+    "pip install": 44,
+    "uv install": 45,
+    "Node": 147,
+    "npm install": 600,
+    "Go": 28,
+    "Rust": 184,
+    "Java": 85,
+    "Ruby": 191,
+    "Perl": 3,
+    "PHP": 21,
+    "gcc/make": 28,
+    "git": 116,
+    "redis": 119,
+    "sqlite": 4,
+    "nginx": 5,
+    "Bun": 10,
+    "Deno": 53,
+    "Chromium": 1009,
+    "DNS lookup (glibc)": 3,
+    "DNS lookup (musl)": 2318,
+    "pip install (network)": 44,
+    "uv install (network)": 53,
+    "npm install (network)": 439,
+    "git clone (HTTPS)": 21,
+    "HTTPS API (curl)": 6
+   }
+  },
+  "syscall:nanosleep": {
+   "mote": "yes",
+   "by": {
+    "Go": 74119
+   }
+  },
+  "syscall:newfstatat": {
+   "mote": "yes",
+   "by": {
+    "Python": 379,
+    "numpy": 531,
+    "pandas": 2145,
+    "requests": 938,
+    "duckdb": 691,
+    "pip install": 2855,
+    "uv install": 653,
+    "Node": 8,
+    "npm install": 11,
+    "Go": 10256,
+    "Rust": 238,
+    "Java": 52,
+    "Ruby": 75,
+    "Perl": 419,
+    "PHP": 78,
+    "gcc/make": 315,
+    "git": 944,
+    "redis": 15,
+    "sqlite": 19,
+    "nginx": 34,
+    "Bun": 15,
+    "Deno": 54,
+    "Chromium": 3067,
+    "DNS lookup (glibc)": 145,
+    "DNS lookup (musl)": 183,
+    "pip install (network)": 2889,
+    "uv install (network)": 654,
+    "npm install (network)": 8,
+    "git clone (HTTPS)": 303,
+    "HTTPS API (curl)": 20
+   }
+  },
+  "syscall:openat": {
+   "mote": "yes",
+   "by": {
+    "Python": 190,
+    "numpy": 178,
+    "pandas": 667,
+    "requests": 296,
+    "duckdb": 225,
+    "pip install": 825,
+    "uv install": 379,
+    "Node": 48,
+    "npm install": 4803,
+    "Go": 13826,
+    "Rust": 255,
+    "Java": 96,
+    "Ruby": 473,
+    "Perl": 54,
+    "PHP": 134,
+    "gcc/make": 224,
+    "git": 2138,
+    "redis": 136,
+    "sqlite": 20,
+    "nginx": 137,
+    "Bun": 39,
+    "Deno": 71,
+    "Chromium": 74798,
+    "DNS lookup (glibc)": 57,
+    "DNS lookup (musl)": 85,
+    "pip install (network)": 848,
+    "uv install (network)": 384,
+    "npm install (network)": 3444,
+    "git clone (HTTPS)": 928,
+    "HTTPS API (curl)": 51
+   }
+  },
+  "syscall:pidfd_open": {
+   "mote": "yes",
+   "by": {
+    "Go": 3,
+    "Bun": 1,
+    "Deno": 1,
+    "Chromium": 3
+   }
+  },
+  "syscall:pidfd_send_signal": {
+   "mote": "yes",
+   "by": {
+    "Go": 3
+   }
+  },
+  "syscall:pipe2": {
+   "mote": "yes",
+   "by": {
+    "Python": 2,
+    "requests": 1,
+    "pip install": 4,
+    "uv install": 7,
+    "Node": 9,
+    "npm install": 16,
+    "Go": 509,
+    "Rust": 6,
+    "Java": 6,
+    "Ruby": 2,
+    "Perl": 2,
+    "PHP": 1,
+    "gcc/make": 1,
+    "git": 28,
+    "redis": 4,
+    "Bun": 1,
+    "Deno": 3,
+    "Chromium": 16,
+    "pip install (network)": 4,
+    "uv install (network)": 7,
+    "npm install (network)": 12,
+    "git clone (HTTPS)": 10,
+    "HTTPS API (curl)": 3
+   }
+  },
+  "syscall:ppoll": {
+   "mote": "yes",
+   "by": {
+    "requests": 18,
+    "uv install": 8,
+    "Rust": 5,
+    "Java": 1,
+    "Ruby": 5,
+    "PHP": 4,
+    "git": 3,
+    "redis": 9,
+    "nginx": 12,
+    "Deno": 1,
+    "Chromium": 2566,
+    "DNS lookup (glibc)": 3,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 6,
+    "uv install (network)": 8,
+    "git clone (HTTPS)": 184,
+    "HTTPS API (curl)": 13
+   }
+  },
+  "syscall:prctl": {
+   "mote": "yes",
+   "by": {
+    "uv install": 5,
+    "Node": 15,
+    "npm install": 58,
+    "Go": 255,
+    "Rust": 17,
+    "Java": 40,
+    "Ruby": 44,
+    "PHP": 4,
+    "redis": 17,
+    "nginx": 3,
+    "Bun": 12,
+    "Deno": 10,
+    "Chromium": 1167,
+    "uv install (network)": 7,
+    "npm install (network)": 42
+   }
+  },
+  "syscall:pread64": {
+   "mote": "yes",
+   "by": {
+    "Python": 6,
+    "uv install": 29,
+    "npm install": 4099,
+    "Go": 770,
+    "Java": 968,
+    "PHP": 6,
+    "git": 13,
+    "sqlite": 101,
+    "nginx": 9,
+    "Deno": 15,
+    "Chromium": 148,
+    "npm install (network)": 2206,
+    "git clone (HTTPS)": 3
+   }
+  },
+  "syscall:prlimit64": {
+   "mote": "yes",
+   "by": {
+    "numpy": 2,
+    "pandas": 2,
+    "requests": 3,
+    "duckdb": 3,
+    "pip install": 4,
+    "uv install": 34,
+    "Node": 19,
+    "npm install": 49,
+    "Go": 255,
+    "Rust": 20,
+    "Java": 10,
+    "Ruby": 4,
+    "Perl": 3,
+    "PHP": 11,
+    "gcc/make": 36,
+    "git": 43,
+    "redis": 577,
+    "sqlite": 2,
+    "nginx": 8,
+    "Bun": 8,
+    "Deno": 12,
+    "Chromium": 191,
+    "DNS lookup (glibc)": 2,
+    "pip install (network)": 4,
+    "uv install (network)": 34,
+    "npm install (network)": 37,
+    "git clone (HTTPS)": 11,
+    "HTTPS API (curl)": 5
+   }
+  },
+  "syscall:pselect6": {
+   "mote": "yes",
+   "by": {
+    "Perl": 1,
+    "PHP": 6,
+    "gcc/make": 1,
+    "git clone (HTTPS)": 18
+   }
+  },
+  "syscall:pwrite64": {
+   "mote": "yes",
+   "by": {
+    "Python": 14,
+    "duckdb": 6,
+    "Go": 389,
+    "PHP": 14,
+    "sqlite": 306,
+    "nginx": 1,
+    "Deno": 288,
+    "Chromium": 1029
+   }
+  },
+  "syscall:pwritev": {
+   "mote": "yes",
+   "by": {
+    "npm install": 565,
+    "npm install (network)": 561
+   }
+  },
+  "syscall:pwritev2": {
+   "mote": "yes",
+   "by": {
+    "Python": 14
+   }
+  },
+  "syscall:read": {
+   "mote": "yes",
+   "by": {
+    "Python": 130,
+    "numpy": 264,
+    "pandas": 1019,
+    "requests": 413,
+    "duckdb": 293,
+    "pip install": 1296,
+    "uv install": 375,
+    "Node": 49,
+    "npm install": 3996,
+    "Go": 26427,
+    "Rust": 4325,
+    "Java": 135,
+    "Ruby": 134,
+    "Perl": 96,
+    "PHP": 117,
+    "gcc/make": 343,
+    "git": 917,
+    "redis": 150,
+    "sqlite": 11,
+    "nginx": 131,
+    "Bun": 24,
+    "Deno": 68,
+    "Chromium": 4796,
+    "DNS lookup (glibc)": 61,
+    "DNS lookup (musl)": 52,
+    "pip install (network)": 1460,
+    "uv install (network)": 458,
+    "npm install (network)": 2928,
+    "git clone (HTTPS)": 1728,
+    "HTTPS API (curl)": 140
+   }
+  },
+  "syscall:readlinkat": {
+   "mote": "yes",
+   "by": {
+    "Python": 6,
+    "numpy": 3,
+    "pandas": 4,
+    "requests": 6,
+    "duckdb": 37,
+    "pip install": 11,
+    "uv install": 62,
+    "Node": 9,
+    "npm install": 28,
+    "Go": 4,
+    "Rust": 1247,
+    "Java": 72,
+    "Ruby": 573,
+    "Perl": 1,
+    "gcc/make": 596,
+    "git": 43,
+    "redis": 9,
+    "Bun": 1,
+    "Deno": 13,
+    "Chromium": 213,
+    "DNS lookup (glibc)": 3,
+    "DNS lookup (musl)": 3,
+    "pip install (network)": 11,
+    "uv install (network)": 62,
+    "npm install (network)": 19,
+    "git clone (HTTPS)": 19
+   }
+  },
+  "syscall:readv": {
+   "mote": "yes",
+   "by": {
+    "Python": 1
+   }
+  },
+  "syscall:recvfrom": {
+   "mote": "yes",
+   "by": {
+    "requests": 8,
+    "Rust": 2,
+    "PHP": 5,
+    "redis": 7,
+    "nginx": 10,
+    "Bun": 8,
+    "Deno": 5,
+    "Chromium": 18,
+    "DNS lookup (glibc)": 2,
+    "pip install (network)": 1,
+    "uv install (network)": 17,
+    "npm install (network)": 7,
+    "git clone (HTTPS)": 405,
+    "HTTPS API (curl)": 70
+   }
+  },
+  "syscall:recvmsg": {
+   "mote": "yes",
+   "by": {
+    "npm install": 14,
+    "redis": 7,
+    "nginx": 15,
+    "Chromium": 2883,
+    "DNS lookup (glibc)": 2,
+    "DNS lookup (musl)": 2,
+    "npm install (network)": 8
+   }
+  },
+  "syscall:renameat2": {
+   "mote": "yes",
+   "by": {
+    "Python": 42,
+    "numpy": 2,
+    "pandas": 8,
+    "requests": 1,
+    "duckdb": 3,
+    "pip install": 6,
+    "uv install": 18,
+    "npm install": 566,
+    "Go": 1,
+    "git": 44,
+    "redis": 4,
+    "Deno": 2,
+    "Chromium": 50,
+    "DNS lookup (musl)": 21,
+    "pip install (network)": 7,
+    "uv install (network)": 19,
+    "npm install (network)": 565,
+    "git clone (HTTPS)": 16
+   }
+  },
+  "syscall:riscv_hwprobe": {
+   "mote": "no",
+   "by": {
+    "Python": 1,
+    "numpy": 16,
+    "pandas": 86,
+    "requests": 28,
+    "duckdb": 28,
+    "pip install": 36,
+    "uv install": 23,
+    "Node": 10,
+    "npm install": 21,
+    "Go": 255,
+    "Rust": 19,
+    "Java": 1,
+    "Ruby": 12,
+    "Perl": 10,
+    "PHP": 58,
+    "gcc/make": 35,
+    "git": 77,
+    "redis": 66,
+    "sqlite": 6,
+    "nginx": 56,
+    "Bun": 127,
+    "Deno": 155,
+    "Chromium": 9474,
+    "DNS lookup (glibc)": 8,
+    "pip install (network)": 36,
+    "uv install (network)": 23,
+    "npm install (network)": 17,
+    "git clone (HTTPS)": 38,
+    "HTTPS API (curl)": 29
+   }
+  },
+  "syscall:rseq": {
+   "mote": "no",
+   "by": {
+    "numpy": 2,
+    "pandas": 2,
+    "requests": 3,
+    "duckdb": 2,
+    "pip install": 4,
+    "uv install": 6,
+    "Node": 4,
+    "npm install": 6,
+    "Rust": 8,
+    "Ruby": 3,
+    "Perl": 3,
+    "PHP": 5,
+    "gcc/make": 13,
+    "git": 34,
+    "redis": 13,
+    "sqlite": 2,
+    "nginx": 5,
+    "Bun": 3,
+    "Deno": 3,
+    "Chromium": 16,
+    "DNS lookup (glibc)": 2,
+    "pip install (network)": 4,
+    "uv install (network)": 6,
+    "npm install (network)": 5,
+    "git clone (HTTPS)": 8,
+    "HTTPS API (curl)": 5
+   }
+  },
+  "syscall:rt_sigaction": {
+   "mote": "yes",
+   "by": {
+    "Python": 127,
+    "numpy": 74,
+    "pandas": 74,
+    "requests": 74,
+    "duckdb": 74,
+    "pip install": 265,
+    "uv install": 461,
+    "Node": 80,
+    "npm install": 221,
+    "Go": 42695,
+    "Rust": 237,
+    "Java": 101,
+    "Ruby": 91,
+    "Perl": 143,
+    "PHP": 84,
+    "gcc/make": 655,
+    "git": 1088,
+    "redis": 24,
+    "sqlite": 8,
+    "nginx": 69,
+    "Bun": 75,
+    "Deno": 79,
+    "Chromium": 502,
+    "DNS lookup (glibc)": 73,
+    "DNS lookup (musl)": 65,
+    "pip install (network)": 265,
+    "uv install (network)": 460,
+    "npm install (network)": 183,
+    "git clone (HTTPS)": 284,
+    "HTTPS API (curl)": 43
+   }
+  },
+  "syscall:rt_sigprocmask": {
+   "mote": "yes",
+   "by": {
+    "Python": 69,
+    "numpy": 18,
+    "pandas": 18,
+    "requests": 25,
+    "duckdb": 82,
+    "pip install": 20,
+    "uv install": 76,
+    "Node": 76,
+    "npm install": 327,
+    "Go": 4858,
+    "Rust": 139,
+    "Java": 841,
+    "Ruby": 86,
+    "Perl": 25,
+    "PHP": 15,
+    "gcc/make": 65,
+    "git": 241,
+    "redis": 66,
+    "sqlite": 3,
+    "nginx": 32,
+    "Bun": 35,
+    "Deno": 37,
+    "Chromium": 784,
+    "DNS lookup (glibc)": 5,
+    "DNS lookup (musl)": 9,
+    "pip install (network)": 19,
+    "uv install (network)": 85,
+    "npm install (network)": 274,
+    "git clone (HTTPS)": 52,
+    "HTTPS API (curl)": 11
+   }
+  },
+  "syscall:rt_sigreturn": {
+   "mote": "yes",
+   "by": {
+    "numpy": 1,
+    "pandas": 1,
+    "requests": 2,
+    "duckdb": 1,
+    "pip install": 2,
+    "uv install": 3,
+    "Node": 3,
+    "npm install": 5,
+    "Go": 44365,
+    "Rust": 4,
+    "Java": 573,
+    "Ruby": 5,
+    "Perl": 2,
+    "PHP": 2,
+    "gcc/make": 3,
+    "git": 18,
+    "redis": 12,
+    "sqlite": 1,
+    "nginx": 5,
+    "Chromium": 12,
+    "DNS lookup (glibc)": 1,
+    "pip install (network)": 2,
+    "uv install (network)": 3,
+    "npm install (network)": 4,
+    "git clone (HTTPS)": 3,
+    "HTTPS API (curl)": 4
+   }
+  },
+  "syscall:rt_sigsuspend": {
+   "mote": "yes",
+   "by": {
+    "nginx": 2
+   }
+  },
+  "syscall:sched_getaffinity": {
+   "mote": "yes",
+   "by": {
+    "numpy": 1,
+    "pandas": 2,
+    "duckdb": 1,
+    "uv install": 25,
+    "Node": 3,
+    "npm install": 8,
+    "Go": 894,
+    "Rust": 31,
+    "Java": 62,
+    "Ruby": 10,
+    "redis": 9,
+    "Bun": 9,
+    "Deno": 10,
+    "Chromium": 50,
+    "uv install (network)": 27,
+    "npm install (network)": 7
+   }
+  },
+  "syscall:sched_getparam": {
+   "mote": "yes",
+   "by": {
+    "npm install": 7,
+    "Deno": 2,
+    "Chromium": 2,
+    "npm install (network)": 8
+   }
+  },
+  "syscall:sched_getscheduler": {
+   "mote": "partial",
+   "by": {
+    "npm install": 7,
+    "Deno": 2,
+    "Chromium": 2,
+    "npm install (network)": 8
+   }
+  },
+  "syscall:sched_yield": {
+   "mote": "yes",
+   "by": {
+    "uv install": 433,
+    "Go": 6777,
+    "Rust": 1,
+    "Java": 14,
+    "Deno": 4,
+    "Chromium": 4,
+    "uv install (network)": 98
+   }
+  },
+  "syscall:sendfile": {
+   "mote": "yes",
+   "by": {
+    "Python": 1,
+    "uv install": 12,
+    "Go": 1,
+    "nginx": 1,
+    "uv install (network)": 12
+   }
+  },
+  "syscall:sendmmsg": {
+   "mote": "yes",
+   "by": {
+    "DNS lookup (glibc)": 1,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "syscall:sendmsg": {
+   "mote": "yes",
+   "by": {
+    "nginx": 10,
+    "Chromium": 187
+   }
+  },
+  "syscall:sendto": {
+   "mote": "yes",
+   "by": {
+    "requests": 12,
+    "npm install": 7,
+    "Rust": 1,
+    "PHP": 3,
+    "redis": 7,
+    "nginx": 2,
+    "Bun": 2,
+    "Deno": 1,
+    "Chromium": 4257,
+    "DNS lookup (glibc)": 1,
+    "DNS lookup (musl)": 4,
+    "pip install (network)": 1,
+    "uv install (network)": 2,
+    "npm install (network)": 4,
+    "git clone (HTTPS)": 11,
+    "HTTPS API (curl)": 7
+   }
+  },
+  "syscall:set_robust_list": {
+   "mote": "no",
+   "by": {
+    "numpy": 2,
+    "pandas": 2,
+    "requests": 3,
+    "duckdb": 2,
+    "pip install": 4,
+    "uv install": 6,
+    "Node": 5,
+    "npm install": 6,
+    "Rust": 9,
+    "Java": 4,
+    "Ruby": 5,
+    "Perl": 5,
+    "PHP": 6,
+    "gcc/make": 13,
+    "git": 56,
+    "redis": 15,
+    "sqlite": 2,
+    "nginx": 10,
+    "Bun": 3,
+    "Deno": 3,
+    "Chromium": 31,
+    "DNS lookup (glibc)": 2,
+    "pip install (network)": 4,
+    "uv install (network)": 6,
+    "npm install (network)": 5,
+    "git clone (HTTPS)": 14,
+    "HTTPS API (curl)": 9
+   }
+  },
+  "syscall:set_tid_address": {
+   "mote": "yes",
+   "by": {
+    "Python": 3,
+    "numpy": 2,
+    "pandas": 2,
+    "requests": 3,
+    "duckdb": 2,
+    "pip install": 4,
+    "uv install": 6,
+    "Node": 4,
+    "npm install": 6,
+    "Go": 3,
+    "Rust": 8,
+    "Java": 4,
+    "Ruby": 3,
+    "Perl": 3,
+    "PHP": 5,
+    "gcc/make": 13,
+    "git": 34,
+    "redis": 13,
+    "sqlite": 2,
+    "nginx": 5,
+    "Bun": 3,
+    "Deno": 3,
+    "Chromium": 16,
+    "DNS lookup (glibc)": 2,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 4,
+    "uv install (network)": 6,
+    "npm install (network)": 5,
+    "git clone (HTTPS)": 8,
+    "HTTPS API (curl)": 5
+   }
+  },
+  "syscall:setgid": {
+   "mote": "yes",
+   "by": {
+    "nginx": 4
+   }
+  },
+  "syscall:setgroups": {
+   "mote": "yes",
+   "by": {
+    "nginx": 4
+   }
+  },
+  "syscall:setitimer": {
+   "mote": "yes",
+   "by": {
+    "Perl": 1,
+    "git": 4,
+    "redis": 1
+   }
+  },
+  "syscall:setpriority": {
+   "mote": "yes",
+   "by": {
+    "Chromium": 207
+   }
+  },
+  "syscall:setsid": {
+   "mote": "yes",
+   "by": {
+    "Go": 1,
+    "git": 3,
+    "nginx": 1,
+    "Chromium": 1
+   }
+  },
+  "syscall:setsockopt": {
+   "mote": "yes",
+   "by": {
+    "requests": 4,
+    "Node": 24,
+    "npm install": 4,
+    "Go": 11,
+    "Rust": 1,
+    "Java": 3,
+    "Ruby": 1,
+    "PHP": 1,
+    "redis": 71,
+    "nginx": 13,
+    "Bun": 10,
+    "Deno": 3,
+    "Chromium": 90,
+    "DNS lookup (glibc)": 1,
+    "uv install (network)": 12,
+    "npm install (network)": 15,
+    "git clone (HTTPS)": 6,
+    "HTTPS API (curl)": 5
+   }
+  },
+  "syscall:setuid": {
+   "mote": "yes",
+   "by": {
+    "nginx": 4
+   }
+  },
+  "syscall:shutdown": {
+   "mote": "yes",
+   "by": {
+    "requests": 3,
+    "Node": 1,
+    "PHP": 1,
+    "redis": 1,
+    "Chromium": 18
+   }
+  },
+  "syscall:sigaltstack": {
+   "mote": "yes",
+   "by": {
+    "uv install": 36,
+    "Go": 2730,
+    "Rust": 84,
+    "Ruby": 11,
+    "Bun": 1,
+    "Deno": 10,
+    "Chromium": 28,
+    "uv install (network)": 42,
+    "HTTPS API (curl)": 1
+   }
+  },
+  "syscall:socket": {
+   "mote": "yes",
+   "by": {
+    "requests": 7,
+    "pip install": 1,
+    "Node": 2,
+    "npm install": 10,
+    "Go": 6,
+    "Rust": 2,
+    "Java": 17,
+    "Ruby": 2,
+    "Perl": 1,
+    "PHP": 4,
+    "redis": 11,
+    "sqlite": 2,
+    "nginx": 15,
+    "Bun": 2,
+    "Deno": 2,
+    "Chromium": 109,
+    "DNS lookup (glibc)": 5,
+    "DNS lookup (musl)": 1,
+    "pip install (network)": 2,
+    "uv install (network)": 2,
+    "npm install (network)": 5,
+    "git clone (HTTPS)": 6,
+    "HTTPS API (curl)": 3
+   }
+  },
+  "syscall:socketpair": {
+   "mote": "yes",
+   "by": {
+    "uv install": 2,
+    "Node": 3,
+    "Rust": 1,
+    "Java": 1,
+    "nginx": 8,
+    "Bun": 2,
+    "Deno": 2,
+    "Chromium": 53,
+    "uv install (network)": 2
+   }
+  },
+  "syscall:splice": {
+   "mote": "no",
+   "by": {
+    "Bun": 3,
+    "Deno": 3
+   }
+  },
+  "syscall:statfs": {
+   "mote": "yes",
+   "by": {
+    "npm install": 2,
+    "Java": 1,
+    "gcc/make": 2,
+    "git": 2,
+    "redis": 2,
+    "Chromium": 10,
+    "npm install (network)": 2
+   }
+  },
+  "syscall:statx": {
+   "mote": "yes",
+   "by": {
+    "uv install": 132,
+    "Node": 4,
+    "npm install": 13245,
+    "Rust": 128,
+    "Java": 45,
+    "redis": 2,
+    "Deno": 28,
+    "Chromium": 2,
+    "uv install (network)": 135,
+    "npm install (network)": 8986
+   }
+  },
+  "syscall:symlinkat": {
+   "mote": "yes",
+   "by": {
+    "uv install": 5,
+    "git": 2,
+    "Deno": 1,
+    "Chromium": 4,
+    "uv install (network)": 5,
+    "git clone (HTTPS)": 1
+   }
+  },
+  "syscall:sysinfo": {
+   "mote": "yes",
+   "by": {
+    "duckdb": 2,
+    "Java": 9,
+    "gcc/make": 6,
+    "redis": 1,
+    "Bun": 2,
+    "Deno": 1,
+    "Chromium": 13
+   }
+  },
+  "syscall:tgkill": {
+   "mote": "yes",
+   "by": {
+    "Go": 44115,
+    "Rust": 1,
+    "Ruby": 8
+   }
+  },
+  "syscall:timer_create": {
+   "mote": "yes",
+   "by": {
+    "PHP": 2,
+    "redis": 2
+   }
+  },
+  "syscall:timer_delete": {
+   "mote": "yes",
+   "by": {
+    "PHP": 2
+   }
+  },
+  "syscall:timer_settime": {
+   "mote": "yes",
+   "by": {
+    "PHP": 2
+   }
+  },
+  "syscall:umask": {
+   "mote": "yes",
+   "by": {
+    "pip install": 2,
+    "npm install": 8,
+    "Go": 2,
+    "Rust": 2,
+    "gcc/make": 4,
+    "redis": 2,
+    "nginx": 1,
+    "pip install (network)": 2,
+    "npm install (network)": 4
+   }
+  },
+  "syscall:uname": {
+   "mote": "yes",
+   "by": {
+    "numpy": 2,
+    "pandas": 3,
+    "requests": 1,
+    "duckdb": 1,
+    "pip install": 7,
+    "uv install": 8,
+    "Node": 3,
+    "npm install": 11,
+    "Go": 4,
+    "Java": 1,
+    "git": 2,
+    "nginx": 4,
+    "Bun": 1,
+    "Chromium": 90,
+    "DNS lookup (glibc)": 1,
+    "pip install (network)": 7,
+    "uv install (network)": 8,
+    "npm install (network)": 7,
+    "git clone (HTTPS)": 3
+   }
+  },
+  "syscall:unlinkat": {
+   "mote": "yes",
+   "by": {
+    "Python": 3,
+    "duckdb": 1,
+    "pip install": 8,
+    "uv install": 32,
+    "npm install": 10,
+    "Go": 850,
+    "Rust": 14,
+    "Java": 1,
+    "PHP": 2,
+    "gcc/make": 6,
+    "git": 80,
+    "sqlite": 3,
+    "Deno": 4,
+    "Chromium": 279,
+    "pip install (network)": 13,
+    "uv install (network)": 33,
+    "git clone (HTTPS)": 13
+   }
+  },
+  "syscall:utimensat": {
+   "mote": "yes",
+   "by": {
+    "Go": 1320,
+    "git": 1
+   }
+  },
+  "syscall:wait4": {
+   "mote": "yes",
+   "by": {
+    "Python": 1,
+    "numpy": 2,
+    "pandas": 2,
+    "requests": 4,
+    "duckdb": 2,
+    "pip install": 6,
+    "uv install": 9,
+    "Node": 5,
+    "npm install": 9,
+    "Go": 252,
+    "Rust": 9,
+    "Java": 5,
+    "Ruby": 4,
+    "Perl": 4,
+    "PHP": 5,
+    "gcc/make": 17,
+    "git": 49,
+    "redis": 25,
+    "sqlite": 2,
+    "nginx": 8,
+    "Bun": 1,
+    "Deno": 1,
+    "Chromium": 38,
+    "DNS lookup (glibc)": 2,
+    "pip install (network)": 5,
+    "uv install (network)": 10,
+    "npm install (network)": 8,
+    "git clone (HTTPS)": 9,
+    "HTTPS API (curl)": 5
+   }
+  },
+  "syscall:waitid": {
+   "mote": "yes",
+   "by": {
+    "Go": 259
+   }
+  },
+  "syscall:write": {
+   "mote": "yes",
+   "by": {
+    "Python": 46,
+    "numpy": 3,
+    "pandas": 10,
+    "requests": 4,
+    "duckdb": 6,
+    "pip install": 12,
+    "uv install": 50,
+    "Node": 31,
+    "npm install": 448,
+    "Go": 26346,
+    "Rust": 1621,
+    "Java": 25,
+    "Ruby": 11,
+    "Perl": 6,
+    "PHP": 14,
+    "gcc/make": 61,
+    "git": 194,
+    "redis": 49,
+    "sqlite": 1,
+    "nginx": 31,
+    "Bun": 5,
+    "Deno": 9,
+    "Chromium": 2720,
+    "DNS lookup (glibc)": 1,
+    "DNS lookup (musl)": 22,
+    "pip install (network)": 19,
+    "uv install (network)": 66,
+    "npm install (network)": 382,
+    "git clone (HTTPS)": 896,
+    "HTTPS API (curl)": 4
+   }
+  },
+  "syscall:writev": {
+   "mote": "yes",
+   "by": {
+    "uv install": 3,
+    "Node": 1,
+    "Java": 1,
+    "Ruby": 1,
+    "nginx": 2,
+    "Deno": 1,
+    "uv install (network)": 18
+   }
+  },
+  "threads:created": {
+   "mote": "yes",
+   "by": {
+    "Python": 8,
+    "numpy": 3,
+    "pandas": 3,
+    "requests": 4,
+    "duckdb": 19,
+    "uv install": 12,
+    "Node": 12,
+    "npm install": 39,
+    "Go": 1110,
+    "Rust": 24,
+    "Java": 39,
+    "Ruby": 12,
+    "git": 6,
+    "redis": 5,
+    "Bun": 7,
+    "Deno": 8,
+    "Chromium": 161,
+    "uv install (network)": 14,
+    "npm install (network)": 28,
+    "git clone (HTTPS)": 1
+   }
+  }
+ }
+}

@@ -1,0 +1,9 @@
+clone(fn, stk + sizeof stk, CLONE_VM | CLONE_FILES | SIGCHLD, &fd) = -1 EINVAL
+clone vm+files: waitpid ECHILD
+shared = 0
+fcntl(fd, F_GETFD) = 0
+clone plain: exit 9
+shared = 0
+fcntl(fd, F_GETFD) = 0
+setup: clone(fn, stk + sizeof stk, 0, &fd): EINVAL
+[exit 98]

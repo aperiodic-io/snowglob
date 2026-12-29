@@ -1,0 +1,36 @@
+1 0o100600
+False
+['f'] 0o40700
+False
+b'anon' 0
+100
+d/e/f/t.txt b'h\xc3\xa9llo\n' True ['d/e', 'd/e/f', 'd/e/f/l', 'd/e/f/t.txt']
+[] -rw------- ['c/e/f/t.txt']
+False
+d ['e'] []
+d/e ['f'] []
+d/e/f [] ['l', 't.txt']
+[('l', True, True), ('t.txt', False, True)]
+FileNotFoundError [Errno 2] No such file or directory: 'missing'
+FileExistsError [Errno 17] File exists: 'd'
+OSError [Errno 39] Directory not empty: 'd'
+IsADirectoryError [Errno 21] Is a directory: 'd'
+FileNotFoundError [Errno 2] No such file or directory: 'no' -> 'x'
+NotADirectoryError [Errno 20] Not a directory: 'd/e/f/t.txt'
+UnsupportedOperation read
+b'hello' 5002 10000
+1
+gzip True
+bz2 True
+lzma True
+zlib True
+['d', 'd/e', 'd/e/f', 'd/e/f/l', 'd/e/f/t.txt']
+héllo
+
+['d/e/f/t.txt', 's'] None True
+{'a': {1, 2}, 'b': (None, 1.5)}
+1000000000000000005 1000000000.0
+b'\x00end' 100003
+3 False True
+d/e/f/t.txt /usr/local/bin/python3 True
+[exit 0]

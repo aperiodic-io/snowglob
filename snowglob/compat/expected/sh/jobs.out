@@ -1,0 +1,18 @@
+4
+killed: 143
+killed: 137
+job 1: 1
+job 2: 2
+job 3: 3
+job 4: 4
+job 5: 5
+nothing left: 0
+unknown: 127
+ran in parallel
+background
+late
+alive
+gone
+timeout: 143
+timeout: 6
+[exit 0]

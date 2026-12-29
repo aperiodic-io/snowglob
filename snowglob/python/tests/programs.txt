@@ -1,0 +1,118 @@
+python -c 'import sys; print(sys.argv, sys.orig_argv, sys.path, sys.executable, sys.prefix, sys.flags)' a '' 'b c'
+python -c 'import sys; print(sorted(sys.modules))'
+python -c 'import sys,json; print(sorted(sys.modules))'
+python -c 'import os,sys; print(os.getppid()==int(os.environ["P"]), os.getpgrp(), os.getsid(0), os.getcwd(), sorted(os.environ.items())==sorted(dict(os.environ).items()), os.environ["XY"], os.getenv("EMPTY"))'
+python -c 'import os; print(sorted((k,v) for k,v in os.environ.items() if k not in ("PATH","_")))'
+python -c 'import __main__; print(sorted(__main__.__dict__.items(), key=str)); print(__name__, __spec__, __package__, __doc__)'
+python -c '1/0'
+python -c 'def f(): raise ValueError("x")
+try: f()
+except ValueError as e: raise KeyError(2) from e'
+python -c 'raise SystemExit(7)'
+python -c 'import sys; sys.exit("bye")'
+python -c 'print("syntax error"'
+python -c 'raise KeyboardInterrupt'
+python -c 'import os,signal; os.kill(os.getpid(), signal.SIGTERM)'
+python -c 'import signal; print([ (n, signal.getsignal(n)) for n in range(1,65)])' | sed 's/0x[0-9a-f]*//g'
+sh -c "trap '' INT; python -c 'import signal; print(signal.getsignal(2))'"
+python -c 'import sys; print(sys.stdin, sys.stdout, sys.stderr, sys.stdout.line_buffering, sys.stdin.buffer, sys.stdout.newlines, sys.stdin.errors)'
+echo 'a b' | python -c 'import sys; print(sys.stdin.read().split(), input) '
+python -c 'import sys; sys.stdout.write("no newline")'
+python -c 'print("x"*100000)' | head -c 5
+python -c 'import sys; print(sys.stdout)' >&-
+python -c 'import atexit; atexit.register(print, "bye"); print("hi")'
+python -c 'import threading,time; threading.Thread(target=lambda: (time.sleep(.05), print("t"))).start(); print("m", threading.current_thread(), threading.main_thread() is threading.current_thread())' | sed 's/started [0-9]*/S/'
+python -c 'import subprocess,sys; print(subprocess.run([sys.executable,"-c","print(1)"],capture_output=True))'
+python -c 'import multiprocessing as m
+if __name__=="__main__":
+  with m.Pool(2) as p: print(p.map(abs,[-1,2]))'
+python -c 'import asyncio
+async def f(): await asyncio.sleep(.01); return 3
+print(asyncio.run(f()))'
+python -c 'import gc; print(gc.isenabled(), gc.get_threshold())'
+python -c 'import xml; print(hasattr(xml,"etree"))'
+python -c 'import concurrent; print(dir(concurrent))'
+python -c 'import logging; logging.warning("w"); print(logging.root.handlers)'
+python -c 'import warnings; warnings.warn("w"); print(warnings.filters)'
+python -W error -c 'import warnings; warnings.warn("w")'
+python -c 'import locale,sys; print(locale.getlocale(), sys.getfilesystemencoding())'
+LC_ALL=C python -c 'import sys; print(sys.stdout.encoding)'
+TZ=Asia/Tokyo python -c 'import time; print(time.tzname, time.localtime(0))'
+PYTHONPATH=/tmp/pp:rel python -c 'import sys; print(sys.path)'
+PYTHONUNBUFFERED=1 python -c 'import sys; print(sys.flags, sys.stdout.write_through)'
+python -B -c 'import sys; print(sys.dont_write_bytecode)'
+echo 'print("from stdin")' | python
+python -
+python nofile.py
+python -m nomodule
+python -m json.tool --help
+echo '{"a":1}' | python -m json.tool
+python -m this | head -2
+python -m timeit -n1 -r1 pass | cut -d: -f1
+cd /tmp/pp && python s.py x y
+python /tmp/pp/s.py x
+cd /tmp/pp && python -c 'import json; print(json.X)'
+cd /tmp/pp && python -c 'import code, logging; print(code.MINE)'
+python /tmp/pp/uses_json.py
+python /tmp/pp/d
+cd /tmp/pp && python -m pkg.mod 1 2
+cd /tmp/pp && ./exe 1
+python -c 'import sys; print(sys.version, sys.implementation, sys.hexversion)'
+python -V
+python -c 'import inspect,json; print(inspect.getsource(json.loads)[:60], json.__spec__, json.__file__, json.__loader__)' | sed 's/0x[0-9a-f]*//g'
+python -c 'import importlib,json; print(importlib.reload(json) is json, importlib.util.find_spec("csv"))' | sed 's/0x[0-9a-f]*//g'
+python -c 'import importlib.util as u; s=u.find_spec("csv"); m=u.module_from_spec(s); s.loader.exec_module(m); import csv; print(m is csv)'
+python -c 'import os; print(oct(os.umask(0)), os.sched_getaffinity(0), os.getuid())'
+python -c 'import os; print(sorted(os.listdir("/proc/self/fd")))'
+python -c 'import resource; print(resource.getrlimit(3), resource.getrlimit(7))'
+python -c 'import os; print(open("/proc/self/comm").read(), open("/proc/self/cmdline").read(), os.readlink("/proc/self/exe"))'
+python -c 'import site,sysconfig; print(site.USER_SITE, site.ENABLE_USER_SITE, sysconfig.get_paths()["purelib"])'
+python -c 'import ctypes,ssl,sqlite3; print(sqlite3.connect(":memory:").execute("select 1").fetchall())'
+python -c 'import traceback; traceback.print_stack()'
+python -c 'import sys
+def d(n): return d(n+1)
+try: d(0)
+except RecursionError as e: print(e)'
+python -c 'import sys
+def d(n):
+  try: return d(n+1)
+  except RecursionError: return n
+print(d(0))'
+python -c 'import random,uuid,tempfile; print(len({random.random()}), len(str(uuid.uuid4())))'
+python -m pytest --version
+python -m pytest -q --co | sed 's# in [0-9.]*s##'
+python -m pytest -q | sed 's/ in [0-9.]*s//'
+python -m pytest -v -p no:cacheprovider | sed 's/ in [0-9.]*s//'
+pytest -q test_bill.py::test_even | sed 's/ in [0-9.]*s//'
+python -m unittest -v x 2>&1 | head -5
+python -c 'import pdb; pdb.set_trace(); print(1)' </dev/null
+nohup python -c 'import signal; print(signal.getsignal(1))' 2>/dev/null
+timeout 1 python -c 'import time; time.sleep(5)'
+python -c 'import time; time.sleep(5)' & sleep .3; kill -INT $!; wait $!
+exec python -c 'print("in place")'
+python - a b <<X
+import sys
+print(sys.argv, sys.path[0], globals().keys())
+def f(): 1/0
+f()
+X
+python <<X
+print(input())
+X
+python -c 'print(1); 1/0'
+python -c 'import sys; print(1); print(2, file=sys.stderr); sys.exit(3)'
+python -c 'import _pytest, functools, collections; import sys; print([m for m in sys.modules if "." not in m])'
+python -c 'import unittest, http, email; print(dir(unittest), dir(http), dir(email))'
+python -c 'import dataclasses, abc; print(hash("a") is not None, dataclasses.field)' | sed 's/0x[0-9a-f]*//g'
+python -c 'import types, json, pickle; print(pickle.loads(pickle.dumps(json.JSONDecodeError("a","b",0))))'
+D=/usr/local/lib/python3.12/site-packages; echo /tmp/pp > $D/x.pth; python -c 'import helper; print(helper)'
+D=/usr/local/lib/python3.12/site-packages; mkdir $D/newpkg; echo 'print("new")' > $D/newpkg/__init__.py; python -c 'import newpkg'
+D=/usr/local/lib/python3.12; echo 'X=5' >> $D/csv.py; python -B -c 'import csv; print(csv.X)'; echo 'print("again")' >> $D/site-packages/iniconfig/__init__.py; python -c 'import iniconfig'
+D=/usr/local/lib/python3.12/site-packages; rm -r $D/iniconfig; python -m pytest 2>&1 | tail -1
+D=/usr/local/lib/python3.12/site-packages; echo 'print("custom")' > $D/sitecustomize.py; python -c 'print(1)'
+mkdir -p /tmp/q/iniconfig; echo 'print("mine")' > /tmp/q/iniconfig/__init__.py; PYTHONPATH=/tmp/q python -c 'import iniconfig; print(iniconfig.__file__)'
+mkdir -p /tmp/q/iniconfig; echo 'print("mine")' > /tmp/q/iniconfig/__init__.py; python -c 'import sys; sys.path.insert(0,"/tmp/q"); import iniconfig; print(iniconfig.__file__)'
+python -c 'import sys, types; sys.modules["json"]=types.ModuleType("fake"); import json; print(json)'
+python -c 'import sys; import json as a; del sys.modules["json"]; import json as b; print(a is b)'
+python -c 'import random; print(random.random())' > a; python -c 'import random; print(random.random())' > b; cmp -s a b; echo $?
+python -m venv --without-pip /tmp/v && /tmp/v/bin/python -c 'import sys; print(sys.prefix, sys.executable)'; . /tmp/v/bin/activate; python -c 'import sys; print(sys.prefix)'

@@ -1,0 +1,35 @@
+mprotect((void *)(p + PG), PG, PROT_READ) = 0
+p[PG]: ok
+p[PG] = 9: ACCERR
+p[2 * PG] = 9: ok
+mprotect((void *)(p + PG), PG, PROT_NONE) = 0
+p[PG]: ACCERR
+mprotect((void *)(p + PG), PG, rw) = 0
+p[PG] = 2
+munmap((void *)(p + 3 * PG), PG) = 0
+p[3 * PG]: MAPERR
+p[4 * PG] = 5
+mprotect((void *)p, 8 * PG, PROT_READ) = -1 ENOMEM
+munmap((void *)(p + 3 * PG), PG) = 0
+munmap((void *)(p + 1), PG) = -1 EINVAL
+munmap((void *)p, 0) = -1 EINVAL
+syscall(SYS_mprotect, p + 1, PG, rw) = -1 EINVAL
+mmap((void *)(p + 3 * PG), PG, rw, an | MAP_FIXED, -1, 0) == p + 3 * PG: yes
+p[3 * PG] = 0
+mmap((void *)(p + 4 * PG), PG, rw, an | MAP_FIXED, -1, 0) == p + 4 * PG: yes
+p[4 * PG] = 0
+mmap((void *)p, PG, rw, an | MAP_FIXED_NOREPLACE, -1, 0) = -1 EEXIST
+mmap((void *)(p + 1), PG, rw, an | MAP_FIXED, -1, 0) = -1 EINVAL
+mmap(0, 0, rw, an, -1, 0) = -1 EINVAL
+mmap(0, PG, rw, MAP_ANONYMOUS, -1, 0) = -1 EINVAL
+mmap(0, PG, rw, MAP_PRIVATE, -1, 0) = -1 EBADF
+r != MAP_FAILED: yes
+moved two 0
+mremap(r, 64 * PG, PG, 0) == r: yes
+((volatile char *)r)[PG]: MAPERR
+mremap(r, PG, PG, MREMAP_MAYMOVE | MREMAP_FIXED, t + PG) == t + PG: yes
+moved
+((volatile char *)r)[0]: MAPERR
+mremap(t + 1, PG, 2 * PG, 0) = -1 EINVAL
+*(volatile int *)16: MAPERR
+[exit 0]

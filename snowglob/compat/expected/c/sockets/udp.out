@@ -1,0 +1,14 @@
+sendto(c, "hello", 5, 0, (void *)&a, sizeof a) = 5
+sendto(c, "", 0, 0, (void *)&a, sizeof a) = 0
+recvfrom(s, b, 64, 0, (void *)&g, &l) = 5
+recv(s, b, 64, 0) = 0
+sendto(s, "re", 2, 0, (void *)&g, l) = 2
+recv(c, b, 64, 0) = 2
+connect(c, (void *)&a, sizeof a) = 0
+send(c, "conn", 4, 0) = 4
+recv(s, b, 64, MSG_DONTWAIT) = 4
+recv(s, b, 64, MSG_DONTWAIT) = -1 EAGAIN
+send(c, "x", 1, 0) = 1
+send(c, "x", 1, 0) = -1 ECONNREFUSED
+send(c, big, 70000, 0) = -1 EMSGSIZE
+[exit 0]

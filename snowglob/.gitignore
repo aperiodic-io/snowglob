@@ -1,0 +1,9 @@
+target*/
+*.profraw
+.data/
+__pycache__/
+# Memory dumps of crashed programs: they hold the environment, keys included.
+core
+core.[0-9]*
+!core/
+/scripts/count/count

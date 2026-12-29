@@ -1,0 +1,15 @@
+{
+ "apk": {
+  "musl-dev": {
+   "file": "musl-dev-1.2.6-r7.apk",
+   "sha256": "f8bdaf55c5a6c8034d129af72e9575b7154ed8edc3981f60ea4f9606c9460ca7"
+  },
+  "linux-lts": {
+   "file": "linux-lts-7.3.11-r0.apk",
+   "sha256": "98e7a83aa78d8bf7068a4183bda673654113e22a72638e73dba4801fe94c6b97"
+  }
+ },
+ "cpython": {
+  "sha256": "b5796915dc45ff745cfb4e990a7e7c93d6f546328a102ce31448d69ebc37575c"
+ }
+}

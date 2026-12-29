@@ -1,0 +1,22 @@
+work
+bye
+bye 3
+status 3
+caught
+after
+term
+9
+ignored
+inherited
+130
+sub
+end
+parent
+137
+got usr1
+wait 138
+done
+b
+trap -- 'echo one' USR1
+trap -- 'echo two' USR2
+[exit 0]

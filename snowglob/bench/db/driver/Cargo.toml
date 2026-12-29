@@ -1,0 +1,15 @@
+[package]
+name = "dbbench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+postgres = "0.19"
+serde_json = "1"
+libc = "0.2"
+
+[profile.release]
+debug = 1

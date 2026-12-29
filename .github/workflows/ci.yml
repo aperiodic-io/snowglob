@@ -1,0 +1,152 @@
+name: ci
+# The public CI, prepared in the private repository and switched on only in snowglob (see
+# snowglob/packaging/public-ci/README.md). Runs for a pull request that is ready, from anybody, forks
+# included. Everything on GitHub's ubuntu-latest; the private runner's name stands nowhere.
+# Budget: at most 90 runner minutes for a whole run (15 + 30 + 20 + 15, judged from the private
+# runner's job times; the shared runners are slower, and the first runs in snowglob will show by how
+# much). Each job writes the image's version and uname -r into its log, so a change of results can be
+# told from a change of host.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "snowglob/**"
+      - ".github/workflows/ci.yml"
+      - "!**.md"
+      - "!snowglob/docs/**"
+      - "!snowglob/bench/**"
+  workflow_dispatch:
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions: { contents: read }
+defaults: { run: { working-directory: snowglob } }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+jobs:
+  # Everything that needs no guest: formatting, clippy, scripts, links, licences, the lists of places
+  # and sums. No condition on the fork: the runners are GitHub's, anybody's pull request runs.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      # The DCO: every commit of a pull request carries a Signed-off-by line, except a merge, which git
+      # writes itself. A small step here, not an outside app. The checkout is shallow, so the step
+      # fetches the base and the head it compares; in snowglob the repository is public and that needs
+      # no credentials.
+      - name: DCO sign-off on every commit
+        if: github.event_name == 'pull_request'
+        env: { BASE: "${{ github.event.pull_request.base.sha }}", HEAD: "${{ github.event.pull_request.head.sha }}" }
+        run: |
+          git fetch --no-tags origin "$BASE" "$HEAD"
+          missing=0
+          for commit in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            if ! git log -1 --format=%B "$commit" | grep -q '^Signed-off-by:'; then
+              echo "::error::commit $(git rev-parse --short "$commit") has no Signed-off-by: line (the DCO)"
+              missing=1
+            fi
+          done
+          [ "$missing" = 0 ] || exit 1
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --component rustfmt,clippy --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, save-if: "${{ github.event_name != 'pull_request' }}" }
+      - uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2
+        with: { tool: cargo-deny }
+      - run: scripts/check.sh fast --only fmt,shell,links,places,sums,switches,licences,cheats,clippy
+
+  # All suites of the workspace, in release as shipped. Only after lint, so that a typo doesn't cost
+  # an hour. Reports, doesn't gate, until its tests are de-flaked on the shared runners.
+  test:
+    needs: lint
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m; df -h . /tmp
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, cache-on-failure: true, save-if: "${{ github.event_name != 'pull_request' }}" }
+      - name: The suites
+        run: |
+          mkdir -p target/check; : > target/check/tests.log
+          tail -n +1 -F target/check/tests.log 2> /dev/null & log=$!
+          rc=0
+          sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never \
+              sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 25m scripts/check.sh full --only tests,controls,release --skip fair.rs,real.rs' || rc=$?
+          sleep 1; kill $log 2> /dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" target "$HOME/.cargo" 2> /dev/null || true
+          echo "exit $rc"; exit $rc
+
+  # Programs that attack the kernel, the quick set (tests/native/test.sh "" quick), judged by
+  # tests/native/runner.sh. Reports, doesn't gate, until it is seen to judge the same on a shared
+  # runner as on the quiet machine. The containers come from packaging/public-ci/roots.sh, which uses
+  # only Alpine's public package server; arch/faults/roots.sh stays private.
+  hostile:
+    needs: test
+    continue-on-error: true
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m; date +%T
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, save-if: "${{ github.event_name != 'pull_request' }}" }
+      - run: cargo build --locked --release -p pk --features hostile
+      - name: The containers
+        run: |
+          sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
+          for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
+          sudo sh tests/native/guest/setup.sh; date +%T
+      - name: The quick set
+        run: |
+          sudo env PATH="$PATH" sh -c 'ulimit -c 0; exec timeout -k 20 15m tests/native/test.sh "" quick' 2>&1 | tee hostile.log || true
+          tests/native/runner.sh hostile.log
+
+  # What a newcomer meets: the release built by its own script, then installed and used by try.sh.
+  # try.sh needs Docker and root; where they don't work on the runner it says so and stops (exit 77),
+  # which is reported as not run, not as a pass.
+  newcomer:
+    needs: lint
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - run: rustup target add --toolchain "$(cat packaging/toolchain)" x86_64-unknown-linux-musl
+      - run: sudo apt-get install -qq -y musl-tools > /dev/null
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, save-if: "${{ github.event_name != 'pull_request' }}" }
+      - name: The release
+        run: |
+          ulimit -c 0
+          packaging/release.sh --quick
+      - name: The newcomer's path
+        run: |
+          rc=0
+          sudo -E env PATH="$PATH" HOME="$HOME" sh -c 'ulimit -c 0; exec packaging/try.sh' || rc=$?
+          if [ $rc = 77 ]; then echo "try.sh: NOT RUN here (Docker or root does not work on this runner)"; exit 0; fi
+          exit $rc

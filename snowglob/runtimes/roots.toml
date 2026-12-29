@@ -1,0 +1,228 @@
+# Root filesystems for the smoke tests. `./fetch.py OUT [NAME...]` builds them; `manifest` pins the riscv64 manifest.
+# `tarball` is unpacked over the image (sha256 checked); `setup` runs in it with network access and is not pinned.
+
+[adminer]
+image = "adminer:latest"
+manifest = "sha256:420ffb175e491128b30e87f03ba43e103efec4e27d5dc7203dd275abe2cb6aae"
+
+[alpine]
+image = "alpine:3.25"
+manifest = "sha256:72343fead60cdbaf638056a7c38cc04c40bde212ba10d4d128b283541e8227a4"
+
+[alpinegit]
+image = "alpine/git:latest"
+manifest = "sha256:301a2118bda07df1f243313d9a088a1b045fe3c51fb7da9fff0aa5688ddbc9b0"
+
+[bash]
+image = "bash:latest"
+manifest = "sha256:4bf0fe8a540a7c938160e6636f030fe2d05c9aff19c12ab78a928ea9c8a60107"
+
+[bpd]
+image = "buildpack-deps:trixie"
+manifest = "sha256:59a1b787287f307a01ff59d6774a4affab4639366952d9c4151588f2084bdb12"
+setup = '''apt-get update -qq && apt-get install -y -qq sqlite3'''
+
+[busybox]
+image = "busybox:latest"
+manifest = "sha256:a0faffa3bd8ab8b7206e715ed8065e6111c92ff5597eaa94e773e978d52ced49"
+
+[caddy]
+image = "caddy:latest"
+manifest = "sha256:c1452cfb7312272d50f6e234f1c477f9a9ef130ef5642b3ca9ed0a7fdcb01287"
+
+[composer]
+image = "composer:latest"
+manifest = "sha256:681a6d7045eaaae7dc4a83a21e62f7a36aac8f8d780389aa296bc04d79028d17"
+
+[dart]
+image = "dart:latest"
+manifest = "sha256:dbf4f23788c9379163c3fc1a4f636d71806f8ba032e2a431c86e3d121d2e5506"
+
+[debian]
+image = "debian:trixie-slim"
+manifest = "sha256:e80ec8948745d20aceb13c503b8d28fd213603643bba98e4911767d431584224"
+
+[docker]
+image = "docker:latest"
+manifest = "sha256:99894a6eedddf90867a2020807e916f0e1cb6993464739c633dd6a1bfd925727"
+
+[drupal]
+image = "drupal:latest"
+manifest = "sha256:246ec41debab9bba3be087b59b297491472d0d1f71380ddfcc76bba8013c235c"
+
+[golang]
+image = "golang:alpine"
+manifest = "sha256:96e567ee7c54036309fe83d748f2bbb6dcf3ff72f83371dddc8646967c38f42f"
+
+[gradle]
+image = "gradle:jdk25-noble"
+manifest = "sha256:78d378b5ba52f00568ee4428845a6c92c0df12c31359d0d856211819f3ce4ac7"
+
+[haproxy]
+image = "haproxy:latest"
+manifest = "sha256:4183bf2ac817ce96edf038ab9d7039b218a7ca1d78fed19fd8c45af8f3fa2159"
+
+[hello]
+image = "hello-world:latest"
+manifest = "sha256:156fcb9ee881b4372fa9d46aad498e333b2d6e3e1caed9ad5bdb53b1c05db74f"
+
+[httpd]
+image = "httpd:latest"
+manifest = "sha256:2cda141addf747c5c0d46cc6079f9894b601d17bac0544e2db542531e4260b69"
+
+[java]
+image = "eclipse-temurin:25-jdk-noble"
+manifest = "sha256:d2928d3b9b193ea412990f5c8a76ab60c3ff7187dd8313fdec717d91aaf84d21"
+
+[matomo]
+image = "matomo:latest"
+manifest = "sha256:be7eef2a19b19521ee29ca6117aeb14ae7010e1d83928e113eae549889c6efe3"
+
+[maven]
+image = "maven:3-eclipse-temurin-17-noble"
+manifest = "sha256:0d1a8fcd309033f0ef06a035e2c15d8635456b2374ae00e1d230ca43617076be"
+
+[memcached]
+image = "memcached:latest"
+manifest = "sha256:b23ab504c635c3f23bffd34908babeb9ef8f9bd5cbc8bf4d6b1975f67367e530"
+
+[nextcloud]
+image = "nextcloud:latest"
+manifest = "sha256:93438f2c0562253f21867efe163030350a9b8244a68966c89572114564c66601"
+
+[nginx]
+image = "nginx:latest"
+manifest = "sha256:4e3207dbe76d871ed58114fe1561a9bda4b5f46981fdaea7d3d2486d88670613"
+
+[nginxalpine]
+image = "nginx:alpine"
+manifest = "sha256:3ad05c65072cfb26d70fe4acbb1f960c5cf40fc4b306b791caed027b30d6635e"
+
+[node]
+image = "debian:trixie"
+manifest = "sha256:5227f131aa682480f1d1bbb8661cf377cb4f82a5cc2f8c2a3311165a651dd314"
+# the official node image has no riscv64 variant; this is Node's own unofficial build
+tarball = "https://unofficial-builds.nodejs.org/download/release/v24.24.0/node-v24.24.0-linux-riscv64.tar.xz"
+sha256 = "8594568e414fe349b6269d1c2102107b0a1d2331f5164defc101aba3713357fa"
+into = "usr/local"
+strip = 1
+
+[perl]
+image = "perl:slim"
+manifest = "sha256:7b08b9d939612cf013997966285230468948349cf6d1f2f742847a483fca8e05"
+
+[php]
+image = "php:cli"
+manifest = "sha256:b4eee0eaa085a63c74a10c08812c81fcb00bd12d23a7518fbcbab55267ae2b3b"
+
+[phpalpine]
+image = "php:cli-alpine"
+manifest = "sha256:63af78e4f061a92393e5875ac93c7316813d44ab7928a0415529a41ff1b735de"
+
+[phpmyadmin]
+image = "phpmyadmin:latest"
+manifest = "sha256:c579b1ce9077b8d09fd4196b1df667fd71921ad44083fb15032adf994727346f"
+
+[postgres]
+image = "postgres:latest"
+manifest = "sha256:ec66335911e8e7cab5f1209e2fbb0461eb435e779a12ea5b70736608c06cd8b1"
+
+[prometheus]
+image = "prom/prometheus:latest"
+manifest = "sha256:b1e27787c9b9c691bcb031762a5c883aa57e6e0c228ac64831be65b7cb4d3309"
+
+[pyalpine]
+image = "python:3.12-alpine"
+manifest = "sha256:859a3069b0994f4cbb5dac2ddafc5617ce53fe02301c4613dd5ab934f1067acc"
+
+[pysci]
+image = "python:3.12-slim"
+manifest = "sha256:1472e8e1572b1bc5a90c53244f9f8117a3b4b5ade800ccca593c152ea36ecce5"
+# python packages with compiled code: RISE wheels, since PyPI has none for riscv64
+setup = '''pip install --quiet --no-cache-dir --only-binary :all: --extra-index-url https://pypi.riseproject.dev/simple/ numpy==2.5.5 pandas requests duckdb==2.0.1 uv && pip download --quiet --no-deps -d /wheels six==1.17.0'''
+
+[rabbitmq]
+image = "rabbitmq:management-alpine"
+manifest = "sha256:f709d86c94181b932a81524e4d2537645f980368d91ec691f77979efaf6b031d"
+
+[redis]
+image = "redis:latest"
+manifest = "sha256:430094739dcf206b87ce63479acede4ba5adb78a7617e330ba12f34b2d279114"
+
+[redisalpine]
+image = "redis:alpine"
+manifest = "sha256:4370ece08d08295e4dd8b13f881d0066a1808cdfb59e36315cea36d5e07cae89"
+
+[registry]
+image = "registry:latest"
+manifest = "sha256:430c3c6af3b0673d30f5ad228736321c3476c70c7c66f1e667a5ce04f96e006a"
+
+[rocky]
+image = "rockylinux:latest"
+manifest = "sha256:288ae3972972dab6728483ba88b20023c8acba57372532f6874b4425dfbcd13e"
+
+[ruby]
+image = "ruby:slim"
+manifest = "sha256:933680f50e0f87e8fedd565056730b623b894fa1f1246d4464e4255934e8144a"
+
+[rubyalpine]
+image = "ruby:alpine"
+manifest = "sha256:c8dc85fa359150ea55615ce851f120f477685d8907f7380ac1e8758a463e1d07"
+
+[rust]
+image = "rust:slim"
+manifest = "sha256:adda523c99f0634335cd0c1346096084ae3048db640da3c9a7f297456c23a81d"
+
+[rustalpine]
+image = "rust:alpine"
+manifest = "sha256:6f2419b6dd851926862bdeb71cefaaaf4d36d6bafc3d07fb6c7039dcda0e8237"
+
+[solr]
+image = "solr:slim"
+manifest = "sha256:f5069e7530894f9acd4a4561d43669fe8eab6159e3da51ea7ede4810aae7ad82"
+
+[tomcat]
+image = "tomcat:9-jdk25-temurin-noble"
+manifest = "sha256:b0b62f54672abd5cb30949056a8474abb8a0ddf72addfd0937ec6d606e799266"
+
+[traefik]
+image = "traefik:latest"
+manifest = "sha256:d30f315776ad7847ea92a493a576c5d4a7d53f34f61004c9addd8480e4bdf37a"
+
+[ubuntu]
+image = "ubuntu:latest"
+manifest = "sha256:3372fd8d4a8250e44434062fca65a1209708d4007664c98dc0ed969c240ebe42"
+
+[ubuntu24]
+image = "ubuntu:24.04"
+manifest = "sha256:f8becc51cbafb38d88010b718904d43a62816d9e36a6f2bd152d46dc4b7ebd3f"
+
+[wordpress]
+image = "wordpress:latest"
+manifest = "sha256:6bd7d875e09db727672d05968189500390041791a08acf5c2060029ee52a2cfe"
+
+[apkdev]
+image = "alpine:3.25"
+manifest = "sha256:72343fead60cdbaf638056a7c38cc04c40bde212ba10d4d128b283541e8227a4"
+setup = '''apk add --no-cache nodejs npm git sqlite redis nginx perl php85 ruby gcc musl-dev make curl python3 py3-numpy openssl uv'''
+
+# Extensions come from Debian's own Postgres 17; the PGDG archive has no riscv64.
+[pgext]
+image = "postgres:17-trixie"
+manifest = "sha256:23ab606dee1bc7331d823a0edbfb696465321ca21049249ecdcf99d3083913bf"
+setup = '''apt-get update -qq && apt-get install -y -qq --no-install-recommends postgresql-17-pgvector postgresql-17-postgis-3'''
+
+# Bun, Deno and Chromium exist for riscv64 only in distributions; Arch Linux RISC-V has all three.
+[arch]
+tarball = "https://archriscv.felixc.at/images/archriscv-2026-08-27.tar.zst"
+sha256 = "a2045c8b62232db2f60d8e4db610dbb5d9e12856dab0ba08634ad3d7cb7ad498"
+into = "."
+strip = 0
+setup = '''ldconfig; pacman -Sy --noconfirm --disable-sandbox bun deno chromium ttf-dejavu'''
+
+# A static Go binary alone in an image, compiled from the program of the `go` test.
+[gobin]
+from = "golang"
+test = "go"
+copy = "/tmp/g/x"
+to = "app"

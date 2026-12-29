@@ -1,0 +1,36 @@
+a != (void *)-1: yes
+((uintptr_t)a & 4095) == 0: yes
+a[0] | a[9999] = 0
+shmctl(id, IPC_STAT, &d) = 0
+size 10000 nattch 1 mode 600
+d.shm_cpid == getpid(): yes
+in child nattch 2, sees parent
+second attach child, distinct 1
+shmdt(b) = 0
+shmdt(b) = -1 EINVAL
+child: exit 0
+child
+d.shm_nattch = 1
+shmget(k, 4096, IPC_CREAT | IPC_EXCL | 0600) = -1 EEXIST
+shmget(k, 0, 0) == n: yes
+shmget(k, 8192, 0) = -1 EINVAL
+shmget(k + 1, 4096, 0) = -1 ENOENT
+shmget(IPC_PRIVATE, 0, IPC_CREAT) = -1 EINVAL
+shmctl(id, IPC_RMID, 0) = 0
+still mapped: child
+shmctl(id, IPC_STAT, &d) = 0
+d.shm_perm.mode & SHM_DEST: yes
+shmdt(a) = 0
+shmctl(id, IPC_STAT, &d) = -1 EINVAL
+shmat(id, 0, 0) = -1 EINVAL
+shmat(n, (void *)1, 0) = -1 EINVAL
+shmdt((void *)4096) = -1 EINVAL
+shmctl(n, IPC_SET, &d) = 0
+shmat(n, 0, 0) = -1 EACCES
+shmctl(n, IPC_RMID, 0) = -1 EPERM
+other user: exit 0
+child: exit 0
+shmctl(n, IPC_STAT, &d) = 0
+d.shm_nattch = 0
+shmctl(n, IPC_RMID, 0) = 0
+[exit 0]

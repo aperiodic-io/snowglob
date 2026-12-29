@@ -1,0 +1,3 @@
+# The kernel hands a call or a fault on with all that belongs to it.
+too-many-arguments-threshold = 9
+type-complexity-threshold = 600

@@ -1,0 +1,420 @@
+#!/usr/bin/env bash
+# The local replacement for CI. Prints one line per step as it ends, then a summary; the exit status
+# is 1 if any step failed. Logs: target/check/STEP.log.
+#
+#   scripts/check.sh [fast]        formatting, clippy, unit tests, licences, links, proofs
+#   scripts/check.sh full          also all tests, release build, security advisories, the static build,
+#                                  restricted hosts, a full disk, memory taken by one customer, memory ordering,
+#                                  fuzz smoke, the page model, faults that the proofs must notice, the system call
+#                                  filters, a release installed by its own instructions, the performance gate
+#
+#   --only A,B    just these steps                         --jobs N   cores to use (default: all)
+#   --skip A,B    leave these out                          --list     names of the steps
+#   --crates A,B  tests and controls of these crates only (folders below crates/), or `all`, or `none`: what a change can break, as
+#                 scripts/affected.py says. Everything is still built. What is left out is named in the log and at the end; it runs at night
+#
+# What could not run is no pass: the summary says what it was and why, and `full` fails, unless --skip
+# names the step or the file of the tests (real.rs, or crystal/tests/abi.rs). That goes for steps whose tools
+# are missing and for tests that write a line "NOT RUN: FILE: TEST: WHY" (crates/not_run.rs).
+# Tests with #[ignore = "needs VARIABLE=..."] are run by the step `images`. Others that are ignored or say
+# "does not apply" are left out on purpose; they are only listed.
+# The performance gate is any executable scripts/perf-gate.sh (or $SNOWGLOB_PERF_GATE); it runs last and
+# alone, so that nothing disturbs its timings.
+set -uo pipefail
+. "$(dirname "$0")/lib.sh"
+cd "$SNOWGLOB" || exit 1
+# The steps look there for what they have built. Elsewhere, a program from another time would be checked in its place.
+export CARGO_TARGET_DIR=$PWD/target
+
+mode=fast only='' skip='' list=0 crates=all cores=$(nproc)
+while [ $# -gt 0 ]; do
+    case $1 in
+        fast | full) mode=$1 ;;
+        --only) only=$2; shift ;;
+        --skip) skip=$2; shift ;;
+        --jobs) cores=$2; shift ;;
+        --crates) crates=$2; shift ;;
+        --list) list=1 ;;
+        *) sed -n '2,22p' "$0" | cut -c3-; exit 2 ;;
+    esac
+    shift
+done
+[ -n "$crates" ] || { echo "check: --crates needs names, all or none" >&2; exit 2; }
+of=() left_crates=''
+if [ "$crates" = all ]; then
+    of=(--workspace)
+else
+    for c in ${crates//,/ }; do
+        [ "$c" = none ] && [ "$crates" = none ] && continue
+        n=$(sed -n '/^\[package\]/,/^\[/s/^name *= *"\(.*\)"$/\1/p' "crates/$c/Cargo.toml" 2> /dev/null)
+        [ -n "$n" ] || { echo "check: no crate '$c'" >&2; exit 2; }
+        of+=(-p "$n")
+    done
+    for c in crates/*/Cargo.toml; do
+        c=$(basename "$(dirname "$c")")
+        case ",$crates,lab," in *",$c,"*) ;; *) left_crates="$left_crates $c" ;; esac
+    done
+fi
+# Is this crate one of those to test?
+has() { case ",$crates," in *,all,* | *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+logs=$SNOWGLOB/target/check
+mkdir -p "$logs"
+SKIPPED=77
+# On a full disk everything fails after some hours, and nothing says why.
+gib=$(($(df -Pk "$SNOWGLOB" | awk 'NR == 2 {print $4}') >> 20))
+[ "$mode" = fast ] || [ $list = 1 ] || [ $gib -ge 40 ] || echo "note: $gib GiB are free here; all steps from nothing need about 40"
+
+# ---- steps -------------------------------------------------------------------------------------
+# step NAME CORES NEEDS FUNCTION: runs once every step in NEEDS (comma-separated) has ended and CORES
+# are free. $J is the number of cores it may use. Steps that call cargo on the same target directory
+# are chained, because cargo would make them wait for each other while they hold their cores.
+names=() declare_cores=() needs=() funcs=()
+step() { names+=("$1"); declare_cores+=("$2"); needs+=("$3"); funcs+=("$4"); }
+
+# The style is in rustfmt.toml.
+fmt() { cargo fmt --all -- --check -l || { echo "not formatted: cargo fmt --all"; return 1; }; }
+clippy() { scripts/clippy-gate.py --locked -j "$J" --workspace --all-targets; }
+shell() {
+    have shellcheck || { echo "shellcheck is not installed"; return $SKIPPED; }
+    # SC2329: functions that are started by their name (try.sh, `step NAME FUNCTION`) count as unused for newer versions.
+    find scripts packaging -name '*.sh' -exec shellcheck -x -e SC1091,SC2016,SC2034,SC2329 {} +
+}
+# The documents of a release archive too, as release.sh copies them: a link that leads out of the archive stops a release.
+links() {
+    python3 -I scripts/check-links.py . || return 1
+    local d; d=$(mktemp -d); packaging/docs.sh . "$d"; local rc=$?; rm -rf "$d"; return $rc
+}
+toolchain() { python3 -I packaging/toolchain-test.py; }
+sums() { python3 -I scripts/sums.py && python3 -I scripts/sums.py --plant; }
+tools() { verify/tools-test.sh && python3 -I verify/edges/kani-test.py && python3 -I verify/proven-test.py && python3 -I scripts/count/count.py rule-test; }
+surface() { python3 -I scripts/surface.py; }
+surface_planted() { python3 -I scripts/surface.py --plant; }
+switches() { python3 -I scripts/switches.py && python3 -I scripts/switches.py --plant; }
+noise_planted() { scripts/noise.py --plant; }
+places() { python3 -I verify/edges/places.py && python3 -I verify/edges/places.py --plant; }
+proofs() { python3 -I verify/edges/kani.py --jobs "$J"; }
+# Those of the crates whose proofs are quick: for every change, also where the others wait for the night.
+small() { python3 -I verify/edges/kani.py --jobs "$J" --crate snowglob-seal --crate snowglob-net; }
+filters() { CARGO_BUILD_JOBS=$J verify/filters/run.sh; }
+filters_planted() { CARGO_BUILD_JOBS=$J verify/filters/run.sh plant; }
+planted() { python3 -I verify/edges/kani.py --plant --jobs "$J" && python3 -I verify/edges/plant_tree.py; }
+# Guests run in confined processes, which need the host's leave. A host that refuses it fails here with the reason, not with
+# twenty panics: `snowglob check` names what is missing.
+host() {
+    [ "$(uname -m)" = x86_64 ] || { echo "error: snowglob runs on amd64 only, and this is $(uname -m): NOTHING of it was tested"; return 1; }
+    cargo run -q --locked -j "$J" "$@" -p snowglob-base-server --bin snowglob -- check || { echo "error: this host can't run guests, see above: NOTHING of it was tested"; return 1; }
+}
+unit() {
+    [ ${#of[@]} -gt 0 ] || { echo "no crate to test"; return 0; }
+    # --lib is an error if none of the crates named is a library.
+    local c lib=()
+    [ "$crates" != all ] || lib=(--lib)
+    for c in ${crates//,/ }; do [ ! -e "crates/$c/src/lib.rs" ] || lib=(--lib); done
+    host && cargo test --locked -j "$J" "${of[@]}" "${lib[@]}" --bins --no-fail-fast -- --show-output --test-threads="$J" && book
+}
+# The second record of mappings, which is only in builds for tests: verify/book/README.md.
+book() {
+    ! has flake || cargo test --locked -j "$J" -p snowglob-flake --features hostile --test book -- --show-output || return 1
+    # The controls of the checks of what the image helper answers, which hear their switch only with the feature.
+    ! has mold || cargo test --locked -j "$J" -p snowglob-mold --features hostile --test helper_control
+}
+licences() {
+    cargo deny --version > /dev/null 2>&1 || { echo "cargo-deny is not installed: cargo install --locked cargo-deny"; return $SKIPPED; }
+    cargo fetch --locked -q || true # it wants the crates of every platform
+    cargo deny --offline --config packaging/deny.toml check licenses bans sources
+}
+# The landing process stays in the private repository: in the published tree its test is said to be missing, not passed.
+queue() {
+    python3 -I scripts/affected.py --self-test && python3 -I scripts/commit-msg-test.py || return
+    if [ -f scripts/queue-test.py ]; then python3 -I scripts/queue-test.py; else echo "NOT RUN: scripts/queue-test.py: all: not in this tree"; fi
+}
+advisories() {
+    cargo deny --version > /dev/null 2>&1 || { echo "cargo-deny is not installed: cargo install --locked cargo-deny"; return $SKIPPED; }
+    packaging/advisories.sh
+}
+# As shipped: the kernel's and the server's tests measure times. They start the example programs, which cargo test doesn't build anew.
+# The book is looked at even if a test failed: the queue lets known faults pass.
+tests() {
+    host --release && cargo build --locked -j "$J" --release --workspace --bins --examples || return 1
+    [ ${#of[@]} -gt 0 ] || { echo "no crate to test"; return 0; }
+    local rc=0
+    cargo test --locked -j "$J" --release "${of[@]}" --no-fail-fast -- --show-output --test-threads="$J" || rc=1
+    book || rc=1
+    return $rc
+}
+# Tests that need something from outside, mostly images: "ignored" in the step above, run here.
+images() {
+    local rc=0 file var tests
+    while read -r file var; do
+        mapfile -t tests < <(grep -A1 "^#\[ignore = \"needs $var=" "$file" | sed -n 's/^fn \([a-z0-9_]*\)(.*/\1/p')
+        [ ${#tests[@]} -gt 0 ] || { echo "error: no test in $file needs $var"; rc=1; continue; }
+        if [ -z "${!var:-}" ]; then
+            printf "NOT RUN: $file: %s: $var is not set\n" "${tests[@]}"
+        else
+            file=${file#crates/}
+            cargo test --locked --release -j "$J" -p "snowglob-${file%%/*}" --test "$(basename "$file" .rs)" --no-fail-fast -- --exact --ignored --show-output --test-threads=1 "${tests[@]}" < /dev/null || rc=1
+        fi
+    done < <(grep -o '^#\[ignore = "needs [A-Z_]*=' -r crates --include='*.rs' | sed 's/:.*needs / /; s/=$//' | sort -u)
+    return $rc
+}
+# The program as it is delivered, and that no switch of the tests is in it.
+release() { cargo build --locked -j "$J" --release -p snowglob-base-server && python3 -I scripts/switches.py --program target/release/snowglob; }
+# The controls that need such a switch, one at a time: some measure the whole host. In a directory of its own, so that no program with switches
+# lies where the others look for the product.
+controls() {
+    local rc=0 how=(--locked -j "$J" --release --target-dir target/hostile)
+    local r=(--no-fail-fast -- --show-output --test-threads=1)
+    ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib the_control_of_who_asks_first "${r[@]}" || rc=1
+    ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
+        smp::tests::without_the_catch_a_crashed_machine_ends_the_timers || rc=1
+    ! has dome || cargo test "${how[@]}" -p snowglob-dome --features hostile --lib "${r[@]}" --exact \
+        walls::tests::a_lock_that_stops_at_version_3_is_noticed || rc=1
+    ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --test limit "${r[@]}" --exact writing_what_was_not_read_is_noticed || rc=1
+    ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --lib "${r[@]}" --exact \
+        slab::bits::tests::with_the_low_cells_given_out_it_is_noticed || rc=1
+    ! has crystal || cargo test "${how[@]}" -p snowglob-crystal --features hostile --test hostile a_look_at_all_epoll_sets_for_each_file_is_noticed "${r[@]}" || rc=1
+    ! has crystal || cargo test "${how[@]}" -p snowglob-crystal --features hostile --test abi "${r[@]}" --exact \
+        with_the_page_a_hole_a_copy_on_a_full_disk_is_noticed without_the_check_a_mapping_past_the_last_offset_is_noticed \
+        with_dropped_events_counted_the_difference_is_noticed with_the_length_unchecked_a_short_control_message_is_noticed \
+        with_a_failed_pidfd_taken_for_done_it_is_noticed with_nothing_unmapped_at_the_limit_it_is_noticed \
+        a_move_without_room_is_noticed ending_the_one_that_needs_the_page_is_noticed || rc=1
+    ! has storage || cargo test "${how[@]}" -p snowglob-storage --features hostile --lib "${r[@]}" --exact \
+        image::tests::without_the_sum_changed_files_are_read staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed || rc=1
+    ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --lib "${r[@]}" --exact \
+        config::tests::without_merging_the_ranges_it_is_noticed || rc=1
+    ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --test registry "${r[@]}" --exact \
+        answering_any_challenge_is_noticed || rc=1
+    has base-server || return $rc
+    # Only these: the tests beside them are for the product, and the step `tests` runs them. server_crash starts fakeserve,
+    # which `--test` doesn't build.
+    cargo build "${how[@]}" -p snowglob-base-server --features hostile --examples || rc=1
+    cargo test "${how[@]}" -p snowglob-base-server --features hostile --test fair --test mapped --test copies --test server_crash --test server_store --test server_stops \
+        --test server_access "${r[@]}" --exact \
+        other_orders_are_late_or_unfair other_limits_hold_and_without_them_it_is_noticed a_kernel_that_writes_to_shared_pages_is_noticed \
+        a_copy_beside_a_turn_ends_the_machine a_store_that_waits_for_its_turn_loses_nothing_answered a_save_that_fails_at_the_stop_costs_nobody_else \
+        log::without_the_door_many_crashes_fill_the_log without_the_check_a_key_makes_keys \
+        without_the_record_a_crashed_session_is_noticed disk::without_the_deletion_a_fork_leaves_its_ports believing_the_name_in_a_cookie_is_noticed demo_keys_without_their_limits_are_noticed reading_a_request_two_ways_is_noticed \
+        disk::each::a_loss_on_a_nearly_full_disk_is_found || rc=1
+    cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
+        outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed || rc=1
+    local real=crates/base-server/tests/real.rs tests
+    mapfile -t tests < <(grep -A1 '^#\[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA' $real | sed -n 's/^fn \([a-z0-9_]*\)(.*/\1/p')
+    [ ${#tests[@]} -gt 0 ] || { echo "error: no test in $real needs the feature hostile"; rc=1; }
+    if [ -n "${SNOWGLOB_REAL_DATA:-}" ]; then
+        cargo test "${how[@]}" -p snowglob-base-server --features hostile --test real "${r[@]}" --exact --ignored "${tests[@]}" || rc=1
+    else
+        printf "NOT RUN: $real: %s: SNOWGLOB_REAL_DATA is not set\n" "${tests[@]}"
+    fi
+    # The control of the step `release`: these programs do have them.
+    cargo build "${how[@]}" -p snowglob-base-server --features hostile || rc=1
+    if python3 -I scripts/switches.py --program target/hostile/release/snowglob > /dev/null 2>&1; then echo "error: the control: no switch was found in a program that has them"; rc=1; fi
+    return $rc
+}
+# The static program, as it is released.
+x86_musl() {
+    local m t=x86_64-unknown-linux-musl
+    m=$(missing_for $t)
+    [ -z "$m" ] || { echo "$m is missing"; return $SKIPPED; }
+    cargo build --locked -j "$J" --release --target $t --workspace --bins --examples &&
+        cargo test --locked -j "$J" --release --target $t --workspace --no-fail-fast -- --show-output --test-threads="$J"
+}
+fuzz() { fuzz/run-memmodel.sh 20; }
+ordering() { CARGO_BUILD_JOBS=$J scripts/ordering.sh; }
+# The static one where it was built, as it is shipped: only that runs in an empty directory tree.
+restricted() {
+    local s=target/x86_64-unknown-linux-musl/release/snowglob
+    [ -x $s ] || { s=target/release/snowglob; echo "skipped: the static program, it was not built"; }
+    scripts/restricted.sh $s
+}
+install() { # what a new team does: a release of the commit, by its own instructions
+    packaging/release.sh --quick && packaging/try.sh
+}
+root() { [ "$(id -u)" = 0 ] || { echo "needs root, for a disk or a control group of its own"; return $SKIPPED; }; }
+both() { # program flags...: with both kinds of store
+    local store rc=0
+    for store in files tree; do "$@" --store $store || rc=1; done
+    return $rc
+}
+trouble() { root && both packaging/trouble.py target/release/snowglob; }
+# What is said to the outside, with a disk that is full or stalls.
+outside() { both packaging/outside.py target/release/snowglob; }
+# 50 machines while the disk stalls, and one that is full to the last block.
+disk() { root && both packaging/disk.py target/release/snowglob; }
+memory() { # one customer against the memory of all, in a control group as the host
+    root || return
+    local how rc=0
+    for how in "--times 5" "--how rewrite" "--how files" "--multi" "--multi --how files" "--how processes" \
+        "--how processes -- --key-memory-mib 500 --memory-reserve-mib 0"; do
+        # shellcheck disable=SC2086
+        packaging/memory.py target/release/snowglob $how || rc=1
+    done
+    # The control: without the limits the same attack ends the server.
+    if packaging/memory.py target/release/snowglob -- --memory-reserve-mib 0 --tenant-mib 100000; then echo "the control did not fail"; rc=1; fi
+    return $rc
+}
+# Formal verification of the heart: verify/README.md.
+cheats() { python3 -I verify/cheats.py && python3 -I verify/cheats.py --plant; }
+heart() { python3 -I verify/heart.py; }
+model() { python3 -I verify/pages/run.py; }
+heart_planted() { python3 -I verify/heart.py --plant; }
+perf() {
+    local g=${SNOWGLOB_PERF_GATE:-scripts/perf-gate.sh}
+    [ -x "$g" ] || { echo "no $g yet"; return $SKIPPED; }
+    "$g"
+}
+
+step fmt 1 '' fmt
+step shell 1 '' shell
+step links 1 '' links
+step toolchain 1 '' toolchain
+step places 1 '' places
+step proofs 2 '' proofs
+step sums 1 '' sums
+step switches 1 '' switches
+step tools 1 '' tools
+step licences 1 '' licences
+step cheats 1 '' cheats
+step heart 1 '' heart
+step clippy "$cores" '' clippy
+step surface 2 clippy surface
+step queue 1 '' queue
+if [ "$mode" = fast ]; then
+    step surface-planted 2 surface surface_planted
+    step unit "$cores" surface unit
+    step release "$cores" unit release
+else
+    step advisories 1 '' advisories
+    step surface-planted 2 surface surface_planted
+    step small 2 proofs small
+    step planted 2 proofs planted
+    step noise-planted 2 clippy noise_planted
+    step filters 2 clippy filters
+    step filters-planted 2 filters filters_planted
+    step tests "$cores" surface tests
+    step images "$cores" tests images
+    step controls "$cores" images controls
+    step release "$cores" controls release
+    step x86_64-musl "$cores" release x86_musl
+    step fuzz "$cores" x86_64-musl fuzz
+    step ordering 1 '' ordering
+    step heart-planted 1 heart heart_planted
+    step model 2 clippy model
+    step restricted "$cores" fuzz restricted
+    step trouble 1 restricted trouble
+    step outside 1 trouble outside
+    step disk 1 outside disk
+    step memory "$cores" disk memory
+    step install "$cores" memory install
+    step perf "$cores" fmt,shell,links,licences,cheats,heart,heart-planted,model,advisories,ordering,install perf
+fi
+
+listed() { case ",$1," in *",$2,"*) return 0 ;; *) return 1 ;; esac; }
+if [ $list = 1 ]; then printf '%s\n' "${names[@]}"; exit; fi
+for s in ${only//,/ } ${skip//,/ }; do
+    case $s in *.*) # a file of tests, only for --skip
+        if listed "$only" "$s" || [ -z "$(git ls-files "$s" "*/$s")" ]; then echo "check: no file '$s' to skip" >&2; exit 2; fi
+        continue ;;
+    esac
+    printf '%s\n' "${names[@]}" | grep -qxF -- "$s" || { echo "check: no step '$s' in mode $mode (see --list)" >&2; exit 2; }
+done
+
+# ---- scheduler ---------------------------------------------------------------------------------
+declare -A state took index
+running=0 free=$cores failed=()
+for i in "${!names[@]}"; do
+    n=${names[$i]}
+    state[$n]=waiting
+    { [ -z "$only" ] || listed "$only" "$n"; } && ! listed "$skip" "$n" || state[$n]=off
+done
+began=$SECONDS
+stop() { trap - INT TERM; kill 0; wait; exit 130; }
+trap stop INT TERM
+launch() { # start every step that can start
+    local i n d c ok
+    for i in "${!names[@]}"; do
+        n=${names[$i]}
+        [ "${state[$n]}" = waiting ] || continue
+        c=${declare_cores[$i]}
+        # A step that wants every core may start beside small ones; it gets what is left, at least half.
+        [ "$free" -ge "$c" ] || { [ "$c" -gt 1 ] && [ $((free * 2)) -ge "$cores" ] && [ "$free" -gt 0 ] && c=$free; } || continue
+        ok=1
+        for d in ${needs[$i]//,/ }; do case ${state[$d]} in waiting | running) ok=0 ;; esac; done
+        [ $ok = 1 ] || continue
+        ( trap - INT TERM; J=$c RUST_TEST_THREADS=$c "${funcs[$i]}" ) > "$logs/$n.log" 2>&1 < /dev/null &
+        index[$!]="$n $c $SECONDS"
+        state[$n]=running
+        free=$((free - c)) running=$((running + 1))
+    done
+}
+launch
+while [ $running -gt 0 ]; do
+    pid=
+    wait -n -p pid; rc=$?
+    [ -n "$pid" ] || continue
+    read -r n c t0 <<< "${index[$pid]}"
+    free=$((free + c)) running=$((running - 1)) took[$n]=$((SECONDS - t0))
+    case $rc in
+        0) state[$n]=ok ;;
+        "$SKIPPED") state[$n]=SKIPPED ;;
+        *) state[$n]=FAILED failed+=("$n") ;;
+    esac
+    printf '%-13s %-8s %4ss\n' "$n" "${state[$n]}" "${took[$n]}"
+    launch
+done
+
+# ---- summary -----------------------------------------------------------------------------------
+for n in "${failed[@]}"; do
+    printf '\n---- %s (target/check/%s.log)\n' "$n" "$n"
+    if grep -qE '^(error|test .* FAILED|---- |thread .* panicked)' "$logs/$n.log"; then
+        grep -aE '^(error|test .* FAILED|thread .* panicked)|^ +--> ' "$logs/$n.log" | sort | uniq -c | sort -rn | head -n 25
+    else
+        tail -n 15 "$logs/$n.log"
+    fi
+done
+echo
+# Lines "NOT RUN: FILE: TEST: WHY" of a log as "COUNT of FILE NOT RUN: WHY".
+not_run() {
+    grep -a '^NOT RUN: ' "$1" | sort -u | awk -F': ' '{ w = $4; for (i = 5; i <= NF; i++) w = w ": " $i; c[$2 " NOT RUN: " w]++ } END { for (k in c) print c[k] " of " k }' | sort -k3
+}
+excused() { # file: does --skip name it?
+    local s
+    for s in ${skip//,/ }; do case /$1 in */"$s") return 0 ;; esac; done
+    return 1
+}
+missing=0
+for n in "${names[@]}"; do
+    case ${state[$n]} in
+        off) [ -z "$skip" ] || ! listed "$skip" "$n" || echo "step $n left out by --skip" ;;
+        SKIPPED)
+            printf 'step %s NOT RUN: %s\n' "$n" "$(tail -n 1 "$logs/$n.log")"
+            missing=$((missing + 1)) ;;
+        ok | FAILED)
+            while read -r c of file line; do
+                if excused "$file"; then
+                    echo "$n: $c $of $file $line (left out by --skip)"
+                else
+                    echo "$n: $c $of $file $line"
+                    missing=$((missing + c))
+                fi
+            done < <(not_run "$logs/$n.log") ;;
+    esac
+done
+skips=0
+for n in "${names[@]}"; do
+    case ${state[$n]} in ok | FAILED) ;; *) continue ;; esac
+    while read -r c line; do
+        printf 'skipped in %s (%sx): %s\n' "$n" "$c" "$line"
+        skips=$((skips + c))
+    done < <(grep -aE '^(skipped|does not apply)[ :]|^test .* \.\.\. ignored' "$logs/$n.log" | grep -v 'ignored, needs ' | cut -c1-160 | sort | uniq -c)
+done
+echo "left out on purpose: $skips"
+[ -z "$left_crates" ] || echo "tests and controls only of what the change can break; not of$left_crates"
+if [ ${#failed[@]} -gt 0 ]; then
+    echo "check $mode: FAILED (${failed[*]}) in $((SECONDS - began)) s"
+    exit 1
+fi
+if [ $missing -gt 0 ] && [ "$mode" = full ]; then
+    echo "check full: FAILED, $missing NOT RUN (see above; --skip names what may be missing) in $((SECONDS - began)) s"
+    exit 1
+fi
+echo "check $mode: ok in $((SECONDS - began)) s"

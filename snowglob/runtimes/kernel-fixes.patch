@@ -1,0 +1,90 @@
+--- a/mote/crates/kernel/src/exec.rs
++++ b/mote/crates/kernel/src/exec.rs
+@@ -113,7 +113,8 @@
+             let tail = va + filesz;
+             if memsz > filesz && tail & 0xfff != 0 {
+                 let zero = [0u8; 4096];
+-                let n = (file_end - tail).min(memsz - filesz);
++                // To the end of the page, past p_memsz: glibc's ld.so allocates from there and expects zeros.
++                let n = file_end - tail;
+                 mm.poke(tail, &zero[..n as usize], fs);
+             }
+         }
+--- a/mote/crates/kernel/src/net.rs
++++ b/mote/crates/kernel/src/net.rs
+@@ -509,6 +509,9 @@
+             if a == Addr::None {
+                 let s = self.s_mut(id)?;
+                 (s.remote, s.peer) = (Addr::None, Peer::None);
++                if s.family != UNIX {
++                    s.local = Addr::None; // the source address belonged to the old peer
++                }
+                 return Ok(0);
+             }
+             if let Addr::Unix(p) = &a {
+@@ -520,6 +523,9 @@
+                 }
+                 if self.s(id)?.local == Addr::None {
+                     self.auto_bind(id, false)?;
++                    if let (SocketAddr::V4(_), Addr::Inet(SocketAddr::V6(l))) = (x, self.s(id)?.local.clone()) {
++                        self.s_mut(id)?.local = Addr::Inet((Ipv4Addr::LOCALHOST.to_ipv6_mapped(), l.port()).into());
++                    }
+                 }
+             }
+             self.s_mut(id)?.remote = a;
+--- a/mote/crates/kernel/src/procfs.rs
++++ b/mote/crates/kernel/src/procfs.rs
+@@ -214,7 +214,13 @@
+         };
+         let t = self.wall() as i64;
+         let ino = 2 << 40 | (a as u64) << 56 | (pid as u64) << 16 | (b as u64 & 0xffff);
+-        Stat { ino, kind, mode, nlink: if kind == Kind::Dir { 2 } else { 1 }, uid, gid, rdev: 0, size: 0, pages: 0, atime: t, mtime: t, ctime: t }
++        let nlink = match p {
++            // Chromium's sandbox counts its threads this way.
++            P::TaskDir(i) => 2 + self.m.procs.get(i).map_or(0, |p| p.threads.len() as u32),
++            _ if kind == Kind::Dir => 2,
++            _ => 1,
++        };
++        Stat { ino, kind, mode, nlink, uid, gid, rdev: 0, size: 0, pages: 0, atime: t, mtime: t, ctime: t }
+     }
+     pub fn proc_readdir(&self, p: P) -> List {
+         let mut v: List = vec![(b".".to_vec(), Kind::Dir), (b"..".to_vec(), Kind::Dir)];
+--- a/mote/crates/kernel/src/tty.rs
++++ b/mote/crates/kernel/src/tty.rs
+@@ -375,16 +375,24 @@
+             (p.pid, p.sid, p.pgid, p.tty)
+         };
+         match cmd {
+-            0x5401 => {
+-                let mut b = Vec::with_capacity(36);
++            // TCGETS, and TCGETS2, the only form glibc uses since 2.42 (isatty, tcgetattr)
++            0x5401 | 0x802c_542a => {
++                let mut b = Vec::with_capacity(44);
+                 for v in [tty.iflag, tty.oflag, tty.cflag, tty.lflag] {
+                     b.extend(v.to_le_bytes());
+                 }
+                 b.push(0);
+                 b.extend(tty.cc);
++                if cmd != 0x5401 {
++                    const SPEED: [u32; 16] = [0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400];
++                    let v = if tty.cflag & 0x1000 == 0 { SPEED[tty.cflag as usize & 15] } else { 38400 };
++                    b.extend(v.to_le_bytes());
++                    b.extend(v.to_le_bytes());
++                }
+                 self.put(arg, &b)?;
+             }
+-            0x5402..=0x5404 => {
++            // TCSETS*, and TCSETS2*, whose extra speeds mean nothing here
++            0x5402..=0x5404 | 0x402c_542b..=0x402c_542d => {
+                 if !master {
+                     self.tty_job(t, SIGTTOU)?;
+                 }
+@@ -394,7 +402,7 @@
+                 let was = x.canon();
+                 (x.iflag, x.oflag, x.cflag, x.lflag) = (w(0), w(1), w(2), w(3));
+                 x.cc.copy_from_slice(&b[17..36]);
+-                if cmd == 0x5404 {
++                if matches!(cmd, 0x5404 | 0x402c_542d) {
+                     x.input.clear();
+                     x.lines.clear();
+                     x.edit.clear();

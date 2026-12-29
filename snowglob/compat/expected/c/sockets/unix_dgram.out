@@ -1,0 +1,27 @@
+write(s[0], "one", 3) = 3
+write(s[0], "", 0) = 0
+write(s[0], "three", 5) = 5
+read(s[1], b, 64) = 3
+read(s[1], b, 64) = 0
+recv(s[1], b, 2, MSG_TRUNC) = 5
+recv(s[1], b, 2, MSG_DONTWAIT) = -1 EAGAIN
+recvmsg(s[1], &m, 0) = 2
+m.msg_flags & MSG_TRUNC: yes
+write(s[1], "x", 1) = -1 ECONNREFUSED
+read(s[1], b, 64) = 2
+read(s[1], b, 64) = 3
+read(s[1], b, 64) = 0
+sendto(y, "m", 1, 0, (void *)&a, sizeof a) = -1 ENOENT
+sendto(y, "m", 1, 0, (void *)&a, sizeof a) = 1
+recvfrom(x, b, 64, 0, (void *)&g, &l) = 1
+l = 0
+sendto(y, "mn", 2, 0, (void *)&a, sizeof a) = 2
+recvfrom(x, b, 64, 0, (void *)&g, &l) = 2
+from c
+connect(y, (void *)&a, sizeof a) = 0
+send(y, "p", 1, 0) = 1
+send(x, "p", 1, 0) = -1 ENOTCONN
+listen(x, 1) = -1 EOPNOTSUPP
+getsockopt(x, SOL_SOCKET, SO_TYPE, &t, &l) = 0
+t == SOCK_DGRAM: yes
+[exit 0]

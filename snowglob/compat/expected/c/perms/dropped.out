@@ -1,0 +1,15 @@
+setresuid(1000, 1001, 1002) = 0
+setreuid(-1, 5) = -1 EPERM
+setreuid(1001, 1000) = 0
+uid 1001 1000 1000
+setreuid(-1, 1001) = 0
+uid 1001 1001 1000
+child: exit 0
+setresgid(100, 101, 102) = 0
+setresuid(1000, 1000, 1000) = 0
+setgroups(0, 0) = -1 EPERM
+setegid(102) = 0
+getegid() = 102
+setegid(0) = -1 EPERM
+child: exit 0
+[exit 0]

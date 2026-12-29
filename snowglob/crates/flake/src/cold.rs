@@ -1,0 +1,393 @@
+//! Frames whose contents are elsewhere, for a machine that slept: each is read when somebody first looks at it.
+use super::{frames, Frame, Unread, PAGE_SIZE};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+pub trait Source: Send + Sync {
+    /// Fill in page `key`. `false`: it cannot be read. The page stays cold: others who share it are told too.
+    fn read(&self, key: u64, to: &mut [u8; PAGE_SIZE]) -> bool;
+    /// The same for `key` and those after it, one for each place. `false`: at least one cannot be read, and any place may have changed.
+    fn read_many(&self, key: u64, to: &[*mut u8]) -> bool {
+        // SAFETY: the caller gives us these places alone.
+        to.iter().zip(key..).all(|(p, k)| self.read(k, unsafe { &mut *(*p).cast() }))
+    }
+    /// Somebody's own pages, that were in memory before: they count on this number once they are back, and `set_most` doesn't keep
+    /// them away. None: pages of an image, which are nobody's.
+    fn of(&self) -> Option<u16> {
+        None
+    }
+}
+type Place = (Arc<dyn Source>, u64);
+/// Where the frames of one call of `Frame::cold` come from.
+struct From {
+    source: Arc<dyn Source>,
+    keys: Vec<u64>,
+}
+/// Cold frames among 64 neighbours: which were made together, which of them are still cold, and the key of the first.
+/// One entry for up to 64 pages: a machine with 500,000 is there in milliseconds.
+struct Part {
+    all: u64,
+    left: u64,
+    from: Arc<From>,
+    first: usize,
+}
+impl Part {
+    fn place(&self, bit: u32) -> Place {
+        (self.from.source.clone(), self.from.keys[self.first + (self.all & ((1 << bit) - 1)).count_ones() as usize])
+    }
+}
+const SHARDS: usize = 64;
+static PLACES: OnceLock<Vec<Mutex<HashMap<u32, Vec<Part>>>>> = OnceLock::new();
+/// How many there are, and how many were read.
+static COLD: AtomicUsize = AtomicUsize::new(0);
+static READ: AtomicUsize = AtomicUsize::new(0);
+
+/// Frames with memory from which on no more are read.
+static MOST: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// With so many frames in memory, cold ones count as unreadable: who wants more ends, and not this process with all others in it.
+pub fn set_most(frames: usize) {
+    MOST.store(frames, Relaxed);
+}
+
+fn bits() -> &'static [AtomicU64] {
+    static B: OnceLock<Vec<AtomicU64>> = OnceLock::new();
+    // Zeroes from the host: only what is used costs memory.
+    B.get_or_init(|| {
+        let v = std::mem::ManuallyDrop::new(vec![0u64; super::ARENA_BYTES / PAGE_SIZE / 64]);
+        // SAFETY: same size, alignment and validity.
+        unsafe { Vec::from_raw_parts(v.as_ptr().cast_mut().cast(), v.len(), v.capacity()) }
+    })
+}
+fn shard(i: u32) -> &'static Mutex<HashMap<u32, Vec<Part>>> {
+    // Neighbours are used together, by different threads less often.
+    &PLACES.get_or_init(|| (0..SHARDS).map(|_| Mutex::default()).collect())[i as usize / 64 % SHARDS]
+}
+/// All machines share these: somebody's panic is nobody else's. What is under the lock changes in single steps.
+fn open(i: u32) -> std::sync::MutexGuard<'static, HashMap<u32, Vec<Part>>> {
+    shard(i).lock().unwrap_or_else(|e| e.into_inner())
+}
+/// As `Frame::seems_cold`, by number.
+pub fn seems(i: u32) -> bool {
+    is(i)
+}
+#[inline]
+pub(super) fn is(i: u32) -> bool {
+    COLD.load(Relaxed) != 0 && bits()[i as usize / 64].load(Acquire) >> (i % 64) & 1 != 0
+}
+fn find(s: &HashMap<u32, Vec<Part>>, i: u32) -> Option<Place> {
+    s.get(&(i / 64))?.iter().find(|p| p.left >> (i % 64) & 1 != 0).map(|p| p.place(i % 64))
+}
+fn drop_one(s: &mut HashMap<u32, Vec<Part>>, i: u32) {
+    if let Some(v) = s.get_mut(&(i / 64)) {
+        v.iter_mut().for_each(|p| p.left &= !(1 << (i % 64)));
+        v.retain(|p| p.left != 0);
+        if v.is_empty() {
+            s.remove(&(i / 64));
+        }
+    }
+}
+/// Pages that somebody is reading now, for those who want the same one. Whoever wants another does not wait.
+static ON_ITS_WAY: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static ARRIVED: Condvar = Condvar::new();
+/// While it exists its pages are on their way. However we leave, those who wait go on.
+struct Here<'a>(&'a [u32]);
+impl Drop for Here<'_> {
+    fn drop(&mut self) {
+        ON_ITS_WAY.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| !self.0.contains(x));
+        ARRIVED.notify_all();
+    }
+}
+/// Reads it in. An error: it is as it was, and has no memory.
+#[cold]
+pub(super) fn warm(i: u32) -> Result<(), Unread> {
+    let mut w = ON_ITS_WAY.lock().unwrap_or_else(|e| e.into_inner());
+    while w.contains(&i) {
+        w = ARRIVED.wait(w).unwrap_or_else(|e| e.into_inner());
+    }
+    // Perhaps somebody else was first. If they could not read it, we try ourselves, and are told as well.
+    let place = find(&open(i), i);
+    let Some((from, key)) = place else { return Ok(()) };
+    w.push(i);
+    drop(w);
+    let one = [i];
+    let here = Here(&one);
+    let full = from.of().is_none() && super::resident() >= MOST.load(Relaxed);
+    if full {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| eprintln!("snowglob: the memory limit is reached: pages of images that are on the disk are not read any more"));
+    }
+    // No lock while the disk works: it may take seconds, and all machines share them.
+    // SAFETY: whoever calls us holds the frame, and until the bit is gone everybody else waits above.
+    let to: &mut [u8; PAGE_SIZE] = unsafe { &mut *frames().ptr(i).cast() };
+    // The control of a test (PK_FULLWRITES=1): a page that isn't read at the limit is written all the same, and costs the host
+    // memory, as point 2 of the second outside review found it.
+    if full && crate::switch("PK_FULLWRITES").is_ok() {
+        to.fill(0);
+    }
+    // A source that crashes is one that cannot read. We may be anywhere in our kernel, with the lock of a machine: nothing may unwind.
+    let read = !full && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| from.read(key, to))).unwrap_or(false);
+    if read {
+        // It adds to `net`, so that a machine that reads much is looked at as often as one that writes much.
+        there(i, &*from);
+    }
+    if !read && !full {
+        // Perhaps a part of it was read. It goes back before others may look: nobody counts this memory.
+        frames().empty(i, 1);
+    }
+    drop(here);
+    read.then_some(()).ok_or(Unread)
+}
+pub(super) fn forget(i: u32) {
+    // `free_bit` takes off what it never counted.
+    super::super::net_add(1);
+    drop_one(&mut open(i), i);
+    bits()[i as usize / 64].fetch_and(!(1 << (i % 64)), Release);
+    COLD.fetch_sub(1, Relaxed);
+    frames().away.fetch_sub(1, Relaxed);
+}
+/// Its contents are in memory now.
+fn there(i: u32, from: &dyn Source) {
+    if let Some(n) = from.of() {
+        frames().assign(i, n);
+    }
+    forget(i);
+    READ.fetch_add(1, Relaxed);
+}
+/// Frames whose contents are at `from` now, as `first` and those after it: their memory goes, and they count on nobody. The caller
+/// holds every reference to them, nobody has them mapped, and nobody looks at them meanwhile.
+pub fn send(v: &[u32], from: &Arc<dyn Source>, first: u64) {
+    let mut v: Vec<(u32, u64)> = v.iter().copied().zip(first..).filter(|&(i, _)| !is(i)).collect();
+    v.sort_unstable();
+    let idx: Vec<u32> = v.iter().map(|x| x.0).collect();
+    note(&idx, from, v.iter().map(|x| x.1).collect());
+    for r in idx.chunk_by(|a, b| *b == a + 1) {
+        frames().empty(r[0], r.len());
+    }
+    frames().nobody(&idx);
+    super::super::net_add(-(idx.len() as i64));
+}
+/// Read frames back that are still away, `step` with one call: number and key, by key. The caller holds a reference to each. Whoever
+/// looks at one meanwhile waits.
+pub fn bring(v: &[(u32, u64)], from: &Arc<dyn Source>, step: usize) {
+    // Somebody may have read one, or be about to.
+    let w = ON_ITS_WAY.lock().unwrap_or_else(|e| e.into_inner());
+    let v: Vec<(u32, u64)> = v.iter().copied().filter(|x| !w.contains(&x.0) && is(x.0)).collect();
+    drop(w);
+    for c in v.chunk_by(|a, b| b.1 == a.1 + 1).flat_map(|c| c.chunks(step)) {
+        let mut w = ON_ITS_WAY.lock().unwrap_or_else(|e| e.into_inner());
+        // Since then too: these are read one by one, when somebody looks at them.
+        let ours = |&(i, key): &(u32, u64)| !w.contains(&i) && find(&open(i), i).is_some_and(|(s, k)| k == key && Arc::ptr_eq(&s, from));
+        if !c.iter().all(ours) {
+            continue;
+        }
+        let list: Vec<u32> = c.iter().map(|x| x.0).collect();
+        w.extend(&list);
+        drop(w);
+        let _here = Here(&list);
+        let to: Vec<*mut u8> = c.iter().map(|x| frames().ptr(x.0)).collect();
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| from.read_many(c[0].1, &to))).unwrap_or(false);
+        for &(i, _) in c {
+            if read {
+                there(i, &**from);
+            } else {
+                frames().empty(i, 1);
+            }
+        }
+    }
+}
+/// From now on these, in ascending order, are cold.
+fn note(v: &[u32], from: &Arc<dyn Source>, keys: Vec<u64>) {
+    COLD.fetch_add(v.len(), Relaxed);
+    frames().away.fetch_add(v.len(), Relaxed);
+    let from = Arc::new(From { source: from.clone(), keys });
+    let mut first = 0;
+    for c in v.chunk_by(|a, b| a / 64 == b / 64) {
+        let all = c.iter().fold(0, |m, i| m | 1u64 << (i % 64));
+        open(c[0]).entry(c[0] / 64).or_default().push(Part { all, left: all, from: from.clone(), first });
+        bits()[c[0] as usize / 64].fetch_or(all, Release);
+        first += c.len();
+    }
+}
+/// `(cold frames, frames read)`.
+pub fn stats() -> (usize, usize) {
+    (COLD.load(Relaxed), READ.load(Relaxed))
+}
+impl Frame {
+    /// New frames, in ascending order, for pages of `from`, without memory until they are looked at.
+    pub fn cold(from: &Arc<dyn Source>, keys: &[u64]) -> Vec<Frame> {
+        // On nobody's account, though they are made for somebody: they have no memory, and who reads them is not who made them.
+        let _nobody = super::super::count_on(0);
+        let v = frames().alloc_run(keys.len());
+        super::super::net_add(-(v.len() as i64));
+        // They come in long runs: sorting those takes a tenth of the time.
+        let mut runs: Vec<&[u32]> = v.chunk_by(|a, b| *b == a + 1).collect();
+        runs.sort_unstable_by_key(|r| r[0]);
+        let v = runs.concat();
+        for r in v.chunk_by(|a, b| *b == a + 1) {
+            frames().empty(r[0], r.len());
+        }
+        note(&v, from, keys.to_vec());
+        v.into_iter().map(Frame).collect()
+    }
+    /// Nobody has looked at it yet: where it comes from.
+    pub fn is_cold(&self) -> Option<Place> {
+        is(self.0).then(|| find(&open(self.0), self.0)).flatten()
+    }
+    /// As `is_cold().is_some()`, for a hint.
+    pub fn seems_cold(&self) -> bool {
+        is(self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Frame;
+    use std::sync::{
+        atomic::{AtomicU32, Ordering::SeqCst},
+        Arc,
+    };
+    struct From(Vec<AtomicU32>);
+    impl Source for From {
+        fn read(&self, key: u64, to: &mut [u8; PAGE_SIZE]) -> bool {
+            assert!(to.iter().all(|&b| b == 0), "memory of somebody else");
+            self.0[key as usize].fetch_add(1, SeqCst);
+            std::thread::yield_now();
+            to.chunks_mut(8).for_each(|c| c.copy_from_slice(&(key * 3 + 1).to_le_bytes()));
+            true
+        }
+    }
+    /// A page that cannot be read shows zeros and tells everyone who looks, and is read after all once that works.
+    #[test]
+    fn lost_pages() {
+        struct Bad(AtomicU32);
+        impl Source for Bad {
+            fn read(&self, _: u64, to: &mut [u8; PAGE_SIZE]) -> bool {
+                to.fill(3);
+                self.0.fetch_add(1, SeqCst) >= 4
+            }
+        }
+        let v = Frame::cold(&(Arc::new(Bad(AtomicU32::new(0))) as Arc<dyn Source>), &[1, 2]);
+        for _ in 0..2 {
+            assert!(v[0].read() == Err(Unread) && v[0].is_cold().is_some());
+            // Whoever doesn't ask gets no zeroes either.
+            assert!(std::panic::catch_unwind(|| v[1].bytes()[0]).is_err());
+        }
+        assert!(v[0].bytes().iter().all(|&b| b == 3) && v[0].is_cold().is_none());
+    }
+    /// New cold frames between old ones that are still cold.
+    #[test]
+    fn mixed_ages() {
+        let from: Arc<dyn Source> = Arc::new(From((0..9000).map(|_| AtomicU32::new(0)).collect()));
+        let mut have: Vec<(u64, Frame)> = vec![];
+        for round in 0..9u64 {
+            let keys: Vec<u64> = (round * 1000..round * 1000 + 1000).collect();
+            have.extend(keys.iter().copied().zip(Frame::cold(&from, &keys)));
+            let mut n = round;
+            have.retain(|(k, f)| {
+                n += 1;
+                if n % 5 == 0 {
+                    assert!(f.bytes().chunks(8).all(|c| c == (k * 3 + 1).to_le_bytes()), "page {k}");
+                }
+                n % 3 != 0
+            });
+        }
+        assert!(have.iter().filter(|x| x.1.seems_cold()).all(|(k, f)| f.is_cold().unwrap().1 == *k));
+        assert!(have.iter().all(|(k, f)| f.bytes().chunks(8).all(|c| c == (k * 3 + 1).to_le_bytes())));
+        assert!(have.iter().all(|x| !x.1.seems_cold()));
+    }
+    /// Read once, whoever looks first; not at all if nobody looks; never shows what was in the memory before.
+    #[test]
+    fn cold_pages() {
+        // Dirty memory with holes for the new frames.
+        let mut dirt: Vec<_> = (0..3000).map(|_| Frame::from_slice(&[7; PAGE_SIZE])).collect();
+        let mut n = 0;
+        dirt.retain(|_| {
+            n += 1;
+            n % 3 == 0
+        });
+        let from = Arc::new(From((0..2000).map(|_| AtomicU32::new(0)).collect()));
+        let keys: Vec<u64> = (0..2000).collect();
+        let v = Frame::cold(&(from.clone() as Arc<dyn Source>), &keys);
+        assert!(v.iter().zip(&keys).all(|(f, k)| f.is_cold().is_some_and(|p| p.1 == *k)));
+        std::thread::scope(|s| {
+            for t in 0..4 {
+                let v = &v;
+                s.spawn(move || {
+                    for k in (0..2000).map(|i| (i * 7 + t) % 2000).filter(|k| k % 5 != 0) {
+                        assert!(v[k].bytes().chunks(8).all(|c| c == (k as u64 * 3 + 1).to_le_bytes()), "page {k}");
+                    }
+                });
+            }
+        });
+        for (k, n) in from.0.iter().enumerate() {
+            assert_eq!(n.load(SeqCst), (k % 5 != 0) as u32, "page {k}");
+        }
+        assert!(v.iter().filter(|f| f.is_cold().is_some()).count() == 400);
+        let mut w = v[5].clone();
+        w.make_mut()[0] = 9;
+        assert_eq!((v[5].bytes()[0], w.bytes()[0]), (16, 9));
+        drop((v, w));
+        assert!(dirt.iter().all(|f| f.bytes() == &[7; PAGE_SIZE]));
+        // Given up unread and used again: ordinary frames.
+        let v: Vec<_> = (0..4000).map(|_| Frame::zeroed()).collect();
+        assert!(v.iter().all(|f| !f.seems_cold() && f.bytes() == &[0; PAGE_SIZE]));
+    }
+    /// A source that crashes loses its page and nothing else: neither the thread that looks nor the machines whose pages lie nearby.
+    #[test]
+    fn a_source_that_crashes_blocks_nobody() {
+        struct Bad;
+        impl Source for Bad {
+            fn read(&self, key: u64, to: &mut [u8; PAGE_SIZE]) -> bool {
+                to[..9].fill(9);
+                assert_ne!(key, 3, "on purpose");
+                to.fill(1);
+                true
+            }
+        }
+        let from: Arc<dyn Source> = Arc::new(Bad);
+        let v = Frame::cold(&from, &(0..64 * SHARDS as u64).map(|i| if i < 64 { 3 } else { 5 }).collect::<Vec<_>>());
+        for f in &v[..64] {
+            assert!(f.read().is_err() && f.is_cold().is_some());
+        }
+        // Every part, whichever of them the first 64 lie in.
+        assert!(v[64..].iter().all(|f| f.bytes().iter().all(|&b| b == 1)));
+    }
+    /// A disk that takes long for one page holds up who wants that page, and nobody else: neither those whose pages lie beside it nor any other
+    /// machine. And it is asked once, however many want the page.
+    #[test]
+    fn a_slow_page_holds_up_only_who_wants_it() {
+        use std::time::{Duration, Instant};
+        struct Slow(AtomicU32);
+        impl Source for Slow {
+            fn read(&self, key: u64, to: &mut [u8; PAGE_SIZE]) -> bool {
+                if key == 0 {
+                    self.0.fetch_add(1, SeqCst);
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
+                to.fill(key as u8 + 1);
+                true
+            }
+        }
+        let slow = Arc::new(Slow(AtomicU32::new(0)));
+        let from: Arc<dyn Source> = slow.clone();
+        let v = Frame::cold(&from, &(0..200).collect::<Vec<_>>());
+        std::thread::scope(|t| {
+            for _ in 0..3 {
+                t.spawn(|| assert!(v[0].bytes().iter().all(|&b| b == 1)));
+            }
+            while slow.0.load(SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            let begin = Instant::now();
+            for (i, f) in v.iter().enumerate().skip(1) {
+                assert_eq!(f.bytes()[9], i as u8 + 1);
+            }
+            // Those that go need not wait either.
+            drop(Frame::cold(&from, &[7; 100]));
+            assert!(begin.elapsed() < Duration::from_millis(700), "waited {:?} for somebody else's page", begin.elapsed());
+        });
+        assert_eq!(slow.0.load(SeqCst), 1);
+    }
+}

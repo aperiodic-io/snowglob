@@ -1,0 +1,16 @@
+200 text/plain 7 b'file a\n'
+True
+404 File not found
+True {'path': '/p?q=1', 'len': 100000, 'sum': 100000}
+GET 200 7
+HEAD 200 0
+POST 201 36
+DELETE 501 359
+{1024000} 20
+b'<!DOCTYPE HTML>\n<html lang="en">\n    <head>\n        <meta ch'
+[200, 201, 400, 404, 501]
+[Errno 111] Connection refused
+1 LINE 0
+1 LINE 1
+1 LINE 2
+[exit 0]

@@ -1,0 +1,19 @@
+pthread_cancel(t) = 0
+r == PTHREAD_CANCELED: yes
+cleaned = 11
+pthread_cancel(t) = 0
+r == PTHREAD_CANCELED: yes
+pthread_cancel(t) = 0
+r == PTHREAD_CANCELED: yes
+pthread_kill(t, SIGUSR1) = 0
+got = 1
+gotby = 2
+gotby = 1
+pthread_kill(t, SIGUSR1) = 0
+SIGUSR1
+r = 3
+syscall(SYS_gettid) == getpid(): yes
+pthread_kill(pthread_self(), 0) = 0
+syscall(SYS_tgkill, getpid(), 99999999, 0) = -1 ESRCH
+syscall(SYS_tgkill, -1, 1, 0) = -1 EINVAL
+[exit 0]

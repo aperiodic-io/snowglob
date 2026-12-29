@@ -1,0 +1,201 @@
+//! A machine and its copies share every page until one of them writes to it. When our kernel writes for a guest (`read` into its memory), it goes
+//! by its own table of pages, not by the mappings of the process: this looks at that way. On 27 December 2026 a planted fault there (each page
+//! that was read may be written to) went past all tests that copy machines; only `reads` noticed, which forks processes.
+#![cfg(feature = "native")]
+use snowglob_crystal::smp::Smp;
+use snowglob_crystal::*;
+use snowglob_flurry::host as native;
+use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering::Relaxed;
+
+fn machine() -> Machine {
+    let dir = std::env::temp_dir().join(format!("snowglob-copies-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (src, exe) = (concat!(env!("CARGO_MANIFEST_DIR"), "/tests/copies/guest.c"), dir.join("g"));
+    assert!(Command::new("gcc").args(["-O2", "-static", "-w", src, "-o"]).arg(&exe).status().unwrap().success());
+    let mut fs = snowglob_fs::Fs::new();
+    let i = fs.create(snowglob_fs::ROOT, b"g", 0o755, &snowglob_fs::Cred::root()).unwrap();
+    fs.write_at(i, 0, &std::fs::read(&exe).unwrap()).unwrap();
+    std::fs::remove_dir_all(dir).ok();
+    let cfg = Config { hostname: "m".into(), mem_limit_frames: 16384, max_procs: 8, seed: [7; 32], wall_ns: 1_750_000_000_000_000_000 };
+    let mut m = Machine::new(fs, cfg);
+    let (stdin, stdout, stderr) = (Io::Null, Io::Pipe, Io::Pipe);
+    m.spawn(Spawn {
+        argv: vec![b"/g".to_vec()],
+        env: vec![],
+        cwd: b"/".to_vec(),
+        uid: 0,
+        gid: 0,
+        groups: vec![],
+        stdin,
+        stdout,
+        stderr,
+        tty: false,
+    })
+    .unwrap();
+    m
+}
+/// Let `s` run for three more rounds, so that it has looked at each page twice and written to it. What it says if it doesn't get there.
+fn go(s: &Smp) -> Result<(), String> {
+    let (mut out, mut end) = (vec![], false);
+    let done = |out: &[u8]| String::from_utf8_lossy(out).matches("round\n").count() >= 3;
+    s.drive_for(20_000_000_000, |_, e| {
+        match e {
+            Event::Output { data, .. } => out.extend_from_slice(data),
+            Event::Exit { .. } => end = true,
+            _ => {}
+        }
+        end || done(&out)
+    });
+    let said = String::from_utf8_lossy(&out);
+    if said.contains("WRONG") || end || !done(&out) {
+        Err(said.lines().last().unwrap_or("nothing in 20 s").to_string())
+    } else {
+        Ok(())
+    }
+}
+#[test]
+#[ignore = "one case, started by the tests below"]
+fn one() {
+    native::NCPU.store(2, Relaxed);
+    native::start();
+    let copy = |s: &Smp| {
+        s.freeze();
+        let c = Smp::new(s.with(|m, _| m.clone()), 2, None);
+        s.thaw();
+        c
+    };
+    let first = Smp::new(machine(), 2, None);
+    first.start();
+    let mut bad = go(&first).err().map(|e| format!("before any copy: {e}")).into_iter().collect::<Vec<_>>();
+    for i in 0..10 {
+        // `later` stays as it is while the other two write; then it goes on, and must find what was there when it was made.
+        let (now, later) = (copy(&first), copy(&first));
+        for (who, s) in [("the original", &first), ("a copy", &now), ("a copy that waited", &later), ("the original, again", &first)] {
+            if !std::ptr::eq(s, &first) {
+                s.start();
+            }
+            bad.extend(go(s).err().map(|e| format!("{who}, {i}: {e}")));
+        }
+        if !bad.is_empty() {
+            break;
+        }
+    }
+    println!("COPIES {}", if bad.is_empty() { "ok".into() } else { bad.join("; ") });
+    // SAFETY: the guests are still at work, and nothing here is worth an orderly end.
+    unsafe { libc::_exit(0) }
+}
+/// Linux copies the machine while a guest runs, beside its turn: that must end the machine, not give a copy that goes on changing.
+#[test]
+#[ignore = "one case, started by the test below"]
+fn aside() {
+    native::NCPU.store(2, Relaxed);
+    native::start();
+    let s = Smp::new(machine(), 2, None);
+    s.start();
+    println!("COPIES {:?}", go(&s));
+    // SAFETY: as above.
+    unsafe { libc::_exit(0) }
+}
+fn run(env: &[(&str, &str)]) -> String {
+    let (l, said) = run_one("one", env);
+    assert!(!l.is_empty(), "no result: {said}");
+    l
+}
+/// Its result, empty if it didn't come that far, and what it complained of.
+fn run_one(what: &str, env: &[(&str, &str)]) -> (String, String) {
+    let mut c = Command::new(std::env::current_exe().unwrap());
+    c.args(["--exact", what, "--ignored", "--nocapture"]).envs(env.iter().copied()).stdin(Stdio::null());
+    let out = c.output().unwrap();
+    let all = String::from_utf8_lossy(&out.stdout).into_owned();
+    let l = all.lines().find_map(|l| l.find("COPIES").map(|i| l[i..].to_string()));
+    let l = l.unwrap_or_default();
+    println!("{l}");
+    (l, String::from_utf8_lossy(&out.stderr).into_owned())
+}
+#[test]
+fn what_a_call_writes_in_one_machine_no_copy_sees() {
+    assert_eq!(run(&[]), "COPIES ok");
+}
+/// The control: our kernel takes each page that it has read for one that it may write to.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_kernel_that_writes_to_shared_pages_is_noticed() {
+    let l = run(&[("PK_ALLWRITE", "1")]);
+    assert!(l.contains("WRONG in round"), "the control found nothing: {l}");
+    assert!(!l.contains("before any copy"), "not the copies' fault: {l}");
+}
+/// Review 4, 27 December 2026: the rule against copies held in the turn of Linux only, not in what else the engine asks it.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_copy_beside_a_turn_ends_the_machine() {
+    let (l, said) = run_one("aside", &[("PK_COPYASIDE", "1")]);
+    assert_eq!(l, "", "the machine went on: {said}");
+    assert!(said.contains("a copy of a machine that may be running"), "{said}");
+    assert_eq!(run_one("aside", &[]).0, "COPIES Ok(())", "without the fault");
+}
+/// Processor time of the processes that we and ours have started, in ticks of 10 ms: the guests' own, which our kernel need not hear of.
+fn guests() -> u64 {
+    let all: Vec<(u32, u32, u64)> = std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| {
+            let pid = e.ok()?.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let f: Vec<_> = stat.rsplit(')').next()?.split_whitespace().collect();
+            Some((pid, f[1].parse().ok()?, f[11].parse::<u64>().ok()? + f[12].parse::<u64>().ok()?))
+        })
+        .collect();
+    let (mut ours, mut n) = (vec![std::process::id()], 0);
+    while n < ours.len() {
+        let of = ours[n];
+        ours.extend(all.iter().filter(|p| p.1 == of).map(|p| p.0));
+        n += 1;
+    }
+    all.iter().filter(|p| ours[1..].contains(&p.0)).map(|p| p.2).sum()
+}
+/// While the host works on a machine at rest, no CPU enters a guest, however much two want to: `with` allows a copy because of that.
+#[test]
+#[ignore = "one case, started by the test below"]
+fn still() {
+    native::NCPU.store(2, Relaxed);
+    native::start();
+    let s = Smp::new(machine(), 2, None);
+    s.start();
+    go(&s).unwrap();
+    // As long as they need for 20 ticks while they may, which a busy host decides; then as long again while they may not.
+    let (a, t0) = (guests(), std::time::Instant::now());
+    let short = std::time::Duration::from_millis(20);
+    while guests() < a + 20 && t0.elapsed().as_secs() < 60 {
+        std::thread::sleep(short);
+    }
+    let (b, long) = (guests(), t0.elapsed());
+    let pause = || std::thread::sleep(long);
+    s.freeze();
+    // `thaw` rings for the CPUs, and they come while we are in there.
+    let (c, d) = std::thread::scope(|t| {
+        let (ready, go) = std::sync::mpsc::channel();
+        let s = &s;
+        t.spawn(move || {
+            go.recv().unwrap();
+            s.thaw();
+        });
+        s.with(|m, _| {
+            ready.send(()).unwrap();
+            let c = guests();
+            pause();
+            let d = guests();
+            drop(m.clone());
+            (c, d)
+        })
+    });
+    let on = go(&s);
+    println!("COPIES {} ticks while they may, {} meanwhile, then {on:?}", b - a, d - c);
+    // SAFETY: as above.
+    unsafe { libc::_exit(0) }
+}
+#[test]
+fn nobody_runs_while_the_host_copies() {
+    let l = run_one("still", &[]).0;
+    let n: Vec<u64> = l.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+    assert!(n[0] >= 20 && n[1] <= 1 && l.ends_with("Ok(())"), "{l}");
+}

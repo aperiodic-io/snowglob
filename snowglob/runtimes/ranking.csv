@@ -1,0 +1,25 @@
+rank,feature,tests_blocked,programs_asking,calls,tests,programs,note
+1,Outbound TCP and DNS,7,0,0,net-dns net-dns-musl net-pip net-uv net-npm net-git net-curl,,design in docs/NETWORK.md
+2,ELF loader: zero to the end of the last page,7,0,0,java maven gradle tomcat solr ubuntu-24.04 rockylinux,,"glibc 2.39 of Ubuntu 24.04 and RHEL 10 crashes in ld.so; one line, in kernel-fixes.patch"
+3,Vector extension and the rest of RVA23,1,7,88967,ubuntu-latest,"numpy, pandas, Node, Go, Bun, Deno, Chromium",ubuntu:latest stops with SIGILL without V; everything else picks vector code at run time and only runs slower
+4,TCGETS2 terminal ioctls,1,3,39,terminal-glibc-new,"Bun, Deno, Chromium","glibc 2.42 and later has no other isatty or tcgetattr: terminals look like files, no line editing or colours; in kernel-fixes.patch"
+5,"UDP connect on AF_INET6 sockets: v4-mapped source, AF_UNSPEC reset",1,2,8,httpd,"PHP, Chromium",glibc getaddrinfo aborts; in kernel-fixes.patch
+6,/proc/PID/task link count is 2 + threads,1,1,14,chromium,Chromium,Chromium counts its threads this way and aborts; in kernel-fixes.patch
+7,riscv_hwprobe,0,29,10751,,"Python, numpy, pandas, requests, duckdb, pip install, uv install, Node, npm install, Go, Rust, Java, Ruby, Perl, PHP, gcc/make, git, redis, sqlite, nginx, Bun, Deno, Chromium, DNS lookup (glibc), pip install (network), uv install (network), npm install (network), git clone (HTTPS), HTTPS API (curl)","glibc, Go, Java and others choose code by it and fall back to plain RV64GC; Chromium asks over 10,000 times"
+8,set_robust_list,0,27,232,,"numpy, pandas, requests, duckdb, pip install, uv install, Node, npm install, Rust, Java, Ruby, Perl, PHP, gcc/make, git, redis, sqlite, nginx, Bun, Deno, Chromium, DNS lookup (glibc), pip install (network), uv install (network), npm install (network), git clone (HTTPS), HTTPS API (curl)","glibc, at the start of every process and thread; matters for robust mutexes when their owner dies"
+9,rseq,0,26,167,,"numpy, pandas, requests, duckdb, pip install, uv install, Node, npm install, Rust, Ruby, Perl, PHP, gcc/make, git, redis, sqlite, nginx, Bun, Deno, Chromium, DNS lookup (glibc), pip install (network), uv install (network), npm install (network), git clone (HTTPS), HTTPS API (curl)",glibc start-up; used for sched_getcpu and by allocators
+10,clone3,0,20,65,,"numpy, pandas, requests, duckdb, uv install, Node, npm install, Rust, Java, Ruby, PHP, gcc/make, git, redis, Bun, Deno, Chromium, uv install (network), npm install (network), git clone (HTTPS)",glibc falls back to clone
+11,CPU count and topology in /sys/devices/system/cpu,0,14,57,,"pandas, duckdb, Node, npm install, Java, git, nginx, Bun, Deno, Chromium, uv install (network), npm install (network), git clone (HTTPS), numpy","glibc get_nprocs, thread pools and allocators; fall back to sched_getaffinity"
+12,"cgroup v2 limits: /sys/fs/cgroup, cpu.max, memory.max",0,12,514,,"Java, pandas, duckdb, uv install, Rust, Deno, uv install (network), Bun, Chromium, Node, npm install, npm install (network)",sizes of heaps and thread pools; without it programs use /proc/meminfo
+13,prctl PR_SET_VMA (names of anonymous memory),0,9,1155,,"Node, npm install, Go, Ruby, PHP, Bun, Deno, Chromium, npm install (network)",only for debugging; the reference host rejects it too
+14,Transparent huge page files in /sys/kernel/mm,0,4,270,,"Java, redis, Bun, Go","Java, Go, Bun, Redis; answer 'never'"
+15,madvise MADV_GUARD_INSTALL and MADV_POPULATE_WRITE,0,4,174,,"Bun, Deno, Chromium, Java",guard pages for thread stacks without splitting mappings; falls back to mprotect
+16,NETLINK_ROUTE sockets,0,4,9,,"npm install, Chromium, DNS lookup (glibc), npm install (network)","getifaddrs, glibc address sorting, libuv; read-only link and address dumps are enough"
+17,Small /proc and /sys files,0,4,7,,"Java, Bun, Chromium, redis",constants
+18,io_uring,0,3,26,,"Node, npm install, npm install (network)","libuv asks and falls back; many container runtimes block it, so ENOSYS is fine"
+19,NUMA policy: mbind,0,2,9,,"numpy, pandas","OpenBLAS in numpy; one node, so return 0"
+20,splice,0,2,6,,"Bun, Deno",EINVAL today; Bun and Deno fall back to read and write
+21,inotify,0,1,41,,Chromium,"Chromium here; also file watchers of development servers, which no test covers"
+22,Linux AIO: io_setup,0,1,4,,nginx,nginx start-up; only used with `aio on`
+23,NETLINK_KOBJECT_UEVENT sockets,0,1,2,,Chromium,device events in Chromium; not needed
+24,Landlock,0,1,1,,Chromium,Chromium asks for the version and carries on

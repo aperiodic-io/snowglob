@@ -1,0 +1,10 @@
+bind(L, (void *)&z, sizeof z) = 0
+listen(L, 4) = 0
+connect(c, (void *)&z, sizeof z) = 0
+::1
+write(n, "six", 3) = 3
+read(c, b, 64) = 3
+six
+connect(c, (void *)&a, sizeof a) = 0
+::ffff:127.0.0.1
+[exit 0]

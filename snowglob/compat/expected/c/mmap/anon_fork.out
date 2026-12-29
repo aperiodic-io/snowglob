@@ -1,0 +1,17 @@
+p != MAP_FAILED: yes
+sum(p, n) = 0
+sum(p, n) = 4096
+grandchild 5
+grandchild: exit 0
+child 6144
+child: exit 0
+parent 4096
+madvise(p, n / 2, MADV_DONTNEED) = 0
+sum(p, n) = 2048
+madvise(p + 1, 4096, MADV_DONTNEED) = -1 EINVAL
+huge != MAP_FAILED: yes
+munmap(huge, 1UL << 36) = 0
+(char *)syscall(SYS_brk, h + 10000) == h + 10000: yes
+(char *)syscall(SYS_brk, h) == h: yes
+(char *)syscall(SYS_brk, 1) == h: yes
+[exit 0]

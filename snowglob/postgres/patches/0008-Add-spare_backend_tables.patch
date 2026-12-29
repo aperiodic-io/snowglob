@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] Add spare_backend_tables
+
+Spare backends load the definitions of user tables, so that the first query of
+a session need not.
+---
+ src/backend/postmaster/spare_backend.c    |   1 +
+ src/backend/utils/init/postinit.c         | 102 +++++++++++++++++++++
+ src/backend/utils/misc/guc_tables.c       |  10 ++
+ .../src/backend/utils/misc/postgresql.conf.sample  |   1 +
+ src/include/postmaster/spare_backend.h    |   1 +
+ 5 files changed, 115 insertions(+)
+
+diff --git a/src/backend/postmaster/spare_backend.c b/src/backend/postmaster/spare_backend.c
+index 11a3485..3cfc80a 100644
+--- a/src/backend/postmaster/spare_backend.c
++++ b/src/backend/postmaster/spare_backend.c
+@@ -58,6 +58,7 @@
+ /* GUCs */
+ int			spare_backends = 0;
+ char	   *spare_backend_database = NULL;
++int			spare_backend_tables = 0;
+ 
+ bool		am_spare_backend = false;
+ 
+diff --git a/src/backend/utils/init/postinit.c b/src/backend/utils/init/postinit.c
+index 4538c1c..d217f78 100644
+--- a/src/backend/utils/init/postinit.c
++++ b/src/backend/utils/init/postinit.c
+@@ -29,6 +29,7 @@
+ #include "access/xloginsert.h"
+ #include "catalog/namespace.h"
+ #include "catalog/pg_authid.h"
++#include "catalog/pg_class.h"
+ #include "catalog/pg_collation.h"
+ #include "catalog/pg_database.h"
+ #include "catalog/pg_db_role_setting.h"
+@@ -61,10 +62,13 @@
+ #include "utils/builtins.h"
+ #include "utils/fmgroids.h"
+ #include "utils/guc_hooks.h"
++#include "utils/lsyscache.h"
+ #include "utils/memutils.h"
+ #include "utils/pg_locale.h"
+ #include "utils/portal.h"
+ #include "utils/ps_status.h"
++#include "utils/rel.h"
++#include "utils/relcache.h"
+ #include "utils/snapmgr.h"
+ #include "utils/syscache.h"
+ #include "utils/timeout.h"
+@@ -696,6 +700,102 @@ BaseInit(void)
+ 
+ 
+ #ifndef EXEC_BACKEND
++/*
++ * Load the relation cache entries of up to spare_backend_tables user tables
++ * and their indexes, and what planning a query needs to know about them.
++ *
++ * This only reads catalogs.  In particular, it must not evaluate expressions
++ * of indexes or defaults, since they may call functions of any user.  Tables
++ * that are locked are left out rather than waited for.
++ */
++static void
++LoadUserTables(void)
++{
++	Relation	pg_class;
++	SysScanDesc scan;
++	HeapTuple	tuple;
++	List	   *oids = NIL;
++	ListCell   *lc;
++
++	if (spare_backend_tables == 0)
++		return;
++
++	pg_class = table_open(RelationRelationId, AccessShareLock);
++	scan = systable_beginscan(pg_class, InvalidOid, false, NULL, 0, NULL);
++	while (list_length(oids) < spare_backend_tables &&
++		   HeapTupleIsValid(tuple = systable_getnext(scan)))
++	{
++		Form_pg_class form = (Form_pg_class) GETSTRUCT(tuple);
++
++		if (form->oid >= FirstNormalObjectId &&
++			(form->relkind == RELKIND_RELATION ||
++			 form->relkind == RELKIND_PARTITIONED_TABLE) &&
++			form->relpersistence != RELPERSISTENCE_TEMP)
++			oids = lappend_oid(oids, form->oid);
++	}
++	systable_endscan(scan);
++	table_close(pg_class, AccessShareLock);
++
++	foreach(lc, oids)
++	{
++		Oid			relid = lfirst_oid(lc);
++		Relation	rel;
++		TupleDesc	desc;
++		List	   *indexes;
++		ListCell   *li;
++
++		CHECK_FOR_INTERRUPTS();
++
++		if (!ConditionalLockRelationOid(relid, AccessShareLock))
++			continue;
++		rel = try_table_open(relid, NoLock);
++		if (rel == NULL)
++		{
++			UnlockRelationOid(relid, AccessShareLock);
++			continue;
++		}
++
++		/* Name lookup and permission checks use these */
++		(void) get_relname_relid(RelationGetRelationName(rel),
++								 RelationGetNamespace(rel));
++		(void) SearchSysCacheExists1(RELOID, ObjectIdGetDatum(relid));
++
++		desc = RelationGetDescr(rel);
++		for (int i = 0; i < desc->natts; i++)
++		{
++			Form_pg_attribute att = TupleDescAttr(desc, i);
++
++			if (att->attisdropped)
++				continue;
++			(void) SearchSysCacheExists2(ATTNUM, ObjectIdGetDatum(relid),
++										 Int16GetDatum(att->attnum));
++			(void) SearchSysCacheExists1(TYPEOID, ObjectIdGetDatum(att->atttypid));
++			(void) SearchSysCacheExists3(STATRELATTINH, ObjectIdGetDatum(relid),
++										 Int16GetDatum(att->attnum),
++										 BoolGetDatum(false));
++		}
++
++		/* DROP INDEX CONCURRENTLY may be at work */
++		indexes = RelationGetIndexList(rel);
++		foreach(li, indexes)
++		{
++			Oid			indexid = lfirst_oid(li);
++			Relation	index;
++
++			if (!ConditionalLockRelationOid(indexid, AccessShareLock))
++				continue;
++			index = try_index_open(indexid, NoLock);
++			if (index)
++				index_close(index, AccessShareLock);
++			else
++				UnlockRelationOid(indexid, AccessShareLock);
++		}
++		list_free(indexes);
++		table_close(rel, AccessShareLock);
++	}
++	list_free(oids);
++}
++
+ /*
+  * In a spare backend, look up the kinds of things that the start of a session
+  * and its first query look up, so that the catalogs involved are open and the
+@@ -735,6 +835,8 @@ RehearseSession(void)
+ 	SPI_finish();
+ 	PopActiveSnapshot();
+ 
++	LoadUserTables();
++
+ 	SetUserIdAndSecContext(InvalidOid, 0);
+ }
+ 
+diff --git a/src/backend/utils/misc/guc_tables.c b/src/backend/utils/misc/guc_tables.c
+index c549f9c..de53be5 100644
+--- a/src/backend/utils/misc/guc_tables.c
++++ b/src/backend/utils/misc/guc_tables.c
+@@ -2260,6 +2260,16 @@ struct config_int ConfigureNamesInt[] =
+ 		NULL, NULL, NULL
+ 	},
+ 
++	{
++		{"spare_backend_tables", PGC_SIGHUP, CONN_AUTH_SETTINGS,
++			gettext_noop("Sets the number of user tables that spare backends load the definitions of."),
++			gettext_noop("The first query on one of these tables is then as fast as later ones.")
++		},
++		&spare_backend_tables,
++		0, 0, 100000,
++		NULL, NULL, NULL
++	},
++
+ 	{
+ 		{"reserved_connections", PGC_POSTMASTER, CONN_AUTH_SETTINGS,
+ 			gettext_noop("Sets the number of connection slots reserved for roles "
+diff --git a/src/backend/utils/misc/postgresql.conf.sample b/src/backend/utils/misc/postgresql.conf.sample
+index 11e1b71..e9fdbde 100644
+--- a/src/backend/utils/misc/postgresql.conf.sample
++++ b/src/backend/utils/misc/postgresql.conf.sample
+@@ -67,6 +67,7 @@
+ #superuser_reserved_connections = 3	# (change requires restart)
+ #spare_backends = 0			# backends started ahead of their client
+ #spare_backend_database = 'postgres'	# the database they connect to
++#spare_backend_tables = 0		# user tables whose definitions they load
+ #unix_socket_directories = '/tmp'	# comma-separated list of directories
+ 					# (change requires restart)
+ #unix_socket_group = ''			# (change requires restart)
+diff --git a/src/include/postmaster/spare_backend.h b/src/include/postmaster/spare_backend.h
+index 099c050..7cd5bc5 100644
+--- a/src/include/postmaster/spare_backend.h
++++ b/src/include/postmaster/spare_backend.h
+@@ -17,6 +17,7 @@
+ /* GUCs */
+ extern PGDLLIMPORT int spare_backends;
+ extern PGDLLIMPORT char *spare_backend_database;
++extern PGDLLIMPORT int spare_backend_tables;
+ 
+ /* Is this process a backend that was started as a spare? */
+ extern PGDLLIMPORT bool am_spare_backend;

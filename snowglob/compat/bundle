@@ -1,0 +1,22 @@
+#!/bin/sh
+# Build everything the suite runs: fetch pinned inputs, cross-compile the C tests, unpack the image
+# roots. With --tar also write build/mote-compat.tar.gz, which holds the guest roots and needs no
+# toolchain on the machine that runs the tests.
+#
+# Debian/Ubuntu packages: gcc-riscv64-linux-gnu libc6-dev-riscv64-cross make python3
+#                         qemu-user-static iproute2          (for the reference adapter)
+set -eu
+cd "$(dirname "$0")"
+command -v riscv64-linux-gnu-gcc >/dev/null || {
+    echo "missing: apt-get install gcc-riscv64-linux-gnu libc6-dev-riscv64-cross" >&2; exit 1; }
+[ -d build/sysroot-musl ] || ./fetch.py musl
+[ -d build/roots/python ] || ./fetch.py images
+[ -d build/cpython ] || ./fetch.py cpython
+make --no-print-directory -s -j"$(nproc)" all
+./run --list >/dev/null
+echo "$(find build/roots/c/glibc build/roots/c/musl -type f | wc -l) test programs in build/roots/c"
+if [ "${1-}" = --tar ]; then
+    ./run --install
+    tar -C build -czf build/mote-compat.tar.gz roots/c roots/alpine roots/python
+    ls -l build/mote-compat.tar.gz
+fi

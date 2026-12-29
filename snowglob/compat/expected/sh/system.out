@@ -1,0 +1,52 @@
+A=1
+B=2
+bar
+X=y
+[]
+uid=0(root) gid=0(root)
+65534
+nobody
+1
+1
+root
+compat
+riscv64
+Linux
+compat
+3.25
+name arg 2
+ppid
+5
+8
+not a tty
+1
+TERM
+0
+0
+1024
+100
+100
+/bin/ls
+1
+char
+1
+1709208000
+Su Mo Tu We Th Fr Sa
+             1  2  3
+y
+/tmp/t
+/tmp/t
+ps lists the shell
+1
+1
+1
+1
+1
+x
+0
+1
+setsid
+chroot
+nohup
+3
+[exit 0]

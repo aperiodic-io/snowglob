@@ -1,0 +1,23 @@
+[package]
+name = "snowglob-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Outbound networking for guests: policy, name table, and the broker that owns the host sockets"
+
+[dependencies]
+snowglob-dome.workspace = true
+libc.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zeroize = "1"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+time = { version = "0.3", default-features = false }
+
+# The proofs: verify/edges/README.md.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

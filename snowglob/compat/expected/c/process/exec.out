@@ -1,0 +1,21 @@
+argc 4: [custom name] [show] [] [two words]
+env: [A=1] [EMPTY=]
+mask usr1 1, usr1 default, usr2 ignored, pending 0
+umask 77
+exec: exit 42
+argc 2: [fd] [show]
+env: [A=1] [EMPTY=]
+mask usr1 1, usr1 default, usr2 ignored, pending 0
+umask 77
+fexecve: exit 42
+argc 4: [show arg] [./script] [script-arg]
+script: exit 43
+execve("missing", a, env) = -1 ENOENT
+execve(".", a, env) = -1 EACCES
+execve("script/x", a, env) = -1 ENOTDIR
+execve("text", a, env) = -1 ENOEXEC
+execve("empty", a, env) = -1 ENOEXEC
+execve("badelf", a, env) = -1 ENOEXEC
+execve("badinterp", a, env) = -1 ENOENT
+execve("noexec", a, env) = -1 EACCES
+[exit 0]

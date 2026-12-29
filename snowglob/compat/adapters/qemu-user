@@ -1,0 +1,66 @@
+#!/bin/sh
+# adapter: qemu-user. Runs one linux/riscv64 program inside an image root on this machine's kernel.
+#
+#   qemu-user [--env K=V]... [--cwd DIR] ROOT PROGRAM [ARG]...
+#
+# See README.md, "Adapter contract". Needs root (namespaces, chroot, binfmt_misc).
+# `native` is this script under another name: same sandbox, but no emulator, for x86-64 roots.
+set -eu
+self=$(basename "$0")
+envs= cwd=/
+nl='
+'
+while :; do case "${1-}" in
+    --env) envs="$envs$2$nl"; shift 2;;
+    --cwd) cwd=$2; shift 2;;
+    *) break;;
+esac; done
+root=$(cd "$1" && pwd); shift
+
+if [ "$self" = qemu-user ]; then
+    B=/proc/sys/fs/binfmt_misc
+    [ -e $B/register ] || mount -t binfmt_misc none $B 2>/dev/null || :
+    if [ ! -e $B/mote-compat-riscv64 ]; then
+        q=${QEMU:-$(command -v qemu-riscv64-static || command -v qemu-riscv64)}
+        # P: keep argv[0]. F: open the emulator now, so it need not exist inside the root.
+        # C: honour set-uid bits of the program, not of the emulator.
+        # A parallel run may have registered it first; that is fine.
+        printf '%s' ":mote-compat-riscv64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xf3\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:$q:PFC" \
+            > $B/register 2>/dev/null || [ -e $B/mote-compat-riscv64 ]
+    fi
+fi
+
+export COMPAT_ROOT="$root" COMPAT_ENVS="$envs" COMPAT_CWD="$cwd"
+# Process 1 of the pid namespace is this shell, not the program: a real pid 1 ignores signals.
+exec unshare --mount --pid --net --ipc --uts --fork --kill-child -- /bin/sh -c '
+set -eu
+umask 022
+n=/mnt
+mount --make-rprivate /
+mount -t tmpfs -o mode=755 none $n
+mkdir $n/up $n/work $n/r
+mount -t overlay -o lowerdir="$COMPAT_ROOT",upperdir=$n/up,workdir=$n/work none $n/r
+r=$n/r
+mkdir -p $r/proc $r/dev $r/tmp $r/sys
+mount -t proc proc $r/proc
+mount -t tmpfs -o mode=1777 none $r/tmp
+mount -t tmpfs -o mode=755 none $r/dev
+for d in null zero full random urandom tty; do : > $r/dev/$d; mount --bind /dev/$d $r/dev/$d; done
+mkdir -m 1777 $r/dev/shm; mount -t tmpfs -o mode=1777 none $r/dev/shm
+mkdir $r/dev/pts; mount -t devpts -o newinstance,ptmxmode=0666,mode=620 none $r/dev/pts
+ln -s pts/ptmx $r/dev/ptmx
+ln -s /proc/self/fd $r/dev/fd
+for i in 0:stdin 1:stdout 2:stderr; do ln -s /proc/self/fd/${i%%:*} $r/dev/${i#*:}; done
+hostname compat
+ip link set lo up
+mkdir -p $r$COMPAT_CWD
+ulimit -c 0; ulimit -n 1024
+IFS="
+"
+set -f
+e=$COMPAT_ENVS cwd=$COMPAT_CWD unshare=$(command -v unshare)
+set +e
+setsid -w env -i PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root $e \
+    "$unshare" --root="$r" --wd="$cwd" -- "$@"
+exit $?
+' sh "$@"

@@ -1,0 +1,16 @@
+[3, 1, 2] [1, 2, 3]
+timeout
+(ValueError('in a task'),)
+1225 True
+[True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True]
+b'UNIX'
+ConnectionRefusedError 111
+210000 0
+[0, 1, 2, 3, 4, 5]
+-9
+_UnixSelectorEventLoop 42
+signal
+b'datagram'
+b'raw'
+cancelled
+[exit 0]

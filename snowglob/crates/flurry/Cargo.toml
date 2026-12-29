@@ -1,0 +1,30 @@
+[package]
+name = "snowglob-flurry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["native"]
+# amd64 guests as native code in confined processes. The only engine; the switch goes later.
+native = ["snowglob-flake/native", "snowglob-fs/native", "snowglob-dome/native", "dep:libc"]
+# For tests only: `native::fuzz_frame`, what a hostile confined process may write into its control pages.
+hostile = ["native", "snowglob-flake/hostile"]
+# For the tests of snowglob-crystal: address spaces that no program could make.
+tests = []
+
+[dependencies]
+snowglob-seal.workspace = true
+snowglob-glint.workspace = true
+snowglob-flake.workspace = true
+snowglob-fs.workspace = true
+snowglob-dome.workspace = true
+libc = { workspace = true, optional = true }
+
+[dev-dependencies]
+libc.workspace = true
+
+# The proofs: verify/README.md.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_keep_ghost)"] }

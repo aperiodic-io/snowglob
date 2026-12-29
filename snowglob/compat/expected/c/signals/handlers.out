@@ -1,0 +1,27 @@
+sigaction(SIGUSR1, &a, 0) = 0
+count = 1
+sigaction(SIGUSR1, 0, &o) = 0
+o.sa_handler == h: yes
+o.sa_handler == SIG_DFL: yes
+got SIGUSR1
+last.si_code == SI_USER: yes
+last.si_pid == getpid(): yes
+last.si_uid = 0
+got SIGUSR1
+last.si_code == SI_TKILL: yes
+got SIGRTMIN+1
+sigqueue(getpid(), SIGRTMIN + 1, v) = 0
+last.si_code == SI_QUEUE: yes
+last.si_value.sival_int = 1234
+got SIGCHLD
+last.si_pid == p: yes
+last.si_code == CLD_EXITED: yes
+last.si_status = 6
+sigaction(SIGKILL, &a, 0) = -1 EINVAL
+sigaction(SIGSTOP, &a, 0) = -1 EINVAL
+sigaction(999, &a, 0) = -1 EINVAL
+sigaction(SIGKILL, 0, &o) = 0
+kill(getpid(), 999) = -1 EINVAL
+kill(getpid(), 0) = 0
+kill(99999999, 0) = -1 ESRCH
+[exit 0]

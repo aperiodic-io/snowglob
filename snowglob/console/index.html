@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>snowglob: Linux machines as plain data</title>
+<meta name="description" content="Run Linux programs in machines that are ordinary values: copy to boot, keep to undo, drop to stop. No KVM and no root needed.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="css/fonts/familjen.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/theme.js"></script>
+<script type="module" src="js/home.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div id="strips" role="status"></div>
+<header class="top">
+  <a class="brand" href="index.html" aria-label="snowglob, home"><span id="lamp" class="lamp" aria-hidden="true"></span>snowglob</a>
+  <nav aria-label="Main">
+    <a href="docs.html">Quickstart</a>
+    <a href="console.html">Console</a>
+  </nav>
+  <button type="button" id="theme" class="theme">Theme</button>
+</header>
+<main id="main">
+
+<section class="hero">
+  <h1>A computer you can copy like a string.</h1>
+  <p class="lede">snowglob keeps a whole Linux machine as a value in memory. Copying it is a boot. Keeping the old copy is an undo. Letting go of it is a shutdown. It needs no KVM and no root on the host. Change the program below and a machine that has never run before runs it.</p>
+</section>
+
+<section id="play" class="play" aria-label="Live playground">
+  <div class="play-bar">
+    <div class="seg" role="group" aria-label="What each run gets">
+      <button type="button" id="mode-fresh" aria-pressed="true">New machine per keystroke</button>
+      <button type="button" id="mode-keep" aria-pressed="false">Keep one machine</button>
+    </div>
+    <button type="button" id="boot" class="btn primary" aria-describedby="boot-hint">Boot a machine</button>
+    <span id="boot-hint" class="quiet">Hold it down to boot a stream of them.</span>
+  </div>
+  <div class="panes">
+    <div class="pane">
+      <div class="pane-head"><label for="code">Python</label><span class="picks" id="programs"></span></div>
+      <textarea id="code" class="mono" rows="9" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+      <p id="mode-note" class="pane-foot quiet"></p>
+    </div>
+    <div class="pane night">
+      <div class="pane-head"><h2 id="output-title">Output</h2></div>
+      <pre id="output" tabindex="0" aria-labelledby="output-title"></pre>
+      <p id="run-say" class="sr-only" role="status"></p>
+    </div>
+  </div>
+  <div id="run-note" role="alert"></div>
+  <dl class="readouts">
+    <div><dt>Boot</dt><dd id="r-boot">&nbsp;</dd></div>
+    <div><dt>Your program</dt><dd id="r-exec">&nbsp;</dd></div>
+    <div><dt>Save</dt><dd id="r-save">&nbsp;</dd></div>
+    <div><dt>Round trip from here</dt><dd id="r-total">&nbsp;</dd></div>
+  </dl>
+  <figure class="life">
+    <div class="life-ends"><span>60 seconds ago</span><span id="life-probe" class="mono"></span><span>now</span></div>
+    <canvas id="life" role="img" aria-label="The last 60 seconds. Lit marks are the moments when a machine of yours existed." aria-describedby="life-cap"></canvas>
+    <figcaption id="life-cap"></figcaption>
+  </figure>
+  <p id="live-stats" class="quiet"></p>
+</section>
+
+<section class="band" aria-labelledby="h-tree">
+  <header><h2 id="h-tree">Every step is a machine you still have</h2>
+  <p>Running a command does not change a machine; it produces the next one. The old one stays, sharing every page that did not change. Delete everything, then select an earlier box to stand in it again. Run something there and history forks.</p></header>
+  <div id="tree-root"></div>
+</section>
+
+<section class="band" id="postgres" aria-labelledby="h-pg">
+  <header><h2 id="h-pg">Postgres that is only there when you call</h2>
+  <p>This is the stock <code>postgres:17-alpine</code> image. With no client connected the database is a stored value: no process, no thread. A TCP connection to its port wakes it where it stopped, and it goes back to being data after the last client leaves.</p></header>
+  <div id="postgres-panel" class="pg" data-state="absent">
+    <div id="pg-body"><p class="quiet">Asking the server for its database.</p></div>
+    <form id="pg-form" hidden>
+      <label for="pg-sql">Run psql inside the machine, waking it if it is asleep</label>
+      <div class="inline"><input id="pg-sql" class="mono" value="select now(), version()" autocomplete="off" spellcheck="false" maxlength="2000"><button class="btn primary" type="submit">Run query</button></div>
+    </form>
+    <div id="pg-result" aria-live="polite"></div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="h-grid">
+  <header><h2 id="h-grid">All of them at once</h2>
+  <p>One request, many machines cloned from one template. The replay runs at the speed it happened.</p></header>
+  <div id="grid-root">
+    <div class="grid-bar"><button type="button" class="btn primary" id="grid-go" disabled>Asking the server</button>
+    <button type="button" class="link" id="grid-again" hidden>Replay</button><button type="button" class="link" id="grid-slow" hidden>Replay 100 times slower</button></div>
+    <canvas id="grid-canvas" class="night" role="img" aria-label="One dot per machine, lit when that machine finished" aria-describedby="grid-text"></canvas>
+    <p id="grid-text" role="status"></p>
+    <dl class="facts" id="grid-facts"></dl>
+    <div id="grid-note" role="alert"></div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="h-cost">
+  <header><h2 id="h-cost">What waiting costs you</h2>
+  <p>An agent mostly waits for a model. A sandbox that stays up through the wait is paid for; a stored one is not running. Set your own numbers. The slowdown slider is there because snowglob executes code slower than the bare CPU, and that counts against it.</p></header>
+  <div id="cost-root" class="cost">
+    <div class="cost-in">
+      <div class="slider"><label for="c-agents">Agents</label><output id="c-agents-out" for="c-agents"></output><input type="range" id="c-agents" min="1" max="1000" step="1" value="100"></div>
+      <div class="slider"><label for="c-wait">Share of time spent waiting</label><output id="c-wait-out" for="c-wait"></output><input type="range" id="c-wait" min="0" max="99" step="1" value="90"></div>
+      <div class="slider"><label for="c-turns">Turns per agent per hour</label><output id="c-turns-out" for="c-turns"></output><input type="range" id="c-turns" min="1" max="600" step="1" value="60"></div>
+      <div class="slider"><label for="c-slow">CPU slowdown against native</label><output id="c-slow-out" for="c-slow"></output><input type="range" id="c-slow" min="1" max="50" step="0.5" value="1"><small id="c-slow-note">Not measured on this server. Set it to what you see on your own work.</small></div>
+      <div class="slider"><label for="c-rate">Your price per machine-hour, in dollars</label><input type="number" id="c-rate" min="0" step="0.001" inputmode="decimal" placeholder="optional"></div>
+    </div>
+    <div class="cost-out">
+      <h3>Machine-hours in one day</h3>
+      <div class="cost-row"><span>Kept running</span><span class="big" id="c-kept"></span><span id="c-kept-cost" class="mono"></span><div class="bar-track"><div class="bar dull" id="c-kept-bar"></div></div></div>
+      <div class="cost-row"><span>Stored while waiting</span><span class="big" id="c-used"></span><span id="c-used-cost" class="mono"></span><div class="bar-track"><div class="bar" id="c-used-bar"></div></div></div>
+      <p id="c-verdict" class="verdict"></p>
+      <p id="c-boots" class="quiet"></p>
+    </div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="h-cmp">
+  <header><h2 id="h-cmp">Next to the alternatives</h2>
+  <p>Only runs made by this server on its own hardware appear here. Where a cell says "not measured", nobody has run that test.</p></header>
+  <div id="compare-root"><p class="quiet">Fetching measurements.</p></div>
+</section>
+
+<section class="band" id="guarantees" aria-labelledby="h-g">
+  <header><h2 id="h-g">What is and is not guaranteed</h2>
+  <p>snowglob separates machines with software. Read both columns before you put something dangerous in one.</p></header>
+  <div class="promises">
+    <div><h3>By design</h3>
+      <dl>
+        <div><dt>Guest memory goes through one door</dt><dd>Every load and store is translated by snowglob's own MMU. A guest address never becomes a host address by any other path.</dd></div>
+        <div><dt>Guest system calls stop in snowglob</dt><dd>They are answered by a kernel written for this purpose and are never passed on to the host's.</dd></div>
+        <div><dt>A program sees only its own memory</dt><dd>Guest programs run in processes of the host that can touch nothing but the memory our kernel gave them. Their system calls end in our kernel.</dd></div>
+        <div><dt>Copies don't share secrets</dt><dd>Each copy of a machine draws random numbers of its own. What was drawn before the copy is in every copy.</dd></div>
+        <div><dt>A second wall</dt><dd>The host process itself runs under a seccomp filter and needs no privileges.</dd></div>
+      </dl></div>
+    <div class="not"><h3>Not guaranteed</h3>
+      <dl>
+        <div><dt>There is no hardware boundary</dt><dd>No VT-x, AMD-V or KVM stands behind a machine. A bug in snowglob's kernel could let a guest reach the host process. If your threat model asks for hardware isolation, run snowglob inside a VM.</dd></div>
+        <div><dt>No outside audit</dt><dd>Nobody independent has reviewed the isolation yet.</dd></div>
+        <div><dt>Slower than native</dt><dd>Computing runs at full speed, but system calls and first touches of memory cost more than on the bare machine. Programs that make many of them take longer.</dd></div>
+        <div><dt>Not every Linux feature</dt><dd>The kernel is not Linux. It covers the calls that real images make; a call it lacks returns an error to the program.</dd></div>
+        <div><dt>Side channels</dt><dd>Timing and cache attacks between machines on one host are not defended against.</dd></div>
+      </dl></div>
+  </div>
+</section>
+
+<section class="close">
+  <h2>Run it from your own code</h2>
+  <p><a class="btn primary" href="docs.html">Read the quickstart</a> <a class="btn" href="console.html">Open the console</a></p>
+</section>
+</main>
+<footer class="foot">
+  <p>snowglob runs Linux machines as plain data.</p>
+  <p>The lamp beside the name is lit only while this page is talking to a machine.</p>
+</footer>
+<template id="tpl-tree">
+  <div class="tree night">
+    <p class="tree-id mono"></p>
+    <div class="tree-scroll" tabindex="0" role="region" aria-label="Tree of machines"><div class="tree-board"></div></div>
+    <div class="tree-side">
+      <div class="tree-look"><h3>/work/notes.txt, as this machine sees it</h3><pre class="tree-file" tabindex="0">(this machine has no such file)</pre></div>
+      <div class="tree-result"><h3>Last step</h3><p class="tree-say" role="status">Nothing has run yet.</p><dl class="facts tree-facts"></dl></div>
+    </div>
+  </div>
+  <div class="tree-note" role="alert"></div>
+  <div class="tree-controls">
+    <div class="tree-tries" role="group" aria-label="Commands to try"></div>
+    <form class="tree-form"><label>Command <input class="tree-cmd mono" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ls -la /work" maxlength="2000"></label><button class="btn" type="submit">Run</button></form>
+    <form class="tree-branch"><label>Name this machine <input class="tree-name mono" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="before-refactor" maxlength="64" pattern="[A-Za-z0-9._\-]+"></label><button class="btn" type="submit">Branch</button></form>
+    <button type="button" class="btn tree-undo" disabled>Undo</button>
+  </div>
+</template>
+<noscript><p class="strip strip-offline">This page starts machines from JavaScript. The quickstart commands work without it.</p></noscript>
+</body>
+</html>

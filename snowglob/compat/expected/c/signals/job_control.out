@@ -1,0 +1,35 @@
+waitpid(p, &st, WUNTRACED) == p: yes
+stop: stopped by SIGSTOP
+waitpid(p, &st, WNOHANG) = 0
+waitpid(p, &st, WCONTINUED) == p: yes
+cont: continued
+child: exit 1
+tstp: stopped by SIGTSTP
+killed while stopped: killed by SIGKILL
+getpgrp() == getpgid(0): yes
+getsid(0) > 0: yes
+getpgid(a) == a: yes
+setpgid(b, a) = 0
+getpgid(b) == a: yes
+kill(-a, 0) = 0
+kill(-a, SIGTERM) = 0
+a: killed by SIGTERM
+b: killed by SIGTERM
+kill(-a, 0) = -1 ESRCH
+waitpid(-a, &st, 0) == a = 1
+waitpid(-a, &st, 0) = -1 ECHILD
+setsid() == getpid(): yes
+getpgrp() == getpid(): yes
+getsid(0) == getpid(): yes
+setsid() = -1 EPERM
+setpgid(0, 0) = -1 EPERM
+getsid(0) == getppid(): yes
+setsid() == getpid(): yes
+grandchild: exit 0
+session: exit 0
+setpgid(1, 1) = -1 ESRCH
+setpgid(0, -1) = -1 EINVAL
+getpgid(99999999) = -1 ESRCH
+getsid(99999999) = -1 ESRCH
+tcgetpgrp(0) = -1 ENOTTY
+[exit 0]

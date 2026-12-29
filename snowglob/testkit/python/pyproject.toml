@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snowglob-testkit"
+version = "0.1.0"
+description = "Every test gets its own copy of a seeded Postgres: pytest plugin and with-fork command"
+requires-python = ">=3.9"
+dependencies = ["tomli; python_version < '3.11'"]
+classifiers = ["Private :: Do Not Upload", "Framework :: Pytest", "Typing :: Typed"]
+
+[project.optional-dependencies]
+template = ["psycopg[binary]>=3.1"]   # psycopg2 works too
+snowglob = ["snowglob-sdk"]                   # not published: pip install snowglob/sdk/python
+
+[project.scripts]
+with-fork = "snowglob_testkit.cli:main"
+
+[project.entry-points.pytest11]
+snowglob_testkit = "snowglob_testkit.pytest_plugin"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+[tool.setuptools.package-data]
+snowglob_testkit = ["py.typed"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+[[tool.mypy.overrides]]
+module = ["psycopg.*", "psycopg2.*", "django.*", "tomli.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,101 @@
+== reuseport
+tcp: four on one port ok
+  served 400, spread among all
+  one partner always meets the same one: -
+  another user: EADDRINUSE
+  the same user, another process: 0
+  without the option: EADDRINUSE
+  with it, every address: 0
+  the last one alone serves 20 of 20
+udp: four on one port ok
+  served 400, spread among all
+  one partner always meets the same one: 1
+  another user: EADDRINUSE
+  the same user, another process: 0
+  without the option: EADDRINUSE
+  with it, every address: 0
+  the last one alone serves 20 of 20
+SO_REUSEADDR: bind 0, listen 0, the second EADDRINUSE
+given after a bind that failed: 0
+a port with a connection, listener gone: EADDRINUSE, with SO_REUSEADDR EADDRINUSE
+and on the connection too: 0
+udp, every address and one: EADDRINUSE
+the more exact one gets it: 5 EAGAIN
+== way
+sent to 127.0.0.1: from 127.0.0.1, answered 2 from 127.0.0.1 f0
+sent to 127.0.0.2: from 127.0.0.1, answered 2 from 127.0.0.1 f0
+sent to 10.0.2.15: from 10.0.2.15, answered 2 from 10.0.2.15 f0
+sent to 0.0.0.0: from 127.0.0.1, answered 2 from 127.0.0.1 f0
+told: 3 from 127.0.0.1 f0 [0 8 12: if1 127.0.0.1 127.0.0.1] [0 2 4: 64] [0 1 1: 0] [0 20 16: 127.0.0.1]
+told: 3 from 127.0.0.1 f0 [0 8 12: if1 127.0.0.2 127.0.0.2] [0 2 4: 64] [0 1 1: 0] [0 20 16: 127.0.0.2]
+told: 3 from 127.0.0.1 f0 [0 8 12: if1 127.0.0.1 127.0.0.1] [0 2 4: 64] [0 1 1: 0] [0 20 16: 127.0.0.1]
+TTL 9, TOS 46: 3 from 127.0.0.1 f0 [0 8 12: if1 127.0.0.1 127.0.0.1] [0 2 4: 9] [0 1 1: 46] [0 20 16: 127.0.0.1]
+TTL 77 with the message: 5 from 127.0.0.1 f0 [0 8 12: if1 127.0.0.1 127.0.0.1] [0 2 4: 77] [0 1 1: 46] [0 20 16: 127.0.0.1]
+TOS 77: 5 from 127.0.0.1 f0 [0 8 12: if1 127.0.0.1 127.0.0.1] [0 2 4: 9] [0 1 1: 77] [0 20 16: 127.0.0.1]
+from 127.0.0.2: 5 5 from 127.0.0.2 f0
+through interface 1: 5 5 from 127.0.0.1 f0
+an address that is not ours: ENETUNREACH, interface 77: ENODEV, too short: EINVAL, TTL 0: EINVAL, unknown: EINVAL, of another level: 5, descriptors: 5
+connected: 0 has 127.0.0.1:7102, let go 0.0.0.0:7102
+connected to one, a stranger writes: EAGAIN, the partner: 4 from 127.0.0.1 f0
+tcp connected to 0.0.0.0: 127.0.0.1 from 127.0.0.1
+to our own address: from 10.0.2.15
+too little room for all: 3 flags 8, 20 of 20
+== shut
+tcp shutdown 0: 0; poll 1 10, a client then: ECONNREFUSED, accept EINVAL, again: listen 0 client 0
+tcp shutdown 0: 0; epoll 1 10, a client then: ECONNREFUSED, accept EINVAL, again: listen 0 client 0
+tcp shutdown 0: 0; accept EINVAL, a client then: ECONNREFUSED, accept EINVAL, again: listen 0 client 0
+tcp shutdown 1 and a client: poll 1 1
+tcp shutdown 1 and a client: epoll 1 1
+tcp shutdown 1 and a client: accept ok
+tcp shutdown 2: 0; poll 1 10, a client then: ECONNREFUSED, accept EINVAL, again: listen 0 client 0
+tcp shutdown 2: 0; epoll 1 10, a client then: ECONNREFUSED, accept EINVAL, again: listen 0 client 0
+tcp shutdown 2: 0; accept EINVAL, a client then: ECONNREFUSED, accept EINVAL, again: listen 0 client 0
+unix shutdown 0: 0; poll 1 1, a client then: ECONNREFUSED, accept EINVAL
+unix shutdown 0: 0; epoll 1 2001, a client then: ECONNREFUSED, accept EINVAL
+unix shutdown 0: 0; accept EINVAL, a client then: ECONNREFUSED, accept EINVAL
+unix shutdown 1 and a client: poll 1 1
+unix shutdown 1 and a client: epoll 1 1
+unix shutdown 1 and a client: accept ok
+unix shutdown 2: 0; poll 1 11, a client then: ECONNREFUSED, accept EINVAL
+unix shutdown 2: 0; epoll 1 2011, a client then: ECONNREFUSED, accept EINVAL
+unix shutdown 2: 0; accept EINVAL, a client then: ECONNREFUSED, accept EINVAL
+a client not accepted yet: ECONNRESET 2015
+edge: 0 1 10, again 0
+== full
+mode 0: EAGAIN after 11, writable 0, told of room: 1 4, then 4
+mode 1: EAGAIN after more, writable 0, told of room: 1 4, then 4
+mode 2: EAGAIN after 11, writable 4, told of room: 1 4, then 4
+mode 3: EAGAIN after less, writable 0, told of room: 1 4, then 4
+a sender that waits gets through: 9
+one with a limit: EAGAIN
+epoll 0, the receiver closes: 1 4, ECONNREFUSED, ENOTCONN
+sizes: 212960 EMSGSIZE, the next: EAGAIN
+== ends
+send after close: 5 <2015>, EPIPE, read 0
+answer, close: 5 <201d> read 6 0
+closed with unread data: <201d> read 6 ECONNRESET 0
+nobody reads there: 5 <2005> read 5 0
+shut both ways: 5 <201d> <201d> EPIPE
+both ended: <2015> <2015> partner ENOTCONN shutdown ENOTCONN read 0
+linger 0: <201d> error 104 read 0 send EPIPE
+unix 1: <2015> send EPIPE EPIPE read 3 0, unread: <201d> ECONNRESET 0
+unix 2: <4> send ECONNREFUSED ENOTCONN read EAGAIN EAGAIN, unread: <4> EAGAIN EAGAIN
+unix 5: <2015> send EPIPE EPIPE read 3 0, unread: <201d> ECONNRESET 0
+accept with a limit: EAGAIN
+refused: EINPROGRESS <14> ECONNREFUSED <14> then EINPROGRESS 0
+== options
+segments: send 2500, get 1000 1000 500 EAGAIN
+too many: EINVAL, as many as go: 1280 in 128, too large: 65507
+UDP_GRO: 65507, then 2500 [17 104 1000]
+one is no group: 700
+as an option: 900 500 400
+MSG_MORE: EAGAIN then 101
+UDP_CORK: EAGAIN then 50
+times: 5 [1 35 a while ago] 5 [1 29 now] the first is off
+nobody there: 600 <c> ECONNREFUSED <4>, queue: 520 flags 2000 [0 11 errno 111 origin 2 type 3 code 3 info 0 by 2 127.0.0.1:0, to 127.0.0.1]
+  and EAGAIN <4>
+too long: EMSGSIZE <4>, queue: 0 flags 2000 [0 11 errno 90 origin 1 type 0 code 0 info 65535 by 0 0.0.0.0:0, to 0.0.0.0]
+connected, not asked: EAGAIN ECONNREFUSED
+a small SO_RCVBUF holds a few, and the rest is counted: yes
+SO_RCVLOWAT: <4> <5>
+TTL and TOS as options: 1 from 127.0.0.1 f0 [0 2 4: 7] [0 1 1: 32]

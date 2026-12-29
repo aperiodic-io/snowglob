@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] Leave child processes with _exit() after our own cleanup
+
+exit() runs library destructors in every backend and worker.  They have no
+effect on a process that is going away, but cost 5.3M instructions and about
+140 dirtied pages each on riscv64 musl.
+---
+ src/backend/storage/ipc/ipc.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/src/backend/storage/ipc/ipc.c b/src/backend/storage/ipc/ipc.c
+index 7c761c5..81798bd 100644
+--- a/src/backend/storage/ipc/ipc.c
++++ b/src/backend/storage/ipc/ipc.c
+@@ -154,6 +154,24 @@ proc_exit(int code)
+ 
+ 	elog(DEBUG3, "exit(%d)", code);
+ 
++	/*
++	 * Everything that matters to PostgreSQL was done by proc_exit_prepare().
++	 * exit() would go on to run the destructors of every shared library we are
++	 * linked with (ICU, OpenSSL, libstdc++, ...).  In a child that is about to
++	 * vanish this only burns CPU and dirties copy-on-write pages: on riscv64
++	 * musl it is 5.3 million instructions per process, mostly libgcc walking
++	 * each library's .eh_frame to unregister it.  Flush stdio and leave.
++	 *
++	 * Profiling and coverage builds need their atexit handlers.
++	 */
++#if !defined(PROFILE_PID_DIR) && !defined(USE_COVERAGE) && !defined(WIN32)
++	if (IsUnderPostmaster)
++	{
++		fflush(NULL);
++		_exit(code);
++	}
++#endif
++
+ 	exit(code);
+ }
+ 

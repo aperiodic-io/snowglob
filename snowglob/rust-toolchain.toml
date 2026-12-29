@@ -1,0 +1,7 @@
+# The toolchain of snowglob: rustup fetches it, its target and components on the first cargo here. The version is the one
+# packaging/toolchain pins; packaging/toolchain-test.py (check.sh, step toolchain) keeps the two the same.
+[toolchain]
+channel = "1.97.0"
+targets = ["x86_64-unknown-linux-musl"]
+components = ["rustfmt", "clippy"]
+profile = "minimal"

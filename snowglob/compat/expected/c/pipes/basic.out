@@ -1,0 +1,32 @@
+pipe(p) = 0
+write(p[1], "hello", 5) = 5
+ioctl(p[0], FIONREAD, &n) = 0
+n = 5
+read(p[0], b, 3) = 3
+read(p[0], b, 100) = 2
+write(p[0], "x", 1) = -1 EBADF
+read(p[1], b, 1) = -1 EBADF
+fcntl(p[0], F_SETFL, O_NONBLOCK) = 0
+read(p[0], b, 1) = -1 EAGAIN
+read(p[0], b, 0) = 0
+fcntl(p[1], F_GETPIPE_SZ) = 65536
+fcntl(p[1], F_SETFL, O_NONBLOCK) = 0
+write(p[1], b, 61440) = 61440
+write(p[1], b, 4096) = 4096
+write(p[1], b, 1) = -1 EAGAIN
+write(p[1], b, 5000) = -1 EAGAIN
+got = 65536
+write(p[1], b, 70000) = 65536
+close(p[1]) = 0
+got = 65536
+k = 0
+write(p[1], "x", 1) = -1 EPIPE
+writer: killed by SIGPIPE
+pipe2(p, O_CLOEXEC | O_NONBLOCK) = 0
+fcntl(p[0], F_GETFD) = 1
+fcntl(p[1], F_GETFL) & O_NONBLOCK: yes
+pipe((int *)8) = -1 EFAULT
+mixed 0 counts 100 100 100 100
+read(p[0], b, 100) = 3
+read(p[0], b, 1) = 1
+[exit 0]

@@ -1,0 +1,33 @@
+write(fd, "hello", 5) = 5
+lseek(fd, 0, SEEK_CUR) = 5
+open("a", O_RDWR | O_CREAT | O_EXCL, 0600) = -1 EEXIST
+lseek(ap, 0, SEEK_SET) = 0
+write(ap, " world", 6) = 6
+lseek(ap, 0, SEEK_CUR) = 11
+pread(fd, b, sizeof b, 0) = 11
+hello world
+read(ap, b, 1) = -1 EBADF
+write(ro, "x", 1) = -1 EBADF
+(fcntl(ap, F_GETFL) & (O_ACCMODE | O_APPEND)) == (O_WRONLY | O_APPEND): yes
+(fcntl(ro, F_GETFL) & O_ACCMODE) == O_RDONLY: yes
+open("a", O_WRONLY | O_TRUNC) = ok
+stat("a", &st) = 0
+st.st_size = 0
+open("missing", O_RDONLY) = -1 ENOENT
+open("missing/x", O_RDONLY | O_CREAT, 0600) = -1 ENOENT
+open("a/x", O_RDONLY) = -1 ENOTDIR
+open("a", O_RDONLY | O_DIRECTORY) = -1 ENOTDIR
+open(".", O_WRONLY) = -1 EISDIR
+open(".", O_RDONLY | O_DIRECTORY) = ok
+open("", O_RDONLY) = -1 ENOENT
+symlink("a", "l") = 0
+open("l", O_RDONLY | O_NOFOLLOW) = -1 ELOOP
+open("l", O_RDONLY) = ok
+symlink("gone", "dangling") = 0
+open("dangling", O_RDONLY) = -1 ENOENT
+open("dangling", O_WRONLY | O_CREAT | O_EXCL, 0600) = -1 EEXIST
+open("dangling", O_WRONLY | O_CREAT, 0600) = ok
+open("gone", O_RDONLY) = ok
+read(p, b, 1) = -1 EBADF
+fstat(p, &st) = 0
+[exit 0]

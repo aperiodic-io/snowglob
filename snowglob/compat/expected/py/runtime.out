@@ -1,0 +1,26 @@
+3 '' 
+1 '' msg
+1 '' ZeroDivisionError: division by zero
+-6 '' 
+-2 '' KeyboardInterrupt
+0 'cba\n' 
+0 'main\natexit\n' 
+-11 '' 
+1 '' RecursionError: maximum recursion depth exceeded
+0 'no newline' 
+0 '268435456\n' 
+riscv64 Linux ('', '') little 9223372036854775807 utf-8 /usr/local/bin/python3 compat
+None
+4 -1 2 8
+[1, 2, 3, 4, 5]
+True
+[]
+1
+5
+True True True True 5 get_terminal_size
+9
+[Errno 24] No file descriptors available: '/dev/null' True
+b'run as main\n' b'run as main\n'
+['m.cpython-312.pyc']
+b'True\n'
+[exit 0]

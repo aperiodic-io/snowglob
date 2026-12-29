@@ -1,0 +1,35 @@
+write(m, "memory", 6) = 6
+pread(m, b, 10, 0) = 6
+memory
+ftruncate(m, 100) = 0
+lseek(m, 0, SEEK_END) = 100
+sendfile(d, a, &o, 5) = 5
+o = 7
+lseek(a, 0, SEEK_CUR) = 0
+sendfile(d, a, NULL, 100) = 10
+d: "234560123456789"
+copy_file_range(a, &i, d, &q, 3, 0) = 3
+4 3
+d: "123560123456789"
+fallocate(a, 0, 0, 20) = 0
+lseek(a, 0, SEEK_END) = 20
+fallocate(a, FALLOC_FL_KEEP_SIZE, 0, 100) = 0
+lseek(a, 0, SEEK_END) = 20
+fallocate(a, 0, 0, 0) = -1 EINVAL
+posix_fallocate(a, 0, 30) = 0
+lseek(a, 0, SEEK_END) = 30
+lseek(a, 0, SEEK_DATA) = 0
+lseek(a, 30, SEEK_DATA) = -1 ENXIO
+lseek(a, 0, SEEK_HOLE) > 0 = 1
+fsync(a) = 0
+fdatasync(a) = 0
+fsync(-1) = -1 EBADF
+fsync(p[0]) = -1 EINVAL
+write(full, "x", 1) = -1 ENOSPC
+read(full, b, 4) = 4
+read(z, b, sizeof b) = 64
+sum = 0
+write(n, b, 64) = 64
+read(n, b, 64) = 0
+read(r, b, 64) = 64
+[exit 0]

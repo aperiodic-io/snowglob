@@ -1,0 +1,973 @@
+//! HTTP/1.1 server: one blocking thread per request, keep-alive, chunked bodies, hard limits.
+//! Connections without a whole request wait at the door (`door.rs`) and take no thread.
+use std::collections::VecDeque;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::door::{Client, Door};
+use crate::json::J;
+use crate::util::lock;
+use snowglob_dome::foreign::{Foreign, Strict};
+
+const MAX_HEAD: usize = 16 << 10;
+const MAX_HEADERS: usize = 64;
+pub const MAX_BODY: usize = 8 << 20;
+/// Larger bodies are read only for clients that have shown a valid key, and count against `MAX_HELD`.
+/// So all clients without a key together use at most about 50 KiB for each allowed connection.
+const FREE_BODY: usize = 16 << 10;
+/// Room for the larger bodies of all connections together.
+const MAX_HELD: usize = 256 << 20;
+static HELD: AtomicUsize = AtomicUsize::new(0);
+const TICK: Duration = Duration::from_secs(1);
+/// What the door looks at: a head and a small body.
+pub const PEEK: usize = MAX_HEAD + FREE_BODY + 1024;
+/// More than half of the threads are at work: nobody without a key may keep one waiting.
+static CROWDED: AtomicBool = AtomicBool::new(false);
+/// A request head must arrive completely within this time of its first byte.
+const HEAD_TIME: Duration = Duration::from_secs(10);
+const BODY_TIME: Duration = Duration::from_secs(60);
+/// The same for clients that have not shown a key.
+const STRANGER_TIME: Duration = Duration::from_secs(2);
+/// A client may take the reply this slowly.
+const WRITE_TIME: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Request {
+    pub method: String,
+    /// Decoded path without the query.
+    pub path: String,
+    /// Path as sent, for routing segments that contain an encoded slash.
+    pub raw_path: String,
+    pub query: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    keep: bool,
+    /// HTTP/1.0: knows neither chunked bodies nor interim replies, and keeps connections only on request.
+    old: bool,
+}
+impl Request {
+    /// The path's parts, decoded one by one: an encoded slash separates nothing. Empty if it can't be decoded.
+    pub fn segments(&self) -> Vec<String> {
+        let all: Option<Vec<String>> = self.raw_path.split('/').skip(1).map(|s| unescape(s, false)).collect();
+        all.unwrap_or_default()
+    }
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+    pub fn param(&self, name: &str) -> Option<String> {
+        self.query.split('&').find_map(|kv| {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            (k == name).then(|| unescape(v, true)).flatten()
+        })
+    }
+}
+/// Percent-decode; `None` for malformed escapes or invalid UTF-8.
+pub fn unescape(s: &str, plus: bool) -> Option<String> {
+    let b = s.as_bytes();
+    let mut o = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' => {
+                let h = |c: u8| (c as char).to_digit(16);
+                o.push((h(*b.get(i + 1)?)? * 16 + h(*b.get(i + 2)?)?) as u8);
+                i += 2;
+            }
+            b'+' if plus => o.push(b' '),
+            c => o.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8(o).ok()
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Bad(pub u16, pub &'static str);
+
+enum Framing {
+    Len(usize),
+    Chunked,
+}
+struct Head {
+    req: Request,
+    framing: Framing,
+    expect: bool,
+    len: usize,
+}
+
+/// Two of these say two things, and whoever is in front of us might have read the other one.
+const ONCE: [&str; 4] = ["authorization", "cookie", "host", "origin"];
+
+fn token(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c))
+}
+
+/// The first `seen` bytes were there at the last attempt.
+fn parse_head(buf: &[u8], seen: usize) -> Result<Option<Head>, Bad> {
+    let from = seen.saturating_sub(3);
+    let Some(end) = buf[from..].windows(4).position(|w| w == b"\r\n\r\n").map(|p| from + p) else {
+        return if buf.len() > MAX_HEAD { Err(Bad(431, "request header too large")) } else { Ok(None) };
+    };
+    if end > MAX_HEAD {
+        return Err(Bad(431, "request header too large"));
+    }
+    let text = std::str::from_utf8(&buf[..end]).map_err(|_| Bad(400, "header is not UTF-8"))?;
+    let mut lines = text.split("\r\n");
+    let mut first = lines.next().unwrap_or("").split(' ');
+    let (Some(method), Some(target), Some(version), None) = (first.next(), first.next(), first.next(), first.next()) else {
+        return Err(Bad(400, "malformed request line"));
+    };
+    if !token(method) || !target.starts_with('/') || target.bytes().any(|c| c <= 0x20 || c == 0x7f) {
+        return Err(Bad(400, "malformed request line"));
+    }
+    let mut keep = match version {
+        "HTTP/1.1" => true,
+        "HTTP/1.0" => false,
+        _ => return Err(Bad(505, "HTTP version not supported")),
+    };
+    let (raw_path, query) = target.split_once('?').unwrap_or((target, ""));
+    let mut req = Request {
+        method: method.into(),
+        path: unescape(raw_path, false).ok_or(Bad(400, "malformed path"))?,
+        raw_path: raw_path.into(),
+        query: query.into(),
+        ..Default::default()
+    };
+    let (mut len, mut chunked, mut expect) = (None, false, false);
+    for l in lines {
+        let (k, v) = l.split_once(':').ok_or(Bad(400, "malformed header"))?;
+        // Rejecting odd names, folding and control bytes keeps us and any proxy in agreement.
+        if !token(k) || v.bytes().any(|c| (c < 0x20 && c != b'\t') || c == 0x7f) || req.headers.len() >= MAX_HEADERS {
+            return Err(Bad(400, "malformed header"));
+        }
+        let (k, v) = (k.to_ascii_lowercase(), v.trim());
+        match k.as_str() {
+            "content-length" => {
+                let ok = !v.is_empty() && v.len() < 16 && v.bytes().all(|c| c.is_ascii_digit());
+                if !ok || len.is_some() {
+                    return Err(Bad(400, "bad Content-Length"));
+                }
+                len = v.parse().ok();
+            }
+            "transfer-encoding" => {
+                if chunked || !v.eq_ignore_ascii_case("chunked") {
+                    return Err(Bad(501, "unsupported Transfer-Encoding"));
+                }
+                chunked = true;
+            }
+            "connection" => {
+                for t in v.split(',') {
+                    match t.trim().to_ascii_lowercase().as_str() {
+                        "close" => keep = false,
+                        "keep-alive" => keep = true,
+                        _ => {}
+                    }
+                }
+            }
+            // The control of a test (PK_TWICE=header): the second one is taken too, as S3 of the first outside review found it.
+            k if ONCE.contains(&k) && req.header(k).is_some() && snowglob_flake::switch("PK_TWICE").map_or(true, |v| v != "header") => {
+                return Err(Bad(400, "a header that may come only once came twice"))
+            }
+            "expect" => expect = v.eq_ignore_ascii_case("100-continue"),
+            _ => {}
+        }
+        req.headers.push((k, v.into()));
+    }
+    if chunked && len.is_some() {
+        return Err(Bad(400, "both Content-Length and Transfer-Encoding"));
+    }
+    if len.unwrap_or(0) > MAX_BODY {
+        return Err(Bad(413, "request body too large"));
+    }
+    (req.keep, req.old) = (keep, version == "HTTP/1.0");
+    let framing = if chunked { Framing::Chunked } else { Framing::Len(len.unwrap_or(0)) };
+    Ok(Some(Head { req, framing, expect, len: end + 4 }))
+}
+
+/// Whether a thread should look at a connection that begins with `b`: it has sent a whole request, or as much as it
+/// may without a key, or nonsense. The end of the head is not in the first `seen` bytes.
+pub fn whole(b: &[u8], seen: &mut usize) -> bool {
+    match parse_head(b, *seen) {
+        Ok(None) => {
+            *seen = b.len();
+            false
+        }
+        Err(_) => true,
+        Ok(Some(h)) => match h.framing {
+            Framing::Len(n) if n <= FREE_BODY && !h.expect => b.len() >= h.len + n,
+            _ => true,
+        },
+    }
+}
+
+/// The request that `b` begins with, for one who hands it on, and whether its whole body is there.
+pub fn first(b: &[u8]) -> Option<(Request, bool)> {
+    let h = parse_head(b, 0).ok()??;
+    let (mut req, rest) = (h.req, &b[h.len..]);
+    let whole = match h.framing {
+        Framing::Len(n) => rest.get(..n).map(|b| req.body = b.into()).is_some(),
+        Framing::Chunked => matches!(Chunks::default().step(rest, &mut req.body), Ok((_, true))),
+    };
+    Some((req, whole))
+}
+
+/// Decodes a chunked body piece by piece, looking at every byte of data once.
+#[derive(Default)]
+struct Chunks {
+    left: usize,
+    stage: Stage,
+}
+#[derive(Default, Clone, Copy)]
+enum Stage {
+    #[default]
+    Size,
+    Data,
+    /// The line end after the data.
+    Gap,
+    End,
+}
+impl Chunks {
+    /// Move what `b` has into `out`. Returns how much of `b` is done with, and if that was the end.
+    fn step(&mut self, b: &[u8], out: &mut Vec<u8>) -> Result<(usize, bool), Bad> {
+        const BAD: Bad = Bad(400, "malformed chunked body");
+        let mut at = 0;
+        loop {
+            let rest = &b[at..];
+            match self.stage {
+                Stage::Size => {
+                    let Some(e) = rest.windows(2).take(256).position(|w| w == b"\r\n") else {
+                        return if rest.len() > 256 { Err(BAD) } else { Ok((at, false)) };
+                    };
+                    let line = std::str::from_utf8(&rest[..e]).map_err(|_| BAD)?;
+                    let size = line.split(';').next().unwrap_or("").trim();
+                    if size.is_empty() || size.len() > 8 || !size.bytes().all(|c| c.is_ascii_hexdigit()) {
+                        return Err(BAD);
+                    }
+                    self.left = usize::from_str_radix(size, 16).map_err(|_| BAD)?;
+                    if out.len() + self.left > MAX_BODY {
+                        return Err(Bad(413, "request body too large"));
+                    }
+                    at += e + 2;
+                    self.stage = if self.left == 0 { Stage::End } else { Stage::Data };
+                }
+                Stage::Data => {
+                    let n = self.left.min(rest.len());
+                    out.extend_from_slice(&rest[..n]);
+                    (self.left, at) = (self.left - n, at + n);
+                    if self.left > 0 {
+                        return Ok((at, false));
+                    }
+                    self.stage = Stage::Gap;
+                }
+                // Trailers are not accepted.
+                Stage::Gap | Stage::End => {
+                    if rest.len() < 2 {
+                        return Ok((at, false));
+                    }
+                    if &rest[..2] != b"\r\n" {
+                        return Err(BAD);
+                    }
+                    at += 2;
+                    if matches!(self.stage, Stage::End) {
+                        return Ok((at, true));
+                    }
+                    self.stage = Stage::Size;
+                }
+            }
+        }
+    }
+}
+/// May this request, on a connection that has served that many before, send a large body?
+type Gate<'a> = &'a (dyn Fn(&Request, u64) -> Result<(), (u16, String)> + Sync);
+
+pub struct Conn<S> {
+    s: S,
+    buf: Vec<u8>,
+    out: Vec<u8>,
+    /// Serve another request after this one.
+    keep: bool,
+    /// Writing failed: the client has gone.
+    broken: bool,
+    old: bool,
+    /// HEAD: the reply is the one to GET without its body.
+    bare: bool,
+    sent: bool,
+    chunked: bool,
+    /// Requests answered on this connection.
+    pub served: u64,
+    /// It has shown a valid key.
+    pub known: bool,
+    /// Where it comes from, see `door::source`.
+    pub source: u64,
+    /// This thread has answered a request on it. Until then there is one to read.
+    turn: bool,
+    /// It wants nothing now and can wait elsewhere.
+    idle: bool,
+    held: Held,
+    quit: Arc<AtomicBool>,
+}
+/// A connection's part of `HELD`.
+struct Held(usize);
+impl Held {
+    fn release(&mut self) {
+        HELD.fetch_sub(std::mem::take(&mut self.0), Relaxed);
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+impl<S> Conn<S> {
+    /// Account for a body of `n` bytes in total.
+    fn hold(&mut self, n: usize) -> Result<(), Bad> {
+        let more = n.saturating_sub(self.held.0);
+        self.held.0 += more;
+        if HELD.fetch_add(more, Relaxed) + more > MAX_HELD {
+            return Err(Bad(503, "too many large requests at once"));
+        }
+        Ok(())
+    }
+}
+impl<S: Read + Write> Conn<S> {
+    /// Read and forget the rest of a refused request, or closing would take the reply back.
+    fn linger(&mut self) {
+        let (end, mut tmp, mut n) = (Instant::now() + Duration::from_secs(5), [0u8; 16 << 10], 0);
+        while Instant::now() < end && n < 2 * MAX_BODY && !self.quit.load(Relaxed) && !CROWDED.load(Relaxed) {
+            match self.s.read(&mut tmp) {
+                Ok(0) => return,
+                Ok(k) => n += k,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
+                Err(_) => return,
+            }
+        }
+    }
+    fn fill(&mut self, deadline: Instant) -> Result<bool, Bad> {
+        let mut tmp = [0u8; 16 << 10];
+        loop {
+            match self.s.read(&mut tmp) {
+                Ok(0) => return Ok(false),
+                Ok(n) => {
+                    self.buf.extend_from_slice(&tmp[..n]);
+                    return Ok(true);
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {
+                    if self.buf.is_empty() && self.quit.load(Relaxed) {
+                        return Ok(false);
+                    }
+                }
+                Err(_) => return Ok(false),
+            }
+            if Instant::now() > deadline {
+                self.idle = self.buf.is_empty();
+                return if self.idle { Ok(false) } else { Err(Bad(408, "request timed out")) };
+            }
+        }
+    }
+    /// The next request, or `None` at a clean end of the connection.
+    fn next(&mut self, gate: Gate) -> Result<Option<Request>, Bad> {
+        self.held.release();
+        if self.buf.is_empty() {
+            // A busy client's next request comes at once. For any other, the thread has better things to do.
+            self.idle = self.turn && CROWDED.load(Relaxed);
+            if self.idle || !self.fill(Instant::now())? {
+                return Ok(None);
+            }
+        }
+        let deadline = Instant::now() + HEAD_TIME;
+        let mut seen = 0;
+        let h = loop {
+            if let Some(h) = parse_head(&self.buf, seen)? {
+                break h;
+            }
+            seen = self.buf.len();
+            if !self.fill(deadline)? {
+                return Ok(None);
+            }
+            if Instant::now() > deadline {
+                return Err(Bad(408, "request timed out"));
+            }
+        };
+        self.buf.drain(..h.len);
+        let mut req = h.req;
+        let mut known = false;
+        let refuse = |c: &mut Self, (status, msg): (u16, String)| {
+            (c.keep, c.old, c.bare) = (false, false, false);
+            c.buf = Vec::new();
+            c.error(status, &msg);
+            c.linger();
+            Ok(None)
+        };
+        if let Framing::Len(n) = h.framing {
+            if n > FREE_BODY {
+                if let Err(e) = gate(&req, self.served) {
+                    return refuse(self, e);
+                }
+                self.hold(n)?;
+            }
+        }
+        if h.expect && !req.old && self.buf.is_empty() && self.s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
+            return Ok(None);
+        }
+        let begun = Instant::now();
+        let mut chunks = Chunks::default();
+        loop {
+            let done = match h.framing {
+                Framing::Len(n) => {
+                    let k = self.buf.len().min(n - req.body.len());
+                    req.body.extend(self.buf.drain(..k));
+                    req.body.len() == n
+                }
+                Framing::Chunked => {
+                    let (used, done) = chunks.step(&self.buf, &mut req.body)?;
+                    self.buf.drain(..used);
+                    if req.body.len() > FREE_BODY {
+                        if !known {
+                            if let Err(e) = gate(&req, self.served) {
+                                return refuse(self, e);
+                            }
+                            known = true;
+                        }
+                        self.hold(req.body.len())?;
+                    }
+                    done
+                }
+            };
+            if done {
+                break;
+            }
+            known = known || gate(&req, self.served).is_ok();
+            if !known && CROWDED.load(Relaxed) {
+                return Err(Bad(503, "too many requests at once"));
+            }
+            let deadline = begun + if known { BODY_TIME } else { STRANGER_TIME };
+            if !self.fill(deadline)? {
+                return Ok(None);
+            }
+            if Instant::now() > deadline {
+                return Err(Bad(408, "request timed out"));
+            }
+        }
+        self.bare = req.method == "HEAD";
+        (self.keep, self.old, self.sent, self.chunked) = (req.keep, req.old, false, false);
+        Ok(Some(req))
+    }
+    fn head(&mut self, status: u16, ctype: &str, extra: &[(&str, String)]) {
+        self.sent = true;
+        self.out.clear();
+        let _ = write!(self.out, "HTTP/1.1 {status} {}\r\nContent-Type: {ctype}\r\n", reason(status));
+        for (k, v) in extra {
+            debug_assert!(!v.contains(['\r', '\n']));
+            let _ = write!(self.out, "{k}: {v}\r\n");
+        }
+        if !self.keep {
+            self.out.extend_from_slice(b"Connection: close\r\n");
+        } else if self.old {
+            self.out.extend_from_slice(b"Connection: keep-alive\r\n");
+        }
+    }
+    fn flush(&mut self) {
+        let (mut at, mut last) = (0, Instant::now());
+        while at < self.out.len() {
+            match self.s.write(&self.out[at..]) {
+                Ok(n) if n > 0 => (at, last) = (at + n, Instant::now()),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {
+                    if last.elapsed() > WRITE_TIME || !self.known && CROWDED.load(Relaxed) {
+                        (self.keep, self.broken) = (false, true);
+                        break;
+                    }
+                }
+                _ => {
+                    (self.keep, self.broken) = (false, true);
+                    break;
+                }
+            }
+        }
+        self.out.clear();
+    }
+    pub fn reply(&mut self, status: u16, ctype: &str, extra: &[(&str, String)], body: &[u8]) {
+        self.head(status, ctype, extra);
+        let _ = write!(self.out, "Content-Length: {}\r\n\r\n", body.len());
+        if !self.bare {
+            self.out.extend_from_slice(body);
+        }
+        self.flush();
+    }
+    pub fn json(&mut self, status: u16, body: &J) {
+        let mut extra = Vec::new();
+        if status == 429 || status == 503 {
+            extra.push(("Retry-After", body.get("retry_after_s").u64().unwrap_or(1).max(1).to_string()));
+        }
+        self.json_with(status, &extra, body)
+    }
+    pub fn json_with(&mut self, status: u16, extra: &[(&str, String)], body: &J) {
+        self.reply(status, "application/json", extra, body.to_string().as_bytes())
+    }
+    /// Close the connection after the next reply.
+    pub fn close(&mut self) {
+        self.keep = false;
+    }
+    pub fn error(&mut self, status: u16, msg: &str) {
+        self.json(status, &crate::obj! {"ok" => false, "error" => msg})
+    }
+    pub fn start_stream(&mut self, ctype: &str) {
+        // Without chunks only the end of the connection can mark the end of the body.
+        self.chunked = !self.old;
+        self.keep &= self.chunked;
+        let mut extra = vec![("Cache-Control", "no-store".to_string())];
+        if self.chunked {
+            extra.push(("Transfer-Encoding", "chunked".into()));
+        }
+        self.head(200, ctype, &extra);
+        self.out.extend_from_slice(b"\r\n");
+    }
+    /// Send one piece of a stream; false when the client has gone away.
+    pub fn chunk(&mut self, data: &str) -> bool {
+        if !self.chunked {
+            self.out.extend_from_slice(data.as_bytes());
+        } else if !data.is_empty() {
+            let _ = write!(self.out, "{:x}\r\n{data}\r\n", data.len());
+        }
+        self.flush();
+        !self.broken
+    }
+    pub fn end_stream(&mut self) {
+        if self.chunked {
+            self.out.extend_from_slice(b"0\r\n\r\n");
+        }
+        self.flush();
+    }
+}
+fn reason(s: u16) -> &'static str {
+    match s {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        421 => "Misdirected Request",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        503 => "Service Unavailable",
+        505 => "HTTP Version Not Supported",
+        507 => "Insufficient Storage",
+        _ => "Status",
+    }
+}
+
+fn converse<S: Read + Write>(c: &mut Conn<S>, gate: Gate, handler: &(dyn Fn(Request, &mut Conn<S>) + Sync)) {
+    loop {
+        match c.next(gate) {
+            Ok(Some(req)) => {
+                // Half of the threads are for those with a key, and signing in is how one gets one.
+                if !c.known && CROWDED.load(Relaxed) && !crate::auth::signs_in(&req) && gate(&req, c.served).is_err() {
+                    c.keep = false;
+                    return c.error(503, "too many requests at once");
+                }
+                handler(req, c);
+                if !c.sent {
+                    c.error(500, "no reply");
+                }
+                c.served += 1;
+                c.turn = true;
+                if !c.keep || c.quit.load(Relaxed) {
+                    return;
+                }
+            }
+            Ok(None) => return,
+            Err(Bad(status, msg)) => {
+                c.keep = false;
+                return c.error(status, msg);
+            }
+        }
+    }
+}
+
+/// Threads for connections that have sent a request. Reusing them saves a thread start, and the installation of a
+/// system call filter, on every new connection.
+pub struct Pool {
+    q: Mutex<Queue>,
+    cv: Condvar,
+    /// More threads are wanted.
+    more: Condvar,
+    live: AtomicUsize,
+    max: usize,
+    door: OnceLock<Arc<Door>>,
+}
+#[derive(Default)]
+struct Queue {
+    clients: VecDeque<Client>,
+    idle: usize,
+    wanted: usize,
+}
+type Run = dyn Fn(Client, Strict) -> Option<Client> + Send + Sync;
+impl Pool {
+    /// `start` puts every thread behind the filter, `run` for every client with a request; it gives the connection back if there
+    /// may be another. Beyond `max` requests at once clients get 503. `waiting` connections may have no request yet.
+    pub fn new(
+        max: usize,
+        waiting: usize,
+        start: fn() -> Strict,
+        run: impl Fn(Client, Strict) -> Option<Client> + Send + Sync + 'static,
+    ) -> std::io::Result<Arc<Pool>> {
+        let p = Arc::new(Pool {
+            q: Mutex::new(Queue { wanted: 8, ..Default::default() }),
+            cv: Condvar::new(),
+            more: Condvar::new(),
+            live: AtomicUsize::new(0),
+            max,
+            door: OnceLock::new(),
+        });
+        let (g, run): (_, Arc<Run>) = (p.clone(), Arc::new(run));
+        // Threads that read from clients may not start others.
+        std::thread::Builder::new().name("http-start".into()).spawn(move || {
+            loop {
+                let mut q = lock(&g.q);
+                while q.wanted == 0 {
+                    q = g.more.wait(q).unwrap_or_else(|e| e.into_inner());
+                }
+                q.wanted -= 1;
+                drop(q);
+                let (p, run) = (g.clone(), run.clone());
+                let r = std::thread::Builder::new().name("http".into()).stack_size(2 << 20).spawn(move || p.work(&*run, start()));
+                if r.is_err() {
+                    // The client waits for a thread that exists, or for this one: there may be none.
+                    std::thread::sleep(Duration::from_millis(20));
+                    lock(&g.q).wanted += 1;
+                }
+            }
+        })?;
+        let g = p.clone();
+        let _ = p.door.set(Door::open(waiting, start, move |c| g.give(c))?);
+        Ok(p)
+    }
+    fn work(&self, run: &Run, strict: Strict) {
+        loop {
+            let c = {
+                let mut q = lock(&self.q);
+                q.idle += 1;
+                while q.clients.is_empty() {
+                    q = self.cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                }
+                q.idle -= 1;
+                q.clients.pop_front().unwrap()
+            };
+            let c = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(c, strict)));
+            CROWDED.store((self.live.fetch_sub(1, Relaxed) - 1) * 2 > self.max, Relaxed);
+            if let (Ok(Some(c)), Some(d)) = (c, self.door.get()) {
+                d.wait(c);
+            }
+        }
+    }
+    fn give(&self, c: Client) {
+        if self.live.load(Relaxed) >= self.max {
+            // It does not wait: one thread does this for everybody.
+            return c.s.say(BUSY);
+        }
+        CROWDED.store((self.live.fetch_add(1, Relaxed) + 1) * 2 > self.max, Relaxed);
+        let mut q = lock(&self.q);
+        q.clients.push_back(c);
+        if q.clients.len() > q.idle {
+            q.wanted += 1;
+            self.more.notify_one();
+        }
+        drop(q);
+        self.cv.notify_one();
+    }
+    /// A new connection.
+    pub fn enter(&self, s: Foreign<TcpStream>) {
+        s.prepare(TICK);
+        if let Some(d) = self.door.get() {
+            d.wait(Client { s, served: 0, known: false });
+        }
+    }
+    pub fn accept(&self, l: TcpListener) {
+        loop {
+            match Foreign::accept(&l) {
+                Ok(s) => self.enter(s),
+                // Out of descriptors, most likely; do not spin.
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+}
+pub const BUSY: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// Threads that answer HTTP requests with `handler`. Clients that `gate` turns away get its error
+/// instead, if they want to send more than a small body.
+pub fn serve(
+    max: usize,
+    waiting: usize,
+    quit: Arc<AtomicBool>,
+    gate: impl Fn(&Request, u64) -> Result<(), (u16, String)> + Send + Sync + 'static,
+    handler: impl Fn(Request, &mut Conn<TcpStream>) + Send + Sync + 'static,
+) -> std::io::Result<Arc<Pool>> {
+    Pool::new(max, waiting, snowglob_dome::sandbox::guest_thread, move |k, strict| {
+        let source = k.s.source();
+        let mut c = conn(k.s.open(strict), quit.clone());
+        c.source = source;
+        (c.served, c.known) = (k.served, k.known);
+        // A failing handler costs its connection, not the thread.
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| converse(&mut c, &gate, &handler)));
+        if r.is_err() {
+            c.keep = false;
+            if !c.sent {
+                c.error(500, "internal error");
+            }
+        }
+        (r.is_ok() && c.idle && !quit.load(Relaxed)).then(|| Client { s: Foreign::new(c.s), served: c.served, known: c.known })
+    })
+}
+fn conn<S>(s: S, quit: Arc<AtomicBool>) -> Conn<S> {
+    Conn {
+        s,
+        buf: Vec::new(),
+        out: Vec::new(),
+        keep: true,
+        broken: false,
+        old: false,
+        bare: false,
+        sent: false,
+        chunked: false,
+        served: 0,
+        known: false,
+        source: 0,
+        turn: false,
+        idle: false,
+        held: Held(0),
+        quit,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Fake {
+        input: Vec<u8>,
+        at: usize,
+        step: usize,
+        out: Vec<u8>,
+        /// The client leaves after receiving this much.
+        room: usize,
+    }
+    impl Read for Fake {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            let left = &self.input[self.at..];
+            let n = self.step.min(left.len()).min(b.len());
+            b[..n].copy_from_slice(&left[..n]);
+            self.at += n;
+            Ok(n)
+        }
+    }
+    impl Write for Fake {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if self.out.len() + b.len() > self.room {
+                return Err(ErrorKind::BrokenPipe.into());
+            }
+            self.out.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    /// Threads confine themselves at their start. However long that takes, nothing of a client may reach one before.
+    #[test]
+    fn nobody_is_served_before_the_start_is_over() {
+        thread_local!(static STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        static NTH: AtomicUsize = AtomicUsize::new(0);
+        // Each thread is slower than the one before, as on a busy host.
+        fn slow() -> Strict {
+            std::thread::sleep(Duration::from_millis(NTH.fetch_add(1, Relaxed) as u64 % 10 * 20));
+            snowglob_dome::sandbox::guest_thread()
+        }
+        fn start() -> Strict {
+            let strict = slow();
+            STARTED.set(true);
+            strict
+        }
+        // How many of 40 clients came to a thread that had not started.
+        let early = |start: fn() -> Strict| {
+            let n = Arc::new(AtomicUsize::new(0));
+            let seen = n.clone();
+            let p = Pool::new(100, 100, start, move |c: Client, _| {
+                seen.fetch_add(!STARTED.get() as usize, Relaxed);
+                c.s.say(b"x");
+                None
+            });
+            let (p, l) = (p.unwrap(), TcpListener::bind("127.0.0.1:0").unwrap());
+            let all: Vec<_> = (0..40)
+                .map(|_| {
+                    let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+                    p.enter(Foreign::accept(&l).unwrap());
+                    c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+                    c
+                })
+                .collect();
+            for mut c in all {
+                c.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+                c.read_exact(&mut [0]).unwrap();
+            }
+            n.load(Relaxed)
+        };
+        assert_eq!(early(start), 0);
+        assert_eq!(early(slow), 40, "the control: threads that never say they have started must be seen");
+    }
+    fn key(r: &Request, _: u64) -> Result<(), (u16, String)> {
+        if r.header("authorization") == Some("yes") {
+            Ok(())
+        } else {
+            Err((401, "who are you".into()))
+        }
+    }
+    #[test]
+    fn large_bodies_need_a_key() {
+        let len = |k: &str, n: usize| format!("PUT /a HTTP/1.1\r\n{k}Content-Length: {n}\r\n\r\n{}", "x".repeat(n)).into_bytes();
+        let chunked = |k: &str, n: usize, of: usize| {
+            let mut t = format!("PUT /a HTTP/1.1\r\n{k}Transfer-Encoding: chunked\r\n\r\n").into_bytes();
+            (0..n / of).for_each(|_| t.extend(format!("{of:x}\r\n{}\r\n", "x".repeat(of)).bytes()));
+            t.extend(b"0\r\n\r\n");
+            t
+        };
+        for t in [len("", FREE_BODY), chunked("", FREE_BODY, 1024)] {
+            assert!(talk(&t, 1000).ends_with("PUT /a [16384]"));
+        }
+        for t in [len("", FREE_BODY + 1), len("Authorization: no\r\n", 1 << 20), chunked("", 1 << 20, 4096)] {
+            let o = talk(&t, 1000);
+            assert!(o.starts_with("HTTP/1.1 401 ") && o.contains("Connection: close") && o.matches("HTTP/1.1").count() == 1, "{o}");
+        }
+        // The refusal comes before the client has sent anything of the body.
+        assert!(talk(b"PUT /a HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 99999\r\n\r\n", 99).starts_with("HTTP/1.1 401 "));
+        // Many small pieces take time in proportion to their number.
+        let t0 = Instant::now();
+        for t in [len("Authorization: yes\r\n", 4 << 20), chunked("Authorization: yes\r\n", 4 << 20, 16)] {
+            assert!(talk(&t, 1000).ends_with("PUT /a [4194304]"));
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "{:?}", t0.elapsed());
+        assert!(talk(&chunked("Authorization: yes\r\n", MAX_BODY + 4096, 4096), 9999).contains(" 413 "));
+        assert_eq!(HELD.load(Relaxed), 0);
+    }
+    fn talk(input: &[u8], step: usize) -> String {
+        let mut c = conn(Fake { input: input.into(), at: 0, step, out: vec![], room: usize::MAX }, Default::default());
+        converse(&mut c, &key, &|r, c: &mut Conn<Fake>| {
+            c.reply(200, "t", &[], format!("{} {} [{}]", r.method, r.path, r.body.len()).as_bytes())
+        });
+        assert!(c.buf.len() <= 32 << 10, "nothing is kept that has been used");
+        String::from_utf8_lossy(&c.s.out).into_owned()
+    }
+
+    #[test]
+    fn framing_does_not_depend_on_segmentation() {
+        let t = b"GET /a%20b?x=1 HTTP/1.1\r\nHost: x\r\n\r\nPOST /c HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcPUT /d HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5;x=y\r\nhello\r\n0\r\n\r\nGET /e HTTP/1.0\r\n\r\nGET /never HTTP/1.1\r\n\r\n";
+        let whole = talk(t, usize::MAX);
+        for want in ["GET /a b [0]", "POST /c [3]", "PUT /d [5]", "GET /e [0]"] {
+            assert!(whole.contains(want), "{whole}");
+        }
+        assert!(!whole.contains("never"));
+        for step in 1..9 {
+            assert_eq!(talk(t, step), whole);
+        }
+    }
+    /// Stream three pieces per request. Returns what was sent and what `chunk` said.
+    fn stream(input: &str, room: usize) -> (String, Vec<bool>) {
+        let mut c = conn(Fake { input: input.into(), at: 0, step: usize::MAX, out: vec![], room }, Default::default());
+        let seen = Mutex::new(vec![]);
+        converse(&mut c, &key, &|_, c: &mut Conn<Fake>| {
+            c.start_stream("t");
+            ["", "one", "two"].iter().for_each(|p| seen.lock().unwrap().push(c.chunk(p)));
+            c.end_stream();
+        });
+        (String::from_utf8(std::mem::take(&mut c.s.out)).unwrap(), seen.into_inner().unwrap())
+    }
+    #[test]
+    fn closing_after_a_stream_is_not_a_lost_client() {
+        let (o, seen) = stream("GET / HTTP/1.1\r\nConnection: close\r\n\r\nGET /never HTTP/1.1\r\n\r\n", usize::MAX);
+        assert_eq!(seen, [true; 3]);
+        assert!(o.contains("Connection: close") && o.ends_with("\r\n\r\n3\r\none\r\n3\r\ntwo\r\n0\r\n\r\n"), "{o}");
+        // On a kept connection the next request is served.
+        assert_eq!(stream("GET / HTTP/1.1\r\n\r\nGET / HTTP/1.1\r\n\r\n", usize::MAX).1.len(), 6);
+    }
+    #[test]
+    fn a_lost_client_is_noticed() {
+        for v in ["1.1", "1.0"] {
+            let t = format!("GET / HTTP/{v}\r\n\r\n");
+            let whole = stream(&t, usize::MAX).0;
+            let head = whole.find("\r\n\r\n").unwrap() + 4;
+            assert_eq!(stream(&t, head).1, [true, false, false]);
+        }
+    }
+    #[test]
+    fn old_clients_get_plain_streams() {
+        for t in ["GET / HTTP/1.0\r\n\r\n", "GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET / HTTP/1.0\r\n\r\n"] {
+            let (o, seen) = stream(t, usize::MAX);
+            assert_eq!(seen, [true; 3], "the connection ends with the stream");
+            assert!(o.ends_with("\r\n\r\nonetwo") && !o.contains("chunked") && o.contains("Connection: close"), "{o}");
+        }
+        let o = talk(b"GET /a HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET /b HTTP/1.0\r\n\r\n", 99);
+        assert!(o.contains("Connection: keep-alive") && o.contains("GET /b"), "{o}");
+    }
+    #[test]
+    fn head_has_no_body() {
+        let o = talk(b"HEAD /a HTTP/1.1\r\n\r\nGET /b HTTP/1.1\r\n\r\n", 99);
+        assert!(!o.contains("HEAD /a [0]") && o.contains("Content-Length: 11\r\n\r\nHTTP/1.1 200") && o.ends_with("GET /b [0]"), "{o}");
+    }
+    #[test]
+    fn rejects_malformed_and_smuggling() {
+        for (t, code) in [
+            ("GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na", 400),
+            ("GET / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 400),
+            ("GET / HTTP/1.1\r\nContent-Length: +1\r\n\r\na", 400),
+            ("GET / HTTP/1.1\r\nContent-Length : 1\r\n\r\na", 400),
+            ("GET / HTTP/1.1\r\nA: b\r\n c: d\r\n\r\n", 400),
+            ("GET  / HTTP/1.1\r\n\r\n", 400),
+            ("GET /%zz HTTP/1.1\r\n\r\n", 400),
+            ("GET http://x/ HTTP/1.1\r\n\r\n", 400),
+            ("GET / HTTP/2.0\r\n\r\n", 505),
+            ("GET / HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", 501),
+            ("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\n\r\n", 400),
+            ("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffffff\r\n", 413),
+            ("GET / HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n", 413),
+            ("GET / HTTP/1.1\r\nA: \x01\r\n\r\n", 400),
+        ] {
+            let o = talk(t.as_bytes(), usize::MAX);
+            assert!(o.starts_with(&format!("HTTP/1.1 {code} ")), "{t:?} -> {o}");
+        }
+        let long = format!("GET / HTTP/1.1\r\nA: {}\r\n\r\n", "x".repeat(20_000));
+        assert!(talk(long.as_bytes(), 1000).contains(" 431 "));
+    }
+    /// Mutated and random input must neither panic nor hang.
+    #[test]
+    fn survives_noise() {
+        let base = b"PUT /v1/x?path=a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        let mut s = 88172645463325252u64;
+        let mut rnd = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s as usize
+        };
+        for _ in 0..50_000 {
+            let mut t = base.to_vec();
+            for _ in 0..rnd() % 6 {
+                let i = rnd() % t.len();
+                match rnd() % 3 {
+                    0 => t[i] = rnd() as u8,
+                    1 => t.truncate(i.max(1)),
+                    _ => t.insert(i, b"\r\n:0 ;%"[rnd() % 7]),
+                }
+            }
+            talk(&t, 1 + rnd() % 40);
+        }
+    }
+}

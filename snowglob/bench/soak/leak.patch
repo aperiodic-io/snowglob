@@ -1,0 +1,16 @@
+diff --git a/mote/crates/server/src/api.rs b/mote/crates/server/src/api.rs
+index c0bd0f7..20c0f35 100644
+--- a/mote/crates/server/src/api.rs
++++ b/mote/crates/server/src/api.rs
+@@ -628,6 +628,11 @@ impl Api {
+         st.execs.fetch_add(1, Relaxed);
+         st.exec_ns.fetch_add(d.exec_ns, Relaxed);
+         st.wal_ns.fetch_add(wal, Relaxed);
++        // Planted for bench/soak: 256 KiB lost with every 20th command.
++        if st.execs.load(Relaxed) % 20 == 0 {
++            // black_box, or the compiler removes what nobody reads.
++            std::mem::forget(std::hint::black_box(vec![1u8; 256 << 10]));
++        }
+         Ok((d, wal))
+     }
+     fn done_json(&self, name: &str, (d, wal): (Box<Done>, u64)) -> (J, impl Sized) {

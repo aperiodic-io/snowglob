@@ -1,0 +1,45 @@
+21 proc-self|two words||
+8 X=1|Y=2|
+State:	R (running)
+Uid:	1000	0	0	0
+Gid:	5	6	7	6
+Threads:	2
+ShdPnd:	0000000000000000
+SigPnd:	0000000000000001
+SigBlk:	0000000000000001
+Umask:	0022
+p && sscanf(p, " Pid: %d", &x) == 1 && x == getpid(): yes
+p && sscanf(p, "PPid: %d", &x) == 1 && x == getppid(): yes
+has("VmRSS:"): yes
+has("VmSize:"): yes
+atoi(b) == getpid(): yes
+p && sscanf(p, ") %c %d %d %d", &st, &pp, &pg, &ss) == 4 && pp == getppid() && pg == getpgrp() && ss == getsid(0): NO
+f = 42
+has(w): yes
+has("[stack]"): yes
+bad = 0
+cnt > 4: yes
+rwxp = 0
+exe self
+cwd /tmp/t
+root /
+fd /tmp/t/f
+pos:	3
+flags:	0102001
+pipe:[
+open(w, O_RDONLY) = ok
+fd /tmp/t/f (deleted)
+open(w, O_RDONLY) = ok
+open("/proc/self/fd/777", O_RDONLY) = -1 ENOENT
+Max open files            1024                 1024                 files     
+has("Max stack size"): yes
+k = 6
+has(" / "): yes
+has("/proc proc"): yes
+0
+n = 2
+access("/proc/self/auxv", F_OK) == 0: yes
+access("/proc/self/mountinfo", F_OK) == 0: yes
+access("/proc/self/smaps", F_OK) == 0: yes
+access("/proc/self/cgroup", F_OK) == 0: yes
+[exit 0]

@@ -1,0 +1,222 @@
+# Every place where our code takes something from a confined process or a helper, and why no value does harm.
+# `file | how often in it | reason`, and under it the line of code. Checked by places.py. `proof x`: for all values, by kani.py;
+# everything else is by reading.
+
+flurry/calls.rs | 1 | compared only; any other number is taken for `done`, and a worker that lies about that has only its own memory wrong
+    Some(n) if n.nr == abi::NR_FAIL as i32 => {
+flurry/calls.rs | 1 | proof a_refused_command_is_one_of_ours
+    let bad = failed(n.args[1], c.len());
+flurry/calls.rs | 1 | printed
+    say!("", "worker", "native: host refused {:x?}: {}", c.get(bad).map(|o| o.0), n.args[0] as i64);
+flurry/regs.rs | 1 | the length that `frame` checks for: one number for the whole process
+    Regs { x: [0; 32], f, pc: 0, fcsr: fp_size() }
+flurry/wire.rs | 1 | just compared with `fp_size`; test registers_of_another_length_are_refused
+    Some(Regs { x, f, pc, fcsr })
+flurry/enter.rs | 1 | made for two processes of ours, no guest
+    let page = libc::mmap(std::ptr::null_mut(), 4096, 3, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0).cast::<i32>();
+flurry/enter.rs | 1 | from our own child, before there are guests; a descriptor number for a call that refuses wrong ones
+    if user < 0 || libc::waitpid(user as i32, std::ptr::null_mut(), 0) != user as i32 || page.read_volatile() <= 0 {
+flurry/enter.rs | 1 | from our own child, before there are guests; a descriptor number for a call that refuses wrong ones
+    let r = libc::ioctl(page.read_volatile(), RECV as _, &mut n);
+flurry/enter.rs | 1 | how many calls the thread says it has made: only compared with that of its last answer. A wrong one gets answers without end, or none, and only that process has the loss
+    self.count = n.args[2];
+flurry/enter.rs | 1 | from the host kernel: the number of this stop, given back to it
+    self.id = n.id;
+flurry/enter.rs | 1 | from the host kernel; compared or printed
+    self.ip = n.ip;
+flurry/enter.rs | 1 | from the host kernel; compared or printed
+    if self.ip != n.ip && Some(n.nr) != self.also {
+flurry/enter.rs | 1 | from the host kernel; compared or printed
+    say!("", "worker", "native: stop call from {:#x}", n.ip);
+flurry/procs.rs | 1 | from the host kernel, which says how many there are; all are owned at once, and more than one is refused
+    fds.push(OwnedFd::from_raw_fd(std::ptr::read_unaligned(data.add(i))));
+flurry/procs.rs | 1 | from the host kernel: who sent this
+    let u: libc::ucred = std::ptr::read_unaligned(libc::CMSG_DATA(at).cast());
+dome/zygote.rs | 1 | the program of the confined process, which we write
+    match unsafe { libc::memfd_create(c"stub".as_ptr(), libc::MFD_CLOEXEC | EXEC) } {
+dome/zygote.rs | 1 | the program of the confined process, which we write
+    -1 if err() == libc::EINVAL => match unsafe { libc::memfd_create(c"stub".as_ptr(), libc::MFD_CLOEXEC) } {
+flurry/procs.rs | 1 | only makes one
+    pub(super) fn memfd(name: &str, len: usize) -> OwnedFd {
+flurry/procs.rs | 1 | only makes one
+    let fd = cvt(libc::memfd_create(n.as_ptr(), libc::MFD_CLOEXEC) as i64, "memfd") as RawFd;
+flurry/procs.rs | 1 | the places: read through `Pages` only, see `one` and `range` in place.rs
+    let p = unsafe { libc::mmap(std::ptr::null_mut(), len, 3, libc::MAP_SHARED, fd.as_raw_fd(), 0) };
+dome/zygote.rs | 1 | to the parent of the confined processes, and to each until it has started; read by the two recvmsg in engine/procs.rs
+    cvt(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) } as i64)?;
+flurry/procs.rs | 1 | its length is compared with 16; from the parent, before there are guests
+    let n = libc::recvmsg(link, &mut h, 0);
+flurry/procs.rs | 1 | compared; before there are guests
+    assert_eq!(hello[0], HELLO, "the zygote's first word was not the Landlock-level marker");
+flurry/procs.rs | 1 | any number: `>= 1` says that the lock is on. We believe the parent, which has seen no guest; if it lied, guests would run without Landlock
+    LANDLOCK_LEVEL.store(hello[1] as i32, Relaxed);
+flurry/procs.rs | 1 | its length is compared with 24
+    match libc::recvmsg(self.sock.as_raw_fd(), &mut h, libc::MSG_CMSG_CLOEXEC) {
+flurry/procs.rs | 1 | compared; others are thrown away with their descriptors
+    if msg[0] as u64 == id {
+flurry/procs.rs | 1 | compared; only after the host kernel said that the parent sent it
+    if msg[1] == NEW {
+flurry/procs.rs | 1 | proof a_lane_number_lies_in_the_list
+    let slot = lane_slot(msg[1], lanes).filter(|_| by.same(who));
+flurry/procs.rs | 1 | from the parent, which the host kernel names as the sender: the number that clone gave it. Compared with the sender of the rest
+    by.named = Some(msg[2] as i32);
+flurry/native.rs | 1 | made for a trial of the host, before there are guests
+    || libc::pipe2(p.as_mut_ptr(), libc::O_NONBLOCK) != 0
+flurry/native.rs | 1 | proof a_word_lies_inside, for every offset that `one` lets through
+    self.ctl.word(at)
+flurry/native.rs | 1 | proof a_frame_lies_inside
+    let uc = self.word(16).wrapping_sub(base) as usize;
+flurry/native.rs | 1 | proof a_frame_lies_inside
+    let fp = self.word(uc + UC_FP).wrapping_sub(base) as usize;
+flurry/native.rs | 1 | proof registers_are_read_inside; the value is a register of the guest
+    regs.x[x] = self.word(uc + o);
+flurry/native.rs | 1 | proof registers_are_read_inside; the value is a register of the guest
+    regs.pc = self.word(uc + UC_RIP);
+flurry/native.rs | 1 | the value is a register of the guest
+    regs.x[FS] = self.word(32);
+flurry/native.rs | 1 | the value is a register of the guest
+    regs.x[GS] = self.word(40);
+flurry/native.rs | 1 | proof registers_are_read_inside; the bytes are registers of the guest
+    self.ctl.read(fp, &mut f[..regs.fcsr as usize]);
+flurry/native.rs | 1 | any number: `Stop::handle` takes what it does not know for a wrong instruction
+    i32::try_from(self.word(0)).ok().filter(|s| (1..=64).contains(s)).unwrap_or(libc::SIGILL)
+flurry/native.rs | 1 | any number: goes to the guest's own signal handler
+    code: self.word(8) as i32,
+flurry/native.rs | 1 | proof registers_are_read_inside; single bits are looked at, the rest goes to the guest's own signal handler
+    err: self.word(uc + UC_ERR),
+flurry/native.rs | 1 | proof registers_are_read_inside; compared, and goes to the guest's own signal handler
+    trap: self.word(uc + UC_TRAP),
+flurry/native.rs | 1 | proof registers_are_read_inside; `Stop::handle` refuses what is not below VA_LIMIT, and the rest is an address of the guest like that of any call
+    cr2: self.word(uc + UC_CR2),
+flurry/native.rs | 1 | from the first process, before there are guests; a wrong one ends the start
+    assert_eq!(s.word(fp + 464) as u32, 0x4650_5853, "no extended state in signal frames");
+flurry/native.rs | 1 | from the first process, before there are guests; `fp_fits` or the start ends
+    let n = s.word(fp + 480) as u32 as u64;
+flurry/native.rs | 1 | from the first process, before there are guests; compared when a machine moves
+    FP_PARTS.store(s.word(fp + 472), Relaxed);
+flurry/native.rs | 1 | in the page of commands, which the confined process maps for reading only: written by us alone, under the kernel lock, and wiped when a process starts
+    self.place.as_ref().map(|p| p.commands().atomic(abi::POOL_OPEN as usize))
+flurry/place.rs | 1 | proof a_word_lies_inside
+    unsafe { self.one(at).read_volatile() }
+flurry/place.rs | 1 | a place that belongs to nobody, in tests
+    self.parts().map(|p| unsafe { p.ours(0, p.len) }.chunks_exact(8).filter(|w| **w != [0; 8]).count())
+flurry/place.rs | 1 | the places
+    let files = std::array::from_fn(|i| memfd(NAMES[i], MOST * part_len(i)));
+base-server/check.rs | 1 | a trial of the host by `snowglob check`, without guests
+    if pipe2(p.as_mut_ptr(), O_CLOEXEC) != 0 {
+base-server/check.rs | 1 | a trial of the host by `snowglob check`, without guests
+    let p = mmap(std::ptr::null_mut(), 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+base-server/check.rs | 1 | a trial of the host by `snowglob check`, without guests
+    let map = |prot| mmap(std::ptr::null_mut(), 4096, prot, MAP_SHARED, fd, 0);
+dome/foreign.rs | 1 | from a client, not from a worker; into a buffer of ours, never more than its length
+    let n = unsafe { libc::recv(self.0.as_raw_fd(), to, len, how) };
+base-server/front.rs | 1 | front, starter and workers
+    let (link, theirs) = UnixStream::pair()?;
+base-server/front.rs | 1 | in the starter, from the front: our program, which reads clients but runs no guest; the text must be a valid name of a tenant
+    while let Some((n, _)) = recv(&front, &mut b) {
+base-server/front.rs | 1 | from the starter, which sees no guest
+    match recv(&s, &mut b) {
+base-server/front.rs | 1 | the host kernel says how many bytes came, never more than the buffer has
+    pub(crate) fn recv(from: &UnixStream, b: &mut [u8]) -> Option<(usize, Option<OwnedFd>)> {
+base-server/front.rs | 1 | as the line above
+    let n = libc::recvmsg(from.as_raw_fd(), &mut m, libc::MSG_CMSG_CLOEXEC);
+base-server/front.rs | 1 | from the host kernel, which also gives their number, at most two here. All are taken, so none stays open; a message with more than one brings none
+    all.extend((0..n).map(|i| OwnedFd::from_raw_fd(at.add(i).read_unaligned())));
+base-server/front.rs | 1 | see its user in serve.rs
+    pub fn recv_fd(link: &UnixStream) -> Option<Foreign<TcpStream>> {
+base-server/front.rs | 1 | the byte is not looked at
+    if let (_, Some(fd)) = recv(link, &mut [0])? {
+base-server/front.rs | 1 | front, starter and workers
+    let (ours, theirs) = UnixStream::pair()?;
+base-server/front.rs | 1 | not looked at
+    while recv(&s, &mut [0; 256]).is_some() {}
+base-server/outbound.rs | 1 | in the launcher, from the worker, which runs guests: one byte that is not looked at, and how often it may ask is limited (`Starts`)
+    while crate::front::recv(&server, &mut [0]).is_some() {
+base-server/outbound.rs | 1 | worker and launcher
+    let (ours, theirs) = UnixStream::pair()?;
+base-server/outbound.rs | 1 | the host kernel says how many bytes came
+    match link.read(b) {
+base-server/outbound.rs | 1 | proof a_frame_lies_in_what_came, proof any_message_of_the_broker; the numbers: a connection is looked up, an errno is checked in `host_dialed`, a count is subtracted without going below 0
+    match frames.take::<ToWorker>() {
+base-server/outbound.rs | 1 | not looked at
+    while crate::front::recv(l, &mut [0; 256]).is_some() {}
+base-server/outbound.rs | 1 | from the launcher, which sees no guest; a text to print
+    let (n, fd) = crate::front::recv(l, &mut b).ok_or_else(|| io::Error::other("the launcher does not answer"))?;
+base-server/outbound.rs | 1 | proof a_frame_lies_in_what_came, proof any_message_of_the_broker; the numbers: a connection is looked up, an errno is checked in `host_dialed`, a count is subtracted without going below 0
+    match frames.take::<ToWorker>().map_err(garbled)? {
+dome/sandbox.rs | 1 | a number in a list
+    SYS_memfd_create,
+dome/sandbox.rs | 1 | made by us: the starter's link to one helper (`pull::spawn_one`). What a helper answers on it is read by the server, `pull::one` in server/pull.rs
+    let (ours, theirs) = UnixStream::pair()?;
+base-server/pull.rs | 1 | made by us: the link to the starter of image helpers. What a helper answers on its own link is read by `snowglob_mold::remote::read_reply` within one deadline (`one`) and believed only through `remote::adopt`
+    let (ours, theirs) = UnixStream::pair()?;
+base-server/pull.rs | 1 | from the starter of image helpers, which reads no image and no guest: a descriptor that becomes the link to a helper, or a text to print
+    let (n, fd) = crate::front::recv(control, &mut b).ok_or_else(gone)?;
+base-server/serve.rs | 1 | from the front: a connection of a client
+    while let Some(s) = crate::front::recv_fd(&link) {
+base-server/util.rs | 1 | a queue between our own threads
+    pub fn recv(&self, timeout: Duration) -> Option<T> {
+net/addr.rs | 1 | from the host kernel
+    let a = i.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned();
+net/addr.rs | 1 | from the host kernel
+    let a = i.ifa_addr.cast::<libc::sockaddr_in6>().read_unaligned();
+net/broker.rs | 1 | wakes our own thread
+    let (wake, waker) = UnixStream::pair()?;
+net/broker.rs | 1 | not looked at
+    while self.wake.read(&mut buf).is_ok_and(|n| n > 0) {}
+net/broker.rs | 1 | the host kernel says how many bytes came
+    match self.link.read(buf) {
+net/broker.rs | 1 | proof a_frame_lies_in_what_came, proof any_message_of_the_worker; the numbers: sessions and connections are looked up, one that is not new is refused, a count is subtracted without going below 0
+    match self.frames.take::<ToBroker>() {
+net/process.rs | 1 | broker and worker
+    let (ours, theirs) = UnixStream::pair()?;
+flake/bits.rs | 1 | the memory of all guests of this process
+    let fd = libc::memfd_create(c"frames".as_ptr(), libc::MFD_CLOEXEC);
+flake/bits.rs | 1 | the memory of all guests of this process. What is read from it on behalf of a call is not in this list, see README.md
+    let p = libc::mmap(at.cast(), bytes, 3, libc::MAP_SHARED | libc::MAP_FIXED | libc::MAP_NORESERVE, fd, 0);
+flurry/enter.rs | 1 | from the host kernel: number and address of the call; compared only
+    if self.ip == 0 && Some(n.nr) != self.also {
+flurry/guest.rs | 1 | a piece can be used once: proof a_piece_lies_in_its_page, and the compiler
+    let p = unsafe { Piece::new(mm_page(self, id, va, Access::Read)?, va, out.len()) };
+flurry/guest.rs | 1 | a piece can be used once: proof a_piece_lies_in_its_page, and the compiler
+    let p = unsafe { Piece::new(mm_page(self, id, va, Access::Write)?, va, data.len()) };
+flurry/guest.rs | 1 | a piece can be used once: proof a_piece_lies_in_its_page, and the compiler
+    Ok(unsafe { Piece::new(page(self, va, Access::Read)?, va, most) })
+flurry/guest.rs | 1 | proof a_piece_lies_in_its_page; the page was just looked up for writing, and `parts` only lends
+    unsafe { Piece::new(at, va, n).copy_from(&b[..n]) };
+flurry/guest.rs | 1 | proof a_piece_lies_in_its_page; read once, into a copy
+    unsafe { Piece::new(at, va, n) }.copy_to(&mut b[..n]);
+crystal/memsys.rs | 1 | looked at once and only compared
+    if self.peek(va)? != val {
+crystal/memsys.rs | 1 | only whether it may be written
+    self.word(va)?;
+crystal/memsys.rs | 1 | one step; `old` is the word that was replaced, and as a thread's number it is looked up in the caller's namespace
+    let old = self.m.mm_update(id, va, |v| {
+crystal/memsys.rs | 1 | looked at once and only compared; a guest that changes it meanwhile harms its own lock
+    if self.peek(va)? & PI_TID != self.vp(self.m.cur) {
+crystal/memsys.rs | 1 | written, not read
+    self.m.mm_update(id, va, |_| Some(0))?;
+crystal/memsys.rs | 2 | only whether it is there
+    self.peek(va)?;
+crystal/memsys.rs | 1 | looked at once and only compared
+    if cmd == 4 && self.peek(va)? != val3 {
+crystal/memsys.rs | 1 | one step; `old` is only compared
+    let old = self.word(va2)?.fetch_update(SeqCst, SeqCst, |v| Some(f(v))).unwrap_or(0) as i32;
+crystal/pool.rs | 1 | only whether it is there: a call without memory for it changes nothing
+    self.words(p)?;
+crystal/pool.rs | 1 | any word: one bit for each page of the pool; none can name another page
+    let b = self.words(p)?;
+crystal/sysv.rs | 1 | written, not read
+    if self.mm_update(mm, w.pi, |_| Some(seen | died | if more { PI_WAITERS } else { 0 })).is_ok() {
+crystal/sysv.rs | 1 | one step, and only if the word names the thread that ended
+    let old = self.mm_update(mm, at, |v| (v & 0x3fff_ffff == tid).then_some(v & 0x8000_0000 | Self::DIED));
+crystal/memsys.rs | 1 | only to have the page there; the word is not looked at
+    let _ = self.word(at);
+crystal/memsys.rs | 1 | only to have the page there; the word is not looked at
+    let _ = self.peek(at);
+crystal/memsys.rs | 1 | only to have the page there; the word is not looked at
+    if advice == 22 { self.peek(a + i * PAGE).map(drop) } else { self.word(a + i * PAGE).map(drop) }?;
+crystal/memsys.rs | 1 | only to have the page there; the word is not looked at
+    self.peek(va2)?;
+flurry/guest.rs | 1 | proof a_piece_lies_in_its_page, and used once; the page is asked for writing in the same line
+    let p = unsafe { Piece::new(page(self, va, Access::Write)?, va, data.len()) };

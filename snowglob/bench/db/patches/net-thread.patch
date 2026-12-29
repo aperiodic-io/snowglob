@@ -1,0 +1,12 @@
+--- a/crates/server/src/session.rs
++++ b/crates/server/src/session.rs
+@@ -344,6 +344,9 @@
+     /// Deliver a message and, if the machine was idle, drive it on this thread.
+     pub fn send(self: &Arc<Cell>, hub: &Arc<Hub>, m: Msg, mode: Mode) {
+         if self.post(m) {
++            if matches!(mode, Mode::Net) {
++                return hub.sched.enqueue(self.clone());
++            }
+             drive(hub, self, mode);
+         }
+     }

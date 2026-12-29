@@ -1,0 +1,1337 @@
+//! Runs C programs here and on the host's Linux and compares what they print. Also checks that stopping a machine anywhere,
+//! saving and restoring it changes nothing for its programs, and that damaged machines and random calls do no harm.
+mod common;
+use common::*;
+use snowglob_crystal::*;
+use snowglob_fs::{Cred, Fs};
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+/// What Linux says: the same program run by the host.
+fn reference(name: &str, bin: &Path) -> std::process::Output {
+    use std::os::unix::process::CommandExt;
+    for attempt in 1..=2 {
+        let files = [1, 2].map(|i| bin.with_extension(format!("out{i}")));
+        let [out, err] = files.each_ref().map(|f| std::fs::File::create(f).unwrap());
+        let mut c = Command::new(bin);
+        // As in our machine: no groups beside the first. `sudo` gives root one more.
+        // SAFETY: plain libc calls, allowed between fork and exec.
+        unsafe {
+            c.pre_exec(|| {
+                if libc::geteuid() != 0 || libc::setgroups(0, std::ptr::null()) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            })
+        };
+        #[allow(clippy::zombie_processes)] // `try_wait` until it ended, or `wait` below.
+        let mut c = c.stdin(std::process::Stdio::null()).stdout(out).stderr(err).process_group(0).spawn().unwrap();
+        let t = std::time::Instant::now();
+        let mut status = None;
+        while status.is_none() && t.elapsed() < PATIENCE {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            status = c.try_wait().unwrap();
+        }
+        if status.is_none() {
+            // SAFETY: plain libc call; the group is the child's own, and the child is not reaped yet.
+            unsafe { libc::kill(-(c.id() as i32), libc::SIGKILL) };
+            c.wait().unwrap();
+        }
+        let [stdout, stderr] = files.map(|f| {
+            let b = std::fs::read(&f).unwrap();
+            let _ = std::fs::remove_file(f);
+            b
+        });
+        if let Some(status) = status {
+            return std::process::Output { status, stdout, stderr };
+        }
+        eprintln!("{name}: the host hung, not snowglob; attempt {attempt} of 2; output so far:\n{}", String::from_utf8_lossy(&stdout));
+    }
+    panic!("{name}: the host hung twice; snowglob was not run");
+}
+fn against_linux(name: &str) {
+    against_linux_but(name, &[])
+}
+/// Where some kernels, by their version or how they were built, say `new`, we keep to `old`, which the others say. Ours may only say `old`.
+fn against_linux_but(name: &str, new_old: &[(&str, &str)]) {
+    let Some(bin) = build(name) else { return };
+    let q = reference(name, &bin);
+    let mut vm = Vm::new(machine(&bin));
+    let st = vm.exec(spawn(&["/t"]));
+    let (want, got) = (String::from_utf8_lossy(&q.stdout), String::from_utf8_lossy(&vm.out));
+    let want: Vec<_> = want.lines().map(|l| new_old.iter().find(|(new, _)| *new == l).map_or(l, |(_, old)| old)).collect();
+    let wrong: Vec<_> = want.iter().zip(got.lines()).enumerate().filter(|(_, (w, g))| *w != g).collect();
+    assert!(wrong.is_empty(), "{name}: line, Linux, snowglob: {wrong:#?}");
+    assert_eq!(want.len(), got.lines().count(), "{name}\n{got}");
+    assert_eq!(q.status.code(), Some(st));
+    let u = vm.m.usage();
+    assert_eq!((u.procs, u.threads, u.mem_frames, u.open_files), (0, 0, 0, 0), "{name} leaked");
+}
+#[test]
+fn files() {
+    against_linux("files")
+}
+#[test]
+fn list_access() {
+    against_linux("list_access")
+}
+#[test]
+fn leftovers() {
+    against_linux("leftovers")
+}
+#[test]
+fn leftovers2() {
+    // Linux 7.3 refuses a write across the end of a file sealed against growing; 6.18 writes the part that fits.
+    #[rustfmt::skip]
+    let new_old = [
+        ("sealed 4096: 1 1024 2048 4096 -1 1 1024 2048 -1 -1 1 1024 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1", "sealed 4096: 1 1024 2048 4096 4096 1 1024 2048 2048 2048 1 1024 1096 1096 1096 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1"),
+        ("sealed 4097: 1 1024 2048 4096 -1 1 1024 2048 -1 -1 1 1024 -1 -1 -1 1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1", "sealed 4097: 1 1024 2048 4096 4096 1 1024 2048 2048 2048 1 1024 1096 1096 1096 1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1"),
+        ("sealed 9000: 1 1024 2048 4096 8192 1 1024 2048 4096 -1 1 1024 2048 4096 -1 1 1024 2048 4096 -1 1 1024 2048 -1 -1 1 -1 -1 -1 -1 1 -1 -1 -1 -1 -1 -1 -1 -1 -1", "sealed 9000: 1 1024 2048 4096 8192 1 1024 2048 4096 6144 1 1024 2048 4096 5192 1 1024 2048 4096 4096 1 1024 2048 3192 3192 1 -1 -1 -1 -1 1 -1 -1 -1 -1 -1 -1 -1 -1 -1"),
+    ];
+    against_linux_but("leftovers2", &new_old)
+}
+#[test]
+fn threadnice() {
+    against_linux("threadnice")
+}
+#[test]
+fn creds_random() {
+    against_linux("creds_random")
+}
+#[test]
+fn threadcreds() {
+    against_linux("threadcreds")
+}
+#[test]
+fn threadcreds_random() {
+    against_linux("threadcreds_random")
+}
+#[test]
+fn pipes() {
+    against_linux("pipes")
+}
+#[test]
+fn pipe_partial() {
+    against_linux("pipe_partial")
+}
+/// A descriptor on its way over a socket is one holder of the file: handed out twice, a close frees the file under a
+/// process that still has it, and the next open reads through that descriptor.
+#[test]
+fn rights_are_handed_out_once() {
+    against_linux("rights")
+}
+/// A control message too short for its number is refused as on Linux (K1 of the first outside review).
+#[test]
+fn a_control_message_with_nothing_in_it() {
+    against_linux("shortcmsg")
+}
+/// The control of the test above: with the length not looked at (PK_SHORTCMSG=1), as before the repair, our kernel reads past the
+/// message and the test fails.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_the_length_unchecked_a_short_control_message_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_SHORTCMSG", "1");
+        }
+        let out = c.args(["--exact", "a_control_message_with_nothing_in_it"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{fault}: {}", text.lines().find(|l| l.contains("panicked") || l.contains("test result")).unwrap_or(""));
+        out.status.success() && text.contains("1 passed")
+    };
+    assert!(run(false), "without the fault");
+    assert!(!run(true), "with it");
+}
+/// Every way in which `clone` can fail as the first call in a new pid namespace: no child runs, no descriptor and no memory
+/// stays behind (K6 of the first outside review).
+#[test]
+fn a_clone_that_fails_leaves_nothing() {
+    against_linux("clonefail")
+}
+/// At the limit of mappings a split is refused as on Linux, and a copy that loses its marked areas still comes to be: half made,
+/// its memory went back, so nothing could show that it leaked (K6 of the first outside review), and the copy failed.
+#[test]
+fn at_the_limit_of_mappings() {
+    against_linux("maplimit")
+}
+/// Near the limit `mremap` refuses to move before anything moved, as Linux; it lost what it moved when the old place couldn't
+/// be unmapped after it (review 3, in the repair of the limit).
+#[test]
+fn a_move_near_the_limit_of_mappings() {
+    against_linux("mremaplimit")
+}
+/// The control of the test above: with a move allowed whatever is left (PK_MOVEFULL=1), as in the repair before, a byte is lost.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_move_without_room_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_MOVEFULL", "1");
+        }
+        let out = c.args(["--exact", "a_move_near_the_limit_of_mappings"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("still has its byte: 0"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+/// The control of the test above: with nothing split or unmapped at the limit (PK_SPLITFULL=1), as before, the copy fails.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_nothing_unmapped_at_the_limit_it_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_SPLITFULL", "1");
+        }
+        let out = c.args(["--exact", "at_the_limit_of_mappings"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("fork: -1 ENOMEM"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+/// The control of the test above: with a failed CLONE_PIDFD taken for done (PK_CLONEPIDFD=1), as K6 found it, the child runs and
+/// the test fails.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_a_failed_pidfd_taken_for_done_it_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_CLONEPIDFD", "1");
+        }
+        let out = c.args(["--exact", "a_clone_that_fails_leaves_nothing"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{fault}: {}", text.lines().find(|l| l.contains("panicked") || l.contains("test result")).unwrap_or(""));
+        (out.status.success() && text.contains("1 passed"), text.contains("pidfd, address"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+/// The same for datagrams: looked at, read into memory that can't be written, and with too little room for the descriptors.
+#[test]
+fn rights_in_datagrams() {
+    against_linux("rights_datagram")
+}
+/// Whoever writes past RLIMIT_FSIZE, by whatever call, gets the signal once and never more bytes than allowed.
+#[test]
+fn file_size_limit() {
+    // Linux 7.3 answers copy_file_range at the limit with 0, as sendfile, and sends no signal; 6.18 refuses it. Nothing is written in either.
+    against_linux_but("fsize", &[("cfr2 n=0 efbig=0 xfsz=0", "cfr2 n=-1 efbig=1 xfsz=1")])
+}
+/// How long to wait: an address that nobody has is one, whatever its highest bits are, and each call takes the microseconds that Linux takes.
+#[test]
+fn time_limits() {
+    // Linux 7.3 takes no microseconds below 0 and no second below 0. 6.18 adds them up first, and so do we.
+    let new_old =
+        [("  select 1 -1000000 = -1 EINVAL", "  select 1 -1000000 = 0 "), ("  select -1 1000000 = -1 EINVAL", "  select -1 1000000 = 0 ")];
+    against_linux_but("timeouts", &new_old)
+}
+/// An event of inotify that a read could not deliver is lost, and only that one; and nobody is woken for one that was dropped.
+#[test]
+fn inotify_events() {
+    against_linux("notes")
+}
+/// The control of the test above: an event that a full queue didn't take still counts as new and wakes (PK_NOTEWAKE=1), as K5 of the
+/// second outside review found it; then the program sees what Linux doesn't show.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_dropped_events_counted_the_difference_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_NOTEWAKE", "1");
+        }
+        let out = c.args(["--exact", "inotify_events"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("notes: line, Linux, snowglob"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+/// `writev` to an eventfd adds one number for each place, and refuses a number in two pieces.
+#[test]
+fn eventfd_places() {
+    against_linux("events")
+}
+/// A shared segment is no way around RLIMIT_AS.
+#[test]
+fn shared_segments_have_the_limit() {
+    against_linux("shm_limit")
+}
+/// Only a round-robin task has an interval.
+#[test]
+fn an_ordinary_task_has_no_round_robin_interval() {
+    against_linux("rrint")
+}
+/// `/proc/PID/stat` says which signals are blocked, ignored and caught, and not "none" when there are some.
+#[test]
+fn stat_says_which_signals_are_blocked() {
+    against_linux("statmasks")
+}
+/// The options about how the kernel counts time are answered, as Linux answers them.
+#[test]
+fn the_options_about_time_are_answered() {
+    against_linux("prtctime")
+}
+/// `PR_SET_MM` is refused with the error Linux uses, not with "no such option".
+#[test]
+fn set_mm_is_refused_as_linux_refuses_it() {
+    // Without CONFIG_CHECKPOINT_RESTORE a kernel has no PR_SET_MM_MAP, and asks for the right as with all others.
+    let new_old = [("set mm 14: -1 1, more -1 1, too much -1 22", "set mm 14: -1 22, more -1 22, too much -1 22")];
+    against_linux_but("prtcmem", &new_old)
+}
+/// A name under `security.` or `trusted.` is refused as the kernel's own, before the file system is asked.
+#[test]
+fn the_kernels_own_attributes_are_refused_as_linux_does() {
+    against_linux("xaterrno")
+}
+/// The state of the clock can be read, as time keepers do; changing it needs the right that Linux asks for.
+#[test]
+fn the_state_of_the_clock_can_be_read() {
+    // Nobody keeps our clock, whoever keeps that of the host.
+    against_linux_but("adjtime", &[("synchronized 1", "synchronized 0")])
+}
+/// What a guest makes us hold for its tables comes out of its own memory, not out of the host's.
+#[test]
+fn large_tables_are_memory() {
+    let Some(bin) = build("tables") else { return };
+    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 64 << 8, max_procs: 512, ..config() }));
+    let status = vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    assert_eq!(status, 0, "{out}");
+    let made: usize = out.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    // A table of 65,536 and as many groups are 768 KiB: fewer than 90 fit into 64 MiB.
+    assert!((20..90).contains(&made) && out.contains("Cannot allocate memory"), "{out}");
+    assert!(out.ends_with("afterwards 100 of 100 children\na list again: set\n"), "{out}");
+}
+#[test]
+fn arguments_are_memory() {
+    let Some(bin) = build("bigargs") else { return };
+    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 64 << 8, max_procs: 512, ..config() }));
+    let status = vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    assert_eq!(status, 0, "{out}");
+    let made: usize = out.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    // 1.9 MB of arguments each: at most 33 copies fit into 64 MiB.
+    assert!((10..34).contains(&made) && out.contains("then ENOMEM"), "{out}");
+    assert!(out.ends_with("after they ended: one more\nforks of one copy: 100\n"), "{out}");
+}
+#[test]
+fn semaphore_undo_is_memory() {
+    let Some(bin) = build("semundo") else { return };
+    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, max_procs: 512, ..config() }));
+    let status = vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    assert_eq!(status, 0, "{out}");
+    let made: usize = out.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    // 50,000 entries of 12 bytes each: at most 55 processes fit into 32 MiB.
+    assert!((10..56).contains(&made) && out.contains("then ENOMEM"), "{out}");
+    assert!(out.ends_with("after they ended: 0, value 1\n"), "{out}");
+}
+#[test]
+fn empty_lines_take_room() {
+    against_linux("empty_lines")
+}
+/// At its memory limit a machine ends the process Linux would end: the largest by size and score, never one at -1000; before,
+/// it ended whoever needed the page. Linux 6.18 in a memory group of 64 MiB said this (the command is in `oomvictim.c`).
+#[test]
+fn out_of_memory_ends_the_one_linux_chooses() {
+    let linux = "A is larger: B exit 0, A ended by signal 9\n\
+                 A has the higher score: B exit 0, A ended by signal 9\n\
+                 B is larger: B ended by signal 9, A ended by signal 15\n\
+                 B is larger by its score: B ended by signal 9, A ended by signal 15\n\
+                 B alone: B ended by signal 9\n";
+    // A container may not lower a score, so Linux's answer at -1000 is by reading: `oom_badness` (mm/oom_kill.c) gives
+    // LONG_MIN for OOM_SCORE_ADJ_MIN, and such a process is never chosen.
+    let protected = "B at -1000 needs more than is left: B exit 0, A ended by signal 9\n";
+    for (args, want) in [(&["/t"][..], linux), (&["/t", "-1000"][..], protected)] {
+        let Some(bin) = build("oomvictim") else { return };
+        let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+        fs.set_time(0);
+        let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 64 << 8, ..config() }));
+        let status = vm.exec(spawn(args));
+        assert_eq!((status, String::from_utf8_lossy(&vm.out).into_owned()), (0, want.to_string()));
+    }
+}
+/// The control of the test above: with nobody chosen (PK_OOMSELF=1), the process that needs the page goes, as before.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn ending_the_one_that_needs_the_page_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_OOMSELF", "1");
+        }
+        let out = c.args(["--exact", "out_of_memory_ends_the_one_linux_chooses"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("A is larger: B ended by signal 9"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+/// A machine of `mb` MiB for the program `name`; what it printed.
+fn small(name: &str, mb: usize) -> Option<String> {
+    let bin = build(name)?;
+    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: mb << 8, max_procs: 512, ..config() }));
+    let status = vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    assert_eq!(status, 0, "{out}");
+    Some(out)
+}
+#[test]
+fn waits_are_memory() {
+    let Some(out) = small("waits", 32) else { return };
+    let made: usize = out.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    // 16,000 files of 12 bytes for each thread: fewer than 175 threads fit into 32 MiB.
+    assert!((50..175).contains(&made) && out.contains("then ENOMEM 0\none more wait: 0\n"), "{out}");
+}
+#[test]
+fn terminals_are_memory() {
+    let Some(out) = small("ttys", 16) else { return };
+    let mut w = out.split_whitespace();
+    let (n, mb): (usize, usize) = (w.next().unwrap().parse().unwrap(), w.next().unwrap().parse().unwrap());
+    // The machine's size and 8 KiB of each terminal at most; 25 MiB when nobody counted.
+    assert!(n == 200 && (1..18).contains(&mb), "{out}");
+    assert!(out.ends_with("a new one: 3 3\n"), "{out}");
+}
+/// What the host notes of random draws while it watches has a share of the machine, however many a program makes.
+#[test]
+fn noted_draws_are_bounded_by_the_machine() {
+    let Some(bin) = build("draws") else { return };
+    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, ..config() }));
+    vm.m.watch_random();
+    assert_eq!(vm.exec(spawn(&["/t"])), 0);
+    let noted = vm.m.drawn();
+    let bytes: usize = noted.iter().map(|d| d.callers.len() * 8).sum();
+    assert!(!noted.is_empty() && bytes <= 2 << 20, "{} draws, {bytes} bytes", noted.len());
+}
+#[test]
+fn epoll_items_are_memory() {
+    let Some(bin) = build("tables") else { return };
+    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 8 << 8, ..config() }));
+    let status = vm.exec(spawn(&["/t", "epoll"]));
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    assert_eq!(status, 0, "{out}");
+    // About 40 bytes an item: 262,144 of them, Linux's limit, don't fit into 8 MiB.
+    let n: usize = out.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    assert!((20_000..200_000).contains(&n) && out.contains("Cannot allocate memory"), "{n}: {out}");
+}
+#[test]
+fn signals() {
+    against_linux("signals")
+}
+#[test]
+fn pdeath_thread() {
+    against_linux("pdeath_thread")
+}
+#[test]
+fn procs() {
+    against_linux("procs")
+}
+#[test]
+fn clock() {
+    against_linux("clock")
+}
+#[test]
+fn net() {
+    against_linux("net")
+}
+
+/// Giving up rights has its full effect: capabilities, set-id programs, dumpable.
+#[test]
+fn caps() {
+    against_linux("caps")
+}
+/// The same with exec, in which the program takes the place of files of the host: so `caps.txt` is what Linux 6.18 said to it
+/// (`gcc -w -static caps.c && ./a.out all`, as root).
+#[test]
+fn caps_and_exec() {
+    let Some(bin) = build("caps") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let mut s = spawn(&["/t", "all"]);
+    s.env.clear();
+    let st = vm.exec(s);
+    let got = String::from_utf8_lossy(&vm.out);
+    for (w, g) in include_str!("guest/caps.txt").lines().zip(got.lines()) {
+        assert_eq!(w, g, "Linux left, snowglob right");
+    }
+    assert_eq!((got.lines().count(), st), (include_str!("guest/caps.txt").lines().count(), 0), "{got}");
+}
+
+/// What /proc/sys/fs/protected_hardlinks says is what is done (review 3): others' files can't be linked by a user, as with 1 on Linux.
+#[test]
+fn hardlinks() {
+    against_linux("hardlinks")
+}
+/// RLIMIT_NICE is a promise: a process without CAP_SYS_NICE may lower its nice value as far as the limit says (review 3, 28 December:
+/// it was accepted and then ignored). Spelled out, by Linux's rule, since the host's root can't raise the limit to run it there.
+#[test]
+fn nice_limit() {
+    let Some(bin) = build("nicelimit") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let st = vm.exec(spawn(&["/t"]));
+    let want = "limit 30: yes\nuser: yes\nnice -5: yes; now -5\nnice -11: EACCES; now -5\nnice -10: yes; now -10\nnice 5: yes; now 5\n\
+                limit 10: yes\nnice 11: yes; now 11\nnice 9: EACCES; now 11\nnice 10: yes; now 10\nlimit 20: EPERM\nlimit above the hard one: EPERM\n";
+    assert_eq!((String::from_utf8_lossy(&vm.out).as_ref(), st), (want, 0));
+}
+
+/// The program runs itself as /exec, which the host doesn't have, so the expected output is spelled out.
+#[test]
+fn exec() {
+    let Some(bin) = build("exec") else { return };
+    let mut fs = Fs::new();
+    put_file(&mut fs, "/exec", &std::fs::read(&bin).unwrap(), 0o755);
+    let mut vm = Vm::new(Machine::new(fs, config()));
+    let st = vm.exec(spawn(&["/exec"]));
+    let tail = "fcntl(f, F_GETFD) = 0 \nfcntl(f + 1, F_GETFD) = -1 EBADF\na.sa_handler == SIG_IGN = 1 \na.sa_handler == SIG_DFL = 1 \n";
+    let want = format!("exec zero 40 yes\n{tail}WEXITSTATUS(st) = 5 \nexecve(\"/tmp/s\", av, e) = -1 ETXTBSY\nexec /exec 40 yes\n{tail}");
+    assert_eq!(String::from_utf8_lossy(&vm.out), want);
+    assert_eq!(st, 5);
+}
+
+/// Events, as what was written.
+fn text(ev: Vec<Event>) -> Vec<u8> {
+    ev.into_iter().flat_map(|e| if let Event::Output { data, .. } = e { data } else { vec![] }).collect()
+}
+/// Run for `ns`, or until all has ended; what was written.
+fn run_for(cpu: &mut Cpus, m: &mut Machine, ns: u64) -> Vec<u8> {
+    let (end, mut out) = (std::time::Instant::now() + std::time::Duration::from_nanos(ns), vec![]);
+    loop {
+        let left = end.saturating_duration_since(std::time::Instant::now()).as_nanos() as u64;
+        if left == 0 {
+            return out;
+        }
+        let r = cpu.run(m, left, &AtomicBool::new(false));
+        out.extend(text(m.events()));
+        match r {
+            Run::Idle { wake_at: Some(t) } => m.advance_to(t),
+            Run::Idle { wake_at: None } => return out,
+            _ => {}
+        }
+    }
+}
+struct Rnd(u64);
+impl Rnd {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+fn seed() -> u64 {
+    let s = std::env::var("SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 | 1);
+    println!("SEED={s}");
+    s
+}
+
+/// A program doesn't notice that its machine is stopped, saved and read back again and again, at any moment.
+#[test]
+fn save_and_restore_anywhere() {
+    let mut rnd = Rnd(seed());
+    for name in ["signals", "procs", "pipes"] {
+        let Some(bin) = build(name) else { return };
+        let mut plain = Vm::new(machine(&bin));
+        plain.exec(spawn(&["/t"]));
+        let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), vec![], 0);
+        m.spawn(spawn(&["/t"])).unwrap();
+        // On a busy host 1.5 ms can pass without the program having run at all, and what a CPU had prepared for it is lost with each
+        // save. So the turns get longer while nothing is written. That doesn't help a machine that has lost a wakeup: it still hangs.
+        let (begun, mut wrote) = (std::time::Instant::now(), std::time::Instant::now());
+        while !m.processes().is_empty() {
+            if begun.elapsed() > 2 * PATIENCE {
+                let (had, was) = (out.len(), m.processes());
+                out.extend(run_for(&mut cpu, &mut m, 5_000_000_000));
+                let (left, more) = (m.processes(), String::from_utf8_lossy(&out[had..]).into_owned());
+                panic!(
+                    "{name} hangs after {saved} times: {was:?}; 5 s later, not saved any more: {left:?}, wrote {more:?} after {:?}",
+                    String::from_utf8_lossy(&out[..had])
+                );
+            }
+            let most = 1_500_000 << (wrote.elapsed().as_secs() / 5).min(8);
+            let new = run_for(&mut cpu, &mut m, 20_000 + rnd.next() % most);
+            if !new.is_empty() {
+                wrote = std::time::Instant::now();
+            }
+            out.extend(new);
+            let n = reload(&m);
+            assert!(image(&n) == image(&m), "{name}: re-encoding differs");
+            (m, saved) = (n, saved + 1);
+        }
+        out.extend(text(m.events()));
+        println!("{name}: saved {saved} times");
+        assert!(saved > 5, "{name} was over too soon to say anything");
+        assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "{name}");
+    }
+}
+#[test]
+fn delta_encoding_and_forks() {
+    let Some(bin) = build("procs") else { return };
+    let mut m = machine(&bin);
+    m.spawn(spawn(&["/t"])).unwrap();
+    let mut cpu = cpus();
+    run_for(&mut cpu, &mut m, 3_000_000);
+    assert!(!m.processes().is_empty());
+    m.seal();
+    let base = snowglob_flake::at_rest(|| m.clone());
+    let (mut v, mut p) = (vec![], Pages::default());
+    m.encode(Some(&base), &mut v, &mut p);
+    assert!(p.0.is_empty(), "unchanged pages were written: {}", p.0.len());
+    run_for(&mut cpu, &mut m, 3_000_000);
+    let (mut v, mut p) = (vec![], Pages::default());
+    m.encode(Some(&base), &mut v, &mut p);
+    let full = {
+        let mut p = Pages::default();
+        m.encode(None, &mut vec![], &mut p);
+        p.0.len()
+    };
+    assert!(p.0.len() < full, "{} of {full}", p.0.len());
+    let mut n = snowglob_flake::at_rest(|| Machine::decode(Some(&base), &v, &mut p)).unwrap();
+    assert!(image(&n) == image(&m));
+    // Running a clone leaves its siblings alone.
+    let before = image(&base);
+    run_for(&mut cpu, &mut n, 200_000_000);
+    assert!(before == image(&base));
+    assert!(Machine::decode(None, &v, &mut p).is_none());
+}
+
+/// Where the files end in a snapshot. Before them: the format's name, one byte, and their length, as numbers in groups of 7 bits.
+fn files_end(v: &[u8]) -> usize {
+    let mut at = 0;
+    let mut number = || {
+        let mut n = 0;
+        for shift in (0..).step_by(7) {
+            n |= (v[at] as u64 & 127) << shift;
+            at += 1;
+            if v[at - 1] < 128 {
+                break;
+            }
+        }
+        n as usize
+    };
+    let (_, _, len) = (number(), number(), number());
+    assert!(at + len < v.len());
+    at + len
+}
+/// Ends the program, aloud, when one step takes longer than `PATIENCE`: a loop inside the kernel can't be stopped from outside, but must
+/// not go unnoticed.
+fn heart() -> impl Fn(&str) {
+    let beat = std::sync::Arc::new(std::sync::Mutex::new((std::time::Instant::now(), String::new())));
+    let b = beat.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let b = b.lock().unwrap();
+        if b.0.elapsed() > PATIENCE && !b.1.is_empty() {
+            eprintln!("HUNG: {}", b.1);
+            std::thread::sleep(std::time::Duration::from_secs(std::env::var("LINGER").ok().and_then(|s| s.parse().ok()).unwrap_or(0)));
+            std::process::exit(101);
+        }
+    });
+    move |what: &str| *beat.lock().unwrap() = (std::time::Instant::now(), what.into())
+}
+/// The checks on what is read refuse no machine that ran: with one of everything, saved after every step from its first call to its last.
+#[test]
+fn a_machine_that_ran_is_never_refused() {
+    let Some(bin) = build("everything") else { return };
+    let (mut cpu, mut rnd, mut saved) = (cpus(), Rnd(seed()), 0);
+    for _ in 0..std::env::var("FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(20) {
+        let mut m = machine(&bin);
+        let tty = rnd.next() % 3 == 0;
+        let pid = m.spawn(Spawn { stdin: Io::Pipe, tty, ..spawn(&["/t"]) }).unwrap();
+        m.fs_mut().mkdir(snowglob_fs::ROOT, b"tmp", 0o1777, &Cred::root()).ok();
+        let (mut said, mut told, before) = (vec![], false, saved);
+        let end = std::time::Instant::now() + PATIENCE;
+        while !m.processes().is_empty() {
+            assert!(
+                std::time::Instant::now() < end,
+                "after {saved} times, told {told}, {:?}: {}",
+                m.usage(),
+                String::from_utf8_lossy(&said)
+            );
+            // On a busy host little of a short time is left once the pages of a machine that was just read are back, so it gets longer
+            // if there is no end: 60 s of short times were seen that brought it nowhere, and 59 ms in one piece that did.
+            let most = 300_000 << (rnd.next() % 7) << ((saved - before) / 100).min(8);
+            said.extend(run_for(&mut cpu, &mut m, 1000 + rnd.next() % most));
+            if !told && String::from_utf8_lossy(&said).contains("ready") {
+                told = true;
+                m.write_stdin(pid, b"x\n");
+            }
+            (m, saved) = (reload(&m), saved + 1);
+        }
+        said.extend(text(m.events()));
+        assert!(String::from_utf8_lossy(&said).contains("used"), "{}", String::from_utf8_lossy(&said));
+    }
+    println!("saved and read {saved} times");
+    assert!(saved > 100, "{saved}");
+}
+/// One number of a snapshot replaced by one that is likely to hurt, of whatever length. The machine has one of everything that our kernel
+/// keeps in tables, and uses it all once it goes on. FUZZ=0: every number and every replacement, PART=k/n of them.
+#[test]
+fn no_number_in_a_snapshot_is_trusted() {
+    let Some(bin) = build("everything") else { return };
+    let (mut cpu, mut m) = (cpus(), machine(&bin));
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let c = Cred::root();
+    m.fs_mut().mkdir(snowglob_fs::ROOT, b"tmp", 0o1777, &c).ok();
+    let mut said = vec![];
+    while !said.ends_with(b"ready\n") {
+        said.extend(run_for(&mut cpu, &mut m, 10_000_000));
+        assert!(!m.processes().is_empty(), "{}", String::from_utf8_lossy(&said));
+    }
+    run_for(&mut cpu, &mut m, 20_000_000);
+    let (mut v, mut p) = (vec![], Pages::default());
+    m.encode(None, &mut v, &mut p);
+    // As it is, it gets to its end.
+    let mut whole = Machine::decode(None, &v, &mut p).expect("the intact snapshot was refused");
+    whole.write_stdin(pid, b"x");
+    assert_eq!(String::from_utf8_lossy(&run_for(&mut cpu, &mut whole, 5_000_000_000)), "used\n");
+    // Where numbers begin: after a byte that ends one. In between lie strings, in which this does no harm.
+    let at: Vec<usize> = (files_end(&v)..v.len()).filter(|&i| v[i - 1] < 128).collect();
+    let bad = |old: u64, k: usize, r: u64| match k {
+        0..=3 => k as u64,
+        4..=6 => 1 << [15, 31, 32][k - 4],
+        7..=9 => (1 << [15, 32, 47][k - 7]) - 1,
+        10 => 1 << 47,
+        11 => (1 << 47) - 4096,
+        12 => i64::MAX as u64 - 4095,
+        13 => u64::MAX,
+        14 => u64::MAX - 4095,
+        15 => old.wrapping_add(1),
+        16 => old.wrapping_sub(1),
+        17 => old.wrapping_add(4096),
+        18 => r % 40,
+        _ => r % 256,
+    };
+    let (mut rnd, beat) = (Rnd(seed()), heart());
+    let rounds = std::env::var("FUZZ").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(20) * 50;
+    let part = std::env::var("PART").unwrap_or("0/1".into());
+    let (part, parts) = part.split_once('/').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap())).unwrap();
+    let all: Vec<usize> = if rounds == 0 {
+        (0..at.len() * 20).filter(|i| i % parts == part).collect()
+    } else {
+        (0..rounds).map(|_| rnd.next() as usize % (at.len() * 20)).collect()
+    };
+    static PLACE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let (me, usual) = (std::thread::current().id(), std::panic::take_hook());
+    std::panic::set_hook(Box::new(move |i| {
+        let mut p = PLACE.lock().unwrap_or_else(|e| e.into_inner());
+        if p.is_empty() {
+            *p = format!("{}: {}", i.location().unwrap(), i.payload_as_str().unwrap_or("?").lines().next().unwrap_or(""));
+        }
+        drop(p);
+        // The hook is that of the whole process: other tests that run beside this one say what went wrong.
+        if std::thread::current().id() != me {
+            usual(i);
+        }
+    }));
+    let mut found = std::collections::BTreeMap::<String, (u32, String)>::new();
+    let mut ok = 0;
+    for &n in &all {
+        let i = at[n / 20];
+        let len = v[i..].iter().position(|b| *b < 128).unwrap_or(0) + 1;
+        let old = v[i..i + len].iter().rev().fold(0u64, |a, b| a << 7 | *b as u64 & 127);
+        let mut new = bad(old, n % 20, rnd.next());
+        let what = format!("byte {i}, {old} became {new}");
+        beat(&what);
+        let mut w = v[..i].to_vec();
+        while new > 127 {
+            w.push(new as u8 | 128);
+            new >>= 7;
+        }
+        w.push(new as u8);
+        w.extend(&v[i + len..]);
+        PLACE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(mut m) = Machine::decode(None, &w, &mut p) else { return false };
+            m.write_stdin(pid, b"x");
+            run_for(&mut cpu, &mut m, 5_000_000 + rnd.next() % 30_000_000);
+            m.usage();
+            // What was accepted must also be accepted when saved again.
+            reload(&m);
+            m.processes().iter().for_each(|p| _ = m.kill(p.0 as i32, 9));
+            run_for(&mut cpu, &mut m, 1_000_000);
+            true
+        }));
+        match r {
+            Ok(r) => ok += r as u32,
+            Err(_) => {
+                let place = std::mem::take(&mut *PLACE.lock().unwrap_or_else(|e| e.into_inner()));
+                found.entry(place).or_insert((0, what)).0 += 1;
+                cpu = cpus();
+            }
+        }
+    }
+    beat("");
+    let _ = std::panic::take_hook();
+    println!("{} numbers; {} damaged snapshots, {ok} accepted and harmless", at.len(), all.len());
+    let text: Vec<String> = found.iter().map(|(p, (n, w))| format!("{n} times {p} ({w})")).collect();
+    assert!(text.is_empty(), "\n{}", text.join("\n"));
+}
+
+/// A damaged number may name something that only comes into being later. The parent of process 1 was such a one: when the program
+/// had started the process of that number, following parents went round in a circle, and the machine could not be read again.
+#[test]
+fn a_damaged_number_does_harm_neither_now_nor_later() {
+    let Some(bin) = build("signals") else { return };
+    let (mut cpu, mut m) = (cpus(), machine(&bin));
+    m.spawn(spawn(&["/t"])).unwrap();
+    run_for(&mut cpu, &mut m, 3_000_000);
+    let has = |m: &Machine, pid| m.processes().iter().any(|p| p.0 == pid);
+    // The next process that the program will start.
+    let (mut c, mut next) = (snowglob_flake::at_rest(|| m.clone()), None);
+    for _ in 0..1000 {
+        run_for(&mut cpu, &mut c, 100_000);
+        next = c.processes().iter().map(|p| p.0).find(|&p| !has(&m, p));
+        if next.is_some() {
+            break;
+        }
+    }
+    let next = next.expect("the program starts no process");
+    let (mut v, mut p) = (vec![], Pages::default());
+    m.encode(None, &mut v, &mut p);
+    let (mut ok, mut came) = (0, 0);
+    for i in files_end(&v)..v.len() {
+        let mut w = snowglob_flake::at_rest(|| v.clone());
+        w[i] = next as u8;
+        let Some(mut m) = Machine::decode(None, &w, &mut p) else { continue };
+        ok += 1;
+        for _ in 0..15 {
+            run_for(&mut cpu, &mut m, 300_000);
+            if has(&m, next) {
+                came += 1;
+                break;
+            }
+        }
+        let (mut saved, mut p) = (vec![], Pages::default());
+        m.encode(None, &mut saved, &mut p);
+        if Machine::decode(None, &saved, &mut p).is_none() {
+            // It happened once in some hundred runs, and what was left of it was a number. With both states the cause can be found.
+            let to = std::env::temp_dir().join(format!("refused-{}", std::process::id()));
+            let kept = std::fs::write(to.with_extension("before"), &w).and_then(|_| std::fs::write(to.with_extension("after"), &saved));
+            panic!("byte {i} of {} is {next}; state before and after in {}.*: {kept:?}\n{:?}", v.len(), to.display(), m.processes());
+        }
+    }
+    println!("{ok} of {} accepted, in {came} the process {next} came", v.len());
+    assert!(came > 100);
+}
+
+/// Damaged snapshots of machines with processes, pipes, sockets, semaphores and code pages, taken in
+/// the middle of their work: refused, or a machine that runs, copies, saves and ends without a panic.
+#[test]
+fn corrupt_input_is_rejected_or_harmless() {
+    let rounds = std::env::var("FUZZ").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(20) * 50;
+    let beat = heart();
+    let mut g = Rnd(seed());
+    let mut rnd = || g.next();
+    let mut cpu = cpus();
+    for (name, args, at) in [
+        ("procs", &[][..], 3_000_000),
+        ("pipes", &[], 3_000_000),
+        ("net", &[], 3_000_000),
+        ("signals", &[], 3_000_000),
+        ("codepaths", &["fork, parent", "1"], 1_000_000),
+        ("bomb", &["msgs"], 300_000),
+        ("bomb", &["rights"], 400_000),
+        ("bomb", &["epolls"], 300_000),
+    ] {
+        let Some(bin) = build(name) else { return };
+        let mut m = machine(&bin);
+        let mut argv = vec!["/t"];
+        argv.extend(args);
+        let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&argv) }).unwrap();
+        run_for(&mut cpu, &mut m, at);
+        assert!(!m.processes().is_empty(), "{name} was over too soon");
+        let (mut v, mut p) = (vec![], Pages::default());
+        m.encode(None, &mut v, &mut p);
+        assert!(Machine::decode(None, &v, &mut p).is_some(), "{name}: the intact snapshot was refused");
+        for n in (0..v.len()).step_by(1 + v.len() / 300) {
+            assert!(Machine::decode(None, &v[..n], &mut p).is_none());
+        }
+        // Files are most of it, and tested in their own crate: aim mostly at the rest.
+        let files = files_end(&v);
+        let mut ok = 0;
+        for round in 0..rounds {
+            let mut w = snowglob_flake::at_rest(|| v.clone());
+            for _ in 0..1 + rnd() % 3 {
+                let i = if rnd() % 8 == 0 { rnd() as usize % w.len() } else { files + rnd() as usize % (w.len() - files) };
+                match rnd() % 4 {
+                    0 => w[i] ^= 1 << (rnd() % 8),
+                    1 => w[i] = [0, 1, 0x7f, 0x80, 0xff][rnd() as usize % 5],
+                    // Another number from the same snapshot: a plausible but wrong reference.
+                    2 => {
+                        let j = files + rnd() as usize % (w.len() - files);
+                        let n = 4.min(w.len() - i).min(w.len() - j);
+                        w.copy_within(j..j + n, i);
+                    }
+                    _ => w[i] = rnd() as u8,
+                }
+            }
+            let what = format!("{name}, round {round}");
+            beat(&what);
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let Some(mut m) = Machine::decode(None, &w, &mut p) else { return false };
+                // `codepaths` waits for it.
+                m.write_stdin(pid, &[7]);
+                for i in 0..4 {
+                    run_for(&mut cpu, &mut m, 200_000);
+                    if i == 1 {
+                        let mut c = snowglob_flake::at_rest(|| m.clone());
+                        c.seal();
+                        run_for(&mut cpu, &mut snowglob_flake::at_rest(|| c.instantiate([1; 32])), 100_000);
+                        // What was accepted must also be accepted when saved again.
+                        reload(&m);
+                    }
+                }
+                m.usage();
+                m.processes().iter().for_each(|p| _ = m.kill(p.0 as i32, 9));
+                run_for(&mut cpu, &mut m, 200_000);
+                true
+            }));
+            ok += r.unwrap_or_else(|_| panic!("{what}")) as usize;
+        }
+        beat("");
+        eprintln!("{name}: {} bytes, {ok} of {rounds} damaged snapshots still decode", v.len());
+    }
+}
+
+/// Code changed through every route, as on Linux.
+#[test]
+fn changing_code() {
+    against_linux("alias")
+}
+
+#[test]
+fn hostile_system_calls() {
+    let Some(bin) = build("fuzz") else { return };
+    let seeds: u64 = std::env::var("FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    let mut cpu = cpus();
+    let (first, mut calls) = (self::seed() % (1 << 40), 0);
+    for seed in first..first + seeds {
+        let mut fs = Fs::new();
+        put_file(&mut fs, "/t", &std::fs::read(&bin).unwrap(), 0o755);
+        let mut m = Machine::new(fs, Config { mem_limit_frames: 8192, max_procs: 40, ..config() });
+        let uid = if seed % 2 == 0 { 1000 } else { 0 };
+        m.spawn(Spawn { uid, gid: uid, tty: seed % 3 == 0, ..spawn(&["/t", &seed.to_string(), "3000"]) }).unwrap();
+        let t = std::time::Instant::now();
+        while t.elapsed().as_secs() < 2 {
+            let r = cpu.run(&mut m, 200_000 + seed % 7 * 1_000_000, &AtomicBool::new(false));
+            m.events();
+            let u = m.usage();
+            assert!(u.mem_frames <= 8192 + 512 && u.procs <= 40, "{u:?}");
+            // Whatever a guest does, its machine can be stored and read again.
+            reload(&m);
+            match r {
+                Run::Idle { wake_at: Some(t) } => m.advance_to(t),
+                Run::Idle { wake_at: None } => break,
+                _ => {}
+            }
+        }
+        assert!(t.elapsed().as_secs() < 20, "seed {seed} took {:?}", t.elapsed());
+        calls += m.usage().syscalls;
+        eprintln!("seed {seed}: {:?} {:?}", t.elapsed(), m.usage());
+        let n = reload(&m);
+        assert!(image(&n) == image(&m), "seed {seed}: state does not survive a round trip");
+    }
+    assert!(calls > 1000 * seeds, "{calls} calls say nothing");
+}
+
+/// Machines that share pages must not see each other's writes, although processes keep what they have mapped from one run to
+/// the next. One case per way of sharing or replacing pages between two runs.
+#[test]
+fn kept_mappings_do_not_leak() {
+    let Some(bin) = build("cross") else { return };
+    type Op = fn(&mut Machine) -> Option<Machine>;
+    let ops: [(&str, Op); 8] = [
+        ("nothing", |_| None),
+        ("clone", |m| Some(snowglob_flake::at_rest(|| m.clone()))),
+        ("clone of a clone", |m| Some(snowglob_flake::at_rest(|| m.clone().clone()))),
+        ("encode", |m| Some(reload(m))),
+        ("seal", |m| {
+            m.seal();
+            Some(snowglob_flake::at_rest(|| m.clone()))
+        }),
+        ("fs_mut", |m| {
+            put_file(m.fs_mut(), "/tmp/y", b"y", 0o600);
+            None
+        }),
+        ("set_wall", |m| {
+            m.set_wall(1_800_000_000_000_000_000);
+            Some(snowglob_flake::at_rest(|| m.clone()))
+        }),
+        ("kill", |m| {
+            m.kill(1, 0).unwrap();
+            None
+        }),
+    ];
+    let mut rnd = Rnd(seed());
+    let mut under_way = 0;
+    for (name, op) in ops {
+        let (mut cpu, mut other) = (cpus(), cpus());
+        let mut m = machine(&bin);
+        let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+        assert_eq!(run_for(&mut cpu, &mut m, 5_000_000_000), b"r");
+        for step in 0..24u64 {
+            // Leave the original in the middle of its writes.
+            m.write_stdin(pid, &[b'a' + step as u8]);
+            let mut said = run_for(&mut cpu, &mut m, 1 + rnd.next() % 600_000);
+            under_way += said.is_empty() as u32;
+            let (mut v, mut saved) = (vec![], Pages::default());
+            m.encode(None, &mut v, &mut saved);
+            let sums: Vec<Vec<u8>> = saved.0.iter().map(|f| f.bytes().to_vec()).collect();
+            said.extend(run_for(if step % 5 == 0 { &mut other } else { &mut cpu }, &mut m, 20_000));
+            let (copy, mut told) = (op(&mut m), said.clone());
+            said.extend(run_for(&mut cpu, &mut m, 20_000));
+            if let Some(mut c) = copy {
+                c.write_stdin(pid, b"Z");
+                // With the processes that the original has, and with others; the two machines take turns.
+                let cpu2 = if step % 2 == 0 { &mut cpu } else { &mut other };
+                for _ in 0..step % 3 * 4 {
+                    told.extend(run_for(cpu2, &mut c, 50_000));
+                    said.extend(run_for(cpu2, &mut m, 10_000));
+                }
+                told.extend(run_for(&mut cpus(), &mut c, 5_000_000_000));
+                assert_eq!(told, [b'a' + step as u8, b'Z'], "{name}: the copy");
+            }
+            said.extend(run_for(&mut cpu, &mut m, 5_000_000_000));
+            assert_eq!(said, [b'a' + step as u8], "{name}: the original");
+            assert!(saved.0.iter().zip(&sums).all(|(f, s)| f.bytes()[..] == s[..]), "{name}: a saved page changed");
+        }
+    }
+    assert!(under_way > 60, "only {under_way} of 192 copies were made in the middle of the work");
+}
+/// A template's instances differ in every random number the kernel gives out, and only by the seed;
+/// clones do not differ. The seed is part of the state.
+#[test]
+fn instances_have_their_own_randomness() {
+    let Some(bin) = build("random") else { return };
+    let mut t = machine(&bin);
+    t.seal();
+    let go = |mut m: Machine| {
+        m.spawn(spawn(&["/t"])).unwrap();
+        let mut vm = Vm::new(m);
+        while !vm.m.processes().is_empty() {
+            vm.until(|e| matches!(e, Event::Exit { .. }));
+        }
+        assert_eq!(vm.out.len(), 3 * 16 + 1, "{:?}", vm.out);
+        vm.out
+    };
+    let (a, b) = (go(snowglob_flake::at_rest(|| t.instantiate([1; 32]))), go(snowglob_flake::at_rest(|| t.instantiate([2; 32]))));
+    for k in 0..3 {
+        assert_ne!(a[k * 16..][..16], b[k * 16..][..16]);
+    }
+    assert_eq!(a, go(snowglob_flake::at_rest(|| t.instantiate([1; 32]))));
+    assert_eq!(go(snowglob_flake::at_rest(|| t.clone())), go(snowglob_flake::at_rest(|| t.clone())));
+    let m = reload(&snowglob_flake::at_rest(|| t.instantiate([1; 32])));
+    assert_eq!(m.seed(), [1; 32]);
+    assert_eq!(a, go(m));
+}
+
+/// The host may leave a machine without clients asleep far past its timers.
+#[test]
+fn time_can_jump() {
+    let Some(bin) = build("jump") else { return };
+    let mut m = machine(&bin);
+    m.spawn(spawn(&["/t"])).unwrap();
+    let (mut cpu, stop) = (cpus(), AtomicBool::new(false));
+    while !matches!(cpu.run(&mut m, 1 << 30, &stop), Run::Idle { wake_at: Some(_) }) {}
+    assert_eq!(m.clients(), 0);
+    m.advance_to(m.now() + 36_000_000_000_000);
+    let out = run_for(&mut cpu, &mut m, 5_000_000_000);
+    assert_eq!(String::from_utf8_lossy(&out), "signals 1, overruns yes, ticks yes, slept yes\n");
+}
+
+/// A blocking write takes everything, whoever reads.
+#[test]
+fn large_writes() {
+    let Some(bin) = build("bigio") else { return };
+    let q = reference("bigio", &bin);
+    let n = 3 * 1024 * 1024 + 123;
+    let want: Vec<u8> = (0..n as u32).map(|i| i.wrapping_mul(7).wrapping_add(i >> 11) as u8).collect();
+    for budget in [1 << 40, 77_777] {
+        let mut vm = Vm::new(machine(&bin));
+        vm.budget = budget;
+        assert_eq!(vm.exec(spawn(&["/t"])), 0);
+        assert_eq!(String::from_utf8_lossy(&vm.err), String::from_utf8_lossy(&q.stderr));
+        vm.err.clear();
+        assert_eq!(vm.exec(spawn(&["/t", "host"])), 0);
+        assert_eq!(String::from_utf8_lossy(&vm.err), format!("file {n}\nwrite {n}\nwritev {n}\nsendfile {n}\n"));
+        assert!(vm.out == want.repeat(3), "{} bytes", vm.out.len());
+    }
+}
+
+/// /dev/shm, memfd, shared and System V memory are part of the memory limit; files elsewhere are not.
+#[test]
+fn files_in_memory_are_memory() {
+    let Some(bin) = build("shared") else { return };
+    {
+        let mut fs = Fs::new();
+        put_file(&mut fs, "/t", &std::fs::read(&bin).unwrap(), 0o755);
+        // An image may have something there.
+        put_file(&mut fs, "/dev/shm/old/file", b"hidden", 0o644);
+        let c = Cred::root();
+        let mut d = fs.resolve(snowglob_fs::ROOT, b"/dev/shm/old", true, &c).unwrap();
+        (0..20_000).for_each(|_| d = fs.mkdir(d, b"d", 0o755, &c).unwrap());
+        fs.set_limits(snowglob_fs::Limits { bytes: 256 << 20, ..Default::default() });
+        let m = Machine::new(fs, Config { mem_limit_frames: 64 << 8, ..config() });
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.exec(spawn(&["/t", "64"])), 0, "{}", String::from_utf8_lossy(&vm.err));
+        assert_eq!(String::from_utf8_lossy(&vm.out), "done\n");
+        let u = vm.m.usage();
+        assert_eq!(vm.m.fs().resolve(snowglob_fs::ROOT, b"/dev/shm/old", true, &c), Err(Errno::ENOENT));
+        assert!(u.mem_frames < 100 && u.fs_bytes > 64 << 20, "{u:?}");
+        vm.out.clear();
+        assert_eq!(vm.exec(spawn(&["/t", "64", "mappings"])), 0);
+        assert_eq!(String::from_utf8_lossy(&vm.out), "");
+        assert_eq!(vm.m.fs().usage(), reload(&vm.m).fs().usage());
+    }
+}
+
+/// /proc has no cycles that a recursive walk would follow.
+#[test]
+fn proc_is_finite() {
+    let Some(bin) = build("walk") else { return };
+    {
+        let mut vm = Vm::new(machine(&bin));
+        assert_eq!(vm.exec(spawn(&["/t"])), 0, "{}", String::from_utf8_lossy(&vm.out));
+        let out = String::from_utf8_lossy(&vm.out).into_owned();
+        assert!(out.lines().any(|l| l == "/proc/1/task/1/status"), "{out}");
+        assert!(!out.contains("/task/1/task"), "{out}");
+    }
+}
+
+/// Programs that change code while they run it, in copies that two workers pass back and forth: each runs what it wrote.
+#[test]
+fn code_pages_across_workers() {
+    let Some(bin) = build("codeslots") else { return };
+    let mut rnd = Rnd(seed());
+    let mut w = [cpus(), cpus()];
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    assert_eq!(run_for(&mut w[0], &mut m, 5_000_000_000), b"r");
+    let mut under_way = 0;
+    for step in 0..60 {
+        let c = b'a' + step as u8 % 26;
+        m.write_stdin(pid, &[c]);
+        // Stop in the middle of patching, copy, and let all go on by turns.
+        let early = run_for(&mut w[0], &mut m, 1 + rnd.next() % 1_500_000);
+        under_way += early.is_empty() as u32;
+        let mut all =
+            [(snowglob_flake::at_rest(|| m.clone()), early.clone()), (snowglob_flake::at_rest(|| m.clone()), early.clone()), (m, early)];
+        for turn in 0..30 {
+            let i = turn % 3;
+            let more = run_for(&mut w[(turn / 5 + i) % 2], &mut all[i].0, 1 + rnd.next() % 200_000);
+            all[i].1.extend(more);
+        }
+        for (m, out) in &mut all {
+            out.extend(run_for(&mut w[step % 2], m, 5_000_000_000));
+            assert_eq!(out, &[c], "step {step}");
+        }
+        let [a, b, c] = all;
+        m = [a, b, c].into_iter().nth(step % 3).unwrap().0;
+    }
+    assert!(under_way > 20, "only {under_way} of 60 copies were made in the middle of the work");
+}
+
+/// Every way in which the code at an address can change, in clones that each change it to something else, or not at all, while
+/// two workers run them. Each has to run its own.
+#[test]
+fn clones_run_their_own_code() {
+    let Some(bin) = build("codepaths") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    vm.exec(spawn(&["/t"]));
+    let ways = String::from_utf8(std::mem::take(&mut vm.out)).unwrap();
+    type Op = fn(Machine) -> Machine;
+    let ops: [(&str, Op); 4] = [
+        ("clone", |m| m),
+        ("sealed", |mut m| {
+            m.seal();
+            m
+        }),
+        ("restored", |m| reload(&m)),
+        ("instance", |mut m| {
+            m.seal();
+            snowglob_flake::at_rest(|| m.instantiate([9; 32]))
+        }),
+    ];
+    let finish = |vm: &mut Vm, base: &Machine, pid: Pid, seed: u8, host: bool| {
+        vm.m = snowglob_flake::at_rest(|| base.clone());
+        vm.out.clear();
+        vm.log.clear();
+        vm.end = Some(std::time::Instant::now() + PATIENCE);
+        if host && seed < 100 {
+            // The host may write files too, here the first instruction of the page: mov $seed, %eax.
+            let i = vm.m.fs().resolve(snowglob_fs::ROOT, b"/tmp/code", true, &Cred::root()).unwrap();
+            vm.m.fs_mut().write_at(i, 0, &(0xb8u32 | (seed as u32) << 8).to_le_bytes()).unwrap();
+        }
+        vm.m.write_stdin(pid, &[seed]);
+        vm.until(|e| matches!(e, Event::Exit { pid: p, .. } if *p == pid));
+        let out = String::from_utf8_lossy(&vm.out).into_owned();
+        assert!(
+            vm.log.iter().any(|e| matches!(e, Event::Exit { pid: p, status: 0, .. } if *p == pid)),
+            "number {seed}: {:?} {out}",
+            vm.log
+        );
+        out
+    };
+    const SEEDS: [u8; 7] = [7, 100, 9, 100, 11, 7, 101];
+    for way in ways.lines() {
+        for ran in ["0", "1"] {
+            for (op_name, op) in ops {
+                let what = format!("{way:?}, ran before: {ran}, {op_name}");
+                let host = way == "by the host";
+                // The worker that made the template keeps its processes.
+                let mut vm = Vm::new(machine(&bin));
+                let pid = vm.m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t", way, ran]) }).unwrap();
+                vm.until(|_| false);
+                assert!(String::from_utf8_lossy(&vm.out).ends_with("ready\n"), "{what}: {}", String::from_utf8_lossy(&vm.out));
+                let base = op(std::mem::replace(&mut vm.m, Machine::new(Fs::new(), config())));
+                let check = |vm: &mut Vm, k: usize, who: &str| {
+                    let out = finish(vm, &base, pid, SEEDS[k], host);
+                    let last = if SEEDS[k] < 100 { SEEDS[k] } else { 1 };
+                    let right = out.ends_with(&format!("after {last}\n")) && !out.contains("stale") && !out.contains("WRONG");
+                    assert!(right, "{what}, number {}, {who}: {out}", SEEDS[k]);
+                };
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        let mut vm = Vm::new(Machine::new(Fs::new(), config()));
+                        (0..SEEDS.len()).for_each(|k| check(&mut vm, (k + 3) % SEEDS.len(), "another worker"));
+                    });
+                    (0..SEEDS.len()).for_each(|k| check(&mut vm, k, "first worker"));
+                });
+            }
+        }
+    }
+}
+/// `/dev/sysgenid` says in each copy that it is one, on a full disk too: AWS-LC and s2n throw their random numbers away
+/// when it changes. A sealed machine kept its page of zeros as a hole, and writing into it needed room.
+#[test]
+fn a_copy_learns_that_it_is_one_with_a_full_disk() {
+    let mut m = Machine::new(snowglob_fs::Fs::new(), config());
+    let read = |m: &Machine| {
+        let ino = m.fs().resolve(snowglob_fs::ROOT, b"/dev/sysgenid", false, &snowglob_fs::Cred::root()).unwrap();
+        let mut b = [0; 4];
+        assert_eq!(m.fs().read_at(ino, 0, &mut b), Ok(4));
+        b
+    };
+    let full = m.fs().usage().bytes;
+    m.fs_mut().set_limits(snowglob_fs::Limits { bytes: full, inodes: u64::MAX });
+    m.seal();
+    let used = m.fs().usage().bytes;
+    m.fs_mut().set_limits(snowglob_fs::Limits { bytes: used, inodes: u64::MAX });
+    let before = read(&m);
+    m.reseed([9; 32]);
+    assert_ne!(read(&m), before, "the copy reads the number of what it was copied from");
+}
+/// Also after the machine was saved and read back (a template from disk, a restart), and on a disk whose inodes are full rather than
+/// its bytes; each way the number changes in a copy. Written by review 3, whose run with PK_NOTICEHOLE=1 fails in "read back, bytes full".
+#[test]
+fn a_copy_learns_it_after_a_reload_and_with_inodes_full() {
+    let read = |m: &Machine| {
+        let ino = m.fs().resolve(snowglob_fs::ROOT, b"/dev/sysgenid", false, &snowglob_fs::Cred::root()).unwrap();
+        let mut b = [0; 4];
+        assert_eq!(m.fs().read_at(ino, 0, &mut b), Ok(4));
+        b
+    };
+    for (reload_first, inodes) in [(false, true), (true, false), (true, true)] {
+        let mut m = Machine::new(snowglob_fs::Fs::new(), config());
+        m.seal();
+        let mut m = if reload_first { reload(&m) } else { m };
+        let u = m.fs().usage();
+        let lim = if inodes {
+            snowglob_fs::Limits { bytes: u64::MAX, inodes: u.inodes }
+        } else {
+            snowglob_fs::Limits { bytes: u.bytes, inodes: u64::MAX }
+        };
+        m.fs_mut().set_limits(lim);
+        let before = read(&m);
+        m.reseed([9; 32]);
+        assert_ne!(read(&m), before, "reloaded {reload_first}, inodes full {inodes}: the copy reads the number of what it was copied from");
+    }
+}
+/// The control of the test above: with the page of the number left a hole when sealed (PK_NOTICEHOLE=1), as it once was, the copy on a
+/// full disk reads the old number, and the test says so.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_the_page_a_hole_a_copy_on_a_full_disk_is_noticed() {
+    let run = |fault: &str| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        let out =
+            c.args(["--exact", "a_copy_learns_that_it_is_one_with_a_full_disk", "--include-ignored"]).env(fault, "1").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("reads the number of what it was copied from"))
+    };
+    assert_eq!(run("NOTHING"), (true, false), "without the fault");
+    assert_eq!(run("PK_NOTICEHOLE"), (false, true), "with it");
+}
+/// Nothing a guest can make may leave a machine that can't be stored.
+#[test]
+fn a_mapping_cannot_grow_past_the_last_offset() {
+    let Some(bin) = build("mremapoff") else { return };
+    let (mut cpu, mut m) = (cpus(), machine(&bin));
+    m.fs_mut().mkdir(snowglob_fs::ROOT, b"tmp", 0o1777, &Cred::root()).ok();
+    m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut said = vec![];
+    while !said.ends_with(b"ready\n") {
+        said.extend(run_for(&mut cpu, &mut m, 10_000_000));
+        assert!(!m.processes().is_empty(), "{}", String::from_utf8_lossy(&said));
+    }
+    reload(&m);
+    assert_eq!(String::from_utf8_lossy(&said), "grow to the last offset: ok\ngrow past it: Invalid argument\nmove and grow: ok\nready\n");
+}
+/// The control of the test above: without the checks in `mremap` and in `insert` (PK_MREMAPPAST=1), as before they were there, the
+/// test fails. With only the first taken away, the second still refuses.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn without_the_check_a_mapping_past_the_last_offset_is_noticed() {
+    let run = |fault: &str| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        let out = c.args(["--exact", "a_mapping_cannot_grow_past_the_last_offset", "--nocapture"]).env(fault, "1").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{fault}: {}", text.lines().find(|l| l.contains("panicked") || l.contains("test result")).unwrap_or(""));
+        (out.status.success() && text.contains("1 passed"), text.contains("grow past it: ok"))
+    };
+    assert_eq!(run("NOTHING"), (true, false), "without the fault");
+    assert_eq!(run("PK_MREMAPPAST"), (false, true), "with it");
+}
+#[test]
+fn unwatched() {
+    against_linux("unwatched")
+}
+#[test]
+fn sender_wakes() {
+    against_linux("sender_wakes")
+}
+#[test]
+fn maps_text() {
+    against_linux("maps_text")
+}
+/// Linux keeps the memory of the time of the open; we ask again at each read whether the reader may look.
+#[test]
+fn maps_are_shown_to_who_may_look() {
+    let Some(bin) = build("maps_closed") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let status = vm.exec(Spawn { uid: 1000, gid: 1000, ..spawn(&["/t"]) });
+    assert_eq!((status, String::from_utf8_lossy(&vm.out).as_ref()), (0, "before: 1\nopened anew: 0\nafter: 0\n"));
+}

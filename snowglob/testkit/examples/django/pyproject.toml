@@ -1,0 +1,13 @@
+[project]
+name = "django-example"
+version = "0"
+requires-python = ">=3.12"
+dependencies = ["django>=5", "psycopg[binary]", "pytest-django", "pytest-xdist"]
+
+[tool.snowglob-testkit]
+seed = "python manage.py migrate -v 0"
+inputs = ["**/migrations/*.py", "config/settings.py"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings"
+python_files = ["test*.py"]

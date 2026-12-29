@@ -1,0 +1,20 @@
+[package]
+name = "snowglob-mold"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# For tests only: `SNOWGLOB_OCI_NOCHECK=1` takes the checks of the image helper's answer away (`snowglob_flake::switch`), for the controls.
+hostile = ["snowglob-flake/hostile"]
+
+[dependencies]
+snowglob-fs.workspace = true
+snowglob-flake.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+rustls-native-certs = "0.8"
+serde_json = "1"
+sha2 = "0.10"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+ruzstd = "0.9"

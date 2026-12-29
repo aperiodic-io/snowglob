@@ -1,0 +1,1392 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] Add spare backends
+
+---
+ src/backend/postmaster/Makefile               |   1 +
+ src/backend/postmaster/meson.build            |   1 +
+ src/backend/postmaster/postmaster.c           | 349 ++++++++++++++++-
+ src/backend/postmaster/spare_backend.c        | 356 ++++++++++++++++++
+ src/backend/storage/ipc/procarray.c           |   5 +-
+ src/backend/tcop/backend_startup.c            |  50 ++-
+ src/backend/utils/init/postinit.c             | 130 ++++++-
+ src/backend/utils/misc/guc_tables.c           |  21 ++
+ src/backend/utils/misc/postgresql.conf.sample |   2 +
+ src/include/postmaster/spare_backend.h        |  41 ++
+ src/include/storage/proc.h                    |   3 +
+ src/include/tcop/backend_startup.h            |   3 +
+ 12 files changed, 936 insertions(+), 26 deletions(-)
+ create mode 100644 src/backend/postmaster/spare_backend.c
+ create mode 100644 src/include/postmaster/spare_backend.h
+
+diff --git a/src/backend/postmaster/Makefile b/src/backend/postmaster/Makefile
+index db08543..c8f1b85 100644
+--- a/src/backend/postmaster/Makefile
++++ b/src/backend/postmaster/Makefile
+@@ -23,6 +23,7 @@ OBJS = \
+ 	launch_backend.o \
+ 	pgarch.o \
+ 	postmaster.o \
++	spare_backend.o \
+ 	startup.o \
+ 	syslogger.o \
+ 	walsummarizer.o \
+diff --git a/src/backend/postmaster/meson.build b/src/backend/postmaster/meson.build
+index 0ea4bbe..8baf03e 100644
+--- a/src/backend/postmaster/meson.build
++++ b/src/backend/postmaster/meson.build
+@@ -11,6 +11,7 @@ backend_sources += files(
+   'launch_backend.c',
+   'pgarch.c',
+   'postmaster.c',
++  'spare_backend.c',
+   'startup.c',
+   'syslogger.c',
+   'walsummarizer.c',
+diff --git a/src/backend/postmaster/postmaster.c b/src/backend/postmaster/postmaster.c
+index b9b4b9f..990fd3e 100644
+--- a/src/backend/postmaster/postmaster.c
++++ b/src/backend/postmaster/postmaster.c
+@@ -109,6 +109,7 @@
+ #include "postmaster/bgworker_internals.h"
+ #include "postmaster/pgarch.h"
+ #include "postmaster/postmaster.h"
++#include "postmaster/spare_backend.h"
+ #include "postmaster/syslogger.h"
+ #include "postmaster/walsummarizer.h"
+ #include "replication/logicallauncher.h"
+@@ -177,6 +178,10 @@ typedef struct bkend
+ 	int			bkend_type;		/* child process flavor, see above */
+ 	bool		dead_end;		/* is it going to send an error and quit? */
+ 	bool		bgworker_notify;	/* gets bgworker start/stop notifications */
++	pgsocket	spare_channel;	/* open while this is a spare backend */
++	bool		spare_ready;	/* spare is waiting for a client */
++	pgsocket	spare_client;	/* client passed to the spare, until it answers */
++	SockAddr	spare_raddr;	/* address of that client */
+ 	dlist_node	elem;			/* list link in BackendList */
+ } Backend;
+ 
+@@ -188,6 +193,29 @@ Backend    *ShmemBackendArray;
+ 
+ BackgroundWorker *MyBgworkerEntry = NULL;
+ 
++/* When may the next spare backend be started? */
++static TimestampTz next_spare_start = 0;
++
++/*
++ * Did the last attempt to start one fail, for example because the database
++ * does not exist?  Then we try again when awake for another reason, but don't
++ * wake up for it.
++ */
++static bool spare_start_failed = false;
++
++/* Our end of the channel to the spare backend that is just being forked */
++static pgsocket new_spare_channel = PGINVALID_SOCKET;
++
++/* Has the set of open spare_channels changed since pm_wait_set was made? */
++static bool spare_channels_changed = false;
++
++/*
++ * Wait before replacing a spare that got its client, so as not to compete with
++ * that client's first query, and before retrying after a spare failed.
++ */
++#define SPARE_REPLACE_DELAY_MS	1000
++#define SPARE_RETRY_DELAY_MS	60000
++
+ 
+ 
+ /* The socket number we are listening for connections on */
+@@ -413,8 +441,15 @@ static void PostmasterStateMachine(void);
+ 
+ static void ExitPostmaster(int status) pg_attribute_noreturn();
+ static int	ServerLoop(void);
+-static int	BackendStartup(ClientSocket *client_sock);
++static int	BackendStartup(ClientSocket *client_sock, pgsocket spare_channel);
++static void InitSpareFields(Backend *bn);
++static int	CountSpareBackends(void);
+ static void WarmUpCrypto(void);
++static void RetireSpareBackend(Backend *bn, bool taken, int delay_ms);
++static bool AssignSpareBackend(ClientSocket *client_sock);
++static void ProcessSpareMessages(void);
++static void MaintainSpareBackends(void);
++static int	SpareSleepTime(int ms);
+ static void report_fork_failure_to_client(ClientSocket *client_sock, int errnum);
+ static CAC_state canAcceptConnections(int backend_type);
+ static bool RandomCancelKey(int32 *cancel_key);
+@@ -1598,6 +1633,34 @@ DetermineSleepTime(void)
+ 	return 60 * 1000;
+ }
+ 
++/*
++ * Mark a new BackendList entry as not being a spare backend.
++ */
++static void
++InitSpareFields(Backend *bn)
++{
++	bn->spare_channel = PGINVALID_SOCKET;
++	bn->spare_ready = false;
++	bn->spare_client = PGINVALID_SOCKET;
++}
++
++/*
++ * How many backends are, or are becoming, spares?
++ */
++static int
++CountSpareBackends(void)
++{
++	dlist_iter	iter;
++	int			n = 0;
++
++	dlist_foreach(iter, &BackendList)
++	{
++		if (dlist_container(Backend, elem, iter.cur)->spare_channel != PGINVALID_SOCKET)
++			n++;
++	}
++	return n;
++}
++
+ /*
+  * Activate or deactivate notifications of server socket events.  Since we
+  * don't currently have a way to remove events from an existing WaitEventSet,
+@@ -1615,7 +1678,7 @@ ConfigurePostmasterWaitSet(bool accept_connections)
+ 	pm_wait_set = NULL;
+ 
+ 	pm_wait_set = CreateWaitEventSet(NULL,
+-									 accept_connections ? (1 + NumListenSockets) : 1);
++									 accept_connections ? (1 + NumListenSockets + CountSpareBackends()) : 1);
+ 	AddWaitEventToSet(pm_wait_set, WL_LATCH_SET, PGINVALID_SOCKET, MyLatch,
+ 					  NULL);
+ 
+@@ -1624,6 +1687,21 @@ ConfigurePostmasterWaitSet(bool accept_connections)
+ 		for (int i = 0; i < NumListenSockets; i++)
+ 			AddWaitEventToSet(pm_wait_set, WL_SOCKET_ACCEPT, ListenSockets[i],
+ 							  NULL, NULL);
++
++		if (CountSpareBackends() > 0)
++		{
++			dlist_iter	iter;
++
++			dlist_foreach(iter, &BackendList)
++			{
++				Backend    *bp = dlist_container(Backend, elem, iter.cur);
++
++				if (bp->spare_channel != PGINVALID_SOCKET)
++					AddWaitEventToSet(pm_wait_set, WL_SOCKET_READABLE,
++									  bp->spare_channel, NULL, &BackendList);
++			}
++		}
++		spare_channels_changed = false;
+ 	}
+ }
+ 
+@@ -1637,6 +1715,7 @@ ServerLoop(void)
+ 				last_touch_time;
+ 	WaitEvent	events[MAXLISTEN];
+ 	int			nevents;
++	bool		spare_message;
+ 
+ 	ConfigurePostmasterWaitSet(true);
+ 	last_lockfile_recheck_time = last_touch_time = time(NULL);
+@@ -1646,7 +1725,7 @@ ServerLoop(void)
+ 		time_t		now;
+ 
+ 		nevents = WaitEventSetWait(pm_wait_set,
+-								   DetermineSleepTime(),
++								   SpareSleepTime(DetermineSleepTime()),
+ 								   events,
+ 								   lengthof(events),
+ 								   0 /* postmaster posts no wait_events */ );
+@@ -1655,6 +1734,7 @@ ServerLoop(void)
+ 		 * Latch set by signal handler, or new connection pending on any of
+ 		 * our sockets? If the latter, fork a child process to deal with it.
+ 		 */
++		spare_message = false;
+ 		for (int i = 0; i < nevents; i++)
+ 		{
+ 			if (events[i].events & WL_LATCH_SET)
+@@ -1676,12 +1756,19 @@ ServerLoop(void)
+ 			if (pending_pm_pmsignal)
+ 				process_pm_pmsignal();
+ 
+-			if (events[i].events & WL_SOCKET_ACCEPT)
++			/* WL_SOCKET_ACCEPT may be the same as WL_SOCKET_READABLE */
++			if (events[i].user_data == &BackendList)
++				spare_message = true;
++			else if (events[i].events & WL_SOCKET_ACCEPT)
+ 			{
+ 				ClientSocket s;
+ 
+ 				if (AcceptConnection(events[i].fd, &s) == STATUS_OK)
+-					BackendStartup(&s);
++				{
++					if (AssignSpareBackend(&s))
++						continue;	/* we keep the socket for now */
++					BackendStartup(&s, PGINVALID_SOCKET);
++				}
+ 
+ 				/* We no longer need the open socket in this process */
+ 				if (s.sock != PGINVALID_SOCKET)
+@@ -1692,6 +1779,10 @@ ServerLoop(void)
+ 			}
+ 		}
+ 
++		if (spare_message)
++			ProcessSpareMessages();
++		MaintainSpareBackends();
++
+ 		/* If we have lost the log collector, try to start a new one */
+ 		if (SysLoggerPID == 0 && Logging_collector)
+ 			SysLoggerPID = SysLogger_Start();
+@@ -2006,6 +2097,28 @@ ClosePostmasterPorts(bool am_syslogger)
+ 	}
+ 	NumListenSockets = 0;
+ 	ListenSockets = NULL;
++
++	/*
++	 * Likewise our ends of the channels to spare backends, and their clients.
++	 * A spare must not hold our end of its own channel either, or it would
++	 * never see that we closed it.
++	 */
++	if (new_spare_channel != PGINVALID_SOCKET)
++		closesocket(new_spare_channel);
++	if (CountSpareBackends() > 0)
++	{
++		dlist_iter	iter;
++
++		dlist_foreach(iter, &BackendList)
++		{
++			Backend    *bp = dlist_container(Backend, elem, iter.cur);
++
++			if (bp->spare_channel != PGINVALID_SOCKET)
++				closesocket(bp->spare_channel);
++			if (bp->spare_client != PGINVALID_SOCKET)
++				closesocket(bp->spare_client);
++		}
++	}
+ #endif
+ 
+ 	/*
+@@ -2145,6 +2258,7 @@ process_pm_reload_request(void)
+ 	{
+ 		ereport(LOG,
+ 				(errmsg("received SIGHUP, reloading configuration files")));
++		next_spare_start = 0;
+ 		ProcessConfigFile(PGC_SIGHUP);
+ 		SignalChildren(SIGHUP);
+ 		if (StartupPID != 0)
+@@ -2882,6 +2996,10 @@ CleanupBackend(int pid,
+ 				BackgroundWorkerStopNotifications(bp->pid);
+ 			}
+ 			dlist_delete(iter.cur);
++			if (bp->spare_channel != PGINVALID_SOCKET)
++				RetireSpareBackend(bp, false,
++								   bp->spare_ready || bp->spare_client != PGINVALID_SOCKET ?
++								   0 : SPARE_RETRY_DELAY_MS);
+ 			pfree(bp);
+ 			break;
+ 		}
+@@ -2975,6 +3093,14 @@ HandleChildCrash(int pid, int exitstatus, const char *procname)
+ #endif
+ 			}
+ 			dlist_delete(iter.cur);
++			if (bp->spare_channel != PGINVALID_SOCKET)
++			{
++				/* no new backend for its client now */
++				closesocket(bp->spare_channel);
++				if (bp->spare_client != PGINVALID_SOCKET)
++					closesocket(bp->spare_client);
++				spare_channels_changed = true;
++			}
+ 			pfree(bp);
+ 			/* Keep looping so we can signal remaining backends */
+ 		}
+@@ -3567,7 +3693,7 @@ TerminateChildren(int signal)
+  * Note: if you change this code, also consider StartAutovacuumWorker.
+  */
+ static int
+-BackendStartup(ClientSocket *client_sock)
++BackendStartup(ClientSocket *client_sock, pgsocket spare_channel)
+ {
+ 	Backend    *bn;				/* for backend cleanup */
+ 	pid_t		pid;
+@@ -3604,6 +3730,7 @@ BackendStartup(ClientSocket *client_sock)
+ 	startup_data.canAcceptConnections = canAcceptConnections(BACKEND_TYPE_NORMAL);
+ 	bn->dead_end = (startup_data.canAcceptConnections != CAC_OK);
+ 	bn->cancel_key = MyCancelKey;
++	startup_data.spare_channel = spare_channel;
+ 
+ 	/*
+ 	 * Unless it's a dead_end child, assign it a child slot number
+@@ -3615,6 +3742,7 @@ BackendStartup(ClientSocket *client_sock)
+ 
+ 	/* Hasn't asked to be notified about any bgworkers yet */
+ 	bn->bgworker_notify = false;
++	InitSpareFields(bn);
+ 
+ 	pid = postmaster_child_launch(B_BACKEND,
+ 								  (char *) &startup_data, sizeof(startup_data),
+@@ -3630,14 +3758,15 @@ BackendStartup(ClientSocket *client_sock)
+ 		errno = save_errno;
+ 		ereport(LOG,
+ 				(errmsg("could not fork new process for connection: %m")));
+-		report_fork_failure_to_client(client_sock, save_errno);
++		if (client_sock)
++			report_fork_failure_to_client(client_sock, save_errno);
+ 		return STATUS_ERROR;
+ 	}
+ 
+ 	/* in parent, successful fork */
+ 	ereport(DEBUG2,
+ 			(errmsg_internal("forked new backend, pid=%d socket=%d",
+-							 (int) pid, (int) client_sock->sock)));
++							 (int) pid, client_sock ? (int) client_sock->sock : -1)));
+ 
+ 	/*
+ 	 * Everything's been successful, it's safe to add this backend to our list
+@@ -3655,6 +3784,208 @@ BackendStartup(ClientSocket *client_sock)
+ 	return STATUS_OK;
+ }
+ 
++/*
++ * Pass a new client to a spare backend.  Returns false if there is none.
++ * Otherwise the client's socket is ours to close when the spare answers.
++ */
++static bool
++AssignSpareBackend(ClientSocket *client_sock)
++{
++#ifndef EXEC_BACKEND
++	dlist_iter	iter;
++
++	if (spare_backends == 0 ||
++		canAcceptConnections(BACKEND_TYPE_NORMAL) != CAC_OK)
++		return false;
++
++	dlist_foreach(iter, &BackendList)
++	{
++		Backend    *bp = dlist_container(Backend, elem, iter.cur);
++		SpareAssignment msg;
++
++		if (!bp->spare_ready)
++			continue;
++
++		/* The key must be new for each session, so choose it only now */
++		memset(&msg, 0, sizeof(msg));
++		if (!RandomCancelKey(&msg.cancel_key))
++			return false;
++		msg.raddr = client_sock->raddr;
++		if (!SendSpareAssignment(bp->spare_channel, &msg, client_sock->sock))
++			continue;			/* it must be exiting; we will hear about that */
++
++		bp->cancel_key = msg.cancel_key;
++		bp->spare_ready = false;
++		bp->spare_client = client_sock->sock;
++		bp->spare_raddr = client_sock->raddr;
++		return true;
++	}
++#endif
++	return false;
++}
++
++/*
++ * A backend has ceased to be a spare, because it got its client or exited.
++ *
++ * If it was to look at a client and has not said that it took it, start a
++ * normal backend for that client.
++ */
++static void
++RetireSpareBackend(Backend *bn, bool taken, int delay_ms)
++{
++	ClientSocket s;
++
++	closesocket(bn->spare_channel);
++	bn->spare_channel = PGINVALID_SOCKET;
++	bn->spare_ready = false;
++	spare_channels_changed = true;
++	next_spare_start = TimestampTzPlusMilliseconds(GetCurrentTimestamp(), delay_ms);
++	spare_start_failed = (delay_ms == SPARE_RETRY_DELAY_MS);
++
++	s.sock = bn->spare_client;
++	s.raddr = bn->spare_raddr;
++	bn->spare_client = PGINVALID_SOCKET;
++	if (s.sock != PGINVALID_SOCKET)
++	{
++		if (!taken)
++			BackendStartup(&s, PGINVALID_SOCKET);
++		closesocket(s.sock);
++	}
++}
++
++/*
++ * Read what the spare backends have to say.
++ */
++static void
++ProcessSpareMessages(void)
++{
++#ifndef EXEC_BACKEND
++	dlist_iter	iter;
++
++	/* BackendStartup only adds to the head of the list, so this is safe */
++	dlist_foreach(iter, &BackendList)
++	{
++		Backend    *bp = dlist_container(Backend, elem, iter.cur);
++		char		what;
++		ssize_t		n;
++
++		if (bp->spare_channel == PGINVALID_SOCKET)
++			continue;
++		n = recv(bp->spare_channel, &what, 1, MSG_DONTWAIT);
++		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
++			continue;
++
++		if (n == 1 && what == SPARE_READY)
++		{
++			bp->spare_ready = true;
++			spare_start_failed = false;
++		}
++		else if (n == 1 && what == SPARE_REFUSED)
++		{
++			ClientSocket s;
++
++			s.sock = bp->spare_client;
++			s.raddr = bp->spare_raddr;
++			bp->spare_client = PGINVALID_SOCKET;
++			bp->spare_ready = true;
++			if (s.sock != PGINVALID_SOCKET)
++			{
++				BackendStartup(&s, PGINVALID_SOCKET);
++				closesocket(s.sock);
++			}
++		}
++		else if (n == 1 && what == SPARE_TAKEN)
++			RetireSpareBackend(bp, true, SPARE_REPLACE_DELAY_MS);
++		else
++			RetireSpareBackend(bp, false,
++							   bp->spare_ready || bp->spare_client != PGINVALID_SOCKET ?
++							   0 : SPARE_RETRY_DELAY_MS);
++	}
++#endif
++}
++
++/*
++ * Start or dismiss spare backends as needed.
++ */
++static void
++MaintainSpareBackends(void)
++{
++#ifndef EXEC_BACKEND
++	int			n = CountSpareBackends();
++
++	if (n > 0 && (Shutdown > NoShutdown || !connsAllowed || n > spare_backends))
++	{
++		dlist_iter	iter;
++
++		/* A spare exits when its channel is closed */
++		dlist_foreach(iter, &BackendList)
++		{
++			Backend    *bp = dlist_container(Backend, elem, iter.cur);
++
++			if (bp->spare_channel != PGINVALID_SOCKET &&
++				bp->spare_client == PGINVALID_SOCKET)
++				RetireSpareBackend(bp, false, 0);
++		}
++	}
++	else if (n < spare_backends && pmState == PM_RUN && !FatalError &&
++			 canAcceptConnections(BACKEND_TYPE_NORMAL) == CAC_OK &&
++			 GetCurrentTimestamp() >= next_spare_start)
++	{
++		int			fds[2];
++
++		if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) < 0)
++		{
++			ereport(LOG,
++					(errmsg("could not create socket pair for spare backend: %m")));
++			next_spare_start = TimestampTzPlusMilliseconds(GetCurrentTimestamp(),
++														   SPARE_RETRY_DELAY_MS);
++		}
++		else
++		{
++			(void) fcntl(fds[0], F_SETFD, FD_CLOEXEC);
++			(void) fcntl(fds[1], F_SETFD, FD_CLOEXEC);
++			(void) pg_set_noblock(fds[0]);
++			(void) pg_set_noblock(fds[1]);
++
++			new_spare_channel = fds[0];
++			if (BackendStartup(NULL, fds[1]) == STATUS_OK)
++			{
++				Backend    *bn = dlist_head_element(Backend, elem, &BackendList);
++
++				bn->spare_channel = fds[0];
++				spare_channels_changed = true;
++			}
++			else
++			{
++				closesocket(fds[0]);
++				next_spare_start = TimestampTzPlusMilliseconds(GetCurrentTimestamp(),
++															   SPARE_RETRY_DELAY_MS);
++			}
++			new_spare_channel = PGINVALID_SOCKET;
++			closesocket(fds[1]);
++		}
++	}
++
++	if (spare_channels_changed && pmState < PM_WAIT_DEAD_END)
++		ConfigurePostmasterWaitSet(true);
++#endif
++}
++
++/*
++ * Shorten the postmaster's sleep if a spare backend is to be started.
++ */
++static int
++SpareSleepTime(int ms)
++{
++#ifndef EXEC_BACKEND
++	if (spare_backends > 0 && !spare_start_failed && Shutdown == NoShutdown && pmState == PM_RUN &&
++		CountSpareBackends() < spare_backends)
++		return Min(ms, (int) TimestampDifferenceMilliseconds(GetCurrentTimestamp(),
++															 next_spare_start));
++#endif
++	return ms;
++}
++
+ /*
+  * Try to report backend fork() failure to client before we close the
+  * connection.  Since we do not care to risk blocking the postmaster on
+@@ -4020,6 +4351,7 @@ StartAutovacuumWorker(void)
+ 			bn->dead_end = false;
+ 			bn->child_slot = MyPMChildSlot = AssignPostmasterChildSlot();
+ 			bn->bgworker_notify = false;
++			InitSpareFields(bn);
+ 
+ 			bn->pid = StartChildProcess(B_AUTOVAC_WORKER);
+ 			if (bn->pid > 0)
+@@ -4414,6 +4746,7 @@ assign_backendlist_entry(RegisteredBgWorker *rw)
+ 	bn->bkend_type = BACKEND_TYPE_BGWORKER;
+ 	bn->dead_end = false;
+ 	bn->bgworker_notify = false;
++	InitSpareFields(bn);
+ 
+ 	rw->rw_backend = bn;
+ 	rw->rw_child_slot = bn->child_slot;
+diff --git a/src/backend/postmaster/spare_backend.c b/src/backend/postmaster/spare_backend.c
+new file mode 100644
+index 0000000..11a3485
+--- /dev/null
++++ b/src/backend/postmaster/spare_backend.c
+@@ -0,0 +1,356 @@
++/*-------------------------------------------------------------------------
++ *
++ * spare_backend.c
++ *	  Backends started before there is a client for them.
++ *
++ * Most of the cost of a new connection does not depend on the client: fork,
++ * shared memory setup, loading the relation cache.  With spare_backends > 0
++ * the postmaster keeps that many backends that have done this work for
++ * spare_backend_database and wait for a client.
++ *
++ * The postmaster and a spare talk over a socket pair.  The postmaster accepts
++ * a connection and passes the socket to a ready spare.  The spare looks at the
++ * startup packet without consuming it.  If the packet asks for an ordinary
++ * session in the right database, the spare answers SPARE_TAKEN and continues
++ * exactly as a new backend would: startup packet, authentication with the
++ * current pg_hba.conf, permission checks, settings.  Otherwise it answers
++ * SPARE_REFUSED and goes on waiting.  The postmaster keeps its copy of the
++ * client's socket until it hears one of the two; if the answer is a refusal,
++ * or the spare exits instead, it starts a normal backend.  So a spare can exit
++ * at any time without losing a client, and does so on SIGHUP (its copy of the
++ * configuration is then out of date), on SIGTERM and when the channel closes.
++ *
++ * An idle spare holds a PGPROC, and so one of max_connections.  It is not in a
++ * transaction, holds no lock and is not shown in pg_stat_activity.
++ *
++ * Portions Copyright (c) 1996-2024, PostgreSQL Global Development Group
++ *
++ * IDENTIFICATION
++ *	  src/backend/postmaster/spare_backend.c
++ *
++ *-------------------------------------------------------------------------
++ */
++#include "postgres.h"
++
++#include <sys/socket.h>
++#include <unistd.h>
++
++#include "access/htup_details.h"
++#include "access/xact.h"
++#include "catalog/pg_authid.h"
++#include "catalog/pg_database.h"
++#include "libpq/libpq-be.h"
++#include "libpq/pqcomm.h"
++#include "miscadmin.h"
++#include "postmaster/interrupt.h"
++#include "postmaster/postmaster.h"
++#include "postmaster/spare_backend.h"
++#include "storage/fd.h"
++#include "storage/ipc.h"
++#include "storage/latch.h"
++#include "storage/proc.h"
++#include "storage/sinval.h"
++#include "utils/memutils.h"
++#include "utils/ps_status.h"
++#include "utils/timestamp.h"
++#include "utils/wait_event.h"
++
++/* GUCs */
++int			spare_backends = 0;
++char	   *spare_backend_database = NULL;
++
++bool		am_spare_backend = false;
++
++#ifndef EXEC_BACKEND
++
++/*
++ * How long a client may take to send its startup packet before we pass it to
++ * a normal backend, which then applies authentication_timeout.
++ */
++#define SPARE_PATIENCE_MS	5000
++
++static pgsocket channel = PGINVALID_SOCKET;
++static WaitEventSet *channel_set = NULL;
++
++/*
++ * Pass a client to a spare.  Called by the postmaster; must not block.
++ */
++bool
++SendSpareAssignment(pgsocket chan, const SpareAssignment *msg, pgsocket client)
++{
++	struct msghdr mh = {0};
++	struct iovec iov;
++	struct cmsghdr *cm;
++	union
++	{
++		struct cmsghdr align;
++		char		buf[CMSG_SPACE(sizeof(int))];
++	}			control;
++
++	memset(&control, 0, sizeof(control));
++	iov.iov_base = unconstify(SpareAssignment *, msg);
++	iov.iov_len = sizeof(*msg);
++	mh.msg_iov = &iov;
++	mh.msg_iovlen = 1;
++	mh.msg_control = control.buf;
++	mh.msg_controllen = sizeof(control.buf);
++	cm = CMSG_FIRSTHDR(&mh);
++	cm->cmsg_level = SOL_SOCKET;
++	cm->cmsg_type = SCM_RIGHTS;
++	cm->cmsg_len = CMSG_LEN(sizeof(int));
++	memcpy(CMSG_DATA(cm), &client, sizeof(int));
++
++	return sendmsg(chan, &mh, MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof(*msg);
++}
++
++/*
++ * Tell the postmaster something.  If that fails it is gone or has dismissed
++ * us; either way there is nothing to do but leave.
++ */
++static void
++tell_postmaster(char what)
++{
++	if (send(channel, &what, 1, MSG_NOSIGNAL) != 1)
++		proc_exit(0);
++}
++
++/*
++ * Leave, or serve interrupts, as an idle spare.
++ */
++static void
++spare_interrupts(void)
++{
++	/*
++	 * The configuration, pg_hba.conf or TLS keys may have changed: make room
++	 * for a spare that knows them.  Being told to stop is routine for a
++	 * process without a client, so don't log it as a terminated connection.
++	 */
++	if (ConfigReloadPending || ProcDiePending)
++		proc_exit(0);
++
++	CHECK_FOR_INTERRUPTS();
++
++	if (catchupInterruptPending)
++		ProcessCatchupInterrupt();
++}
++
++/*
++ * Wait for the postmaster to pass us a client.
++ */
++static void
++receive_assignment(SpareAssignment *msg, pgsocket *client)
++{
++	for (;;)
++	{
++		struct msghdr mh = {0};
++		struct iovec iov;
++		struct cmsghdr *cm;
++		union
++		{
++			struct cmsghdr align;
++			char		buf[CMSG_SPACE(sizeof(int))];
++		}			control;
++		WaitEvent	event;
++		ssize_t		n;
++
++		ResetLatch(MyLatch);
++		spare_interrupts();
++
++		(void) WaitEventSetWait(channel_set, -1, &event, 1,
++								WAIT_EVENT_CLIENT_READ);
++		if (!(event.events & WL_SOCKET_READABLE))
++			continue;
++
++		iov.iov_base = msg;
++		iov.iov_len = sizeof(*msg);
++		mh.msg_iov = &iov;
++		mh.msg_iovlen = 1;
++		mh.msg_control = control.buf;
++		mh.msg_controllen = sizeof(control.buf);
++
++		n = recvmsg(channel, &mh, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
++		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
++			continue;
++		cm = CMSG_FIRSTHDR(&mh);
++		if (n != sizeof(*msg) || cm == NULL || cm->cmsg_type != SCM_RIGHTS)
++			proc_exit(0);		/* EOF: dismissed */
++		memcpy(client, CMSG_DATA(cm), sizeof(int));
++		return;
++	}
++}
++
++/*
++ * Would this startup packet body start an ordinary session in our database?
++ */
++static bool
++packet_is_for_us(const char *p, size_t len)
++{
++	const char *end = p + len;
++	const char *database = NULL;
++	const char *user = NULL;
++
++	if (len == 0 || end[-1] != '\0')
++		return false;
++	while (p < end && *p)
++	{
++		const char *name = p;
++		const char *value = name + strlen(name) + 1;
++
++		if (value >= end)
++			return false;
++		if (strcmp(name, "database") == 0)
++			database = value;
++		else if (strcmp(name, "user") == 0)
++			user = value;
++		else if (strcmp(name, "replication") == 0)
++			return false;
++		p = value + strlen(value) + 1;
++	}
++	if (user == NULL || *user == '\0')
++		return false;
++	if (database == NULL || *database == '\0')
++		database = user;
++	return strcmp(database, spare_backend_database) == 0;
++}
++
++/*
++ * Look at what the client sent, without consuming its startup packet.
++ *
++ * A request for TLS or GSS encryption we can only decline is declined here,
++ * because libpq asks for TLS by default; otherwise those clients would never
++ * get a spare.
++ */
++static bool
++client_is_for_us(pgsocket client, bool is_unix)
++{
++	TimestampTz start = GetCurrentTimestamp();
++	bool		declined_ssl = false;
++	bool		declined_gss = false;
++
++	for (;;)
++	{
++		union
++		{
++			uint32		words[2];
++			char		bytes[2048];
++		}			buf;
++		ssize_t		n = recv(client, buf.bytes, sizeof(buf), MSG_PEEK | MSG_DONTWAIT);
++
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
++		{
++			long		left = SPARE_PATIENCE_MS -
++				TimestampDifferenceMilliseconds(start, GetCurrentTimestamp());
++
++			if (left <= 0)
++				return false;
++			ResetLatch(MyLatch);
++			spare_interrupts();
++			(void) WaitLatchOrSocket(MyLatch,
++									 WL_LATCH_SET | WL_SOCKET_READABLE | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH,
++									 client, left, WAIT_EVENT_CLIENT_READ);
++			continue;
++		}
++		if (n < (ssize_t) sizeof(buf.words))
++			return false;		/* gone, or too little to judge */
++
++		if (pg_ntoh32(buf.words[0]) == sizeof(buf.words) && n == sizeof(buf.words))
++		{
++			ProtocolVersion code = pg_ntoh32(buf.words[1]);
++			bool	   *declined;
++
++			if (code == NEGOTIATE_SSL_CODE && !declined_ssl)
++			{
++#ifdef USE_SSL
++				if (LoadedSSL && !is_unix)
++					return false;
++#endif
++				declined = &declined_ssl;
++			}
++			else if (code == NEGOTIATE_GSS_CODE && !declined_gss)
++			{
++#ifdef ENABLE_GSS
++				if (!is_unix)
++					return false;
++#endif
++				declined = &declined_gss;
++			}
++			else
++				return false;
++
++			if (recv(client, buf.bytes, sizeof(buf.words), MSG_DONTWAIT) != sizeof(buf.words) ||
++				send(client, "N", 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1)
++				return false;
++			*declined = true;
++			continue;
++		}
++
++		return PG_PROTOCOL_MAJOR(pg_ntoh32(buf.words[1])) == 3 &&
++			pg_ntoh32(buf.words[0]) <= (uint32) n &&
++			pg_ntoh32(buf.words[0]) > sizeof(buf.words) &&
++			packet_is_for_us(buf.bytes + sizeof(buf.words),
++							 pg_ntoh32(buf.words[0]) - sizeof(buf.words));
++	}
++}
++
++/*
++ * First step in a new spare, before InitProcess().
++ */
++void
++SpareBackendPrepare(pgsocket chan)
++{
++	am_spare_backend = true;
++	MyBackendType = B_BACKEND;	/* usually set by ProcessStartupPacket */
++	channel = chan;
++	ReserveExternalFD();
++	init_ps_display("spare");
++}
++
++/*
++ * Announce that we are ready and wait for a client.  On return MyClientSocket
++ * and MyCancelKey are set and the client belongs to us.
++ */
++void
++SpareBackendWaitForClient(void)
++{
++	SpareAssignment msg;
++	pgsocket	client;
++
++	channel_set = CreateWaitEventSet(NULL, 3);
++	AddWaitEventToSet(channel_set, WL_LATCH_SET, PGINVALID_SOCKET, MyLatch, NULL);
++	AddWaitEventToSet(channel_set, WL_EXIT_ON_PM_DEATH, PGINVALID_SOCKET, NULL, NULL);
++	AddWaitEventToSet(channel_set, WL_SOCKET_READABLE, channel, NULL, NULL);
++
++	tell_postmaster(SPARE_READY);
++	for (;;)
++	{
++		receive_assignment(&msg, &client);
++		if (client_is_for_us(client, msg.raddr.addr.ss_family == AF_UNIX))
++			break;
++		closesocket(client);
++		tell_postmaster(SPARE_REFUSED);
++	}
++	tell_postmaster(SPARE_TAKEN);
++	elog(DEBUG1, "spare backend took a client");
++
++	FreeWaitEventSet(channel_set);
++	closesocket(channel);
++	ReleaseExternalFD();
++
++	/* From here on we are like any other backend, also to DROP DATABASE. */
++	LWLockAcquire(ProcArrayLock, LW_EXCLUSIVE);
++	MyProc->statusFlags &= ~PROC_IS_SPARE_BACKEND;
++	ProcGlobal->statusFlags[MyProc->pgxactoff] = MyProc->statusFlags;
++	LWLockRelease(ProcArrayLock);
++
++	/* The session starts now; also gives us a fresh random seed. */
++	InitProcessGlobals();
++
++	MyCancelKey = msg.cancel_key;
++	MyClientSocket = MemoryContextAlloc(TopMemoryContext, sizeof(ClientSocket));
++	MyClientSocket->sock = client;
++	MyClientSocket->raddr = msg.raddr;
++}
++
++#endif							/* !EXEC_BACKEND */
+diff --git a/src/backend/storage/ipc/procarray.c b/src/backend/storage/ipc/procarray.c
+index cfb0fce..8bffcab 100644
+--- a/src/backend/storage/ipc/procarray.c
++++ b/src/backend/storage/ipc/procarray.c
+@@ -3790,7 +3790,7 @@ CountOtherDBBackends(Oid databaseId, int *nbackends, int *nprepared)
+ 			else
+ 			{
+ 				(*nbackends)++;
+-				if ((statusFlags & PROC_IS_AUTOVACUUM) &&
++				if ((statusFlags & (PROC_IS_AUTOVACUUM | PROC_IS_SPARE_BACKEND)) &&
+ 					nautovacs < MAXAUTOVACPIDS)
+ 					autovac_pids[nautovacs++] = proc->pid;
+ 			}
+@@ -3802,7 +3802,8 @@ CountOtherDBBackends(Oid databaseId, int *nbackends, int *nprepared)
+ 			return false;		/* no conflicting backends, so done */
+ 
+ 		/*
+-		 * Send SIGTERM to any conflicting autovacuums before sleeping. We
++		 * Send SIGTERM to any conflicting autovacuums and spare backends
++		 * before sleeping. We
+ 		 * postpone this step until after the loop because we don't want to
+ 		 * hold ProcArrayLock while issuing kill(). We have no idea what might
+ 		 * block kill() inside the kernel...
+diff --git a/src/backend/tcop/backend_startup.c b/src/backend/tcop/backend_startup.c
+index 4dd4d35..722ae62 100644
+--- a/src/backend/tcop/backend_startup.c
++++ b/src/backend/tcop/backend_startup.c
+@@ -26,6 +26,7 @@
+ #include "libpq/pqsignal.h"
+ #include "miscadmin.h"
+ #include "postmaster/postmaster.h"
++#include "postmaster/spare_backend.h"
+ #include "replication/walsender.h"
+ #include "storage/fd.h"
+ #include "storage/ipc.h"
+@@ -40,7 +41,6 @@
+ /* GUCs */
+ bool		Trace_connection_negotiation = false;
+ 
+-static void BackendInitialize(ClientSocket *client_sock, CAC_state cac);
+ static int	ProcessSSLStartup(Port *port);
+ static int	ProcessStartupPacket(Port *port, bool ssl_done, bool gss_done);
+ static void SendNegotiateProtocolVersion(List *unrecognized_protocol_options);
+@@ -59,7 +59,19 @@ BackendMain(char *startup_data, size_t startup_data_len)
+ 	BackendStartupData *bsdata = (BackendStartupData *) startup_data;
+ 
+ 	Assert(startup_data_len == sizeof(BackendStartupData));
+-	Assert(MyClientSocket != NULL);
++	Assert(MyClientSocket != NULL || bsdata->spare_channel != PGINVALID_SOCKET);
++
++#ifndef EXEC_BACKEND
++	if (bsdata->spare_channel != PGINVALID_SOCKET)
++	{
++		/* InitPostgres will wait for the client once everything is ready */
++		SpareBackendPrepare(bsdata->spare_channel);
++		InitProcess();
++		MyProc->statusFlags |= PROC_IS_SPARE_BACKEND;
++		MemoryContextSwitchTo(TopMemoryContext);
++		PostgresMain("", "");
++	}
++#endif
+ 
+ #ifdef EXEC_BACKEND
+ 
+@@ -117,8 +129,12 @@ BackendMain(char *startup_data, size_t startup_data_len)
+  * shared memory not have been touched yet; see comments within.
+  * In the EXEC_BACKEND case, we are physically attached to shared memory
+  * but have not yet set up most of our local pointers to shmem structures.
++ *
++ * A spare backend is the exception: it is a complete backend already, with the
++ * signal handlers of PostgresMain, and has seen that the whole startup packet
++ * is there.  So it neither needs nor could use the arrangements for _exit().
+  */
+-static void
++void
+ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
+ {
+ 	int			status;
+@@ -174,10 +190,13 @@ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
+ 	 * shared memory; therefore no outside-the-process state needs to get
+ 	 * cleaned up.
+ 	 */
+-	pqsignal(SIGTERM, process_startup_packet_die);
+-	/* SIGQUIT handler was already set up by InitPostmasterChild */
+-	InitializeTimeouts();		/* establishes SIGALRM handler */
+-	sigprocmask(SIG_SETMASK, &StartupBlockSig, NULL);
++	if (!am_spare_backend)
++	{
++		pqsignal(SIGTERM, process_startup_packet_die);
++		/* SIGQUIT handler was already set up by InitPostmasterChild */
++		InitializeTimeouts();	/* establishes SIGALRM handler */
++		sigprocmask(SIG_SETMASK, &StartupBlockSig, NULL);
++	}
+ 
+ 	/*
+ 	 * Get the remote host name and port for logging and status display.
+@@ -249,8 +268,11 @@ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
+ 	 * registration of STARTUP_PACKET_TIMEOUT will be lost.  This is okay
+ 	 * since we never use it again after this function.
+ 	 */
+-	RegisterTimeout(STARTUP_PACKET_TIMEOUT, StartupPacketTimeoutHandler);
+-	enable_timeout_after(STARTUP_PACKET_TIMEOUT, AuthenticationTimeout * 1000);
++	if (!am_spare_backend)
++	{
++		RegisterTimeout(STARTUP_PACKET_TIMEOUT, StartupPacketTimeoutHandler);
++		enable_timeout_after(STARTUP_PACKET_TIMEOUT, AuthenticationTimeout * 1000);
++	}
+ 
+ 	/* Handle direct SSL handshake */
+ 	status = ProcessSSLStartup(port);
+@@ -311,8 +333,11 @@ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
+ 	/*
+ 	 * Disable the timeout, and prevent SIGTERM again.
+ 	 */
+-	disable_timeout(STARTUP_PACKET_TIMEOUT, false);
+-	sigprocmask(SIG_SETMASK, &BlockSig, NULL);
++	if (!am_spare_backend)
++	{
++		disable_timeout(STARTUP_PACKET_TIMEOUT, false);
++		sigprocmask(SIG_SETMASK, &BlockSig, NULL);
++	}
+ 
+ 	/*
+ 	 * As a safety check that nothing in startup has yet performed
+@@ -323,7 +348,8 @@ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
+ 	 * but it's a cheap and helpful check.  We cannot disallow on_proc_exit
+ 	 * handlers unfortunately, since pq_init() already registered one.)
+ 	 */
+-	check_on_shmem_exit_lists_are_empty();
++	if (!am_spare_backend)
++		check_on_shmem_exit_lists_are_empty();
+ 
+ 	/*
+ 	 * Stop here if it was bad or a cancel packet.  ProcessStartupPacket
+diff --git a/src/backend/utils/init/postinit.c b/src/backend/utils/init/postinit.c
+index 2ed7c7c..89b3319 100644
+--- a/src/backend/utils/init/postinit.c
++++ b/src/backend/utils/init/postinit.c
+@@ -33,6 +33,7 @@
+ #include "catalog/pg_database.h"
+ #include "catalog/pg_db_role_setting.h"
+ #include "catalog/pg_tablespace.h"
++#include "executor/spi.h"
+ #include "libpq/auth.h"
+ #include "libpq/libpq-be.h"
+ #include "mb/pg_wchar.h"
+@@ -40,6 +41,7 @@
+ #include "pgstat.h"
+ #include "postmaster/autovacuum.h"
+ #include "postmaster/postmaster.h"
++#include "postmaster/spare_backend.h"
+ #include "replication/slot.h"
+ #include "replication/slotsync.h"
+ #include "replication/walsender.h"
+@@ -53,6 +55,7 @@
+ #include "storage/sinvaladt.h"
+ #include "storage/smgr.h"
+ #include "storage/sync.h"
++#include "tcop/backend_startup.h"
+ #include "tcop/tcopprot.h"
+ #include "utils/acl.h"
+ #include "utils/builtins.h"
+@@ -692,6 +695,104 @@ BaseInit(void)
+ }
+ 
+ 
++#ifndef EXEC_BACKEND
++/*
++ * In a spare backend, look up the kinds of things that the start of a session
++ * and its first query look up, so that the catalogs involved are open and the
++ * caches allocated.  The entries found stay valid or are invalidated the usual
++ * way.  Nothing here may affect the later session in any other way.
++ */
++static void
++RehearseSession(void)
++{
++	char	   *rolename;
++	HeapTuple	tuple;
++	Relation	rel;
++	SysScanDesc scan;
++
++	/* There is no session user yet; act as the bootstrap superuser. */
++	SetUserIdAndSecContext(BOOTSTRAP_SUPERUSERID, SECURITY_LOCAL_USERID_CHANGE);
++
++	(void) superuser();
++	rolename = GetUserNameFromId(BOOTSTRAP_SUPERUSERID, true);
++	if (rolename)
++		(void) get_role_oid(rolename, true);
++	tuple = SearchSysCache1(DATABASEOID, ObjectIdGetDatum(MyDatabaseId));
++	if (HeapTupleIsValid(tuple))
++		ReleaseSysCache(tuple);
++	(void) get_namespace_oid("public", true);
++
++	rel = table_open(DbRoleSettingRelationId, AccessShareLock);
++	scan = systable_beginscan(rel, DbRoleSettingDatidRolidIndexId, true, NULL, 0, NULL);
++	(void) systable_getnext(scan);
++	systable_endscan(scan);
++	table_close(rel, AccessShareLock);
++
++	/* And the parser, planner and executor */
++	PushActiveSnapshot(GetTransactionSnapshot());
++	SPI_connect();
++	(void) SPI_execute("SELECT 1", true, 0);
++	SPI_finish();
++	PopActiveSnapshot();
++
++	SetUserIdAndSecContext(InvalidOid, 0);
++}
++
++/*
++ * In a spare backend, connect to spare_backend_database and load its catalog
++ * caches.  See InitPostgres for the reasons behind the order.  It will repeat
++ * the checks once there is a client, but not what is done here.
++ */
++static void
++PrepareSpareBackend(void)
++{
++	HeapTuple	tuple;
++	Form_pg_database dbform;
++	Oid			dboid;
++	char	   *fullpath;
++
++	SetCurrentStatementStartTimestamp();
++	StartTransactionCommand();
++	XactIsoLevel = XACT_READ_COMMITTED;
++	(void) GetTransactionSnapshot();
++
++	tuple = GetDatabaseTuple(spare_backend_database);
++	if (!HeapTupleIsValid(tuple))
++		ereport(FATAL,
++				(errcode(ERRCODE_UNDEFINED_DATABASE),
++				 errmsg("spare backend: database \"%s\" does not exist",
++						spare_backend_database)));
++	dboid = ((Form_pg_database) GETSTRUCT(tuple))->oid;
++	LockSharedObject(DatabaseRelationId, dboid, 0, RowExclusiveLock);
++
++	tuple = GetDatabaseTupleByOid(dboid);
++	dbform = HeapTupleIsValid(tuple) ? (Form_pg_database) GETSTRUCT(tuple) : NULL;
++	if (dbform == NULL || database_is_invalid_form(dbform) ||
++		namestrcmp(&dbform->datname, spare_backend_database) != 0)
++		ereport(FATAL,
++				(errcode(ERRCODE_UNDEFINED_DATABASE),
++				 errmsg("spare backend: cannot connect to database \"%s\"",
++						spare_backend_database)));
++
++	MyDatabaseTableSpace = dbform->dattablespace;
++	MyDatabaseId = dboid;
++	MyProc->databaseId = MyDatabaseId;
++	InvalidateCatalogSnapshot();
++
++	fullpath = GetDatabasePath(MyDatabaseId, MyDatabaseTableSpace);
++	ValidatePgVersion(fullpath);
++	SetDatabasePath(fullpath);
++	pfree(fullpath);
++
++	RelationCacheInitializePhase3();
++	initialize_acl();
++
++	RehearseSession();
++
++	CommitTransactionCommand();
++}
++#endif
++
+ /* --------------------------------
+  * InitPostgres
+  *		Initialize POSTGRES.
+@@ -852,6 +953,18 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 		return;
+ 	}
+ 
++#ifndef EXEC_BACKEND
++	if (am_spare_backend)
++	{
++		/* Do what does not depend on the client, then wait for one */
++		PrepareSpareBackend();
++		SpareBackendWaitForClient();
++		BackendInitialize(MyClientSocket, CAC_OK);
++		in_dbname = MyProcPort->database_name;
++		username = MyProcPort->user_name;
++	}
++#endif
++
+ 	/*
+ 	 * Start a new transaction here before first access to db, and get a
+ 	 * snapshot.  We don't have a use for the snapshot itself, but we're
+@@ -1131,6 +1244,11 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 	 * callback, which could confuse other code paths like the autovacuum
+ 	 * scheduler.
+ 	 */
++	if (am_spare_backend && MyDatabaseId != dboid)
++		ereport(FATAL,
++				(errcode(ERRCODE_OBJECT_IN_USE),
++				 errmsg("database \"%s\" was replaced during connection startup",
++						dbname)));
+ 	MyDatabaseId = dboid;
+ 
+ 	/*
+@@ -1182,7 +1300,8 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 		ValidatePgVersion(fullpath);
+ 	}
+ 
+-	SetDatabasePath(fullpath);
++	if (!am_spare_backend)
++		SetDatabasePath(fullpath);
+ 	pfree(fullpath);
+ 
+ 	/*
+@@ -1191,10 +1310,13 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 	 * Load relcache entries for the system catalogs.  This must create at
+ 	 * least the minimum set of "nailed-in" cache entries.
+ 	 */
+-	RelationCacheInitializePhase3();
++	if (!am_spare_backend)
++	{
++		RelationCacheInitializePhase3();
+ 
+-	/* set up ACL framework (so CheckMyDatabase can check permissions) */
+-	initialize_acl();
++		/* set up ACL framework (so CheckMyDatabase can check permissions) */
++		initialize_acl();
++	}
+ 
+ 	/*
+ 	 * Re-read the pg_database row for our database, check permissions and set
+diff --git a/src/backend/utils/misc/guc_tables.c b/src/backend/utils/misc/guc_tables.c
+index 3fba428..b25a997 100644
+--- a/src/backend/utils/misc/guc_tables.c
++++ b/src/backend/utils/misc/guc_tables.c
+@@ -63,6 +63,7 @@
+ #include "postmaster/bgworker_internals.h"
+ #include "postmaster/bgwriter.h"
+ #include "postmaster/postmaster.h"
++#include "postmaster/spare_backend.h"
+ #include "postmaster/startup.h"
+ #include "postmaster/syslogger.h"
+ #include "postmaster/walsummarizer.h"
+@@ -2240,6 +2241,16 @@ struct config_int ConfigureNamesInt[] =
+ 		NULL, NULL, NULL
+ 	},
+ 
++	{
++		{"spare_backends", PGC_SIGHUP, CONN_AUTH_SETTINGS,
++			gettext_noop("Sets the number of server processes kept ready for new connections."),
++			gettext_noop("They connect to spare_backend_database in advance.")
++		},
++		&spare_backends,
++		0, 0, 64,
++		NULL, NULL, NULL
++	},
++
+ 	{
+ 		{"reserved_connections", PGC_POSTMASTER, CONN_AUTH_SETTINGS,
+ 			gettext_noop("Sets the number of connection slots reserved for roles "
+@@ -4419,6 +4430,16 @@ struct config_string ConfigureNamesString[] =
+ 		check_timezone_abbreviations, assign_timezone_abbreviations, NULL
+ 	},
+ 
++	{
++		{"spare_backend_database", PGC_SIGHUP, CONN_AUTH_SETTINGS,
++			gettext_noop("Sets the database that spare server processes connect to."),
++			NULL
++		},
++		&spare_backend_database,
++		"postgres",
++		NULL, NULL, NULL
++	},
++
+ 	{
+ 		{"unix_socket_group", PGC_POSTMASTER, CONN_AUTH_SETTINGS,
+ 			gettext_noop("Sets the owning group of the Unix-domain socket."),
+diff --git a/src/backend/utils/misc/postgresql.conf.sample b/src/backend/utils/misc/postgresql.conf.sample
+index a2b09f5..6991bec 100644
+--- a/src/backend/utils/misc/postgresql.conf.sample
++++ b/src/backend/utils/misc/postgresql.conf.sample
+@@ -65,6 +65,8 @@
+ #max_connections = 100			# (change requires restart)
+ #reserved_connections = 0		# (change requires restart)
+ #superuser_reserved_connections = 3	# (change requires restart)
++#spare_backends = 0			# backends started ahead of their client
++#spare_backend_database = 'postgres'	# the database they connect to
+ #unix_socket_directories = '/tmp'	# comma-separated list of directories
+ 					# (change requires restart)
+ #unix_socket_group = ''			# (change requires restart)
+diff --git a/src/include/postmaster/spare_backend.h b/src/include/postmaster/spare_backend.h
+new file mode 100644
+index 0000000..099c050
+--- /dev/null
++++ b/src/include/postmaster/spare_backend.h
+@@ -0,0 +1,41 @@
++/*-------------------------------------------------------------------------
++ *
++ * spare_backend.h
++ *	  Backends started before there is a client for them.
++ *
++ * Portions Copyright (c) 1996-2024, PostgreSQL Global Development Group
++ *
++ * src/include/postmaster/spare_backend.h
++ *
++ *-------------------------------------------------------------------------
++ */
++#ifndef SPARE_BACKEND_H
++#define SPARE_BACKEND_H
++
++#include "libpq/pqcomm.h"
++
++/* GUCs */
++extern PGDLLIMPORT int spare_backends;
++extern PGDLLIMPORT char *spare_backend_database;
++
++/* Is this process a backend that was started as a spare? */
++extern PGDLLIMPORT bool am_spare_backend;
++
++/* postmaster -> spare; the client's socket travels along as SCM_RIGHTS */
++typedef struct SpareAssignment
++{
++	int32		cancel_key;
++	SockAddr	raddr;
++} SpareAssignment;
++
++/* spare -> postmaster, one byte each */
++#define SPARE_READY		'R'		/* give me a client */
++#define SPARE_TAKEN		'T'		/* the client is mine, close your copy */
++#define SPARE_REFUSED	'X'		/* not for me, start a normal backend for it */
++
++extern bool SendSpareAssignment(pgsocket channel, const SpareAssignment *msg,
++								pgsocket client);
++extern void SpareBackendPrepare(pgsocket channel);
++extern void SpareBackendWaitForClient(void);
++
++#endif							/* SPARE_BACKEND_H */
+diff --git a/src/include/storage/proc.h b/src/include/storage/proc.h
+index 3c31320..2c58ae3 100644
+--- a/src/include/storage/proc.h
++++ b/src/include/storage/proc.h
+@@ -67,6 +67,9 @@ struct XidCache
+ 												 * included in vacuum horizons
+ 												 * in all databases */
+ 
++#define		PROC_IS_SPARE_BACKEND	0x40	/* waits for a client, see
++											 * spare_backend.c */
++
+ /* flags reset at EOXact */
+ #define		PROC_VACUUM_STATE_MASK \
+ 	(PROC_IN_VACUUM | PROC_IN_SAFE_IC | PROC_VACUUM_FOR_WRAPAROUND)
+diff --git a/src/include/tcop/backend_startup.h b/src/include/tcop/backend_startup.h
+index 16a68c7..d88b551 100644
+--- a/src/include/tcop/backend_startup.h
++++ b/src/include/tcop/backend_startup.h
+@@ -34,8 +34,11 @@ typedef enum CAC_state
+ typedef struct BackendStartupData
+ {
+ 	CAC_state	canAcceptConnections;
++	pgsocket	spare_channel;	/* PGINVALID_SOCKET unless a spare backend */
+ } BackendStartupData;
+ 
++struct ClientSocket;
++extern void BackendInitialize(struct ClientSocket *client_sock, CAC_state cac);
+ extern void BackendMain(char *startup_data, size_t startup_data_len) pg_attribute_noreturn();
+ 
+ #endif							/* BACKEND_STARTUP_H */

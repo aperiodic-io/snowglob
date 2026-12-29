@@ -1,0 +1,21 @@
+[package]
+name = "snowglob-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["native"]
+native = ["snowglob-flake/native"]
+
+[dependencies]
+snowglob-seal.workspace = true
+snowglob-flake.workspace = true
+
+[dev-dependencies]
+imbl.workspace = true
+libc.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

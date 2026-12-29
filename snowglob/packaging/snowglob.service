@@ -1,0 +1,71 @@
+# /etc/systemd/system/snowglob.service. snowglob also confines itself (Landlock, a system call allowlist, and a
+# much smaller one for the threads that run guests); this unit is a second, independent layer.
+[Unit]
+Description=snowglob virtual machines
+Documentation=file:///usr/share/doc/snowglob/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/snowglob serve --listen 127.0.0.1:8787 --data /var/lib/snowglob
+User=snowglob
+Group=snowglob
+# The second is for --network: rules are applied by a process whose records snowglob itself may not write.
+StateDirectory=snowglob snowglob.network
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=1
+# SIGTERM writes checkpoints first.
+TimeoutStopSec=90
+LimitNOFILE=1048576
+LimitCORE=0
+# Set both for the host. The guest arena reserves address space, not memory, so do not set LimitAS.
+#MemoryMax=
+TasksMax=4096
+OOMPolicy=stop
+
+# No privileges, and no way to get any.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateUsers=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+KeyringMode=private
+
+# Files: everything read-only or hidden except those two.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RemoveIPC=yes
+
+# snowglob's own filter already refuses its process memory that is writable and executable. This setting would reach the
+# confined processes of the native engine as well, and end every guest that makes code while it runs, such as Node and Java.
+MemoryDenyWriteExecute=no
+
+# Netlink is how the process that makes connections for --network learns this host's own addresses, to refuse them.
+# Without the list it refuses everything.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+# By name, not as @sandbox: systemd 249 (Ubuntu 22.04) does not know that group, ignores it, and then snowglob may not confine itself.
+SystemCallFilter=@system-service seccomp landlock_create_ruleset landlock_add_rule landlock_restrict_self
+SystemCallFilter=~@privileged @resources
+# With this one the confined processes give up every capability, and they refuse to run where that fails. There is none to gain: see above.
+# Pinning and scheduling calls answer EPERM instead of ending the service.
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,31 @@
+pthread_create(&t[i], 0, add, (void *)(i + 1)) = 0
+pthread_create(&t[i], 0, add, (void *)(i + 1)) = 0
+pthread_create(&t[i], 0, add, (void *)(i + 1)) = 0
+pthread_create(&t[i], 0, add, (void *)(i + 1)) = 0
+pthread_create(&t[i], 0, add, (void *)(i + 1)) = 0
+pthread_create(&t[i], 0, add, (void *)(i + 1)) = 0
+pthread_create(&t[i], 0, add, (void *)(i + 1)) = 0
+pthread_create(&t[i], 0, add, (void *)(i + 1)) = 0
+n = 160000
+onces = 1
+serial = 1
+sum = 92
+tls = 7
+dtors = 8
+ping-pong done
+pthread_cond_timedwait(&cv, &m, &ts) = ETIMEDOUT
+EBUSY
+pthread_mutex_timedlock(&m, &ts) = ETIMEDOUT
+pthread_mutex_lock(&e) = 0
+pthread_mutex_lock(&e) = EDEADLK
+pthread_mutex_unlock(&e) = 0
+pthread_mutex_unlock(&e) = EPERM
+pthread_mutex_lock(&e) = 0
+pthread_mutex_lock(&e) = 0
+pthread_mutex_unlock(&e) = 0
+pthread_mutex_unlock(&e) = 0
+(long)r == EBUSY * 1000L: yes
+(long)r == EBUSY * 1000L + EBUSY: yes
+pthread_join(t[0], &r) = 0
+r = 55
+[exit 0]

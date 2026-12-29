@@ -1,0 +1,39 @@
+setitimer(ITIMER_REAL, &it, 0) = 0
+setitimer(ITIMER_REAL, &it, &o) = 0
+o.it_interval.tv_usec == 10000: yes
+getitimer(ITIMER_REAL, &o) = 0
+o.it_value.tv_usec = 0
+n = 0
+setitimer(ITIMER_VIRTUAL, &it, 0) = 0
+n = 1
+setitimer(9, &it, 0) = -1 EINVAL
+setitimer(ITIMER_REAL, &it, 0) = -1 EINVAL
+alarm(100) = 0
+alarm(0) >= 99: yes
+alarm(0) = 0
+alarm: killed by SIGALRM
+alarm(0) = 0
+alarm not inherited: exit 0
+timer_create(CLOCK_MONOTONIC, &e, &t) = 0
+timer_settime(t, 0, &s, 0) = 0
+n >= 1: yes
+val = 77
+timer_getoverrun(t) >= 0: yes
+timer_settime(t, 0, &s, 0) = 0
+timer_delete(t) = 0
+read(f, &v, 8) = -1 EAGAIN
+timerfd_settime(f, 0, &s, 0) = 0
+poll(&pf, 1, 1000) = 1
+read(f, &v, 8) = 8
+v >= 4: yes
+read(f, &v, 4) = -1 EINVAL
+timerfd_gettime(f, &s) = 0
+s.it_interval.tv_nsec = 5000000
+timerfd_settime(f, TFD_TIMER_ABSTIME, &s, 0) = 0
+poll(&pf, 1, 1000) = 1
+read(f, &v, 8) = 8
+v = 1
+poll(&pf, 1, 0) = 0
+timerfd_create(99, 0) = -1 EINVAL
+timerfd_settime(0, 0, &s, 0) = -1 EINVAL
+[exit 0]

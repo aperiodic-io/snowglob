@@ -1,0 +1,16 @@
+pipe2(p, 0x7) = -1 EINVAL
+madvise(m, 4096, 12345) = -1 EINVAL
+mremap(m, 4096, 0, 0) = -1 EINVAL
+epoll_create1(1) = -1 EINVAL
+epoll_create(0) = -1 EINVAL
+eventfd(0, 0x10) = -1 EINVAL
+memfd_create("x", 0x8000) = -1 EINVAL
+socket(AF_UNIX, SOCK_STREAM | 0x100, 0) = -1 EINVAL
+mprotect(m, 4096, 0x100) = -1 EINVAL
+msync(m, 4096, 0x100) = -1 EINVAL
+dup3(1, 20, 1) = -1 EINVAL
+linkat(AT_FDCWD, "a", AT_FDCWD, "b", 1) = -1 EINVAL
+syscall(SYS_getrandom, m, 8, 0x100) = -1 EINVAL
+syscall(SYS_renameat2, AT_FDCWD, "a", AT_FDCWD, "b", 0x100) = -1 EINVAL
+syscall(SYS_nanosleep, (void *)16, 0) = -1 EFAULT
+[exit 0]

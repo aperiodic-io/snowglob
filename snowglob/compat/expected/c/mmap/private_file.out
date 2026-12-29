@@ -1,0 +1,17 @@
+p != MAP_FAILED: yes
+a t 0
+file still a, map X
+lseek(fd, 0, SEEK_END) == 4100: yes
+p[8192]: SIGBUS
+p[3 * 4096] = 1: SIGBUS
+ro[0] = 1: SIGSEGV
+a after close
+munmap((void *)ro, 4096) = 0
+ro[0]: SIGSEGV
+mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, r, 0) = ok
+mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, r, 0) = -1 EACCES
+mmap(0, 4096, PROT_READ, MAP_PRIVATE, w, 0) = -1 EACCES
+tail
+mmap(0, 4096, PROT_READ, MAP_PRIVATE, r, 100) = -1 EINVAL
+tail after unlink
+[exit 0]

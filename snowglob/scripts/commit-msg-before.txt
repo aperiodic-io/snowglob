@@ -1,0 +1,1 @@
+# The tips of the branches from before the commit convention, which commit-msg.py --commits lets through. None here.

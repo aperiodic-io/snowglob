@@ -1,0 +1,34 @@
+# cargo-deny policy: scripts/check.sh runs it (steps licences and advisories).
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl",
+]
+
+[licenses]
+# Permissive licences only. Adding one here is a decision for the owner: the released binary must then
+# meet its terms (packaging/inventory.py puts every licence text into THIRD-PARTY.txt).
+allow = [
+    "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0",
+    "CDLA-Permissive-2.0", "ISC", "MIT", "Unicode-3.0", "Zlib",
+]
+# File-level copyleft: linking is fine, but whoever gets the binary must be told where to get the
+# (unmodified) source of these crates, which THIRD-PARTY.txt does. Patching them means publishing the patch.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "imbl" },
+    { allow = ["MPL-2.0"], crate = "imbl-sized-chunks" },
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[advisories]
+yanked = "warn" # needs the registry index, which is not read offline
+unmaintained = "workspace"
+ignore = []

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snowglob-mcp"
+version = "0.1.0"
+description = "MCP server that gives an agent a Linux machine it can checkpoint, rewind and branch"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+# From ../sdk/python; neither package is published.
+dependencies = ["snowglob-sdk==0.1.0"]
+classifiers = ["Private :: Do Not Upload"]
+
+[project.scripts]
+snowglob-mcp = "snowglob_mcp.__main__:run"
+
+[tool.setuptools]
+packages = ["snowglob_mcp"]
+
+[tool.mypy]
+strict = true
+files = ["snowglob_mcp"]
+mypy_path = "../sdk/python/src"

@@ -1,0 +1,17 @@
+('delete',) ('ok',)
+(5000, 4165833.3333333335, 'n999', 50000)
+IntegrityError UNIQUE constraint failed: t.name
+(5000,)
+[('99n', 33.0, b'cccccccccc'), ('001n', 33.333333333333336, b'dddddddddd'), ('101n', 33.666666666666664, b'eeeeeeeeee')]
+('0,1,1,2,3,5,8,13,21,34,55,89,144,233,377,610,987',)
+SEARCH t USING INDEX sqlite_autoindex_t_1 (name=?)
+[0, 0, 0, 0] (100, 100, 151200)
+('wal',)
+[0, 0, 0, 0] (100, 100, 151200)
+['t.db', 't.db-shm', 't.db-wal']
+snapshot True (101,)
+OperationalError database is locked
+(5000,)
+['t.db', 't.db-shm', 't.db-wal'] b'SQLite format 3'
+corruption found True
+[exit 0]

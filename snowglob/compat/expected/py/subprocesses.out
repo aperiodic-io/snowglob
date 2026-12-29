@@ -1,0 +1,27 @@
+CompletedProcess(args=['echo', 'hi'], returncode=0, stdout='hi\n', stderr='')
+CompletedProcess(args='echo out; echo err >&2; exit 3', returncode=3, stdout=b'out\n', stderr=b'err\n')
+True
+b'200000' 200000 0
+TimeoutExpired ['sleep', '10']
+None
+-15
+-9 SIGKILL
+FileNotFoundError [Errno 2] No such file or directory: '/no/such/program'
+PermissionError [Errno 13] Permission denied: '/etc/passwd'
+PermissionError [Errno 13] Permission denied: '/'
+FileNotFoundError [Errno 2] No such file or directory: '/missing'
+b'/usr\n' b'A=1\n'
+Command '['false']' returned non-zero exit status 1.
+0
+b'passed\n'
+1
+b'1000' 0
+True
+-15
+b'1000\n' b'0027\n' 1
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+9
+8
+popen
+ 512 5
+[exit 0]

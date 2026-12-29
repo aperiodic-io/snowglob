@@ -1,0 +1,122 @@
+{
+ "after 0": [
+  0,
+  "__init__.py\n__pycache__\norders.py\npricing.py\ntax.py\n8c73708366175c0b4b4ed6d707416d06  shop/pricing.py\n10000|688645833"
+ ],
+ "after 1": [
+  0,
+  ".....................................                                    [100%]\n37 passed in _s"
+ ],
+ "after 2": [
+  0,
+  "1000000 1905486841 421993 1971395326"
+ ],
+ "after 3": [
+  0,
+  "421814"
+ ],
+ "after 4": [
+  0,
+  "fix tiers\n\n shop/pricing.py | 7 +------\n 1 file changed, 1 insertion(+), 6 deletions(-)"
+ ],
+ "before 0": [
+  0,
+  "shop:\n__init__.py\n__pycache__\norders.py\npricing.py\n\nshop/__pycache__:\n__init__.cpython-314.pyc\norders.cpython-314.pyc\npricing.cpython-314.pyc\n\ntests:\n__pycache__\ntest_orders.py\ntest_pricing.py\n\ntests/__pycache__:\ntest_orders.cpython-314-pytest-9.1.1.pyc\ntest_pricing.cpython-314-pytest-9.1.1.pyc\n\ntools:\ncpu.py\nreport.py\nstart"
+ ],
+ "before 1": [
+  0,
+  "shop/orders.py:5:def query(sql):\nshop/orders.py:12:def totals_by_status():\nshop/orders.py:16:def load_csv(path):\nshop/pricing.py:6:def discount_percent(total):\nshop/pricing.py:13:def price(total):\ntests/test_orders.py:4:def test_csv():\ntests/test_orders.py:9:def test_totals():\ntests/test_orders.py:13:def test_count():\ntests/test_pricing.py:10:def test_tiers(total, percent):\ntests/test_pricing.py:15:def test_price_never_negative(total):\ntests/test_pricing.py:19:def test_price_rounds_down_the_discount():"
+ ],
+ "before 10": [
+  0,
+  "676125000"
+ ],
+ "before 11": [
+  0,
+  "wip\nstart"
+ ],
+ "before 12": [
+  0,
+  "105 host22\n104 host47\n103 host34"
+ ],
+ "before 2": [
+  0,
+  "\"\"\"Prices are in cents.\"\"\"\n\nTIERS = [(100_000, 15), (50_000, 10), (10_000, 5)]\n\n\ndef discount_percent(total):\n    for limit, percent in TIERS:\n        if total > limit:\n            return percent\n    return 0\n\n\ndef price(total):\n    return total - total * discount_percent(total) // 100\nimport pytest\n\nfrom shop.pricing import discount_percent, price\n\n\n@pytest.mark.parametrize(\"total,percent\", [\n    (0, 0), (1, 0), (9_999, 0), (10_000, 5), (10_001, 5), (49_999, 5),\n    (50_000, 10), (50_001, 10), (99_999, 10), (100_000, 15), (100_001, 15), (10**9, 15),\n])\ndef test_tiers(total, percent):\n    assert discount_percent(total) == percent\n\n\n@pytest.mark.parametrize(\"total\", range(0, 200_000, 9_973))\ndef test_price_never_negative(total):\n    assert 0 <= price(total) <= total\n\n\ndef test_price_rounds_down_the_discount():\n    assert price(10_001) == 9_501"
+ ],
+ "before 3": [
+  0,
+  "])\n    def test_tiers(total, percent):\n>       assert discount_percent(total) == percent\nE       assert 10 == 15\nE        +  where 10 = discount_percent(100000)\n\ntests/test_pricing.py:11: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_pricing.py::test_tiers[10000-5] - assert 0 == 5\nFAILED tests/test_pricing.py::test_tiers[50000-10] - assert 5 == 10\nFAILED tests/test_pricing.py::test_tiers[100000-15] - assert 10 == 15\n3 failed, 34 passed in _s"
+ ],
+ "before 4": [
+  0,
+  "cancelled|2500|187777500\nnew|2500|187845000\npaid|2500|187622500\nshipped|2500|188000000"
+ ],
+ "before 5": [
+  0,
+  "customer 31|3906500\ncustomer 13|3904600\ncustomer 195|3902700\ncustomer 177|3900800\ncustomer 159|3898900"
+ ],
+ "before 6": [
+  0,
+  "42"
+ ],
+ "before 7": [
+  0,
+  "[{\"customer\": \"c90\", \"orders\": 16, \"cents\": 1422672, \"median\": 98199.5}, {\"customer\": \"c82\", \"orders\": 16, \"cents\": 1406099, \"median\": 93821.5}, {\"customer\": \"c48\", \"orders\": 16, \"cents\": 1399232, \"median\": 94933.5}, {\"customer\": \"c55\", \"orders\": 16, \"cents\": 1391901, \"median\": 94215.5}, {\"customer\": \"c27\", \"orders\": 15, \"cents\": 1390225, \"median\": 102583}]"
+ ],
+ "before 8": [
+  0,
+  "shop/pricing.py | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)"
+ ],
+ "before 9": [
+  0,
+  "5 shop/tax.py"
+ ],
+ "branch 0 0": [
+  0,
+  "2a7eb2e4ae969a06cb5decfca0208144  shop/pricing.py"
+ ],
+ "branch 0 1": [
+  0,
+  "713687500"
+ ],
+ "branch 0 2": [
+  0,
+  ">       return max(p for limit, p in TIERS if total >= limit)\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       ValueError: max() iterable argument is empty\n\nshop/pricing.py:5: ValueError\n=========================== short test summary info ============================\nFAILED tests/test_pricing.py::test_tiers[0-0] - ValueError: max() iterable ar...\nFAILED tests/test_pricing.py::test_tiers[1-0] - ValueError: max() iterable ar...\nFAILED tests/test_pricing.py::test_tiers[9999-0] - ValueError: max() iterable...\nFAILED tests/test_pricing.py::test_price_never_negative[0] - ValueError: max(...\nFAILED tests/test_pricing.py::test_price_never_negative[9973] - ValueError: m...\n5 failed, 32 passed in _s"
+ ],
+ "branch 1 0": [
+  0,
+  "b1bdfd39bca8273fac50ceb94554b0ee  shop/pricing.py"
+ ],
+ "branch 1 1": [
+  0,
+  "701166665"
+ ],
+ "branch 1 2": [
+  0,
+  "_____________________ test_price_rounds_down_the_discount ______________________\n\n    def test_price_rounds_down_the_discount():\n>       assert price(10_001) == 9_501\nE       assert 9500 == 9501\nE        +  where 9500 = price(10001)\n\ntests/test_pricing.py:20: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_pricing.py::test_price_never_negative[0] - assert 0 <= -1\nFAILED tests/test_pricing.py::test_price_rounds_down_the_discount - assert 95...\n2 failed, 35 passed in _s"
+ ],
+ "branch 2 0": [
+  0,
+  "8c73708366175c0b4b4ed6d707416d06  shop/pricing.py"
+ ],
+ "branch 2 1": [
+  0,
+  "688645833"
+ ],
+ "branch 2 2": [
+  0,
+  ".....................................                                    [100%]\n37 passed in _s"
+ ],
+ "mistake 0": [
+  0,
+  "cleaned up"
+ ],
+ "mistake 1": [
+  1,
+  "ls: shop: No such file or directory\nERROR:  relation \"orders\" does not exist\nLINE 1: select count(*) from orders\n                             ^"
+ ],
+ "verify": [
+  0,
+  "__init__.py\n__pycache__\norders.py\npricing.py\ntax.py\n10000|676125000"
+ ]
+}

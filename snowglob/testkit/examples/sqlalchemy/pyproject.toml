@@ -1,0 +1,14 @@
+[project]
+name = "sqlalchemy-example"
+version = "0"
+requires-python = ">=3.9"
+dependencies = ["sqlalchemy>=2", "alembic", "psycopg[binary]", "pytest", "pytest-xdist"]
+
+[tool.snowglob-testkit]
+seed = "alembic upgrade head && python -m shop.seed"
+inputs = ["migrations/**/*.py", "shop/models.py", "shop/seed.py"]
+url = "postgresql+psycopg://{user}:{password}@{host}:{port}/{database}"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

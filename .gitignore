@@ -1,0 +1,10 @@
+# Memory dumps hold the environment of the process, secrets included.
+core
+core.*
+!core.md
+!core.rs
+!core/
+vgcore.*
+*.core
+.env
+.env.*

@@ -1,0 +1,32 @@
+flock(a, LOCK_EX) = 0
+flock(b, LOCK_EX | LOCK_NB) = -1 EAGAIN
+flock(b, LOCK_SH | LOCK_NB) = -1 EAGAIN
+flock(d, LOCK_EX | LOCK_NB) = 0
+flock(a, LOCK_SH) = 0
+flock(b, LOCK_SH | LOCK_NB) = 0
+flock(a, LOCK_EX | LOCK_NB) = -1 EAGAIN
+flock(b, LOCK_UN) = 0
+flock(a, LOCK_EX | LOCK_NB) = 0
+flock(b, LOCK_SH | LOCK_NB) = -1 EAGAIN
+flock(b, LOCK_SH | LOCK_NB) = 0
+flock(b, LOCK_UN) = 0
+flock(b, 0) = -1 EINVAL
+flock(999, LOCK_SH) = -1 EBADF
+flock(a, LOCK_EX) = 0
+flock(a, LOCK_UN) = 0
+child unlocks for all: exit 0
+flock(b, LOCK_EX | LOCK_NB) = 0
+flock(b, LOCK_UN) = 0
+flock(a, LOCK_EX) = 0
+flock(a, LOCK_UN) = 0
+r = 0
+waiter: exit 0
+flock(b, LOCK_UN) = 0
+ofd(a, F_OFD_SETLK, F_WRLCK) = 0
+ofd(b, F_OFD_SETLK, F_WRLCK) = -1 EAGAIN
+fcntl(b, F_OFD_GETLK, &f) = 0
+f.l_pid = -1 errno 0
+ofd(a, F_OFD_SETLK, F_UNLCK) = 0
+ofd(b, F_OFD_SETLK, F_WRLCK) = 0
+fcntl(b, F_OFD_SETLK, &f) = -1 EINVAL
+[exit 0]

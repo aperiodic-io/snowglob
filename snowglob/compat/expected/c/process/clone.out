@@ -1,0 +1,11 @@
+clone(fn, stk + sizeof stk, CLONE_VM | CLONE_FILES | SIGCHLD, &fd) = ok
+clone vm+files: exit 9
+shared = 5
+fcntl(fd, F_GETFD) = -1 EBADF
+clone plain: exit 9
+shared = 0
+fcntl(fd, F_GETFD) = 0
+waitpid(p, &st, 0) = -1 ECHILD
+waitpid(p, &st, __WALL) == p: yes
+clone without SIGCHLD: exit 9
+[exit 0]

@@ -1,0 +1,36 @@
+lseek(fd, 100000, SEEK_SET) = 100000
+write(fd, "end", 3) = 3
+lseek(fd, 0, SEEK_END) = 100003
+pread(fd, b, 8, 99998) = 5
+0 0 101 110 100 
+pread(fd, b, 8, 200000) = 0
+pwrite(fd, "head", 4, 0) = 4
+lseek(fd, 0, SEEK_CUR) = 100003
+lseek(fd, -1, SEEK_SET) = -1 EINVAL
+lseek(fd, -200000, SEEK_CUR) = -1 EINVAL
+lseek(fd, 0, 99) = -1 EINVAL
+ftruncate(fd, 6) = 0
+lseek(fd, 0, SEEK_END) = 6
+ftruncate(fd, 10) = 0
+pread(fd, b, sizeof b, 0) = 10
+68656164000000000000
+ftruncate(fd, -1) = -1 EINVAL
+truncate("nope", 0) = -1 ENOENT
+lseek(fd, 0, SEEK_SET) = 0
+writev(fd, v, 3) = 6
+preadv(fd, w, 2, 0) = 10
+ab|cdef
+writev(fd, v, -1) = -1 EINVAL
+writev(fd, v, 0) = 0
+lseek(d, 3, SEEK_SET) = 3
+lseek(fd, 0, SEEK_CUR) = 3
+child: exit 0
+lseek(fd, 0, SEEK_CUR) = 7
+lseek(other, 0, SEEK_CUR) = 0
+lseek(pi[0], 0, SEEK_CUR) = -1 ESPIPE
+pread(pi[0], b, 1, 0) = -1 ESPIPE
+read(fd, b, 0) = 0
+read(-1, b, 1) = -1 EBADF
+write(fd, (void *)8, 4) = -1 EFAULT
+read(fd, (void *)8, 4) = -1 EFAULT
+[exit 0]

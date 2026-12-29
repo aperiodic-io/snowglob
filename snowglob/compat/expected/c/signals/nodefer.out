@@ -1,0 +1,6 @@
+in handler, depth 1
+in handler, depth 1
+deferred done
+in handler, depth 2
+in handler, depth 1
+[exit 0]

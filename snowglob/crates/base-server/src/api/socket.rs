@@ -1,0 +1,150 @@
+//! The Unix socket: one JSON object per line, each an operation on the connection's own session.
+use super::*;
+
+/// So many requests of one client of the socket are worked on at a time, so many of all, and each client may always have a few.
+const OPS: [usize; 3] = [64, 1024, 4];
+/// So many more of one client if they are interrupts: they end what the others wait for.
+const STOPS: usize = 8;
+/// One of a number of places, until it is dropped.
+struct Held(Arc<AtomicUsize>);
+impl Held {
+    /// And how many were taken before.
+    fn new(n: &Arc<AtomicUsize>) -> (Held, usize) {
+        let before = n.fetch_add(1, SeqCst);
+        (Held(n.clone()), before)
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
+}
+/// One JSON object per line. Every connection has a session of its own; there are at most `max`.
+pub fn serve_socket(api: Arc<Api>, l: std::os::unix::net::UnixListener, max: usize) {
+    let (clients, ops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    loop {
+        let Ok(s) = Foreign::accept_unix(&l) else {
+            // Out of descriptors, most likely; do not spin.
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        let (place, before) = Held::new(&clients);
+        if before >= max {
+            s.say(b"{\"ready\":false,\"error\":\"too many clients at once\"}\n");
+            continue;
+        }
+        let (api, ops) = (api.clone(), ops.clone());
+        // The one that reads may not start threads, and the one that starts them reads nothing.
+        let _ = std::thread::Builder::new().name("socket-start".into()).spawn(move || {
+            let _place = place;
+            let (jobs, wanted) = mpsc::channel::<Job>();
+            let r = std::thread::Builder::new().name("socket".into()).spawn(move || {
+                let strict = crate::sandbox::guest_thread();
+                if let Err(e) = socket_session(&api, s.open(strict), jobs, &ops) {
+                    say!("", "socket", "snowglob: socket client: {e}");
+                }
+            });
+            if let Err(e) = r {
+                say!("", "socket", "snowglob: socket client: {e}");
+            }
+            for job in wanted {
+                let (give, take) = mpsc::channel::<Job>();
+                let r = std::thread::Builder::new().name("socket-op".into()).spawn(move || {
+                    crate::sandbox::guest_thread();
+                    if let Ok(job) = take.recv() {
+                        job(true)
+                    }
+                });
+                match r {
+                    Ok(_) => _ = give.send(job),
+                    Err(_) => job(false),
+                }
+            }
+        });
+    }
+}
+/// Does what a client asked for and answers; with `false` it only says that there is no thread for it.
+type Job = Box<dyn FnOnce(bool) + Send>;
+fn socket_session(
+    api: &Arc<Api>,
+    s: std::os::unix::net::UnixStream,
+    jobs: mpsc::Sender<Job>,
+    all: &Arc<AtomicUsize>,
+) -> std::io::Result<()> {
+    use std::io::{BufRead, BufReader};
+    // One descriptor: this thread may not make another. The lock is for whole lines.
+    let out = Arc::new((s, Mutex::new(())));
+    let say = |out: &(std::os::unix::net::UnixStream, Mutex<()>), j: &J| {
+        let _one = lock(&out.1);
+        (&out.0).write_all(format!("{j}\n").as_bytes())
+    };
+    let cell = match api.create(Create::plain(), None) {
+        Ok((c, _)) => c,
+        Err(e) => return say(&out, &obj! {"ready" => false, "error" => e.1}),
+    };
+    say(&out, &obj! {"ready" => true, "session_id" => cell.name.as_str(), "fs_disk" => J::Null})?;
+    let mine = Arc::new(AtomicUsize::new(0));
+    let mut r = BufReader::new(&out.0);
+    loop {
+        let mut line = Vec::new();
+        if (&mut r).take(crate::http::MAX_BODY as u64).read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        if line.len() == crate::http::MAX_BODY && !line.ends_with(b"\n") {
+            // What follows would be taken for the next request.
+            say(&out, &obj! {"ok" => false, "error" => format!("a request is too long: at most {} bytes", crate::http::MAX_BODY)})?;
+            break;
+        }
+        let Some(q) = door::socket::line(&line) else {
+            say(&out, &obj! {"ok" => false, "error" => "invalid JSON"})?;
+            continue;
+        };
+        let ((own, before), (one, others)) = (Held::new(&mine), Held::new(all));
+        if !(before < OPS[2] || before < OPS[0] && others < OPS[1] || q.interrupt() && before < OPS[0] + STOPS) {
+            say(&out, &obj! {"ok" => false, "error" => "too many requests at once", "id" => q.id().clone()})?;
+            continue;
+        }
+        // One thread per request, so that an interrupt can overtake the command it stops.
+        let (api, cell, out) = (api.clone(), cell.clone(), out.clone());
+        let t0 = Instant::now();
+        let (id, op) = q.into_parts();
+        let job: Job = Box::new(move |go| {
+            let _held = (own, one);
+            let r = if go { op.and_then(|op| socket_op(&api, &cell, op, t0)) } else { fail(503, "too many requests at once") };
+            let mut j = match r {
+                Ok(mut j) => {
+                    if j.get("ok") == &J::Null {
+                        j.push("ok", true);
+                    }
+                    j
+                }
+                Err(e) => obj! {"ok" => false, "error" => e.1},
+            };
+            j.push("id", id);
+            let _ = say(&out, &j);
+        });
+        if jobs.send(job).is_err() {
+            break;
+        }
+    }
+    let _ = api.delete_session(&cell.name);
+    Ok(())
+}
+fn socket_op(api: &Api, cell: &Arc<Cell>, op: SocketOp, t0: Instant) -> Result<J, Fail> {
+    match op {
+        SocketOp::Exec(c) => {
+            api.room(cell, false)?;
+            Ok(api.done_json(&cell.name, api.run(cell, call(c), false, t0)?).0)
+        }
+        SocketOp::Interrupt => api.ask(cell, Msg::Interrupt),
+        SocketOp::Services => api.ask(cell, Msg::Services),
+        SocketOp::Status => api.ask(cell, Msg::Status).map(|mut j| {
+            j.push("session_id", cell.name.as_str());
+            j
+        }),
+        SocketOp::Branch(name) => api.value(cell, OpKind::Branch(name), t0).map(|r| r.1),
+        SocketOp::Checkout(name, strict) => api.value(cell, OpKind::Checkout(name, strict), t0).map(|r| r.1),
+        SocketOp::Undo(strict) => api.value(cell, OpKind::Undo(strict), t0).map(|r| r.1),
+        SocketOp::StopService(p, which) => api.stop_service(cell, which, &p),
+    }
+}

@@ -1,0 +1,11 @@
+# For check.sh: pip install -r requirements.txt
+-e ../sdk/python
+-e ./python
+alembic
+django
+mypy
+psycopg[binary]
+pytest
+pytest-django
+pytest-xdist
+sqlalchemy

@@ -1,0 +1,24 @@
+mkfifo("f", 0644) = 0
+mkfifo("f", 0644) = -1 EEXIST
+S_ISFIFO(s.st_mode): yes
+open("f", O_WRONLY | O_NONBLOCK) = -1 ENXIO
+open("f", O_RDONLY | O_NONBLOCK) = ok
+read(r, b, 1) = 0
+read(r, b, 1) = -1 EAGAIN
+write(w, "abc", 3) = 3
+read(r, b, 10) = 3
+read(r, b, 1) = 0
+from child
+child: exit 0
+tee(x[0], y[1], 100, 0) = 9
+read(y[0], b, 63) = 9
+splice me
+splice(x[0], 0, o, 0, 100, 0) = 9
+out: "splice me"
+splice(o, &of, y[1], 0, 3, 0) = 3
+read(y[0], b, 63) = 3
+lic
+of = 5
+splice(o, 0, o, 0, 1, 0) = -1 EINVAL
+splice(x[0], &of, y[1], 0, 1, 0) = -1 ESPIPE
+[exit 0]

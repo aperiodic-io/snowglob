@@ -1,0 +1,498 @@
+//! What a disk holds after a loss of power, from the notes of fail/disk.c. As on Linux: what was written is in the page cache, a flush
+//! that succeeds puts it on the disk, and one that fails makes the kernel forget what it could not write, so that a later flush says
+//! nothing about it. A name is on the disk when its directory was flushed.
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub const PG: u64 = 4096;
+const ROOM: u64 = 1 << 30;
+
+/// In the order of the list in disk.c.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fault {
+    /// Of a write, a flush, a new file, a name.
+    Io = 1,
+    NoSpace,
+    /// A write does half of what it was asked to, and says so.
+    Short,
+    /// It does half, and fails.
+    Torn,
+    /// A read returns what was there before the last write.
+    Stale,
+    ReadFails,
+}
+#[derive(Clone, Copy)]
+pub enum Call {
+    Any = 0,
+    Flush = 2,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lost {
+    /// Everything that no flush covered.
+    All,
+    /// Contents, but no name: file systems write names down after some seconds by themselves, deletions among them.
+    Contents,
+    /// Nothing: the server was killed, or the disk was quick.
+    Nothing,
+    /// Any part of it.
+    Some(u64),
+    /// The kernel wrote everything back at this moment, the second number, and since then little of what nobody flushed.
+    #[allow(dead_code)]
+    Back(u64, u64),
+}
+#[derive(Default)]
+pub struct One {
+    base: Option<PathBuf>,
+    cache: BTreeMap<u64, Vec<u8>>,
+    disk: BTreeMap<u64, Vec<u8>>,
+    dirty: BTreeSet<u64>,
+    /// In the cache and on the disk.
+    size: (u64, u64),
+    /// Everything that a page ever had.
+    pub was: BTreeMap<u64, Vec<Version>>,
+}
+/// What a page had after a write, when that was, and when a flush covered it.
+pub struct Version {
+    pub wrote: u64,
+    pub flushed: Option<u64>,
+    pub is: Vec<u8>,
+}
+impl One {
+    fn note(&mut self, pages: &BTreeSet<u64>, wrote: u64) {
+        for p in pages {
+            let is = self.cache[p].clone();
+            let v = self.was.entry(*p).or_default();
+            // The same again tells nothing new.
+            if v.last().is_none_or(|v| v.is != is) {
+                v.push(Version { wrote, flushed: None, is });
+            }
+        }
+    }
+    fn page(&mut self, no: u64) -> &mut Vec<u8> {
+        let base = &self.base;
+        self.cache.entry(no).or_insert_with(|| {
+            let mut b = vec![0; PG as usize];
+            if let Some(f) = base {
+                let f = File::open(f).unwrap();
+                let mut n = 0;
+                while let Ok(k @ 1..) = f.read_at(&mut b[n..], no * PG + n as u64) {
+                    n += k;
+                }
+            }
+            b
+        })
+    }
+    fn write(&mut self, at: u64, d: &[u8]) -> BTreeSet<u64> {
+        let mut pages = BTreeSet::new();
+        for (i, c) in d.iter().enumerate() {
+            let o = at + i as u64;
+            if i == 0 || o.is_multiple_of(PG) {
+                pages.insert(o / PG);
+                let n = (PG - o % PG).min((d.len() - i) as u64) as usize;
+                if !self.was.contains_key(&(o / PG)) {
+                    // Older than all times here.
+                    let is = self.page(o / PG).clone();
+                    self.was.insert(o / PG, vec![Version { wrote: 0, flushed: Some(0), is }]);
+                }
+                self.page(o / PG)[(o % PG) as usize..][..n].copy_from_slice(&d[i..i + n]);
+            }
+            let _ = c;
+        }
+        self.size.0 = self.size.0.max(at + d.len() as u64);
+        pages
+    }
+    fn flushed(&mut self, pages: &BTreeSet<u64>, now: u64) {
+        for p in pages {
+            self.was.get_mut(p).into_iter().flatten().for_each(|v| v.flushed = v.flushed.or(Some(now)));
+            self.disk.insert(*p, self.cache[p].clone());
+            self.dirty.remove(p);
+        }
+        self.size.1 = self.size.0;
+    }
+    fn resize(&mut self, n: u64) {
+        if n < self.size.0 {
+            // Later growth shows zeros.
+            for no in n / PG..self.size.0.div_ceil(PG) {
+                let from = if no == n / PG { n % PG } else { 0 };
+                self.page(no)[from as usize..].fill(0);
+                self.dirty.insert(no);
+            }
+        }
+        self.size.0 = n;
+    }
+}
+enum Name {
+    New(String, usize),
+    Moved(String, String),
+    Gone(String),
+}
+pub struct Model {
+    root: String,
+    pub files: Vec<One>,
+    names: BTreeMap<String, usize>,
+    /// And whether a flush covered it.
+    later: Vec<(Name, bool)>,
+}
+fn walk(dir: &Path, f: &mut impl FnMut(&Path)) {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        if e.path().is_dir() {
+            walk(&e.path(), f)
+        } else {
+            f(&e.path())
+        }
+    }
+}
+fn dir_of(p: &str) -> &str {
+    p.rsplit_once('/').unwrap().0
+}
+
+/// The library, its notes and the fault it is told to make.
+pub struct Disk {
+    lib: PathBuf,
+    notes: PathBuf,
+    f: File,
+    /// The directory that the server uses, and a copy of how it was at first.
+    dir: PathBuf,
+    base: PathBuf,
+    inodes: BTreeMap<u64, String>,
+}
+impl Disk {
+    pub fn library(at: &Path) -> PathBuf {
+        let lib = at.with_extension("disk.so");
+        let mut c = Command::new("gcc");
+        c.args(["-O2", "-shared", "-fPIC", "-o"]).arg(&lib).arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fail/disk.c")).arg("-ldl");
+        let o = c.output().expect("this test needs gcc");
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        lib
+    }
+    /// `dir`: filled from `base`, and nobody uses it yet.
+    pub fn new(lib: &Path, dir: &Path, base: &Path) -> Disk {
+        let notes = dir.with_extension("notes");
+        let f = File::options().create(true).truncate(true).read(true).write(true).open(&notes).unwrap();
+        f.set_len(ROOM).unwrap();
+        let mut inodes = BTreeMap::new();
+        walk(dir, &mut |p| drop(inodes.insert(fs::metadata(p).unwrap().ino(), p.to_str().unwrap().into())));
+        Disk { lib: lib.into(), notes, f, dir: dir.into(), base: base.into(), inodes }
+    }
+    pub fn command(&self, c: &mut Command) {
+        c.env("LD_PRELOAD", &self.lib).env("SNOWGLOB_NOTES", &self.notes).env("SNOWGLOB_DISK", &self.dir);
+    }
+    /// Of the calls from now on for which that is possible, these fail: from number `first` (1: the next one), `count` of them.
+    pub fn fault(&self, how: Option<Fault>, first: u64, count: u64) {
+        self.only(Call::Any, "");
+        for (i, v) in [(5, 0), (1, 0), (2, 0), (3, first), (4, count), (5, how.map_or(0, |h| h as u64))] {
+            self.f.write_all_at(&u64::to_le_bytes(v), i * 8).unwrap();
+        }
+    }
+    /// After `fault`: only these calls, and only on files that had `name` in their name when they were opened.
+    pub fn only(&self, what: Call, name: &str) {
+        let mut b = [0; 16];
+        b[..name.len()].copy_from_slice(name.as_bytes());
+        self.f.write_all_at(&(what as u64).to_le_bytes(), 48).unwrap();
+        self.f.write_all_at(&b, 56).unwrap();
+    }
+    fn number(&self, i: u64) -> u64 {
+        let mut b = [0; 8];
+        self.f.read_exact_at(&mut b, i * 8).unwrap();
+        u64::from_le_bytes(b)
+    }
+    /// Calls since then that could have failed, and how many did.
+    pub fn counted(&self) -> (u64, u64) {
+        (self.number(1), self.number(2))
+    }
+    /// The server was killed: what was under way is decided by what is in the files, since the next one sees that. False: killed while
+    /// it wrote a note, so nothing can be said of this run.
+    pub fn killed(&self) -> bool {
+        let mut b = vec![0; self.number(0) as usize];
+        self.f.read_exact_at(&mut b, PG).unwrap();
+        let mut now = BTreeMap::new();
+        walk(&self.dir, &mut |p| drop(now.insert(fs::metadata(p).unwrap().ino(), p.to_path_buf())));
+        let mut i = 0;
+        // Those that are there and no note speaks of.
+        let mut more: BTreeSet<u64> = now.keys().copied().filter(|n| !self.inodes.contains_key(n)).collect();
+        while i < b.len() {
+            let n = |k: usize| u64::from_le_bytes(b[i + k..i + k + 8].try_into().unwrap());
+            let (kind, how, ino, pos, len, all) = (n(0) as u32, n(0) >> 32, n(8), n(16), n(24) as usize, n(32) as usize);
+            if kind == 0 || all == 0 {
+                return false;
+            }
+            let body = &b[i + 40..i + all];
+            // The kind was written, and the name not yet.
+            if let 3..=6 = kind & 255 {
+                if body[..len + if kind == 5 { pos as usize } else { 0 }].contains(&0) {
+                    return false;
+                }
+            }
+            let mut ino = ino;
+            if kind & 255 == 4 {
+                if let (0, Ok(m)) = (how, fs::metadata(std::str::from_utf8(&body[..len]).unwrap_or(""))) {
+                    ino = m.ino();
+                    self.f.write_all_at(&ino.to_le_bytes(), PG + i as u64 + 8).unwrap();
+                }
+                more.remove(&ino);
+            }
+            let there = |a: usize, n: usize| Path::new(std::str::from_utf8(&body[a..a + n]).unwrap()).exists();
+            let done = match kind & 255 {
+                _ if how != 0 => None,
+                1 => now.get(&ino).map(|p| {
+                    // A killed write can be done in part.
+                    let f = File::open(p).unwrap();
+                    let mut is = vec![0; len.min(f.metadata().unwrap().len().saturating_sub(pos) as usize)];
+                    f.read_exact_at(&mut is, pos).unwrap();
+                    let n = is.iter().zip(body).position(|(a, b)| a != b).unwrap_or(is.len());
+                    self.f.write_all_at(&(n as u64).to_le_bytes(), PG + i as u64 + 24).unwrap();
+                    self.f.write_all_at(&body[len..len + n], PG + (i + 40 + n) as u64).unwrap();
+                    n > 0
+                }),
+                4 | 5 => Some(!there(0, if kind == 5 { pos as usize } else { len }) == (kind == 5)),
+                6 => Some(!there(0, len)),
+                7 => now.get(&ino).map(|p| fs::metadata(p).unwrap().len() == len as u64),
+                _ => None,
+            };
+            if let Some(done) = done {
+                // On the disk or not: nobody knows, also for one that is durable when it ends.
+                let how: u32 = if !done {
+                    3
+                } else if kind & 255 == 1 && kind >> 8 != 0 {
+                    2
+                } else {
+                    1
+                };
+                self.f.write_all_at(&how.to_le_bytes(), PG + i as u64 + 4).unwrap();
+            }
+            i += all;
+        }
+        more.is_empty()
+    }
+    /// How much has been noted: the time here.
+    pub fn now(&self) -> u64 {
+        self.number(0)
+    }
+    /// When each thing was done.
+    pub fn times(&self) -> Vec<u64> {
+        let (mut at, mut all) = (0, vec![]);
+        while at < self.number(0) {
+            all.push(at);
+            at += self.number(PG / 8 + at / 8 + 4);
+        }
+        all
+    }
+    /// All that was done so far. `None`: the server was killed while it wrote a note.
+    pub fn model(&self) -> Option<Model> {
+        self.model_until(self.number(0))
+    }
+    /// The same up to a moment.
+    pub fn model_until(&self, end: u64) -> Option<Model> {
+        let mut b = vec![0; end as usize];
+        self.f.read_exact_at(&mut b, PG).unwrap();
+        // What had begun by then and not ended is under way.
+        let mut ended = BTreeSet::new();
+        let mut i = 0;
+        while i < b.len() {
+            let n = |k: usize| u64::from_le_bytes(b[i + k..i + k + 8].try_into().unwrap());
+            if n(0) as u32 & 255 == 9 {
+                ended.insert(n(16) as usize);
+            }
+            if n(32) == 0 {
+                return None;
+            }
+            i += n(32) as usize;
+        }
+        let mut m = Model { root: self.dir.to_str().unwrap().into(), files: vec![], names: BTreeMap::new(), later: vec![] };
+        let mut at = BTreeMap::new();
+        for (ino, p) in &self.inodes {
+            let base = self.base.join(Path::new(p).strip_prefix(&self.dir).unwrap());
+            let n = fs::metadata(&base).unwrap().len();
+            m.names.insert(p.clone(), m.files.len());
+            at.insert(*ino, m.files.len());
+            m.files.push(One { base: Some(base), size: (n, n), ..One::default() });
+        }
+        let mut dirs = BTreeMap::new();
+        let mut look = |p: &Path| drop(dirs.insert(fs::metadata(p).unwrap().ino(), p.to_str().unwrap().to_string()));
+        look(&self.dir);
+        fs::read_dir(&self.dir).unwrap().flatten().filter(|e| e.path().is_dir()).for_each(|e| look(&e.path()));
+        let mut i = 0;
+        while i < b.len() {
+            let n = |k: usize| u64::from_le_bytes(b[i + k..i + k + 8].try_into().unwrap());
+            let (kind, how, ino, pos, len, all) = (n(0) as u32, n(0) >> 32, n(8), n(16), n(24) as usize, n(32) as usize);
+            if kind == 0 || all == 0 {
+                return None;
+            }
+            let body = &b[i + 40..i + all];
+            let text = |a: usize, n: usize| String::from_utf8(body[a..a + n].to_vec()).unwrap();
+            let now = i as u64 + 1;
+            // 3 was found out after a kill, and 0 is what the kill left: they have no end.
+            let how = if how == 3 || ended.contains(&i) { how } else { 0 };
+            i += all;
+            // 0: under way when the server was killed. It may have been done or not, and no flush covered it.
+            let (ok, failed) = (how == 1, how == 2);
+            match kind & 255 {
+                // Never done.
+                1 | 4..=7 if how == 3 => {}
+                4 if failed => {}
+                1 => {
+                    let f = &mut m.files[at[&ino]];
+                    let pages = f.write(pos, &body[..len]);
+                    f.note(&pages, now);
+                    match (kind >> 8 != 0, ok) {
+                        (true, true) => f.flushed(&pages, now),
+                        // On its way, or forgotten by the kernel.
+                        (true, false) => f.dirty.retain(|p| !pages.contains(p)),
+                        _ => f.dirty.extend(pages),
+                    }
+                }
+                2 if how == 0 => {}
+                2 => {
+                    let f = &mut m.files[at[&ino]];
+                    let pages = std::mem::take(&mut f.dirty);
+                    if ok {
+                        f.flushed(&pages, now);
+                    }
+                }
+                3 if ok => {
+                    let d = &if len > 0 { text(0, len) } else { dirs[&ino].clone() };
+                    for (n, there) in &mut m.later {
+                        let (Name::New(p, _) | Name::Moved(p, _) | Name::Gone(p)) = &*n;
+                        *there |= dir_of(p) == d;
+                    }
+                }
+                3 => {}
+                4 => {
+                    at.insert(ino, m.files.len());
+                    m.later.push((Name::New(text(0, len), m.files.len()), false));
+                    m.files.push(One::default());
+                }
+                5 if !failed => m.later.push((Name::Moved(text(0, pos as usize), text(pos as usize, len)), false)),
+                6 if !failed => m.later.push((Name::Gone(text(0, len)), false)),
+                7 if !failed => m.files[at[&ino]].resize(len as u64),
+                5..=7 => {}
+                9 => {}
+                _ => panic!("a note of kind {kind}"),
+            }
+        }
+        Some(m)
+    }
+}
+impl Drop for Disk {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.notes);
+    }
+}
+pub fn random(s: &mut u64) -> u64 {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    s.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 20
+}
+impl Model {
+    /// The directory as it is after a loss of power, in `to`. Returns which file is where.
+    pub fn after(&self, lost: Lost, to: &Path) -> BTreeMap<PathBuf, usize> {
+        let mut places = BTreeMap::new();
+        let mut seed = if let Lost::Some(s) | Lost::Back(s, _) = lost { s << 1 | 1 } else { 1 };
+        let mut names = self.names.clone();
+        // A journal keeps the order: of the names that no flush covered, those up to some moment are there.
+        let until = match lost {
+            Lost::All => 0,
+            Lost::Nothing | Lost::Contents => usize::MAX,
+            Lost::Some(_) | Lost::Back(..) => random(&mut seed) as usize % (self.later.len() + 1),
+        };
+        for (i, (n, flushed)) in self.later.iter().enumerate() {
+            if !flushed && i >= until {
+                continue;
+            }
+            match n {
+                Name::New(p, f) => drop(names.insert(p.clone(), *f)),
+                Name::Gone(p) => drop(names.remove(p)),
+                Name::Moved(a, b) => {
+                    if let Some(f) = names.remove(a) {
+                        names.insert(b.clone(), f);
+                        continue;
+                    }
+                    // A directory takes along what is in it.
+                    let old = format!("{a}/");
+                    let all: Vec<_> = names.extract_if(.., |n, _| n.starts_with(&old)).collect();
+                    names.extend(all.into_iter().map(|(n, f)| (format!("{b}/{}", &n[old.len()..]), f)));
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(to);
+        for (p, f) in names {
+            let name = p.strip_prefix(&self.root).unwrap().trim_start_matches('/');
+            places.insert(name.into(), f);
+            let (p, f) = (to.join(name), &self.files[f]);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            if let Some(b) = &f.base {
+                copy(b, &p);
+            }
+            let out = File::options().create(true).truncate(false).write(true).open(&p).unwrap();
+            let all = |s: &mut u64| match lost {
+                Lost::All | Lost::Contents => false,
+                Lost::Nothing => true,
+                Lost::Some(_) => random(s) & 1 == 1,
+                Lost::Back(..) => random(s) & 3 == 0,
+            };
+            for (no, page) in &f.cache {
+                if let Some(b) = if all(&mut seed) { Some(page) } else { f.disk.get(no) } {
+                    out.write_all_at(b, no * PG).unwrap();
+                }
+                if let (Lost::Back(_, then), true) = (lost, random(&mut seed) & 3 > 0) {
+                    let was = f.was.get(no).into_iter().flatten().rfind(|v| v.flushed.is_none() && v.wrote <= then && v.wrote > 0);
+                    if let Some(v) = was {
+                        out.write_all_at(&v.is, no * PG).unwrap();
+                    }
+                }
+                // The kernel writes a page back whenever it likes: also as it was before the newest write.
+                if let (Lost::Some(_), true) = (lost, random(&mut seed) & 3 == 0) {
+                    let l: Vec<&Version> = f.was.get(no).into_iter().flatten().filter(|v| v.flushed.is_none()).collect();
+                    if !l.is_empty() {
+                        out.write_all_at(&l[random(&mut seed) as usize % l.len()].is, no * PG).unwrap();
+                    }
+                }
+                // Not a whole page either: sectors of any version since the last flush.
+                if let (Lost::Some(_), true, true) =
+                    (lost, f.dirty.contains(no) || f.disk.get(no) != Some(page), random(&mut seed) & 3 == 0)
+                {
+                    for v in f.was.get(no).into_iter().flatten().filter(|v| v.flushed.is_none()) {
+                        for s in (0..PG).step_by(512).filter(|_| random(&mut seed) & 1 == 1) {
+                            out.write_all_at(&v.is[s as usize..][..512], no * PG + s).unwrap();
+                        }
+                    }
+                }
+            }
+            // A page that got there is of no use behind the end that the disk knows.
+            out.set_len(if all(&mut seed) { f.size.0 } else { f.size.1 }).unwrap();
+        }
+        places
+    }
+    /// How the directory differs from what the notes say that is in the page cache: the control of the notes.
+    pub fn differs(&self, dir: &Path, tmp: &Path) -> Option<String> {
+        self.after(Lost::Nothing, tmp);
+        let all = |d: &Path| {
+            let mut m = BTreeMap::new();
+            walk(d, &mut |p| drop(m.insert(p.strip_prefix(d).unwrap().to_path_buf(), fs::read(p).unwrap())));
+            m
+        };
+        let (a, b) = (all(dir), all(tmp));
+        if !a.keys().eq(b.keys()) {
+            return Some(format!("files {:?}, by the notes {:?}", a.keys(), b.keys()));
+        }
+        a.iter().find(|(p, d)| b[*p] != **d).map(|(p, d)| {
+            let o = &b[p];
+            format!(
+                "{} has {} bytes, by the notes {}; first other one: {:?}",
+                p.display(),
+                d.len(),
+                o.len(),
+                d.iter().zip(o).position(|(a, b)| a != b)
+            )
+        })
+    }
+}
+/// Without the holes: a store has a hundred megabytes of them.
+pub fn copy(from: &Path, to: &Path) {
+    let o = Command::new("cp").args(["-a", "--reflink=auto", "--sparse=always", "-T"]).arg(from).arg(to).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}

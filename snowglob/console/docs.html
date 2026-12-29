@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quickstart: snowglob</title>
+<meta name="description" content="How to run code, move files, branch and undo, serve Postgres and bring your own image with the snowglob HTTP API.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="css/fonts/familjen.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/theme.js"></script>
+<script type="module" src="js/docs.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div id="strips" role="status"></div>
+<header class="top">
+  <a class="brand" href="index.html" aria-label="snowglob, home"><span id="lamp" class="lamp" aria-hidden="true"></span>snowglob</a>
+  <nav aria-label="Main">
+    <a href="docs.html" aria-current="page">Quickstart</a>
+    <a href="console.html">Console</a>
+  </nav>
+  <button type="button" id="theme" class="theme">Theme</button>
+</header>
+<main id="main">
+<div class="docs">
+<nav class="toc" aria-label="On this page"><ol><li><a href="#key">Get a key</a></li><li><a href="#first">Run some Python</a></li><li><a href="#exec">Run shell commands</a></li><li><a href="#python">From Python, without a library</a></li><li><a href="#files">Move files</a></li><li><a href="#stream">Stream output</a></li><li><a href="#branch">Branch, check out, undo</a></li><li><a href="#templates">Bring your own image</a></li><li><a href="#services">Serve a port</a></li><li><a href="#postgres">Postgres</a></li><li><a href="#limits">Limits and errors</a></li><li><a href="#clean">Clean up</a></li></ol></nav>
+<div class="prose"><h1>Quickstart</h1>
+<p class="lede">You need a key and curl. Each step below can be pasted into a terminal as it stands.</p>
+<section aria-labelledby="key"><h2 id="key">Get a key</h2><p>Create a key in the <a href="console.html">console</a>. It is shown once. The commands on this page read it from your environment.</p><pre data-copy>export SNOWGLOB_KEY="paste the key here"</pre><p>There is one address, <code data-host>this server</code>, and calls are JSON over HTTP, except file transfers, which are raw bytes.</p></section>
+<section aria-labelledby="first"><h2 id="first">Run some Python</h2><p>A session is a machine with a name. <code>rpc</code> hands code to a Python process that is already running in the template, so no interpreter has to start. With <code>create_if_missing</code> the first call makes the machine.</p><pre data-copy>curl -sS -X POST https://HOST/v1/sessions/first/rpc \
+  -H "Authorization: Bearer $SNOWGLOB_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"create_if_missing": true, "code": "print(6 * 7)"}'</pre>
+<p>The reply separates the program's result from what the machine cost:</p>
+<table class="list"><thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead><tbody>
+<tr><td data-label="Field"><code>ok</code></td><td data-label="Meaning">the machine ran; says nothing about your program</td></tr>
+<tr><td data-label="Field"><code>result.exit_code</code></td><td data-label="Meaning">your program's exit status</td></tr>
+<tr><td data-label="Field"><code>result.output</code></td><td data-label="Meaning">what it printed</td></tr>
+<tr><td data-label="Field"><code>result.summon_us</code></td><td data-label="Meaning">boot, in microseconds</td></tr>
+<tr><td data-label="Field"><code>result.exec_us</code></td><td data-label="Meaning">your program, in microseconds</td></tr>
+<tr><td data-label="Field"><code>result.wal_sync_us</code></td><td data-label="Meaning">saving the changes, in microseconds</td></tr>
+</tbody></table>
+<p>Add <code>"ephemeral": true</code> and the machine is dropped after the reply. <code>"hot_grace_ms": 250</code> keeps it in memory that long in case another call follows.</p></section>
+<section aria-labelledby="exec"><h2 id="exec">Run shell commands</h2><p>Create a session, then call <code>exec</code>. The working directory and everything under <code>/work</code> carry over to the next call.</p><pre data-copy>curl -sS -X POST https://HOST/v1/sessions \
+  -H "Authorization: Bearer $SNOWGLOB_KEY" -H "Content-Type: application/json" \
+  -d '{"session_id": "build-7", "template": "default"}'
+
+curl -sS -X POST https://HOST/v1/sessions/build-7/exec \
+  -H "Authorization: Bearer $SNOWGLOB_KEY" -H "Content-Type: application/json" \
+  -d '{"command": "cd /work &amp;&amp; uname -m &amp;&amp; echo ok &gt; state", "timeout_ms": 30000}'</pre><p>A command that runs past <code>timeout_ms</code> is stopped and reports exit code 124. One that hangs can also be stopped from another terminal without losing the session:</p><pre data-copy>curl -sS -X POST https://HOST/v1/sessions/build-7/interrupt -H "Authorization: Bearer $SNOWGLOB_KEY"</pre></section>
+<section aria-labelledby="python"><h2 id="python">From Python, without a library</h2><pre data-copy>import json, os, urllib.request
+
+def snowglob(path, body):
+    req = urllib.request.Request(
+        "https://HOST/v1/sessions/" + path,
+        data=json.dumps(body).encode(),
+        headers={"Authorization": "Bearer " + os.environ["SNOWGLOB_KEY"],
+                 "Content-Type": "application/json"})
+    with urllib.request.urlopen(req) as r:
+        return json.load(r)
+
+r = snowglob("first/rpc", {"create_if_missing": True, "code": "print(6 * 7)"})
+print(r["result"]["output"], r["result"]["summon_us"], "us to boot")</pre></section>
+<section aria-labelledby="files"><h2 id="files">Move files</h2><p>Files travel as raw bytes. Paths are relative to <code>/work</code>, and missing directories are created. One upload can hold 1 MiB. Reading a file does not add a step to the undo history.</p><pre data-copy>curl -sS -X PUT "https://HOST/v1/sessions/build-7/files?path=src/app.py" \
+  -H "Authorization: Bearer $SNOWGLOB_KEY" --data-binary @app.py
+
+curl -sS "https://HOST/v1/sessions/build-7/files?path=src/app.py" -H "Authorization: Bearer $SNOWGLOB_KEY"</pre></section>
+<section aria-labelledby="stream"><h2 id="stream">Stream output</h2><p>For long commands, <code>exec/stream</code> sends one JSON object per line as output appears: <code>stdout</code> and <code>stderr</code> events, then one <code>exit</code> event with the timings. Ask for <code>text/event-stream</code> to get server-sent events instead.</p><pre data-copy>curl -sS -N -X POST https://HOST/v1/sessions/build-7/exec/stream \
+  -H "Authorization: Bearer $SNOWGLOB_KEY" -H "Content-Type: application/json" \
+  -d '{"command": "for i in 1 2 3; do echo step $i; sleep 1; done"}'</pre></section>
+<section aria-labelledby="branch"><h2 id="branch">Branch, check out, undo</h2><p><code>branch</code> gives the current machine a name. <code>checkout</code> returns to a named one, and <code>undo</code> steps back over the last command or file write. All three act on the whole machine state the session keeps: files, working directory and environment. <a href="index.html#h-tree">Try it as a picture.</a></p><pre data-copy>curl -sS -X POST https://HOST/v1/sessions/build-7/branch \
+  -H "Authorization: Bearer $SNOWGLOB_KEY" -H "Content-Type: application/json" -d '{"name": "before-upgrade"}'
+
+curl -sS -X POST https://HOST/v1/sessions/build-7/undo -H "Authorization: Bearer $SNOWGLOB_KEY"
+
+curl -sS -X POST https://HOST/v1/sessions/build-7/checkout \
+  -H "Authorization: Bearer $SNOWGLOB_KEY" -H "Content-Type: application/json" -d '{"name": "before-upgrade"}'</pre><p>To see the branches a session has and how much it stores:</p><pre data-copy>curl -sS https://HOST/v1/sessions/build-7/status -H "Authorization: Bearer $SNOWGLOB_KEY"</pre></section>
+<section aria-labelledby="templates"><h2 id="templates">Bring your own image</h2><p>A template is a container image, unpacked and sealed. snowglob runs <code>linux/amd64</code>, so the image must publish that platform; most official Alpine and Debian images do. Building happens once and takes as long as the pull. Ask for the template by name until its <code>status</code> is <code>ready</code> or <code>failed</code>.</p><pre data-copy>curl -sS -X POST https://HOST/v1/templates \
+  -H "Authorization: Bearer $SNOWGLOB_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "py", "image": "python:3.13-alpine"}'
+
+curl -sS https://HOST/v1/templates/py -H "Authorization: Bearer $SNOWGLOB_KEY"
+
+curl -sS -X POST https://HOST/v1/sessions \
+  -H "Authorization: Bearer $SNOWGLOB_KEY" -H "Content-Type: application/json" -d '{"session_id": "mine", "template": "py"}'</pre><p>For a private registry add <code>"auth": {"username": "…", "password": "…"}</code>.</p></section>
+<section aria-labelledby="services"><h2 id="services">Serve a port</h2><p>When a program inside a session listens on a TCP port, the session has a service. The machine goes to sleep when no client is connected and nothing is due to run, and a new connection wakes it. List what a session serves:</p><pre data-copy>curl -sS https://HOST/v1/sessions/mine/services -H "Authorization: Bearer $SNOWGLOB_KEY"</pre><p>In each entry, <code>bind_addr</code> and <code>tap_port</code> say where to connect, <code>wake_count</code> how often the service has been woken, and <code>last_wake_us</code> how long the last wake took. Remove one with <code>DELETE /v1/sessions/mine/services/PORT</code>.</p></section>
+<section aria-labelledby="postgres"><h2 id="postgres">Postgres</h2><p>Postgres is an ordinary template and an ordinary service. Pull the stock image, start a session from it, and run the server in the background.</p><pre data-copy>curl -sS -X POST https://HOST/v1/templates \
+  -H "Authorization: Bearer $SNOWGLOB_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "pg", "image": "postgres:17-alpine"}'
+
+# once GET /v1/templates/pg says "ready"
+curl -sS -X POST https://HOST/v1/sessions \
+  -H "Authorization: Bearer $SNOWGLOB_KEY" -H "Content-Type: application/json" \
+  -d '{"session_id": "db", "template": "pg", "env": {"POSTGRES_PASSWORD": "change-me"}}'
+
+curl -sS -X POST https://HOST/v1/sessions/db/exec \
+  -H "Authorization: Bearer $SNOWGLOB_KEY" -H "Content-Type: application/json" \
+  -d '{"command": "docker-entrypoint.sh postgres &gt; /tmp/pg.log 2&gt;&amp;1 &amp;"}'
+
+curl -sS https://HOST/v1/sessions/db/services -H "Authorization: Bearer $SNOWGLOB_KEY"</pre><p>Connect any client to the address in the last reply. Close it, and the database becomes data again. Open a new connection to wake it. Because it is a session, <code>branch</code> before a migration and <code>checkout</code> if it goes wrong.</p></section>
+<section aria-labelledby="limits"><h2 id="limits">Limits and errors</h2><p>What this server allows your account. These fill in once you have <a href="console.html">signed in</a>.</p>
+<dl class="facts"><div><dt>Requests a second</dt><dd data-limit="rate_limit_rps">not known</dd></div><div><dt>Burst</dt><dd data-limit="burst_capacity">not known</dd></div><div><dt>Machines at once</dt><dd data-limit="max_in_flight">not known</dd></div><div><dt>Active keys</dt><dd data-limit="max_active_keys">not known</dd></div></dl>
+<p>Errors are JSON with an <code>error</code> field. <code>401</code> means the key is missing or revoked. <code>404</code> means no such session, file or template. <code>429</code> means you are over a limit; wait the number of seconds in <code>Retry-After</code>. Before relying on snowglob for untrusted code, read <a href="index.html#guarantees">what is and is not guaranteed</a>.</p></section>
+<section aria-labelledby="clean"><h2 id="clean">Clean up</h2><p>Deleting a session removes the machine, its branches and its files.</p><pre data-copy>curl -sS -X DELETE https://HOST/v1/sessions/build-7 -H "Authorization: Bearer $SNOWGLOB_KEY"</pre></section>
+</div></div>
+</main>
+<footer class="foot">
+  <p>snowglob runs Linux machines as plain data.</p>
+  <p>The lamp beside the name is lit only while this page is talking to a machine.</p>
+</footer>
+<noscript><p class="strip strip-offline">This page starts machines from JavaScript. The quickstart commands work without it.</p></noscript>
+</body>
+</html>

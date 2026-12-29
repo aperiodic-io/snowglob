@@ -1,0 +1,15 @@
+[package]
+name = "snowglob-base-sched"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Who runs when and who waits: execution slots, timers, and how much memory each may have"
+
+[features]
+default = ["native"]
+# As in the server: frames are counted on whose they are.
+native = ["snowglob-flake/native"]
+
+[dependencies]
+snowglob-flake.workspace = true

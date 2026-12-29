@@ -1,0 +1,331 @@
+--- a/mote/crates/kernel/src/codec.rs
++++ b/mote/crates/kernel/src/codec.rs
+@@ -18,7 +18,7 @@
+     ($do:ident) => {
+         $do!(
+             proc_ino, boot_id, hostname, mem_limit, max_procs, icount, time_base, wall_off, rng, tasks, procs, files, pipes, socks,
+-            epolls, eventfds, timerfds, ttys, shms, sems, msgqs, locks, waiters, futexes, runq, cur, seed, slice_start, slice_end, reservation, next_timer, conns,
++            epolls, eventfds, timerfds, ttys, shms, sems, msgqs, frozen, locks, waiters, futexes, runq, cur, seed, slice_start, slice_end, reservation, next_timer, conns,
+             next_conn, stdin, host_ttys, next_pid, next_port, next_shm, syscalls, out, out_bytes
+         )
+     };
+@@ -98,7 +98,8 @@
+         }
+     }
+     let queued: &VecDeque<u32> = &m.runq;
+-    m.tasks.iter().all(task_ok)
++    m.frozen.iter().all(|f| f.actions.len() == 65 && m.mms.get(f.mm).is_some())
++        && m.tasks.iter().all(task_ok)
+         && m.procs.iter().all(proc_ok)
+         && (m.cur == 0 || m.tasks.get(m.cur).is_some_and(|t| t.run == Run::Ready) && !queued.contains(&m.cur))
+         && m.max_procs <= 16384
+--- a/mote/crates/kernel/src/dispatch.rs
++++ b/mote/crates/kernel/src/dispatch.rs
+@@ -244,7 +244,7 @@
+         164 setrlimit => k.sys_prlimit(0, a[0], a[1], 0),
+         165 getrusage => k.sys_getrusage(a[0] as i32, a[1]),
+         166 umask => Ok(std::mem::replace(&mut k.proc_mut().umask, a[0] as u32 & 0o777) as u64),
+-        167 prctl => k.sys_prctl(a[0], a[1]),
++        167 prctl => k.sys_prctl(a[0], a[1], a[2], a[3]),
+         168 getcpu => {
+             if a[0] != 0 { k.put_u32(a[0], 0)?; }
+             if a[1] != 0 { k.put_u32(a[1], 0)?; }
+--- a/mote/crates/kernel/src/exec.rs
++++ b/mote/crates/kernel/src/exec.rs
+@@ -366,6 +366,36 @@
+         self.install_image(img, &name);
+         Err(DONE)
+     }
++    /// Like execve, but the new program is a frozen process: it continues in a copy of its memory,
++    /// returning 0 from fork, in this process and with this process's descriptors, ids, directory,
++    /// signal mask and ignored signals. It finds its arguments in /proc/self/{cmdline,environ}.
++    pub fn sys_thaw(&mut self, name: &[u8], argv: u64, envp: u64) -> Res {
++        let f = self.m.frozen.iter().find(|f| f.name == name).cloned().ok_or(Errno::ENOENT)?;
++        let p = self.proc();
++        // Its memory may hold what only this user may see.
++        if (p.cred.uid, p.cred.gid, p.ruid, p.rgid) != (f.uid, f.gid, f.uid, f.gid) {
++            return Err(Errno::EPERM);
++        }
++        let ignored: Vec<bool> = p.actions.iter().map(|a| a.handler == SIG_IGN).collect();
++        let args = self.str_list(argv)?;
++        let env = self.str_list(envp)?;
++        let first = args.first().ok_or(Errno::EINVAL)?.clone();
++        let mm = self.fork_mm(f.mm)?;
++        let mut mm = self.m.mms.remove(mm).ok_or(Errno::ENOMEM)?;
++        self.m.mem_used = self.m.mem_used.saturating_sub(mm.charged);
++        mm.charged = 0;
++        let zero = |v: Vec<Vec<u8>>| v.into_iter().flat_map(|mut s| { s.push(0); s }).collect::<Vec<u8>>();
++        self.install_image(Image { mm, pc: f.regs.pc, sp: f.regs.x[2], cmdline: zero(args), environ: zero(env), exe: f.exe, setid: (None, None) }, &first);
++        self.proc_mut().actions = Arc::new((0..65).map(|i| if ignored[i] { SigAction { handler: SIG_IGN, ..Default::default() } } else { f.actions[i] }).collect());
++        let tid = self.m.cur;
++        let t = self.task_mut();
++        (t.altstack, t.clear_tid) = (f.altstack, f.clear_tid);
++        self.cpu.regs = f.regs;
++        if f.set_tid != 0 {
++            let _ = self.put_u32(f.set_tid, tid);
++        }
++        Err(DONE)
++    }
+     /// The point of no return of execve.
+     fn install_image(&mut self, img: Image, name: &[u8]) {
+         let (pid, tid) = (self.pid(), self.m.cur);
+--- a/mote/crates/kernel/src/kern.rs
++++ b/mote/crates/kernel/src/kern.rs
+@@ -62,6 +62,7 @@
+     pub(crate) shms: Table<Shm>,
+     pub(crate) sems: Table<crate::sysv::SemSet>,
+     pub(crate) msgqs: Table<crate::sysv::MsgQ>,
++    pub(crate) frozen: Vec<crate::state::Frozen>,
+     pub(crate) locks: Arc<Vec<Lock>>,
+     pub(crate) waiters: Vec<(Chan, u32)>,
+     pub(crate) futexes: Vec<FutexWait>,
+--- a/mote/crates/kernel/src/lib.rs
++++ b/mote/crates/kernel/src/lib.rs
+@@ -169,6 +169,7 @@
+             shms: Default::default(),
+             sems: Default::default(),
+             msgqs: Default::default(),
++            frozen: vec![],
+             locks: Default::default(),
+             waiters: Vec::new(),
+             futexes: Vec::new(),
+--- a/mote/crates/kernel/src/proc.rs
++++ b/mote/crates/kernel/src/proc.rs
+@@ -155,6 +155,7 @@
+                 started,
+                 cpu: 0,
+                 child_cpu: 0,
++            freeze: vec![],
+             },
+         );
+         let mut regs = mote_cpu::Regs { pc: img.pc, ..Default::default() };
+@@ -188,6 +189,59 @@
+ }
+ 
+ impl K<'_> {
++    /// Keep what would be the child of this fork as an image that `sys_thaw` starts.
++    fn freeze(&mut self, flags: u64, ctid: u64) -> Res {
++        let name = std::mem::take(&mut self.proc_mut().freeze);
++        if self.proc().threads.len() != 1 {
++            return Err(Errno::EBUSY);
++        }
++        // Only its owner, or root, replaces an image.
++        let uid = self.proc().cred.uid;
++        match self.m.frozen.iter().find(|f| f.name == name) {
++            Some(f) if uid != 0 && f.uid != uid => return Err(Errno::EPERM),
++            None if self.m.frozen.len() >= 16 => return Err(Errno::ENOSPC),
++            _ => {}
++        }
++        let mm = self.fork_mm(self.proc().mm)?;
++        let mut regs = self.cpu.regs.clone();
++        regs.x[10] = 0;
++        let (p, t) = (self.proc(), self.task());
++        let on = |f: u64| if flags & f != 0 { ctid } else { 0 };
++        let f = Frozen {
++            name,
++            mm,
++            regs,
++            uid: p.cred.uid,
++            gid: p.cred.gid,
++            actions: p.actions.clone(),
++            altstack: t.altstack,
++            set_tid: on(CLONE_CHILD_SETTID),
++            clear_tid: on(CLONE_CHILD_CLEARTID),
++            exe: p.exe,
++        };
++        self.m.fs.incref(f.exe);
++        if let Some(i) = self.m.frozen.iter().position(|o| o.name == f.name) {
++            let old = self.m.frozen.remove(i);
++            self.m.drop_mm(old.mm);
++            self.m.fs.decref(old.exe);
++        }
++        self.m.frozen.push(f);
++        // Not a process: a pid that no process has.
++        Ok(0x7fff_ffff)
++    }
++    /// Copy of an address space for a new process.
++    pub fn fork_mm(&mut self, id: u32) -> Result<u32, Errno> {
++        let own = self.m.mms.get(id).map_or(0, |m| m.pages.own_frames());
++        if self.m.mem_used + own > self.m.mem_limit {
++            return Err(Errno::ENOMEM);
++        }
++        let c = self.m.mms.get(id).ok_or(Errno::ENOMEM)?.fork(&mut self.m.fs);
++        // The page map is shared from here on, so writable translations must go.
++        self.cpu.drop_writable();
++        let c = self.m.mms.insert(c);
++        self.m.recharge(c);
++        Ok(c)
++    }
+     pub fn sys_clone(&mut self, flags: u64, stack: u64, ptid: u64, tls: u64, ctid: u64) -> Res {
+         if self.task().vfork != 0 {
+             // Second pass of a vfork parent: wait until the child is gone or has new memory.
+@@ -205,6 +259,9 @@
+             return Err(Errno::EPERM);
+         }
+         let thread = flags & CLONE_THREAD != 0;
++        if !self.proc().freeze.is_empty() && flags & CLONE_VM == 0 {
++            return self.freeze(flags, ctid);
++        }
+         if (thread && flags & CLONE_SIGHAND == 0) || (flags & CLONE_SIGHAND != 0 && flags & CLONE_VM == 0) {
+             return Err(Errno::EINVAL);
+         }
+@@ -246,17 +303,7 @@
+             self.mm().users += 1;
+             self.proc().mm
+         } else {
+-            let id = self.proc().mm;
+-            let own = self.m.mms.get(id).map_or(0, |m| m.pages.own_frames());
+-            if self.m.mem_used + own > self.m.mem_limit {
+-                return Err(Errno::ENOMEM);
+-            }
+-            let c = self.m.mms.get(id).ok_or(Errno::ENOMEM)?.fork(&mut self.m.fs);
+-            // The page map is shared from here on, so writable translations must go.
+-            self.cpu.drop_writable();
+-            let c = self.m.mms.insert(c);
+-            self.m.recharge(c);
+-            c
++            self.fork_mm(self.proc().mm)?
+         };
+         let now = self.now();
+         let p = self.proc();
+@@ -281,6 +328,7 @@
+             started: now,
+             cpu: 0,
+             child_cpu: 0,
++            freeze: vec![],
+             ..p.clone()
+         };
+         if c.exit_sig > 64 {
+@@ -602,8 +650,17 @@
+         }
+         Ok(0)
+     }
+-    pub fn sys_prctl(&mut self, op: u64, a: u64) -> Res {
++    pub fn sys_prctl(&mut self, op: u64, a: u64, b: u64, c: u64) -> Res {
+         match op {
++            // MOTE_FREEZE(name), MOTE_THAW(name, argv, envp)
++            0x6d6f7401 => {
++                let n = self.get_str(a, 63, Errno::EINVAL)?;
++                self.proc_mut().freeze = n;
++            }
++            0x6d6f7402 => {
++                let n = self.get_str(a, 63, Errno::EINVAL)?;
++                return self.sys_thaw(&n, b, c);
++            }
+             1 => {
+                 if a > 64 {
+                     return Err(Errno::EINVAL);
+--- a/mote/crates/kernel/src/state.rs
++++ b/mote/crates/kernel/src/state.rs
+@@ -279,10 +279,29 @@
+     /// Instructions retired by the process, and by its reaped children.
+     pub cpu: u64,
+     pub child_cpu: u64,
++    /// The next fork makes a `Frozen` of this name.
++    pub freeze: Vec<u8>,
+ }
+ codec!(struct Proc { pid, ppid, pgid, sid, mm, threads, fds, fd_hint, cwd, root, umask, cred, ruid, rgid, suid, sgid,
+     actions, pending, rlimits, exe, exe_path, cmdline, environ, itimer, cpu_timers, nice, sem_undo, lock_on, timers, stopped, report, exit, exit_sig, pdeathsig,
+-    spawned, tty, did_exec, no_new_privs, subreaper, started, cpu, child_cpu });
++    spawned, tty, did_exec, no_new_privs, subreaper, started, cpu, child_cpu, freeze });
++
++/// The child of a fork, kept instead of started. See `K::sys_thaw`.
++#[derive(Clone)]
++pub struct Frozen {
++    pub name: Vec<u8>,
++    pub mm: u32,
++    pub regs: Regs,
++    pub uid: u32,
++    pub gid: u32,
++    pub actions: Arc<Vec<SigAction>>,
++    pub altstack: (u64, u64, u32),
++    /// Where the C library wants the thread id, and where it wants it cleared; or 0.
++    pub set_tid: u64,
++    pub clear_tid: u64,
++    pub exe: Ino,
++}
++codec!(struct Frozen { name, mm, regs, uid, gid, actions, altstack, set_tid, clear_tid, exe });
+ 
+ #[derive(Clone, PartialEq, Eq, Debug)]
+ pub enum FileKind {
+--- a/mote/crates/kernel/tests/abi.rs
++++ b/mote/crates/kernel/tests/abi.rs
+@@ -601,3 +601,18 @@
+         }
+     }
+ }
++
++/// Not against qemu: Linux has nothing like it.
++#[test]
++fn frozen() {
++    let Some(bin) = build("frozen") else { return };
++    for e in engines() {
++        let mut vm = Vm::with(machine(&bin), e);
++        let st = vm.exec(spawn(&["/t"]));
++        assert_eq!((String::from_utf8_lossy(&vm.out).as_ref(), st), ("ok\n", 0));
++        // Frozen processes are part of the state.
++        let mut vm = Vm::with(reload(&vm.m), Box::new(Interpreter::new()));
++        assert_eq!(vm.exec(spawn(&["/t"])), 1);
++        assert!(String::from_utf8_lossy(&vm.out).contains("getpid()"), "the old image started, and found another process id");
++    }
++}
+--- a/mote/crates/kernel/tests/guest/frozen.c	1970-01-01 00:00:00.000000000 +0000
++++ b/mote/crates/kernel/tests/guest/frozen.c
+@@ -0,0 +1,57 @@
++/* A process frozen at a fork, and copies of it started in other processes. Checked here, as Linux has no such call. */
++#include "t.h"
++#include <sys/prctl.h>
++#define FREEZE 0x6d6f7401
++#define THAW 0x6d6f7402
++#define OK(x) do { errno = 0; if (!(x)) { printf("FAILED line %d: %s (%s)\n", __LINE__, #x, strerror(errno)); exit(1); } } while (0)
++static int shared = 1;
++static char *heap;
++static void on_usr2(int s) { shared = 77; }
++static void slurp(const char *f, char *b, int n) { int d = open(f, O_RDONLY), k = read(d, b, n - 1); b[k < 0 ? 0 : k] = 0; close(d); }
++
++static void thawed(void) {
++    char b[256]; struct sigaction a; sigset_t m;
++    slurp("/proc/self/cmdline", b, sizeof b); OK(!strcmp(b, "arg0") && !strcmp(b + 5, "") && !strcmp(b + 6, "two"));
++    slurp("/proc/self/environ", b, sizeof b); OK(!strcmp(b, "X=yes"));
++    OK(shared == 1 && !strcmp(heap, "before")); shared++; strcpy(heap, "mine");
++    /* The C library has the right thread id, and the process is the one that called. */
++    OK(getpid() == atoi(getenv("UNUSED") ? "0" : ({ char *p = b; slurp("/tmp/pid", b, sizeof b); p; })));
++    OK(pthread_kill(pthread_self(), 0) == 0 && syscall(SYS_gettid) == getpid());
++    OK(fcntl(50, F_GETFD) == 0 && fcntl(51, F_GETFD) == -1);
++    sigaction(SIGUSR1, 0, &a); OK(a.sa_handler == SIG_IGN);
++    sigaction(SIGUSR2, 0, &a); OK(a.sa_handler == on_usr2);
++    sigprocmask(0, 0, &m); OK(sigismember(&m, SIGHUP));
++    raise(SIGUSR2); OK(shared == 77);
++    int st, p = fork(); if (!p) _exit(9); OK(waitpid(p, &st, 0) == p && WEXITSTATUS(st) == 9);
++    exit(42);
++}
++int main(int c, char **v) {
++    int st, p; setvbuf(stdout, 0, _IONBF, 0);
++    char *av[] = {"arg0", "", "two", 0}, *e[] = {"X=yes", 0};
++    OK(prctl(THAW, "a", av, e) == -1 && errno == ENOENT);
++    if (!(p = fork())) {
++        heap = malloc(1 << 20); strcpy(heap, "before"); signal(SIGUSR2, on_usr2);
++        OK(prctl(FREEZE, "a") == 0);
++        p = fork(); if (!p) thawed();
++        OK(p == 0x7fffffff); shared = 5; strcpy(heap, "after"); _exit(0);
++    }
++    OK(waitpid(p, &st, 0) == p && st == 0);
++    for (int i = 0; i < 3; i++) {
++        if (!(p = fork())) {
++            FILE *f = fopen("/tmp/pid", "w"); fprintf(f, "%d", getpid()); fclose(f);
++            int d = open("/dev/null", O_RDONLY); dup2(d, 50); dup3(d, 51, O_CLOEXEC);
++            signal(SIGUSR1, SIG_IGN); sigset_t m; sigemptyset(&m); sigaddset(&m, SIGHUP); sigprocmask(SIG_BLOCK, &m, 0);
++            prctl(THAW, "a", av, e); OK(0);
++        }
++        OK(waitpid(p, &st, 0) == p); OK(WIFEXITED(st) && WEXITSTATUS(st) == 42);
++    }
++    /* Another user may not look into it, nor replace it. */
++    if (!(p = fork())) {
++        setgid(5); setuid(5);
++        OK(prctl(THAW, "a", av, e) == -1 && errno == EPERM);
++        OK(prctl(FREEZE, "a") == 0 && fork() == -1 && errno == EPERM); _exit(0);
++    }
++    OK(waitpid(p, &st, 0) == p && st == 0);
++    for (int i = 0; i < 20; i++) { char n[8]; sprintf(n, "n%d", i); OK(prctl(FREEZE, n) == 0); int r = fork(); OK(r == (i < 15 ? 0x7fffffff : -1)); }
++    printf("ok\n");
++}

@@ -1,0 +1,382 @@
+# Known issues
+
+Found by use and not fixed. Security problems are in [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) instead. Each entry says what happens, how to reproduce it, and on which commit;
+where no second reproduction is recorded, start by reproducing. Remove an entry when its fix is pushed.
+
+## `check.sh fast` fails at clippy on toolchains newer than the pinned one (27 December 2026, fc97ac4)
+
+Only on toolchains newer than the pinned one (packaging/toolchain, 1.97.0): with 1.97.0 the step `clippy` passes on fc97ac4 and on
+d87413a. With rustc 1.100.1 it finds 20 places, new lints of that version (`clippy::chunks_exact_to_as_chunks`, `deprecated` for
+`fetch_update`). Reproduce: `RUSTUP_TOOLCHAIN=$(cat packaging/toolchain) scripts/check.sh fast --only clippy`.
+
+## Clippy with the feature `tape` fails in `staged.rs` (29 December 2026, main aa16a7d6)
+
+`check.sh` runs clippy without `tape`, so nothing gates on it. With it, the store's own tests don't pass `-D warnings`:
+`crates/storage/src/staged.rs:395`, "struct `Free` is never constructed" (dead code under that feature). The test programs pass,
+`tests/power.rs` among them. Reproduce, from `snowglob/`, with the pinned toolchain:
+`cargo clippy --release -p snowglob-storage --features tape --lib --tests -- -D warnings`.
+
+## `a_program_that_cuts_its_memory_to_pieces_lives` can miss its 40 s limit on a slow host (29 December 2026, main 5c33b720, open)
+
+The guest of `crates/base-server/tests/mapped.rs` maps 22 areas of 24 MiB and unmaps every other page until it is refused, about 67,000 calls, against a fixed limit of 40 s (`mapped.rs:138`). On a 4-CPU host running as root it took 36 to 40 s and failed in some runs on every commit tried, back to before the watchdog change 2bce97c2; on another 4-CPU host without root it takes about 7 s. A failing run ends at 40.3 s with the guest silent (`...; 40.0 s; ""`). Why the first host is five times slower is not found yet. To reproduce: `cargo test --release -p snowglob-base-server --test mapped a_program_that_cuts_its_memory_to_pieces_lives`, three times.
+
+## A TCP listener that was shut down before `listen` gave connections that weren't shut (28 and 29 December 2026, repaired with fb1cae47)
+
+In the random sequences of `tests/native/test.sh`, about 1 in several thousand sequences differed: `shutdown` on a TCP socket that has no connection yet, then `listen`, then a nonblocking `connect` to it. The entry said 2005 on ours and 4 on Linux; it is the other way round (in `seq.py`'s output `N:` is Linux): Linux gives each new connection the listener's ended directions. With the sending side ended the caller reads its end at once (`poll` 2005), and the accepted socket refuses to send (EPIPE); with both ended, what the caller then sends is answered with a reset. Ours gave a whole connection. It isn't rare and doesn't depend on time: every such sequence differed, but the generator seldom makes one. Repaired in `sys_connect` (`crates/crystal/src/net.rs`), with sequences #368 to #370 of `sockets/seqs` recorded on Linux; seeds 233083114 and 7, 20000 sequences each, now differ in none. The sequence of 28 December (`poll after send`) wasn't kept, so whether it was the same isn't known. Not changed: a connection from outside the machine to such a listener still comes as a whole one; no test sends one.
+
+## `the_image_helper_keeps_to_its_own` fails when TMPDIR is under a directory only root may enter (28 December 2026, open)
+
+The test (`crates/dome/src/sandbox.rs`) makes its folders in `std::env::temp_dir()` and gives the image helper, which is
+not root, the right to write in `unpack`. Under a TMPDIR whose parents are mode 0700 and owned by root it fails at "the page
+file": the helper doesn't get there. Likely the parents, not the walls, keep it out; not checked. Seen on main as well, so
+`check.sh fast` is run without TMPDIR. To reproduce, as root:
+
+```sh
+mkdir -p /root/t/tmp && chmod 700 /root/t
+TMPDIR=/root/t/tmp cargo test -p snowglob-dome --lib the_image_helper_keeps_to_its_own   # fails
+cargo test -p snowglob-dome --lib the_image_helper_keeps_to_its_own                      # passes
+```
+
+## The disk-fault test's recorder sometimes gives two new files the same inode (28 December 2026, main 454be381 and 48dd3615, open)
+
+`tests/disk/each.rs` ends a run with "the notes are wrong: KIND N C: wal-… has B bytes, by the notes 0". That is its self-check: it compares the
+files with what `crates/storage/tests/fail/disk.c` noted, so the run fails aloud and is never passed by mistake. But the places after it in that
+run don't run. Seen 6 times in about 50 runs of `MOTE_DISK_EACH=40` with pages kept, on a loaded machine with 4 CPUs (offsets 19, 27, 29, 25, 30
+and 18; each passed when run again). In the notes kept from offset 18, two files that two threads created microseconds apart, the log's
+new segment `new-wal` and a checkpoint `new-SID`, have the same inode, one that had just been freed. The segment really has it. The model
+keeps contents by inode, so the segment's preallocation and writes went to the checkpoint, and the segment kept 0 bytes. `open64` in `disk.c`
+takes the inode from `fstat` after the real open. A table entry whose inode isn't that of its descriptor, and a write on a descriptor of
+the directory whose opening wasn't seen, were never found in 17 runs with checks for both. Not checked yet: whether the descriptor of the
+second file was closed and given to the first before its `fstat`. A check of the path's inode against the descriptor's in `open64` would show
+that. Reproduce, from `snowglob/`, about 6 minutes a run, about 1 in 8 runs: `MOTE_DISK_EACH=40 cargo test --release -p snowglob-base-server
+--test server_store -- --exact disk::each::each_call_to_the_disk_fails_delta_pages_kept` (build with `--bins --examples` first).
+
+## Machines stored before their answer can still hold every slot (28 December 2026, store-turns, open)
+
+Since `may_store` (crates/base-sched/README.md), a machine that ran unseen is stored with at most every slot but one, and a neighbour
+of another key waited 471 to 618 ms in `memory.py` instead of 6.8 s. A machine that somebody asks about is stored before the answer
+(`show`, and the end of a command), in the request of whoever asked, and doesn't wait for a turn: the answer may not come before
+its state is on the disk (`a_store_that_waits_for_its_turn_loses_nothing_answered`). So one key with as many requests at once as
+there are slots, each for a large machine that was not stored yet and whose pages were sent to the disk, could still hold all slots
+for seconds. Tried once and not reproduced: `memory.py --seconds 90` with the attacker's copies ending at once after writing,
+without `sleep 60` (974 commands ended): the neighbour's slowest command took 460 ms. Those copies are thrown away at the end, and
+nothing of them is stored then. Still to try: copies that stay (`fork` with names, then `exec` on each, four clients at once)
+while their pages are on the disk. What would close it: let a request that has to store wait for a turn without holding
+its slot, or store unseen machines before they are sent to the disk.
+
+## Store `tree`: a cut and one damaged block give an older state three times as often as on 26 December (28 December 2026, main c4f9cabc, open)
+
+`tests/power.rs`'s `one_thing_is_damaged_as_well` (ignored in the suite): 1,216 of 607,327 disks came up in an older state without a word, seeds 1 to 3
+(340, 493, 383). [STORE.md](STORE.md) gave 172 of about 337,000 for d69efc8. The damaged block was always in `data` or the log,
+never `SUPER` or `END`; at the cut a rewrite of the log was under way in 904, a write of `SUPER` in 284. Not known why it is more: `tree.rs` and
+`power.rs` changed since d69efc8 (among them 9f0268ff and 830af164), and the old run's number of rounds isn't written down. The test doesn't build on
+older main, so there is no comparison on main. `tree` isn't the default store. Reproduce, from `snowglob/`, about 6 minutes a seed:
+`POWER_ROUNDS=20 POWER_WRONG=1000000 POWER_SEED=1 cargo test --release -p snowglob-storage --features tape,native --test power -- --include-ignored one_thing_is_damaged_as_well`.
+Next: the same on d69efc8, and between it and c4f9cabc by halves.
+
+## The power-cut search counts what D2.1 excuses as wrong (27 December 2026, 5a369f5)
+
+`SNOWGLOB_SEARCH=40` with `disk::search::power_fails_at_any_moment_delta` (and `_delta_pages_kept`) fails: in the cases "cut and one thing damaged"
+12 of 8457 are wrong in `delta` (the run with pages kept was stopped before its end). Each is a change that was told and is missing, or a deleted session that is back,
+without a refusal, with the damage in the newest pages of the log; the first of what is missing was told 0 to 30 ms before the cut. The contract's D2.1
+([storage-contract.md](lab/storage-contract.md)) says that damage with a crash can't be noticed before a witness is durable, which the engine writes at most
+half a second after a change was told. So these are D2.1's cases, and the search expects D1 of them. With only a cut, and with only damage, 0 are wrong.
+As many with three faults planted in files.rs, which don't touch this: 6 to 11 in `delta`, 11 to 18 with pages kept. On main itself not run with 40 rounds; without `SNOWGLOB_SEARCH` (a few rounds) the test passes. "0 ms old" is the search's own measure (from the first told change of what is missing to the cut); nobody has
+yet checked in a recording that no witness was durable. Reproduce: from crates/base-server, `SNOWGLOB_SEARCH=40 SNOWGLOB_SEARCH_SEED=1` and the test by its exact name,
+after `cargo build --release --workspace --bins --examples`; round 19 of `delta` is one: "g1003 is older: without [1013]", zeros in wal-000000000015f1ca, page 4,
+0 ms old. Repair in the search: excuse a loss younger than the witness, or look at the witness, and count those cases apart.
+
+## From about 550 busy machines on, every command runs into its time limit (25 December 2026, commit 8b13e73c)
+
+550 copies with a program that starts a process each second (`while sleep 1; do date > file; done`), on 4 CPUs: between 520 and 580 machines every command,
+also of idle machines, hits its limit of 30 s, for as long as they run; `/healthz` answers in 1 ms. The same with both stores and with the version
+before. 700 idle copies are no problem. Cause: 700 confined processes can be started in a second, all under one lock, and the queue of machines isn't fair to one
+that has just come. Being repaired in the scheduler. Until then: fewer machines that start processes all the time, about 100 for each CPU.
+
+## What a crash takes back (25 December 2026, commit 84e90c5)
+
+**What a crash takes back from clients of a service** that doesn't call `fsync`, in the default `delta`: up to 30 s of a busy machine's work, up
+to 300 s of a quiet one (less than 10 ms of CPU time). Reproduce: not written down.
+
+## Damaged files in the data directory are often not noticed (25 December 2026, commit 65f517c6)
+
+(`replay`, a third way to store, is gone since: [removal.md](lab/removal.md).) Files of a stopped server were damaged on purpose, 20 times for each kind. Bad end: it starts without acknowledged work and doesn't say so, or with a
+deleted session back, or refuses but leaves new files behind. After 60 honest crashes, killed again during the start, everything was right.
+
+| Kind of damage | `delta` (default) | store `tree` | `replay` |
+|---|---|---|---|
+| a flipped bit | 16 of 20 | 1 of 20 | 6 of 20 |
+| a file cut short | 12 of 20 | 10 of 20 | 4 of 20 |
+| 4 KiB of zeros | 12 of 20 | 5 of 20 | 6 of 20 |
+| two blocks exchanged | 12 of 16 | 2 of 2 | 4 of 14 |
+| one block, or a whole file, of an earlier state | 40 of 40 | 32 of 40 | 9 of 40 |
+| a file missing | 11 of 20 | 5 of 20 | 2 of 20 |
+| two damages at once | 11 of 17 | 5 of 17 | 8 of 17 |
+| **All** | **114 of 153** | **60 of 139** | **39 of 151** |
+
+The table is from before the repair. With it: `delta` 0 of 480, store `tree` 30 of 139 (the state of 65f517c6 with the first part of the repair), `replay`
+3 of 148. What the start can't read is refused by name, and a session whose file is lost answers 409 instead of being an empty machine.
+Since then `tree` is as good as the default, with the same damage for both and three kinds more: arch/hosts/damage. Still: keep the data directory on storage that checks its own data (ZFS, btrfs, a checked RAID), and restore a backup
+as a whole, never single files. Method: `snowglob/arch/faults/report.md` on a branch since removed.
+
+## A silent fault of calls that sleep (25 December 2026, commit 2890a88)
+
+* **A descriptor closed and given out again while a thread sleeps on it:** the sleeper in `recv` gets the data of the NEW connection; on Linux it
+  stays with the old one. A server that closes a connection from another thread can so mix the data of two connections of its own. Shown by
+  `repro/fd-reused.py` on a branch since removed, no real program seen with it. Being repaired.
+
+## Many copies on one server (25 December 2026, commit 2890a88)
+
+Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` (the restart also with the default store: 10.5 GiB and 14.5 s); scripts in `snowglob/bench/demos/pg100` on a branch since removed.
+
+* **A restart loses the sharing of copies.** Every fork call and every session is read back whole. Eight calls with one copy each: 1.9 GiB while running,
+  9.6 GiB and 16 s at the next start. With 350 to 400 copies Linux killed the server at every start that was tried: the data is intact, but
+  can't be opened on that host, only on one with more memory. Until the repair: make copies with few calls (`count`) and delete what isn't needed.
+* **More than about 1,000 running guest processes in all machines together, and everything gets slow.** Each needs a confined process of the host, and at most
+  1,024 of them are kept (fewer with a low `ulimit -n`); beyond that the one that rested longest gives way, so when more take turns than fit, all are rebuilt
+  all the time. With 5 sleeping processes per machine a command takes 14 ms at 200 machines, 520 ms at 250 and 6.4 s at 300, with 12.8 GiB free
+  (one run each). Nothing is lost; commands and connections may run into their time limits. Count processes, not machines.
+
+## Tests with time limits of their own can fail with many jobs at once (26 December 2026, commit not recorded)
+
+Memory for 20 jobs on 4 CPUs is not CPU time for 20. A project whose tests allow a program 10 s to start had one test fail in 6 of 20 jobs, none in Docker: with 20 at once a start costs 1.5 times as much processor time here.
+With 8 at once none failed. snowglob can't know such limits: start no more jobs at once than they allow, about 2 for each CPU. [ci-memory.md](lab/ci-memory.md#what-holds-on-26-december-2026)
+
+## Steps of `check.sh full` that fail on main as well (27 December 2026, 2df64cb0, open)
+
+Found by the full run on 3bb25e84 and read on main; neither is in `check.sh full`, and neither concerns a guest.
+
+* `advisories`: `packaging/advisories.sh` checks `Cargo.toml` and `scripts/replay/Cargo.toml`; the second went with `replay`
+  ([removal.md](lab/removal.md)), so `cargo deny` stops with "--manifest-path must point to a Cargo.toml file" after the first says ok.
+  Reproduce: `scripts/check.sh full --only advisories` (needs cargo-deny).
+* `noise-planted`: the fault "content cut short without a word" of `scripts/noise.py` looks in `mold/src/tar.rs` for
+  `if n == 0 { return Err(bad("archive is truncated")); } self.left`, which is no longer there (`tar.rs` names the text `TRUNCATED` now), and
+  says WRONG, "the code to change is there 0 times": that damage is not planted, so whether a test notices it is not known. The other 12 are ok.
+  Reproduce: `scripts/noise.py --plant`.
+
+A test of the real images fails here as well, on main 8667aff7 and on 797ff74e alike, in 3.4 s:
+`no_name_and_no_address_leads_to_this_host` (crates/base-server/tests/real.rs) waits for the template `default`, which says `failed`:
+"network error: registry-1.docker.io: io: failed to lookup address information". The host itself finds that name (`getent hosts`);
+the test starts a name server of its own, as root, and the server it starts then can't reach the registry to pull `python:3.12-alpine`.
+Not yet known whether it is the test's setup or the server: the test has not been seen to pass on this host. The other 46 of real.rs pass.
+Reproduce: `SNOWGLOB_REAL_DATA=DIR cargo test --release -p snowglob-base-server --test real -- --exact --ignored no_name_and_no_address_leads_to_this_host`, as root.
+
+Three more steps of `check.sh full` failed on another host (4 CPUs, 15 GB), the same way on main 8667aff7 and on
+797ff74e, each run alone on both:
+* `planted`: `verify/edges/plant_tree.py` looks for `reached(&c, read_end(dir), last.mark)`, which `storage` (crates/storage/src/tree.rs) no longer has; it reads
+  `reached(&c, read_end(dir).filter(|e| e.mark <= HIGHEST), last.mark)`. The step stops there ("END is not read: the text is there 0
+  times"), so the plants after it don't run. Reproduce: `scripts/check.sh full --only planted` (needs Kani).
+* `restricted`: as user nobody without capabilities, "snowglob: cannot start the image helper: Operation not permitted (os error 1)". Not
+  known yet whether it is that host. Reproduce: `scripts/check.sh full --only restricted`.
+* `memory`, case "one fill": "Linux had to end nobody FAILED", "and was told why FAILED", "Linux would end a guest's process before the
+  server FAILED". Reproduce: `scripts/check.sh full --only memory`. (28 December: the first two hold in every run since; the second
+  was the check's, see below.)
+
+## One customer who fills the memory could cost another one a command (26 December 2026, commit 51f7cdaf; repaired with dea16571)
+
+On a host of 1,536 MiB, 50 machines of one key wrote 96 MiB each as fast as they could. In 4 of 11 runs one small command of another key ended with 137 and
+"the server is short of memory at the moment"; in one run Linux ended 48 processes. The server itself and the neighbour's programs went on. Before this commit
+the same attack ended the server. `--key-memory-mib` lowers the risk: a key with a limit of its own can't get that far. After the repair 10 of 10 runs pass (see below, "Under an attack on the host's memory").
+Test: `packaging/memory.py SNOWGLOB`, several times, with 6 GB free in `/tmp`.
+
+## Store `files`: a whole session could be lost after a power cut (until 26 December 2026; repaired with b9cd85f7)
+
+A checkpoint is frozen at one position and written later. If the power failed when its file was durable but the log ended with a state that still named a page
+the checkpoint had renumbered, the start found no page of that number and reported the session as damaged: lost, with all that was ever acknowledged. Loud, not
+silent. Found by the search in arch/storage, 2 times in 200 recordings with 30 cuts. Now a checkpoint gets its name only once the log is durable up to the
+newest state of the session. Test `a_checkpoint_counts_only_with_the_log_that_goes_with_it` in `crates/base-server/src/keep.rs`.
+
+## Store `tree`: many files needed a large store (26 December 2026; repaired the same day, commit not recorded)
+
+What describes the files of all machines went through the log, which has a 64th of the store and must hold it twice. With a store of 7 GiB the 14th machine with 100,000 files of its own got
+`507 this could not be stored`, and then the others too; with 5.5 GiB, three machines and five copies. Nothing acknowledged was lost. Now a description of 64 KiB or more is cut into parts that are kept as pages, and only the parts that
+changed are written ([STORE.md](STORE.md)). Repeat with many.py; tests `many_machines_with_many_files_each` and `what_describes_the_files_of_a_guest_counts_too` in `crates/base-server/tests/real.rs`.
+
+## Store `tree`: one outdated read could cost acknowledged data (25 December 2026, commit f9de542c; repaired on 26 December)
+
+Simulated disk only (`tests/disk/each.rs`): if a single read returned what was there before the last write and the power failed later, a session lost
+acknowledged records or a copy was gone, at 3 of 261 places in one sweep and 3 of 126 in another. The cause: at a start the contents of the last stored
+states are read, since a loss of power may have cut them off. If one answer was the old one, the last batch was taken for such an interrupted write and left out
+without a word, and what was stored next was written over it. Now `SUPER` and `END` say which contents were there, and bad news is read twice ([STORE.md](STORE.md)).
+Repeat with `SNOWGLOB_DISK_CASE="Stale N 1"` for N from 1 to 480 and the test `each_call_to_the_disk_fails_tree`.
+This and other faults that lost acknowledged data after a crash or with a damaged block are repaired; the search for more goes on ([simplify.md](lab/simplify.md), 1b). Until it has ended,
+**don't choose `--store tree` for data that matters**. The default, `files`, was looked through for the same faults and doesn't have them. (It had another one, found on 26 December and repaired with b9cd85f7: see "Store `files`" above.)
+
+## A program with several threads can get memory that is still in use (24 to 26 December 2026; repaired with ff783107)
+
+If one thread makes many small areas of memory while another gives back a wide range, the kernel's pool for small mappings can hand out memory that another thread still uses. Nothing is reported: data can be overwritten. A test made for it
+(`poolstale`) finds it in every run on 2 and 4 CPUs, and not with the repair. Versions from 92b72187 (24 December) to before ff783107 have the fault. It needs a program with threads that calls
+`madvise` (`DONTNEED` or `FREE`) over a range that also covers memory next to its own. **The memory is always the program's own:** in 5 runs of `pk whose` no word of another process or another machine, neither old nor in use; with pages that
+aren't wiped, planted, the same test finds both. Not covered by a planted fault: two machines on one page at the same moment.
+**Correction:** until 05:35 UTC this entry spoke of a crash (5 of about 34 runs). Those crashes came from the test, which gave back its own thread's stack; Linux crashes there too.
+
+## Under an attack on the host's memory a neighbour could lose a command (26 December 2026; repaired with dea16571)
+
+Machines that fill all memory on purpose (`memory.py`, fill): in 4 of 11 runs one command of a neighbour was ended for lack of memory, in 1 of 11 Linux itself ended 48 processes. On 344f0815 the same attack ended the server in 3 of 3.
+With the repair 10 of 10 runs pass and no neighbour lost anything; the server's memory reached 1,176 to 1,273 MiB. Ten runs without a loss still leave room for a rate of up to 26 % (95 %), so this is "not seen any more", not "impossible".
+
+## PostgreSQL may write a little slower than before the big step (26 December 2026, against 344f0815)
+
+Two measurements said 5 % (0.949 and 0.952 of the speed of 344f0815, 15 and 25 rounds). **Correction:** two later ones, with twins of the same build beside it, don't confirm that: 0.999 (0.972 to 1.025), and for the four
+builds since then together 0.985 (0.959 to 1.000). A twin of the old build itself came out at 1.026 and at 0.971. So the loss is somewhere between nothing and 4 %, and no part of the step stands out ([one-kernel.md](lab/one-kernel.md)).
+
+## `memory.py`: in 20 s no attacker is told why (the check was wrong, repaired); in 90 s a neighbour waited up to 7.5 s (repaired with 38ac5f7d)
+
+**28 December 2026, later (walls session):** the check "and was told why" asked that some attacker hear "memory", but the server
+promises less and keeps that: a machine that grows waits, and gets its memory once others are done; only whoever is refused or
+ended hears the reason. Over 140 s (`packaging/memory.py`, 40 s and then 70 s for the last answers) all attackers' commands that
+answered wrote their 96 MiB ("full"), none was refused. The check now asks what is promised: whoever was refused or ended was told
+why ("whoever was refused or ended was told why", ok). The control without limits fails it too: 83 "Killed", 49 connections the
+server closed. The first reading below took the check's window for the reason; it was the check's expectation.
+
+`packaging/memory.py`, 28 December 2026, 4 CPUs, a group of 1,536 MiB as the host, 50 copies writing 96 MiB each, `fill`.
+The same on main 43aeb77a and on 1daa7f72, alternating.
+
+* **With the script's 20 s** every check holds but one: the server lives, Linux ends nobody, the neighbour is right and
+  answered within 1 s (7 runs of all kinds, with and without `--multi`). "The attacker was told why" fails in every run,
+  on main too. The 50 forks all succeed at once, then all 50 commands stand still for memory, as HTTP_API.md ("Memory")
+  promises, and the answers are read while they still wait.
+* **With `--seconds 90`** (3 runs on each side): the attackers are told, 507 "the server is short of memory, and the machines of
+  this key use N MiB of it", in 4 of 6 runs (2 to 158 times); in the other two none was, one on each side. And **in every one
+  of the 6 runs a command of the neighbour took 6.2 to 7.5 s** (main: 7.5, 6.2, 7.2 s; walls: 7.3, 7.2, 6.9 s), against the
+  script's 3 s. Its answers were all right, and Linux ended nobody.
+
+**Which side is wrong, in our reading:** for the first, the check's timing. The server keeps what it promises,
+a machine that grows waits, and the 20 s are shorter than its rule of about a minute before it ends one. The 90 s runs
+confirm that the reason comes, though not in every run. For the second, the server. A neighbour with a key of its own
+waiting 7 s is what rule 5 forbids ("one guest or client can't stop its neighbours"). The 20 s runs never see it, because the
+waiting only begins to bite later. It was the slot of a worker: at 30 s all copies are stored together, `late` after they ran
+unseen, and storing them held all four slots (crates/base-sched/README.md). Repaired with 38ac5f7d: storing leaves one slot
+free. memory.py now runs 40 s and allows a neighbour 1 s; after the repair 471 to 618 ms, and 504 ms over 90 s.
+
+## A large session makes others wait as long as its command may run (open; measured on 27 December 2026, commit not recorded)
+
+When `--tenant-mib` is reached the oldest session that works goes on, and whoever needs more waits for it ([HTTP_API.md](HTTP_API.md)). If that one never ends, the
+others wait until its time limit, and whoever sends the command chooses that. Measured on 27 December 2026 on 4 CPUs with `--tenant-mib 700`: one session keeps writing
+to 512 MiB, others write a file of 90 MB each. With a limit of 15 s the first of them was ready after 16 s, with 40 s after 41 s. The same with a limit of 30 s and a neighbour
+who has another key: 31 s instead of 2. All answers were right. It is that way since machines wait for memory, and the thread that makes room is not what is slow.
+`--key-memory-mib` limits what one key can hold; not tried against this.
+
+This is within one tenant. With `--multi` another tenant isn't held up: beside one such session its rounds took 3 to 10 s, and 2 to 7 s without it. With two tenants who
+together wanted more than the host may give (`--memory-reserve-mib 8000` of 16 GB), a session of a third took at most 5.2 s in the rounds that were kept, and 1.6 to 1.9 s without them.
+If programs outside of snowglob take the host's memory, a session that needs more waits for a minute and is then ended, as documented.
+
+## A send to a full UNIX datagram socket goes on too early (open; found on 4b9fcea1)
+
+A socket connected to itself is full, a `send` waits, and one message is read: here the send goes on, on Linux it sleeps on. Nothing is lost or
+mixed up, as far as we saw. Found on 26 December 2026 by the random sequences on 4b9fcea1 (`SEED=57855656`, 3,000 of them), the same in three runs
+of three. As input for `tests/native/sockets/seq.c`, one call a line, `#1` before and `.` behind them:
+`sock 1 1 2 1`, `bind 1 7 1`, `connect 1 10 1`, `fill 1 100`, `bg send 1 0 100 0`, `recv 1 3 0 8192 -1`, `join`. Linux says `asleep` to the last one,
+we `back: 100`.
+
+## A connect that waits on a listener sleeps on when the listener's queue is made longer (open)
+
+A listening UNIX stream socket with room for no more connects to its own name and waits, as the queue is full; then another thread calls `listen` with a longer
+queue. On Linux the `connect` wakes and says `EINVAL` (a listening socket can't connect), here it sleeps on. Only seen with a socket that connects to itself; whether
+another socket that waits for room is woken by a longer queue isn't tried. Found on 28 December 2026 by the random sequences on 4f06e374 (`SEED=171866606`, 3,000 of
+them), in three runs of three. As input for `tests/native/sockets/seq.c`: `sock 0 1 1 1`, `bind 0 6 0`, `listen 0 0`, `sock 1 1 1 1`, `connect 1 10 0`,
+`bg connect 0 10 0`, `listen 0 5`, `join`. Linux says `back: EINVAL` to the last one, we `asleep`.
+
+## A socket whose connect was refused says it has a port, once under load (open; not reproduced on main e6eaa011)
+
+`getsockname` of a TCP socket that was never bound, after a `connect` that was refused and a `listen` that failed: Linux says `0.0.0.0:0`, we said
+`0.0.0.0:` with a port (0xe0), so a field invented. Seen once on 27 December 2026 by the random sequences (`SEED=100219516`, 3,000 of them) in a
+hostile quick run on a branch since removed, while filter captures and builds ran beside it. Not reproduced in 8 runs on main e6eaa011 and on that
+branch, 4 each, alternating: so maybe a race between the refused connect and its answer, and nothing that the branch changed. The sequence, as input for
+`tests/native/sockets/seq.c`: `sock 3 2 1 0`, `connect 3 0 1` (ECONNREFUSED), `listen 3 0` (EINVAL), `name 3 0`.
+
+## Buffers that end early: bytes sent too many, or lost, without a word (repaired on 25 December 2026 with 1c3ddfb0)
+
+* `sendto` with a length of -1 on a pair of unix sockets returns 5 for a buffer of 4 bytes and sends what lies behind the buffer; Linux answers EFAULT. The
+  bytes are the program's own, nothing of others is reached.
+* A datagram that is read into a buffer whose end isn't mapped gives its first bytes, and the rest is lost; Linux answers EFAULT.
+* `read` and `pread` of a file just opened had a fault of the same kind (fa42ddce).
+
+Only programs that pass a wrong length or buffer meet these. All three are repaired; versions before that have them.
+
+## A limit on the size of files doesn't hold for every call (repaired on 25 December 2026 with 1c3ddfb0)
+
+Before 1c3ddfb0 `RLIMIT_FSIZE` (`ulimit -f`) held for `write` only: `sendfile`, `splice` and `copy_file_range` write past it, and the program gets no SIGXFSZ. The limits of the
+machine and its disk aren't touched by this.
+
+## Not all memory counts towards the limits (25 December 2026, most of it repaired with 1c3ddfb0)
+
+* Before 1c3ddfb0 a guest could make our kernel remember signals, timers, filters, watches of files and the text of `/proc` files without a limit in bytes; by calculation up to 20 GB for
+  one kind. Now each kind may take 1/16 of the machine's memory on top of its limit.
+* Descriptor tables, long group lists, mappings, processes' long arguments, undo entries, waits and terminals are charged to the machine since 26 December 2026. **Measured: a
+  hostile guest that holds all it can of every kind at once, in a machine of 64 MiB with the default of 1,024 processes, makes our process grow by 99 to 105 MB and the host by 109 to
+  115 MB** (five runs, 60 MB counted against the limit; `arch/conformance/results/outside-review/k2/k2-everything.c`). The largest part that nobody is charged for is the sources of
+  mounts: 8,156 of 4,000 bytes each in that run. `--tenant-mib` still counts guest pages only. **Give the server a memory limit of its own** (cgroup, `MemoryMax`).
+
+## Differences from Linux that nothing says (26 December 2026, commit not recorded)
+
+* `O_ASYNC` and `F_SETSIG` are accepted and no signal ever comes (nginx asks for it and does not depend on it).
+* A socket buffer larger than the default is reported as set and gives the stream no more room.
+* A thread made with `CLONE_VFORK` as well does not make its maker wait.
+* `TCP_CORK` does not hold data back, and there is no `TIME_WAIT`: a port is free at once.
+
+Reproduce: not written down. What else gVisor's tests find is in [gvisor-differences.md](lab/gvisor-differences.md).
+
+## Pausing the server kills busy programs (25 December 2026, commit 2890a88)
+
+Native engine: stopping snowglob's processes and letting them go on (`docker pause`, Ctrl-Z and `fg`, `SIGSTOP`) ended every program that was busy, and in
+rare cases a call was done twice. Repaired: [arch-parallel.md](lab/arch-parallel.md#the-host-stops-us-and-lets-us-go-on). What is left: whoever stops only
+the confined child processes for longer than about 300 ms, while the server itself runs on, ends their programs with 137. Versions before
+train 3b of 25 December 2026 have the fault; don't pause them while programs run.
+
+## The server keeps memory after a peak (25 December 2026, commit f5560c4d with three repairs that are on main since 8092d712)
+
+After a few minutes of mixed load, and after every machine had been deleted, the server still had 138 to 140 MiB of private memory (4 minutes, 3 runs); 20 MiB
+after a restart. It is free memory that the C library keeps at the end of each thread's heap and that `malloc_trim` doesn't return; the next peak uses it again.
+The limit by calculation is 32 heaps of 64 MiB, 2 GiB; never seen. Fixed limits help but cost 7 to 13 % on copies or uploads. Until then: plan for it, or
+restart the server. Everything that was tried: `heap/README.md` in `snowglob/arch/realrepos` on a branch since removed.
+
+## Large images: what wasn't tried (25 December 2026, e8f5570d)
+
+Images may have up to 32 GiB unpacked, and `snowglob image load` takes them from a file (4 GiB is the limit with `--multi` and `--demo`). One of 4,200 MiB is in the
+tests. Not tried: 32 GiB, 2,000,000 files, a disk that fails or memory that runs out while a running server reads one, power loss, store `tree` after a kill.
+`docker save app | snowglob image load -` works since 1c3ddfb0.
+With `--multi` each customer has a server and a data directory of its own: load an image with `--tenant NAME`. One loaded without it is seen by nobody.
+
+## A damaged stored machine that hung our kernel, once (25 December 2026, before 5d1c0e0)
+
+A record with one byte changed (0 to 1) was accepted, and what followed didn't end. Seen once in about 60,000 damaged records, with the native engine, on
+the state before 5d1c0e0 (`SEED=1798187626876481665 FUZZ=160`; the seed alone doesn't repeat it, since the machine is a little different each time). Cause not
+proven. Suspected: process 1 got a parent that didn't exist, its next child got that number, and following the parents went round in a circle. That is
+refused now, and a circle would end the process with a message. Since the parents are looked at it was not seen in 290,000 records. The checks:
+[arch-parallel.md](lab/arch-parallel.md#damaged-stored-machines).
+
+## At the memory limit a small process can go instead of the big one (25 December 2026, commit not recorded)
+
+When all memory of a machine is used, our kernel ends whichever process wants the next page. Linux ends the one that uses most. So a database or a shell can go
+because of a program beside it that took everything. Not repaired; a machine that shows 137 for a small program is short of memory.
+
+## The probe of a worker's walls ended early, once in a while (27 December 2026, on main d7df8cc; repaired with cc5cd266)
+
+`mote-cpu`'s `native::tests::a_worker_cannot_reach_the_host_or_another_tenant` failed once in `cargo test --release --workspace` on main d7df8cc,
+with every other suite running beside it: "the probe reported seven errnos: ... UnexpectedEof" (crates/cpu/src/native.rs:3118). The probe
+ended before it wrote its answer, so the test saw no answer, not a wall that gave way: a wall that gave way is a wrong errno in a whole
+answer. The same test passed in the next whole run (on 3b4eb6f), and three times alone. It is in `snowglob-dome` now
+(`stub::tests`, crates/dome/src/stub.rs). The cause was the test: its child puts a socket on
+descriptors 1 and 6, and when a test beside it held one more descriptor, 6 was the probe's own program. To reproduce it without the repair: `3</dev/null` for the test program.
+
+## The server's tests don't find their programs with cargo 1.100 (27 December 2026, on main d7df8cc)
+
+Under cargo 1.100, whose test programs lie in a new build directory, 113 tests of the server failed on main d7df8cc, all because they
+could not find `examples/fakeserve` and the other programs they start. With the toolchain the repository names (packaging/toolchain,
+1.97.0) all pass. Use that toolchain (`rustup override set 1.97.0` in snowglob/) until the tests look for their programs where cargo puts them.
+
+## Others
+
+| Where | What | Seen |
+|---|---|---|
+| fork, `crates/base-server` | A fork after a command takes about 510 ms with a 1.6 GB Debian image (33,000 files), 19 ms with Alpine. Branching into two took 88 to 130 ms on an older server, now 440 to 570. Not investigated. [arch-state](lab/architecture.md) measured that storing a machine writes every page, which may be the cause | commit 24d0464 |
+| `crates/base-server` | After a restart, deleted sessions are reported as "failed: its template is missing", more each time. No live session was lost, also not after `kill -9` | commit 24d0464 |
+| `crates/crystal` | `linkat` of an `O_TMPFILE` file through `/proc/self/fd` fails, which apk 3 needs | runtime study |
+| `crates/crystal` | `python3 -m http.server` aborts in `getaddrinfo` (V4MAPPED); unapplied patch in `runtimes/kernel-fixes.patch` | runtime study |
+| files written by an agent | Python runs the **old** code if a `.py` file changes to another text of the same length within one second (27 of 30 tries, natively too): `.pyc` files are checked by whole seconds and size. Fast edits hit this; `write_file` could delete the matching `.pyc` | worker "agent" |
+answer. The same test passed in the next whole run (on 3b4eb6f), and three times alone. It is in `snowglob-dome` now
+(`stub::tests`, crates/dome/src/stub.rs). The cause was the test: its child puts a socket on
+
+`python/kernel.patch` (keeping a started Python as an image inside the machine) is not applied on purpose: it changes the format of saved state, and the
+architecture is not settled ([lab/architecture.md](lab/architecture.md)).

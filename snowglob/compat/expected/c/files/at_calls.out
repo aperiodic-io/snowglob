@@ -1,0 +1,30 @@
+write(f, "data", 4) = 4
+d/f: "data"
+mkdirat(d, "sub", 0700) = 0
+symlinkat("f", d, "ln") = 0
+readlinkat(d, "ln", b, sizeof b) = 1
+f
+linkat(d, "f", AT_FDCWD, "outside", 0) = 0
+outside: "data"
+linkat(d, "ln", d, "ln-hard", 0) = 0
+linkat(d, "ln", d, "f-hard", AT_SYMLINK_FOLLOW) = 0
+fstatat(d, "ln-hard", &s, AT_SYMLINK_NOFOLLOW) = 0
+S_ISLNK(s.st_mode): yes
+fstatat(d, "f-hard", &s, AT_SYMLINK_NOFOLLOW) = 0
+S_ISREG(s.st_mode): yes
+renameat(d, "f", AT_FDCWD, "moved") = 0
+faccessat(d, "f", F_OK, 0) = -1 ENOENT
+faccessat(d, "sub", R_OK | W_OK | X_OK, 0) = 0
+faccessat(d, "ln", F_OK, 0) = -1 ENOENT
+unlinkat(d, "sub", 0) = -1 EISDIR
+unlinkat(d, "sub", AT_REMOVEDIR) = 0
+unlinkat(d, "ln", AT_REMOVEDIR) = -1 ENOTDIR
+unlinkat(d, "ln", 0) = 0
+unlinkat(d, "ln", 0x4000) = -1 EINVAL
+openat(f, "x", O_RDONLY) = -1 ENOTDIR
+openat(999, "x", O_RDONLY) = -1 EBADF
+openat(999, "/tmp/t/moved", O_RDONLY) = ok
+mkdirat(d, "/tmp/t/abs", 0755) = 0
+rename("d", "e") = 0
+openat(d, "f-hard", O_RDONLY) = ok
+[exit 0]

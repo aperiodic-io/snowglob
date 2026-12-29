@@ -1,0 +1,4 @@
+other thread still runs
+child: exit 0
+other thread still runs
+[exit 0]

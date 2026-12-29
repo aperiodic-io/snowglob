@@ -1,0 +1,202 @@
+//! What somebody sees who starts `snowglob` for the first time and gets something wrong. A message that doesn't say what to do
+//! next is where a newcomer stops, so what these tests ask for is the next step.
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+const SNOWGLOB: &str = env!("CARGO_BIN_EXE_snowglob");
+
+fn place(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("snowglob-first-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+fn exec(args: &[&str], key: Option<&str>) -> String {
+    let mut c = Command::new(SNOWGLOB);
+    c.arg("exec").args(args).env_remove("SNOWGLOB_API_KEY").env("SNOWGLOB_URL", "http://127.0.0.1:1");
+    let o = c.envs(key.map(|k| ("SNOWGLOB_API_KEY", k))).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    String::from_utf8(o.stderr).unwrap()
+}
+/// A server whose default image cannot be had, and the lines it prints.
+struct Server(Child, Receiver<String>, String);
+impl Server {
+    fn start(dir: &Path, listen: &str) -> Server {
+        let mut c = Command::new(SNOWGLOB);
+        c.args(["serve", "--image", "127.0.0.1:1/x:1", "--listen", listen, "--data"]).arg(dir);
+        let mut c = c.env_remove("SNOWGLOB_ENGINE").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let (tx, rx) = channel();
+        fn read(from: impl std::io::Read + Send + 'static, tx: std::sync::mpsc::Sender<String>) {
+            std::thread::spawn(move || BufReader::new(from).lines().map_while(Result::ok).for_each(|l| _ = tx.send(l)));
+        }
+        read(c.stdout.take().unwrap(), tx.clone());
+        read(c.stderr.take().unwrap(), tx);
+        Server(c, rx, String::new())
+    }
+    /// The first line with all of `words`, among those that came already too.
+    fn says(&mut self, words: &[&str], within: u64) -> String {
+        let fits = |l: &str| words.iter().all(|w| l.contains(w));
+        if let Some(l) = self.2.lines().find(|l| fits(l)) {
+            return l.into();
+        }
+        let end = Instant::now() + Duration::from_secs(within);
+        while let Ok(l) = self.1.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            self.2 += &format!("{l}\n");
+            if fits(&l) {
+                return l;
+            }
+        }
+        panic!("no line with {words:?} in\n{}", self.2)
+    }
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Whoever asks a command how it works is told, and nothing is started or changed.
+#[test]
+fn every_command_answers_help() {
+    let d = place("help");
+    for args in [
+        &["serve", "--help"][..],
+        &["image", "load", "--help"],
+        &["image", "-h"],
+        &["keys", "add", "--help"],
+        &["registry", "--help"],
+        &["help", "image"],
+    ] {
+        let mut c = Command::new("timeout");
+        let o = c.arg("5").arg(SNOWGLOB).args(args).env("HOME", &d).env_remove("XDG_DATA_HOME").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success() && said.contains("snowglob image load FILE"), "{args:?}: {o:?}");
+    }
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "a key called --help, or a data directory");
+    // What is run is not ours: `ls -h` is asked, not we.
+    let o = Command::new(SNOWGLOB).args(["exec", "ls", "--help"]).env_remove("SNOWGLOB_API_KEY").output().unwrap();
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("snowglob image load FILE"), "{o:?}");
+    std::fs::remove_dir_all(d).unwrap();
+}
+#[test]
+fn a_client_without_a_key_or_with_a_bad_name() {
+    let o = exec(&["true"], None);
+    assert!(o.contains("SNOWGLOB_API_KEY") && o.contains("snowglob keys add"), "{o}");
+    let o = exec(&["-s", "a b", "true"], Some("k"));
+    assert!(o.contains("session") && o.contains("\"a b\""), "{o}");
+    let o = exec(&["true"], Some("k"));
+    assert!(o.contains("127.0.0.1:1") && o.contains("snowglob serve"), "{o}");
+}
+
+#[test]
+fn the_start_says_what_runs_and_how_the_template_ended() {
+    let dir = place("start");
+    let mut s = Server::start(&dir, "127.0.0.1:0");
+    let arch = if cfg!(feature = "native") { ["native", "amd64"] } else { ["engine", "riscv64"] };
+    s.says(&arch, 10);
+    // It goes on, since other templates may work. But whoever waits for this one has to hear of it.
+    let l = s.says(&["template default", "failed"], 10);
+    assert!(l.contains("127.0.0.1:1"), "{l}");
+    s.says(&["API key: mote_"], 10);
+    assert!(s.0.try_wait().unwrap().is_none());
+    // The key was shown once. Next time the way to another one is.
+    drop(s);
+    Server::start(&dir, "127.0.0.1:0").says(&["snowglob keys add"], 10);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `snowglob inspect | head` is what people type.
+#[test]
+fn a_reader_that_leaves_early_is_no_crash() {
+    for args in [&["version"][..], &["help"], &["check"]] {
+        let mut c = Command::new(SNOWGLOB).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        drop(c.stdout.take());
+        let o = c.wait_with_output().unwrap();
+        assert!(!String::from_utf8_lossy(&o.stderr).contains("panicked"), "{args:?}: {o:?}");
+    }
+}
+
+/// The instructions make a key and use it in the next line, and so do scripts.
+#[test]
+fn a_new_key_counts_at_once() {
+    let dir = place("key");
+    let mut s = Server::start(&dir, "127.0.0.1:0");
+    let addr = s.says(&["listening on http://"], 10).split("listening on ").nth(1).unwrap().to_string();
+    for i in 0..3 {
+        let o = Command::new(SNOWGLOB).args(["keys", "add", &format!("k{i}"), "--data"]).arg(&dir).output().unwrap();
+        let key = String::from_utf8(o.stdout).unwrap().lines().next().unwrap().to_string();
+        let o = Command::new(SNOWGLOB).args(["exec", "true"]).env("SNOWGLOB_URL", &addr).env("SNOWGLOB_API_KEY", &key).output().unwrap();
+        // This server has no template, which only a client with a valid key gets to hear.
+        let o = String::from_utf8(o.stderr).unwrap();
+        assert!(o.contains("template") && !o.contains("invalid API key"), "{i}: {o}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_port_or_a_directory_that_is_taken() {
+    let (dir, other) = (place("taken"), place("other"));
+    let mut s = Server::start(&dir, "127.0.0.1:0");
+    let l = s.says(&["listening on http://"], 10);
+    let addr = l.split("http://").nth(1).unwrap().to_string();
+    Server::start(&other, &addr).says(&[&addr, "--listen"], 10);
+    // It waits for a predecessor that may still be saving, but not in silence.
+    let t = Instant::now();
+    Server::start(&dir, "127.0.0.1:0").says(&[dir.to_str().unwrap(), "in use", "waiting"], 10);
+    assert!(t.elapsed() < Duration::from_secs(5));
+    [dir, other].iter().for_each(|d| std::fs::remove_dir_all(d).unwrap());
+}
+
+/// After the rename the default data directory is `snowglob`; one who upgrades and starts without `--data` must hear where
+/// their sessions are, not get an empty server.
+fn without_data(home: &Path, args: &[&str]) -> (bool, String) {
+    let mut c = Command::new(SNOWGLOB)
+        .args(args)
+        .env_remove("XDG_DATA_HOME")
+        .env("HOME", home)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    // A server that doesn't refuse runs on: stopped after a while, it counts as started.
+    while c.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(20) {
+            c.kill().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let o = c.wait_with_output().unwrap();
+    (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+#[test]
+fn the_old_default_data_directory_is_named() {
+    let home = place("old-data");
+    let old = home.join(".local/share/mote");
+    std::fs::create_dir_all(&old).unwrap();
+    for args in [&["inspect"][..], &["serve", "--listen", "127.0.0.1:0"]] {
+        let (ok, err) = without_data(&home, args);
+        assert!(!ok, "{args:?} started with only the old directory: {err}");
+        assert!(
+            err.contains(&old.display().to_string()) && err.contains("--data"),
+            "{args:?} doesn't name the old directory and --data: {err}"
+        );
+    }
+    // Control: given --data, or once the new directory exists, the old one is no reason to stop.
+    let given = home.join("given");
+    for args in [&["inspect", "--data", given.to_str().unwrap()][..], &["run", "--data", given.to_str().unwrap(), "alpine:3"]] {
+        let (_, err) = without_data(&home, args);
+        assert!(!err.contains(".local/share/mote"), "{args:?}: {err}");
+    }
+    // `run` without --data keeps nothing, so it needs no data directory and is not refused; it says what it doesn't read.
+    let (_, err) = without_data(&home, &["run", "alpine:3"]);
+    assert!(!err.contains("give it with --data"), "run without --data was refused: {err}");
+    std::fs::create_dir_all(home.join(".local/share/snowglob")).unwrap();
+    let (_, err) = without_data(&home, &["inspect"]);
+    assert!(!err.contains(".local/share/mote"), "with the new directory: {err}");
+    let _ = std::fs::remove_dir_all(&home);
+}

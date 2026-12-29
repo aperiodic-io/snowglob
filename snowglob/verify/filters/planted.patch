@@ -1,0 +1,41 @@
+Three faults in the product, for the control in README.md: the end of a range that the helper changes is not looked at, only its
+start and its length; a stop is let through from any address with the same upper half; the filters forget the architecture.
+diff --git a/crates/dome/src/walls.rs b/crates/dome/src/walls.rs
+index b1f30c69..ed30639a 100644
+--- a/crates/dome/src/walls.rs
++++ b/crates/dome/src/walls.rs
+@@ -51,7 +51,7 @@ pub const fn and(bits: u32) -> sock_filter {
+ pub struct Filter(Vec<sock_filter>);
+ impl Default for Filter {
+     fn default() -> Filter {
+-        Filter(vec![load(4), is(AUDIT_ARCH, 1, 0), ret(KILL), load(0)])
++        Filter(vec![load(4), is(AUDIT_ARCH, 1, 1), ret(KILL), load(0)])
+     }
+ }
+ impl Filter {
+diff --git a/crates/dome/stub/calls.h b/crates/dome/stub/calls.h
+index 6d36e594..b58bcae2 100644
+--- a/crates/dome/stub/calls.h
++++ b/crates/dome/stub/calls.h
+@@ -26,7 +26,7 @@ static __attribute__((noreturn)) void helper_main(int slot){
+     /* 2*/LD(nr),IF(BPF_JEQ,NR_HELP,OK-4,0),IF(BPF_JEQ,NR_FAIL,OK-5,0),
+     /* 5*/ARG(0,1),IF(BPF_JGE,VA_LIMIT>>32,NO-7,0),ARG(1,1),IF(BPF_JGT,VA_LIMIT>>32,NO-9,0),
+     // The end, in 64 bits: the lower halves, whether they carry, the upper halves with that.
+-    /* 9*/ARG(0,0),TO_X,ARG(1,0),PLUS,BPF_STMT(BPF_ST,0),BPF_JUMP(BPF_JMP|BPF_JGE|BPF_X,0,2,0),
++    /* 9*/BPF_STMT(BPF_JMP|BPF_JA,18),TO_X,ARG(1,0),PLUS,BPF_STMT(BPF_ST,0),BPF_JUMP(BPF_JMP|BPF_JGE|BPF_X,0,2,0),
+     /*15*/BPF_STMT(BPF_LD|BPF_IMM,1),BPF_STMT(BPF_JMP|BPF_JA,1),BPF_STMT(BPF_LD|BPF_IMM,0),
+     /*18*/TO_X,ARG(0,1),PLUS,TO_X,ARG(1,1),PLUS,
+     /*24*/IF(BPF_JGT,VA_LIMIT>>32,NO-25,0),IF(BPF_JEQ,VA_LIMIT>>32,0,2),
+diff --git a/crates/dome/stub/enter.h b/crates/dome/stub/enter.h
+index 41098192..a64b7420 100644
+--- a/crates/dome/stub/enter.h
++++ b/crates/dome/stub/enter.h
+@@ -13,7 +13,7 @@ static int listener(int a,int b){struct sock_filter f[]={LD(nr),EQ(a,2),EQ(b,1),
+ static inline void lock_guest(void){
+   // The guest has calls with these numbers of its own, which are for our kernel: only two instructions are for the host.
+   unsigned long back=(unsigned long)restorer+7,halt=(unsigned long)stop+7;
+-  struct sock_filter f[]={LD(arch),EQ(AUDIT_ARCH_X86_64,1),RET(SECCOMP_RET_TRAP),LD(nr),EQ(NR_STOP,2),EQ(__NR_rt_sigreturn,3),RET(SECCOMP_RET_TRAP),
++  struct sock_filter f[]={LD(arch),EQ(AUDIT_ARCH_X86_64,1),RET(SECCOMP_RET_TRAP),LD(nr),EQ(NR_STOP,7),EQ(__NR_rt_sigreturn,3),RET(SECCOMP_RET_TRAP),
+     LD(instruction_pointer),BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,(unsigned)halt,3,2),LD(instruction_pointer),BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,(unsigned)back,1,0),RET(SECCOMP_RET_TRAP),
+     BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,instruction_pointer)+4),BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,back>>32,1,0),RET(SECCOMP_RET_TRAP),RET(SECCOMP_RET_ALLOW)};
+   if(install(f,16,0))DIE(15);

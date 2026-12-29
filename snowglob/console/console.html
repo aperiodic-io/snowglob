@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Console: snowglob</title>
+<meta name="description" content="Keys, usage, templates, sessions and services on this snowglob server.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="css/fonts/familjen.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/theme.js"></script>
+<script type="module" src="js/console.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div id="strips" role="status"></div>
+<header class="top">
+  <a class="brand" href="index.html" aria-label="snowglob, home"><span id="lamp" class="lamp" aria-hidden="true"></span>snowglob</a>
+  <nav aria-label="Main">
+    <a href="docs.html">Quickstart</a>
+    <a href="console.html" aria-current="page">Console</a>
+  </nav>
+  <button type="button" id="theme" class="theme">Theme</button>
+</header>
+<main id="main">
+
+<div id="loading"><p class="quiet">Checking whether you are signed in.</p></div>
+<div id="console-note" role="alert"></div>
+
+<section id="signin" class="signin" hidden>
+  <h1>Sign in</h1>
+  <p class="lede">The server printed an admin token the first time it started. API keys work here too, but only the admin token makes and revokes keys.</p>
+  <form id="token-form"><label for="token">Admin token or API key</label>
+  <div class="inline"><input id="token" type="password" class="mono" autocomplete="current-password" required><button class="btn primary" type="submit">Sign in</button></div>
+  <div id="login-note" role="alert"></div></form>
+</section>
+
+<div id="account" class="account" hidden>
+  <header class="account-head"><div><h1 id="who"></h1><p id="who-more" class="quiet"></p></div>
+  <div class="inline"><button type="button" class="btn" id="refresh">Refresh</button><button type="button" class="btn" id="logout">Sign out</button></div></header>
+
+  <section aria-labelledby="h-usage"><h2 id="h-usage">Usage</h2>
+  <dl class="readouts six">
+    <div><dt>Requests</dt><dd id="u-req"></dd></div><div><dt>Errors</dt><dd id="u-err"></dd></div><div><dt>Rate-limited</dt><dd id="u-lim"></dd></div>
+    <div><dt>Average boot</dt><dd id="u-boot"></dd></div><div><dt>Average run</dt><dd id="u-exec"></dd></div><div><dt>Average save</dt><dd id="u-save"></dd></div>
+  </dl></section>
+
+  <section aria-labelledby="h-keys"><h2 id="h-keys">API keys</h2>
+  <form id="key-form" class="fields"><label>Label <input id="key-label" maxlength="64" placeholder="laptop" autocomplete="off"></label><button class="btn primary" type="submit">Create key</button></form>
+  <div id="secret"></div><div id="keys"></div></section>
+
+  <section aria-labelledby="h-sessions"><h2 id="h-sessions">Sessions</h2>
+  <div id="sessions"></div>
+  <div id="session-tree" hidden><div class="inline between"><h3 id="session-tree-title" tabindex="-1">Tree of machines</h3><button type="button" class="btn small" id="close-tree">Close</button></div><div id="session-tree-root"></div></div></section>
+
+  <section aria-labelledby="h-services"><h2 id="h-services">Services</h2><div id="services"></div></section>
+
+  <section aria-labelledby="h-tpl"><h2 id="h-tpl">Templates</h2>
+  <p class="quiet">Any image that publishes a linux/amd64 build. For a private registry, use the API and pass <code>auth</code>.</p>
+  <form id="tpl-form" class="fields"><label>Name <input id="tpl-name" class="mono" required maxlength="64" pattern="[a-z0-9._\-]+" placeholder="py" autocapitalize="off" autocomplete="off"></label><label class="grow">Image <input id="tpl-image" class="mono" required maxlength="300" placeholder="python:3.13-alpine" autocapitalize="off" autocomplete="off" spellcheck="false"></label><label>Disk, MiB <input id="tpl-size" type="number" min="32" max="4096" placeholder="default"></label><button class="btn primary" type="submit">Build template</button></form>
+  <div id="templates"></div></section>
+</div>
+</main>
+<footer class="foot">
+  <p>snowglob runs Linux machines as plain data.</p>
+  <p>The lamp beside the name is lit only while this page is talking to a machine.</p>
+</footer>
+<template id="tpl-tree">
+  <div class="tree night">
+    <p class="tree-id mono"></p>
+    <div class="tree-scroll" tabindex="0" role="region" aria-label="Tree of machines"><div class="tree-board"></div></div>
+    <div class="tree-side">
+      <div class="tree-look"><h3>/work/notes.txt, as this machine sees it</h3><pre class="tree-file" tabindex="0">(this machine has no such file)</pre></div>
+      <div class="tree-result"><h3>Last step</h3><p class="tree-say" role="status">Nothing has run yet.</p><dl class="facts tree-facts"></dl></div>
+    </div>
+  </div>
+  <div class="tree-note" role="alert"></div>
+  <div class="tree-controls">
+    <div class="tree-tries" role="group" aria-label="Commands to try"></div>
+    <form class="tree-form"><label>Command <input class="tree-cmd mono" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ls -la /work" maxlength="2000"></label><button class="btn" type="submit">Run</button></form>
+    <form class="tree-branch"><label>Name this machine <input class="tree-name mono" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="before-refactor" maxlength="64" pattern="[A-Za-z0-9._\-]+"></label><button class="btn" type="submit">Branch</button></form>
+    <button type="button" class="btn tree-undo" disabled>Undo</button>
+  </div>
+</template>
+<noscript><p class="strip strip-offline">This page starts machines from JavaScript. The quickstart commands work without it.</p></noscript>
+</body>
+</html>

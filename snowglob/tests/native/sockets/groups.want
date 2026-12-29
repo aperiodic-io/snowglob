@@ -1,0 +1,143 @@
+list 18: entries; end alone, length 20
+list 22: entries; end alone, length 20
+  members, length 0:; its name says 0
+bind to groups: 0
+  members, length 8: 111 0; its name says 111
+join 9: 0
+join 9 again: 0
+leave 5: 0
+leave 7, not joined: 0
+join 34: 0
+  members, length 8: 101 2; its name says 101
+join 0: EINVAL
+join 4000: EINVAL
+leave 0: EINVAL
+bind again to others: EINVAL
+  members, length 8: 101 2; its name says 101
+and to none: EINVAL
+  members, length 8: 101 2; its name says 101
+nothing comes: EAGAIN
+a member first: 0
+  members, length 8: 1 0; its name says 1
+a list with little room: 0
+  length 8
+joining
+any device: 0
+again: EADDRINUSE
+again, by address: EADDRINUSE
+again, on lo: 0
+leave: 0
+leave lo: 0
+leave, none left: EADDRNOTAVAIL
+by number: 0
+leave by address: 0
+a device that isn't: ENODEV
+leave there: EADDRNOTAVAIL
+an address that isn't: ENODEV
+no group: EINVAL
+leave no group: EADDRNOTAVAIL
+MCAST_JOIN_GROUP: 0
+again: EADDRINUSE
+leave the same way: 0
+a strange family: EINVAL
+groups per socket 20, one more: ENOBUFS
+a TCP socket: EPROTO
+TCP to a group: ENETUNREACH
+nobody is a member
+send: 1
+  s: nothing
+send again: 1
+who hears
+send: 1
+  not a member: '2' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+  member: '2' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+  bound to the group: '2' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+  bound to eth0's address: nothing
+  bound to another group: nothing
+  only its own groups: nothing
+  bound to loopback: nothing
+ttl 7: 1
+  member: '3' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 7
+ttl 0: 1
+  member: '3' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 0
+  member: '4' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+no loop: 1
+  member: nothing
+another group: 1
+  member: nothing
+  not a member: '3' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 7
+  not a member: '3' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 0
+  not a member: '4' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+by loopback
+way out: 0
+send: 1
+  member on eth0: nothing
+  not a member: '8' from 127.0.0.1 to 224.2.2.3 by lo ttl 1
+  member: '8' from 127.0.0.1 to 224.2.2.3 by lo ttl 1
+  bound to the group: '8' from 127.0.0.1 to 224.2.2.3 by lo ttl 1
+  bound to eth0's address: nothing
+  bound to another group: nothing
+  only its own groups: '8' from 127.0.0.1 to 224.2.2.3 by lo ttl 1
+  bound to loopback: nothing
+way out by number: 0
+  not a member: '9' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+  member: '9' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+  bound to the group: '9' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+  bound to eth0's address: nothing
+  bound to another group: nothing
+  only its own groups: nothing
+  bound to loopback: nothing
+lo by number: 0
+  only its own groups: '0' from 10.0.2.15 to 224.2.2.3 by lo ttl 1
+a device that isn't: EADDRNOTAVAIL
+back to any: 0
+it reads 0.0.0.0
+connected
+connect to the group: 0
+it is 10.0.2.15
+send: 1
+  member: 'a' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+  the connected one: nothing
+a member that is connected elsewhere: 0
+from a socket bound to the group: 1
+  member: 'b' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+from one bound to loopback: 1
+  member: nothing
+sent by lo, asked for with the message: 1
+  member on eth0: nothing
+put together, and connected in between
+first half, to the address: 3
+connect to the other: 0
+second half: 3
+  member: 'onetwo' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 64
+first half, to the group: 3
+connect to the other: 0
+second half: 3
+  member: 'onetwo' from 10.0.2.15 to 10.0.2.15 by eth0 ttl 1
+bound to a device
+lo: 0
+eth0: 0
+  on lo: nothing
+  on eth0: 'e' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+ports that are shared
+both: 0
+  one: 'f' from 10.0.2.15
+  other: 'f' from 10.0.2.15
+another process
+  not a member, same machine: 'e' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+  not a member, same machine: 'g' from 10.0.2.15 to 224.7.7.7 by eth0 ttl 1
+leave: 0
+  was a member: nothing
+  again: 'i' from 10.0.2.15 to 224.2.2.3 by eth0 ttl 1
+  bound to the group, the member is closed: nothing
+two networks
+join here, by lo: 0
+join, any device, lo is down: ENODEV
+send: ENETUNREACH
+lo up: 0
+join, any device: ENODEV
+send: ENETUNREACH
+join, by lo: 0
+send by lo: 1
+  there: 'p' from 0.0.0.0 to 224.2.2.3 by lo ttl 1
+  here: nothing

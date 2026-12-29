@@ -1,0 +1,14 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Product {
+  id    Int    @id @default(autoincrement())
+  name  String
+  stock Int
+}

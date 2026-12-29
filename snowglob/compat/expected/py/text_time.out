@@ -1,0 +1,19 @@
+world hello bar foo ['1', '2.5', '3'] None ['a', 'b', 'c']
+2024-02-29T12:30:00+00:00 1709209800.0 2025-03-01 12:30:00+00:00 Thursday 29 February 2024 060 08 24 2023-12-31 18:30:00+00:00 2021-03-03 00:00:00 datetime.IsoCalendarDate(year=2025, week=1, weekday=1)
+(1970, 1, 1, 0, 0, 0) 1971-01-01 (calendar.WEDNESDAY, 28) ('UTC', 'UTC') 1577836800.0 True
+md5 900150983cd24fb0d6963f7d28e17f72
+sha1 a9993e364706816aba3e25717850c26c
+sha256 ba7816bf8f01cfea414140de5dae2223
+sha512 ddaf35a193617abacc417349ae204131
+sha3_256 3a985da74fe225b2045c172d6bd390bd
+blake2b ba80a53f981c4d0d6a2797b69f12f6e9
+b60090e3052297aeb5a080889ce2fc4b 07f5f5e23e40846c35c4c7bbc8244ee2 b'AAECAwQFBgcICQoLDA0ODxAREhM=' aad03681-8b63-5304-89e0-8ca8f49461b5 16
+0.6394267984578837 4 [94, 35, 31, 28, 17] -0.12758828378288709 ['c', 'a', 'b', 'a', 'a']
+[2, 1, 9, 7, 4, 6, 5, 3, 0, 8]
+[('i', 4), ('s', 4)] [('a', 'b'), ('a', 'c'), ('b', 'a')] the quick brown fox
+jumps over the lazy
+dog 1 b ['@@ -1 +1 @@', '-a', '+b']
+b'e\xcc\x81' EURO SIGN SS b'i\xcc\x87' b'caf\xe9' C.UTF-8;C;C;C;C;C '\U0001f600'
+'1,"a,b","q""q"\r\n,,2.5\r\n' [['1', 'a,b', 'q"q'], ['', '', '2.5']]
+396935360214441795 True [1, 2, 3] True 03.14|ab    |ff
+[exit 0]

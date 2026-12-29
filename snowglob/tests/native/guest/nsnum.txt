@@ -1,0 +1,236 @@
+me: 1 
+child: 2 
+group: 1 
+parent: 0 
+-- self
+getaffinity: 0 
+setaffinity: 0 
+getscheduler: 0 
+getparam: 0 
+setscheduler batch: 0 
+getscheduler: 3 
+setparam 1: -1 EINVAL
+getpriority: 0 
+setpriority 1: 0 
+getpriority: 1 
+-- child
+getaffinity: 0 
+setaffinity: 0 
+getscheduler: 0 
+getparam: 0 
+setscheduler batch: 0 
+getscheduler: 3 
+setparam 1: -1 EINVAL
+getpriority: 0 
+setpriority 1: 0 
+getpriority: 1 
+clock of process: 0 
+clock of thread: -1 EINVAL
+pidfd_open: 0 
+pidfd signal 0: 0 
+kill 0: 0 
+getpgid: 1 
+getsid: 0 
+-- zombie
+getaffinity: 0 
+getscheduler: 0 
+getparam: 0 
+getpriority: 0 
+clock of thread: -1 EINVAL
+pidfd_open: 0 
+kill 0: 0 
+getpgid: 1 
+getsid: 0 
+-- outsider
+getaffinity: -1 ESRCH
+setaffinity: -1 ESRCH
+getscheduler: -1 ESRCH
+getparam: -1 ESRCH
+setscheduler batch: -1 ESRCH
+getscheduler: -1 ESRCH
+setparam 1: -1 ESRCH
+getpriority: -1 ESRCH
+setpriority 1: -1 ESRCH
+getpriority: -1 ESRCH
+clock of process: -1 EINVAL
+clock of thread: -1 EINVAL
+pidfd_open: -1 errno 0
+pidfd signal 0: -1 EBADF
+kill 0: -1 ESRCH
+getpgid: -1 ESRCH
+getsid: -1 ESRCH
+-- -1
+getaffinity: -1 ESRCH
+setaffinity: -1 ESRCH
+getscheduler: -1 EINVAL
+getparam: -1 EINVAL
+setscheduler batch: -1 EINVAL
+getscheduler: -1 EINVAL
+setparam 1: -1 EINVAL
+clock of process: 0 
+clock of thread: 0 
+-- groups and users
+nice of the group: 0 
+nice of the group by number: 0 
+group of the outsider: -1 ESRCH
+setpriority of user 0: 0 
+child now: 5 
+a user without a map: -1 ESRCH
+setpriority of user 4242: -1 ESRCH
+lower again: -1 EACCES
+-- signals
+rt_sigqueueinfo child: 0 
+signal 10 code -1 from pid 1 uid 0 value 42
+signal 10 code -1 from pid 1 uid 0 value 42
+rt_sigqueueinfo self: 0 
+rt_sigqueueinfo outsider: -1 ESRCH
+pidfd with siginfo: 0 
+signal 10 code -1 from pid 1 uid 0 value 42
+pidfd without: 0 
+signal 10 code 0 from pid 1 uid 0 value 0
+pidfd, siginfo as from kill: -1 EPERM
+inherited pidfd of the outsider: -1 EINVAL
+the same with siginfo: -1 EINVAL
+-- a second thread
+its number: 4 
+rt_sigqueueinfo to its number: 0 
+tgkill: 0 
+signal 10 code -6 from pid 1 uid 0 value 0
+signal 10 code -1 from pid 1 uid 0 value 42
+its affinity: 0 
+its clock: 0 
+timer for it: 0 
+timer for the outsider: -1 EINVAL
+/proc/1/task/4/status Name:	second
+/proc/1/task/4/status Tgid:	1
+/proc/1/task/4/status Pid:	4
+/proc/1/task/4/status PPid:	0
+/proc/1/task/4/status Uid:	0	0	0	0
+/proc/1/task/4/status Gid:	0	0	0	0
+/proc/1/task/4/status NStgid:	1
+/proc/1/task/4/status NSpid:	4
+/proc/1/task/4/comm second
+comm of it: 7 
+that descriptor is /proc/1/task/4/comm
+stat: 4 0 1 0
+/proc/2/status Name:	nsnum
+/proc/2/status Tgid:	2
+/proc/2/status Pid:	2
+/proc/2/status PPid:	1
+/proc/2/status Uid:	0	0	0	0
+/proc/2/status Gid:	0	0	0	0
+/proc/2/status NStgid:	2
+/proc/2/status NSpid:	2
+/proc/N/status: ENOENT
+-- locks with priority inheritance
+lock: 0 
+the word names me: 1
+lock again: -1 EDEADLK
+unlock with one waiting: 0 
+second has the lock: 0, the word names it: 1, died 0
+try one of another: -1 EAGAIN
+unlock one of another: -1 EPERM
+one of the outsider: -1 ESRCH
+the holder ended: 0, names me 1, died 1
+-- tracing
+attach to the outsider: -1 ESRCH
+seize it: -1 ESRCH
+read the outsider: -1 ESRCH
+read the child: 8 
+waitid traced: 0 
+its own number 1, uid 0 code 4 status 19
+options: 0 
+continue: 0 
+1 stopped by 5, event 1
+siginfo of the event: 0 
+from itself: 1 uid 0 code 261
+message: 0 
+what it names: 0 
+stopped by 19, event 0
+/proc/7/status PPid:	6
+siginfo: 0 
+from itself: 0 uid 0 code 0
+continue: 0 
+stopped by 10, event 0
+siginfo: 0 
+from itself: 1 uid 0 code -6
+signal 10 code -6 from pid 7 uid 0 value 0
+/proc/self/status Pid:	7
+/proc/self/status TracerPid:	1
+continue with that signal: 0 
+stopped by 5, event 6
+message: 1024 
+continue: 0 
+waitid of its end: 0 
+its number 1, uid 0 code 1 status 4
+stopped by 17, event 0
+signal 10 code 0 from pid 1 uid 0 value 0
+stopped by 5, event 6
+ended 768
+oom_score_adj lower: -1 EACCES
+oom_score_adj higher: 1 
+limit of locked memory: 0 
+mlock above it: -1 ENOMEM
+mlock below it: 0 
+raise the limit: -1 EPERM
+limit of processes: 0 
+fork above it: -1 errno 0
+O_NOATIME, a file of the real root: -1 EPERM
+SCHED_FIFO: -1 EPERM
+-- waiting
+waitid zombie: 0 
+pid 3 uid 0 status 7
+waitid outsider: -1 ECHILD
+wait4 outsider: -1 ECHILD
+waitid by pidfd, nobody ended: 0 
+pidfd kill: 0 
+waitid by pidfd: 0 
+pid 2 uid 0 status 9
+signal to who is gone: -1 ESRCH
+the same with siginfo: -1 ESRCH
+SO_PEERCRED of a pair from outside: 0 65534 65534
+of an own pair: 1 0 0
+== outside again: status 0
+nice of the outsider: 0 
+its scheduler: 0 
+its CPUs are untouched: 1
+-- traced from outside
+waitid traced: 0 
+its own number 1, uid 1000 code 4 status 19
+options: 0 
+continue: 0 
+1 stopped by 5, event 1
+siginfo of the event: 0 
+from itself: 1 uid 0 code 261
+message: 0 
+what it names: 0 
+stopped by 19, event 0
+siginfo: 0 
+from itself: 0 uid 0 code 0
+continue: 0 
+stopped by 10, event 0
+siginfo: 0 
+from itself: 1 uid 0 code -6
+signal 10 code -6 from pid 1 uid 0 value 0
+/proc/self/status Pid:	1
+/proc/self/status TracerPid:	0
+continue with that signal: 0 
+stopped by 5, event 6
+message: 1024 
+continue: 0 
+waitid of its end: 0 
+its number 1, uid 1000 code 1 status 4
+stopped by 17, event 0
+signal 10 code 0 from pid N uid 0 value 0
+stopped by 5, event 6
+ended 768
+-- rights across user namespaces, the same process numbers
+a root inside: attach to its own user's process outside: -1 EPERM
+seize: -1 EPERM
+read its memory: -1 EPERM
+seize its parent: -1 EPERM
+who made the namespace: read memory inside: 8 
+seize: 0 
+a root inside asks its parent outside to trace it: 0 
+a root inside: seize the root of a sister: -1 EPERM
+it lives: 0 

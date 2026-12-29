@@ -1,0 +1,1842 @@
+//! Reading, writing, readiness and the small descriptor types.
+use crate::guest::Reach;
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use snowglob_fs::{cap, Errno, Ino};
+
+use crate::guest::{Iov, MAX_RW};
+use crate::kern::{Machine, Res, BLOCK, BUSY, COPY_SHIFT, K, MORE};
+use crate::signal::*;
+use crate::state::*;
+use crate::time::Limit;
+use crate::vfs::*;
+use crate::Event;
+
+/// Entries in all epoll sets together.
+const WATCHES: usize = 1 << 18;
+/// Copying to or from a file gives up the lock after so many bytes: nobody waits longer for one call.
+pub const STEP: u64 = 1 << 20;
+const PIPE_BUF: usize = 4096;
+/// Most bytes one pass of a system call hands to the host.
+const HOST_CHUNK: usize = 256 << 10;
+
+pub const IN: u32 = 1;
+pub const PRI: u32 = 2;
+pub const OUT: u32 = 4;
+pub const ERR: u32 = 8;
+pub const HUP: u32 = 0x10;
+pub const NVAL: u32 = 0x20;
+pub const RDNORM: u32 = 0x40;
+pub const WRNORM: u32 = 0x100;
+pub const WRBAND: u32 = 0x200;
+pub const RDHUP: u32 = 0x2000;
+pub const RD: u32 = IN | RDNORM;
+pub const WR: u32 = OUT | WRNORM;
+const ONESHOT: u32 = 1 << 30;
+const ET: u32 = 1 << 31;
+
+pub const MSG_PEEK: u64 = 2;
+pub const MSG_TRUNC: u64 = 0x20;
+pub const MSG_DONTWAIT: u64 = 0x40;
+pub const MSG_WAITALL: u64 = 0x100;
+pub const MSG_MORE: u64 = 0x8000;
+pub const MSG_NOSIGNAL: u64 = 0x4000;
+pub const MSG_CMSG_CLOEXEC: u64 = 0x4000_0000;
+
+#[cfg(feature = "native")]
+fn herd() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| snowglob_flurry::mem::switch("PK_HERD").is_ok())
+}
+#[cfg(not(feature = "native"))]
+fn herd() -> bool {
+    false
+}
+impl K<'_> {
+    /// Linux moves the bytes of a pipe, a stream or a terminal in pieces, and a piece that cannot be read to its end not
+    /// at all. Of the bytes of one call, `n` from `done` on were read where `want` were wanted: how many of them count.
+    /// Pieces are `step` long, the first one `first`.
+    pub fn pieces(&mut self, iov: &Iov, done: usize, n: usize, want: usize, (first, step): (usize, usize)) -> Result<usize, Errno> {
+        let (end, len) = (done + n, iov.len());
+        let (from, to) = if end < first { (0, first) } else { (end - (end - first) % step, end - (end - first) % step + step) };
+        if n == want && (end == from || end == len || self.readable(iov, end, to.min(len))) {
+            return Ok(n);
+        }
+        Some(from.saturating_sub(done)).filter(|n| *n > 0).ok_or(Errno::EFAULT)
+    }
+    /// Bytes that earlier steps of this call have copied.
+    pub fn did(&self) -> u64 {
+        if self.done & BUSY != 0 {
+            self.done & !BUSY
+        } else {
+            0
+        }
+    }
+    /// After a step of `n` bytes: go on after giving up the lock, or the result.
+    pub fn copied(&mut self, n: u64, len: u64) -> Res {
+        let all = self.did() + n;
+        if n < STEP || all >= len {
+            return Ok(all);
+        }
+        self.done = all | BUSY;
+        Err(MORE)
+    }
+    /// Hand everything in the user buffers to the host, in pieces of bounded size.
+    pub fn write_host(&mut self, iov: &Iov, step: usize, event: impl FnOnce(Vec<u8>) -> Event) -> Res {
+        let done = self.done as usize;
+        let want = (iov.len() - done.min(iov.len())).min(HOST_CHUNK);
+        let mut data = Vec::new();
+        let r = self.gather(iov, done, want, |p| p.push_to(&mut data));
+        let n = match r.and_then(|n| self.pieces(iov, done, n, want, (step, step))) {
+            Ok(n) => n,
+            Err(_) if done > 0 => return Ok(done as u64),
+            Err(e) => return Err(e),
+        };
+        data.truncate(n);
+        if n > 0 {
+            self.m.emit(event(data));
+        }
+        self.done = (done + n) as u64;
+        // An unmapped tail cannot appear later. The list may have become shorter than what is already out: another thread writes to it.
+        if n < want || done + n >= iov.len() {
+            Ok(self.done)
+        } else {
+            Err(MORE)
+        }
+    }
+    /// Move bytes from a queue to the user buffers, in pieces of `step`: one for which there is no memory stays.
+    pub fn drain_to(&mut self, q: &mut VecDeque<u8>, iov: &Iov, skip: usize, max: usize, step: usize, peek: bool) -> Result<usize, Errno> {
+        let want = q.len().min(iov.len().saturating_sub(skip)).min(max);
+        let (a, b) = q.as_slices();
+        let a = &a[..a.len().min(want)];
+        let b = &b[..want - a.len()];
+        let mut n = self.scatter(iov, skip, a)?;
+        if n == a.len() && !b.is_empty() {
+            n += self.scatter(iov, skip + n, b).unwrap_or(0);
+        }
+        if n < want {
+            n -= n % step;
+            if n == 0 {
+                return Err(Errno::EFAULT);
+            }
+        }
+        if !peek {
+            q.drain(..n);
+        }
+        Ok(n)
+    }
+
+    pub fn read_file(&mut self, id: u32, iov: &Iov, at: Option<u64>) -> Res {
+        let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
+        if crate::vfs::no_read(f.flags) && !matches!(f.kind, FileKind::Pipe(..)) {
+            return Err(Errno::EBADF);
+        }
+        iov.outside()?;
+        let nb = f.flags & O_NONBLOCK != 0;
+        if at.is_some_and(|a| a > i64::MAX as u64) {
+            return Err(Errno::EINVAL);
+        }
+        if at.is_some()
+            && !matches!(
+                f.kind,
+                FileKind::Reg
+                    | FileKind::Dir
+                    | FileKind::Text(_)
+                    | FileKind::ProcFile(_)
+                    | FileKind::Maps(..)
+                    | FileKind::IdMap(..)
+                    | FileKind::Zero
+                    | FileKind::Null
+            )
+        {
+            return Err(Errno::ESPIPE);
+        }
+        let len = iov.len();
+        // No file goes on behind the last position there is.
+        if at.is_some_and(|a| a.saturating_add(len as u64) > i64::MAX as u64) {
+            return Err(Errno::EINVAL);
+        }
+        let did = self.did();
+        if did > 0 && !matches!(f.kind, FileKind::Reg | FileKind::Zero | FileKind::Full | FileKind::Random) {
+            // Another thread put something else behind the descriptor.
+            return Ok(did);
+        }
+        match f.kind {
+            FileKind::Reg => {
+                // Without `at`, each step starts where the file stands: nothing is read twice, whoever else reads.
+                let (ino, pos) = (f.ino, at.map_or(f.pos, |a| a + did));
+                if pos.checked_add((iov.len() - did as usize) as u64).is_none_or(|e| e > i64::MAX as u64) {
+                    return Err(Errno::EINVAL);
+                }
+                let n = self.read_reg(ino, iov, pos)?;
+                if n > 0 {
+                    self.m.note(ino, crate::inotify::ACCESS);
+                }
+                if at.is_none() && n > 0 {
+                    if let Some(f) = self.m.files.get_mut(id) {
+                        f.pos = pos + n;
+                    }
+                }
+                self.copied(n, len as u64)
+            }
+            FileKind::Pipe(p, true, _) => {
+                if len == 0 {
+                    return Ok(0);
+                }
+                let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
+                if q.buf.is_empty() {
+                    if q.writers == 0 {
+                        return Ok(0);
+                    }
+                    return Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::PipeR(p)) });
+                }
+                let q = self.m.pipes.get_mut(p).ok_or(Errno::EBADF)?;
+                let mut buf = std::mem::take(&mut q.buf);
+                let packet = q.packets.pop_front().map(|n| n as usize);
+                let r = self.drain_to(&mut buf, iov, 0, packet.unwrap_or(usize::MAX), packet.unwrap_or(PIPE_BUF).max(1), false);
+                if let (Some(n), Ok(got)) = (packet, r) {
+                    // What does not fit in the reader's buffer is lost.
+                    buf.drain(..(n - got.min(n)).min(buf.len()));
+                }
+                if let Some(q) = self.m.pipes.get_mut(p) {
+                    q.buf = buf;
+                    if let (Some(n), Err(_)) = (packet, &r) {
+                        // It stays, and so does its end.
+                        q.packets.push_front(n as u32);
+                    }
+                    q.wgen += 1;
+                }
+                self.m.wake(Chan::PipeW(p));
+                r.map(|n| n as u64)
+            }
+            // Nothing asked for: Linux doesn't even look at the socket.
+            FileKind::Sock(_) if len == 0 => Ok(0),
+            FileKind::Sock(s) => {
+                let r = self.sock_recv(s, iov, if nb { MSG_DONTWAIT } else { 0 })?;
+                // Descriptors that nobody took are closed.
+                self.m.drop_files(r.files);
+                Ok(r.n as u64)
+            }
+            FileKind::Null | FileKind::HostOut(..) => Ok(0),
+            FileKind::Zero | FileKind::Full => {
+                let z = [0u8; 4096];
+                self.fill(iov, len, |_, b| b.copy_from_slice(&z[..b.len()]))
+            }
+            FileKind::Random => self.fill(iov, len, |k, b| k.m.rng.fill(b)),
+            FileKind::Text(_) | FileKind::ProcFile(_) | FileKind::IdMap(..) => {
+                let pos = at.unwrap_or(f.pos);
+                let t = match &f.kind {
+                    FileKind::Text(t) => t.clone(),
+                    FileKind::IdMap(_, _, o) => o.0.clone(),
+                    FileKind::ProcFile(p) => self.proc_text(f.m, *p)?.into(),
+                    _ => return Err(Errno::EBADF),
+                };
+                let n = self.scatter(iov, 0, t.get(pos as usize..).unwrap_or(&[]))?;
+                if at.is_none() {
+                    if let Some(f) = self.m.files.get_mut(id) {
+                        f.pos += n as u64;
+                    }
+                }
+                Ok(n as u64)
+            }
+            FileKind::Maps(p, from, ref rest) => {
+                let (m, pos, rest) = (f.m, at.unwrap_or(f.pos), rest.clone());
+                let (from, rest) = if at.is_some() { self.maps_seek(m, p, pos) } else { (from, rest.to_vec()) };
+                let (mut piece, from, mut left) = self.maps_piece(m, p, from, &rest, len.min(4096));
+                let n = self.scatter(iov, 0, &piece)?;
+                if at.is_none() {
+                    // What did not reach the program is what comes next.
+                    left.splice(0..0, piece.drain(n..));
+                    self.keep_maps(id, p, from, left, pos.saturating_add(n as u64))?;
+                }
+                Ok(n as u64)
+            }
+            FileKind::Event(e) => {
+                if self.m.eventfds.get(e).is_some_and(|e| e.notes.is_some()) {
+                    return self.read_notes(e, iov, nb);
+                }
+                if len < 8 {
+                    return Err(Errno::EINVAL);
+                }
+                let ev = self.m.eventfds.get(e).ok_or(Errno::EBADF)?;
+                if ev.count == 0 {
+                    return Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::Event(e)) });
+                }
+                let v = if ev.sema { 1 } else { ev.count };
+                // The count is gone, also where the reader has no room for it.
+                let n = self.scatter(iov, 0, &v.to_le_bytes());
+                if let Some(ev) = self.m.eventfds.get_mut(e) {
+                    ev.count -= v;
+                    ev.gen += 1;
+                }
+                self.m.wake(Chan::Event(e));
+                if n? < 8 {
+                    Err(Errno::EFAULT)
+                } else {
+                    Ok(8)
+                }
+            }
+            FileKind::Timer(t) => {
+                if len < 8 {
+                    return Err(Errno::EINVAL);
+                }
+                let tm = self.m.timerfds.get_mut(t).ok_or(Errno::EBADF)?;
+                if tm.fired == 0 {
+                    return Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::Timer(t)) });
+                }
+                let v = std::mem::take(&mut tm.fired);
+                self.scatter(iov, 0, &v.to_le_bytes())?;
+                Ok(8)
+            }
+            FileKind::Signal(mask) => {
+                if len < 128 {
+                    return Err(Errno::EINVAL);
+                }
+                let mut n = 0;
+                while n + 128 <= len {
+                    let Some(s) = self.take_signal(mask) else { break };
+                    let mut b = [0u8; 128];
+                    let mut w = |o: usize, d: &[u8]| b[o..o + d.len()].copy_from_slice(d);
+                    w(0, &s.sig.to_le_bytes());
+                    w(8, &s.code.to_le_bytes());
+                    w(12, &s.pid.to_le_bytes());
+                    w(16, &s.uid.to_le_bytes());
+                    w(40, &(s.val as u32).to_le_bytes());
+                    w(44, &(s.val as u32).to_le_bytes());
+                    w(48, &s.val.to_le_bytes());
+                    self.scatter(iov, n, &b)?;
+                    n += 128;
+                }
+                if n == 0 {
+                    let pid = self.pid();
+                    return Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::Signal(pid)) });
+                }
+                Ok(n as u64)
+            }
+            FileKind::Tty(t) => self.tty_read(t, iov, nb),
+            FileKind::Ptm(t) => self.ptm_read(t, iov, nb),
+            FileKind::Dir | FileKind::ProcDir(_) => Err(Errno::EISDIR),
+            FileKind::Epoll(_) | FileKind::Pidfd(_) => Err(Errno::EINVAL),
+            FileKind::Path(_) | FileKind::Pipe(..) => Err(Errno::EBADF),
+        }
+    }
+    /// Produce `len` bytes in pieces.
+    fn fill(&mut self, iov: &Iov, len: usize, mut f: impl FnMut(&mut Self, &mut [u8])) -> Res {
+        let did = self.did() as usize;
+        let left = len.saturating_sub(did).min(STEP as usize);
+        let mut done = 0;
+        let mut b = [0u8; 4096];
+        while done < left {
+            let n = (left - done).min(4096);
+            f(self, &mut b[..n]);
+            match self.scatter(iov, did + done, &b[..n]) {
+                Ok(0) => break,
+                Ok(n) => done += n,
+                Err(e) if done == 0 => return Err(e),
+                Err(_) => break,
+            }
+        }
+        self.copied(done as u64, len as u64)
+    }
+    fn read_reg(&mut self, ino: Ino, iov: &Iov, pos: u64) -> Res {
+        let size = self.m.fs.stat(ino)?.size;
+        if pos >= size {
+            return Ok(0);
+        }
+        let alias = self.mm().maps_ino(ino);
+        let mut c = iov.seek(self.did());
+        let mut done = 0u64;
+        while let Some((va, n)) = iov.chunk(&mut c) {
+            let n = n.min((size - pos - done).min(4096).min(STEP - done) as usize);
+            if n == 0 {
+                break;
+            }
+            match self.load_file(va, n, ino, pos + done, alias) {
+                Ok(r) => _ = r?,
+                Err(e) if done == 0 => return Err(e),
+                Err(_) => break,
+            }
+            done += n as u64;
+        }
+        self.cpu.icount += done >> COPY_SHIFT;
+        Ok(done)
+    }
+    /// Writing removes the file's set-id bits, unless the writer has CAP_FSETID in the first user
+    /// namespace. A root of a user namespace of its own does not keep them, as Linux's capable() asks
+    /// for the capability over the whole machine here, not only in the namespace.
+    pub fn drop_suid(&mut self, ino: Ino) {
+        if self.cred().has_all(cap::FSETID) {
+            return;
+        }
+        let Ok(st) = self.m.fs.stat(ino) else { return };
+        // The set-user-ID bit always goes; the set-group-ID bit unless the writer is in the file's group and it has no
+        // group-execute bit (mandatory record locking, which gave that a meaning, left Linux in 5.15). As `without_suid`.
+        let sgid = st.mode & 0o2000 != 0 && (st.mode & 0o10 != 0 || !self.cred().in_group(st.gid));
+        let drop = (st.mode & 0o4000) | if sgid { 0o2000 } else { 0 };
+        if drop != 0 {
+            let to = st.mode & 0o7777 & !drop;
+            let _ = self.fsw().chmod(ino, to, &snowglob_fs::Cred::root());
+        }
+    }
+    fn write_reg(&mut self, ino: Ino, iov: &Iov, pos: u64) -> Res {
+        let limit = self.proc().rlimits.get(1).map_or(u64::MAX, |r| r.0).min(i64::MAX as u64);
+        let len = iov.len() as u64;
+        if self.did() > 0 && pos >= limit {
+            return Ok(0);
+        }
+        if len > 0 && pos >= limit {
+            return Err(self.too_long());
+        }
+        let mut limit = limit;
+        if len > 0 {
+            match self.write_room(ino, pos.saturating_add(self.did()), limit.min(pos.saturating_add(len))) {
+                Ok(l) => limit = l,
+                Err(_) if self.did() > 0 => return Ok(0),
+                Err(e) => return Err(e),
+            }
+            self.drop_suid(ino);
+        }
+        let alias = self.mm().maps_ino(ino);
+        let t = self.wall();
+        self.m.fs.set_time(t as i64);
+        let epoch = self.m.fs.epoch();
+        let mut c = iov.seek(self.did());
+        let mut done = 0u64;
+        let mut fail = None;
+        while let Some((va, n)) = iov.chunk(&mut c) {
+            let n = (n as u64).min(limit - pos - done).min(STEP - done) as usize;
+            if n == 0 {
+                break;
+            }
+            let r = self.store_file(va, n, ino, pos + done, alias);
+            if alias && r.is_ok() {
+                self.sync_tlb(epoch);
+            }
+            match r.and_then(|r| r) {
+                Ok(k) => {
+                    done += k as u64;
+                    if k < n {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    fail = Some(e);
+                    break;
+                }
+            }
+        }
+        self.cpu.icount += done >> COPY_SHIFT;
+        self.code_changed(ino);
+        match fail {
+            Some(e) if done == 0 => Err(e),
+            _ => Ok(done),
+        }
+    }
+
+    pub fn write_file(&mut self, id: u32, iov: &Iov, at: Option<u64>, no_append: bool) -> Res {
+        let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
+        if crate::vfs::no_write(f.flags) && !matches!(f.kind, FileKind::Pipe(..)) {
+            return Err(Errno::EBADF);
+        }
+        let flags = f.flags;
+        iov.outside()?;
+        let nb = flags & O_NONBLOCK != 0;
+        if at.is_some_and(|a| a > i64::MAX as u64) {
+            return Err(Errno::EINVAL);
+        }
+        if at.is_some() && !matches!(f.kind, FileKind::Reg | FileKind::Null | FileKind::Zero | FileKind::ProcFile(_)) {
+            return Err(Errno::ESPIPE);
+        }
+        let len = iov.len();
+        // No file goes on behind the last position there is.
+        if at.is_some_and(|a| a.saturating_add(len as u64) > i64::MAX as u64) {
+            return Err(Errno::EINVAL);
+        }
+        let did = self.did();
+        if did > 0 && !matches!(f.kind, FileKind::Reg) {
+            return Ok(did);
+        }
+        match f.kind {
+            FileKind::Reg => {
+                let ino = f.ino;
+                let mut pos = at.map_or(f.pos, |a| a + did);
+                if flags & O_APPEND != 0 && !no_append {
+                    pos = self.m.fs.stat(ino)?.size;
+                }
+                let n = self.write_reg(ino, iov, pos)?;
+                if n > 0 {
+                    self.m.note(ino, crate::inotify::MODIFY);
+                }
+                if at.is_none() && n > 0 {
+                    if let Some(f) = self.m.files.get_mut(id) {
+                        f.pos = pos + n;
+                    }
+                }
+                if flags & O_DSYNC != 0 && n > 0 {
+                    self.m.emit(Event::Sync);
+                }
+                self.copied(n, len as u64)
+            }
+            FileKind::Pipe(p, _, true) => {
+                let mut done = (self.done as usize).min(len);
+                if len == 0 {
+                    return Ok(0);
+                }
+                let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
+                if q.readers == 0 {
+                    // The signal comes even when a part was taken, and the call says how much.
+                    let gone = self.epipe();
+                    return if done > 0 { Ok(done as u64) } else { gone };
+                }
+                self.m.weigh();
+                let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
+                let room = self.m.pipe_room(q);
+                let left = len - done;
+                if room > 0 && (left <= room || left > PIPE_BUF) {
+                    let q = self.m.pipes.get_mut(p).ok_or(Errno::EBADF)?;
+                    let mut buf = std::mem::take(&mut q.buf);
+                    let had = buf.len();
+                    // The end of a write goes into the last page, if there is room.
+                    let first = if had % PIPE_BUF != 0 && had % PIPE_BUF + len % PIPE_BUF <= PIPE_BUF { len % PIPE_BUF } else { PIPE_BUF };
+                    let r = self.gather(iov, done, room, |p| p.push_to_ring(&mut buf));
+                    let r = r.and_then(|n| self.pieces(iov, done, n, left.min(room), (first, PIPE_BUF)));
+                    buf.truncate(had + r.unwrap_or(0));
+                    if let Some(q) = self.m.pipes.get_mut(p) {
+                        let new = buf.len().saturating_sub(had);
+                        q.buf = buf;
+                        q.rgen += 1;
+                        if flags & O_DIRECT != 0 || !q.packets.is_empty() {
+                            q.packets.extend(packets(new));
+                        }
+                    }
+                    self.m.wake(Chan::PipeR(p));
+                    match r {
+                        // An unmapped tail cannot appear later, so stop here.
+                        Ok(n) if n < left.min(room) => return Ok((done + n) as u64),
+                        Ok(n) => done += n,
+                        Err(e) => return if done > 0 { Ok(done as u64) } else { Err(e) },
+                    }
+                }
+                if done == len {
+                    return Ok(len as u64);
+                }
+                if nb {
+                    return if done > 0 { Ok(done as u64) } else { Err(Errno::EAGAIN) };
+                }
+                self.done = done as u64;
+                Err(self.block_on(Chan::PipeW(p)))
+            }
+            FileKind::Sock(s) => self.sock_send(s, iov, if nb { MSG_DONTWAIT } else { 0 }, None, Default::default()),
+            FileKind::HostOut(pid, fd) => self.write_host(iov, PIPE_BUF, |data| Event::Output { pid, fd, data }),
+            FileKind::Null | FileKind::Zero | FileKind::Random | FileKind::Text(_) | FileKind::Maps(..) => Ok(len as u64),
+            FileKind::ProcFile(p) => self.proc_write(f.m, p, iov),
+            FileKind::Full => Err(Errno::ENOSPC),
+            FileKind::IdMap(what, ns, ref o) => {
+                let (o, pos) = (o.clone(), f.pos);
+                if pos != 0 || len >= 4096 {
+                    return Err(Errno::EINVAL);
+                }
+                let mut b = Vec::with_capacity(len);
+                // SAFETY: `n` readable bytes, copied once.
+                if self.gather(iov, 0, len, |p| p.push_to(&mut b))? < len {
+                    return Err(Errno::EFAULT);
+                }
+                self.write_idmap(what, ns, &o.1, &b)?;
+                if let Some(f) = self.m.files.get_mut(id) {
+                    f.pos = b.len() as u64;
+                }
+                Ok(b.len() as u64)
+            }
+            FileKind::Event(e) => {
+                // Linux hands over one place after the other, each as a number of its own.
+                let mut done = 0;
+                for (va, n) in iov.apart() {
+                    // Added before the call had to wait.
+                    if done < self.done {
+                        done = done.saturating_add(8);
+                        continue;
+                    }
+                    match self.add_event(e, va, n) {
+                        Ok(true) => done = done.saturating_add(8),
+                        Ok(false) if !nb => {
+                            self.done = done;
+                            return Err(self.block_on(Chan::Event(e)));
+                        }
+                        _ if done > 0 => break,
+                        Ok(false) => return Err(Errno::EAGAIN),
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(done)
+            }
+            FileKind::Tty(t) => self.tty_write(t, iov, nb),
+            FileKind::Ptm(t) => self.ptm_write(t, iov),
+            FileKind::Dir | FileKind::ProcDir(_) | FileKind::Pipe(..) | FileKind::Path(_) => Err(Errno::EBADF),
+            FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) | FileKind::Pidfd(_) => Err(Errno::EINVAL),
+        }
+    }
+    /// Add the number at `va` to an eventfd; false if there is no room for it.
+    fn add_event(&mut self, e: u32, va: u64, len: u64) -> Result<bool, Errno> {
+        // Not 16 either: Linux since 6.9.
+        if len != 8 {
+            return Err(Errno::EINVAL);
+        }
+        let v = self.get_u64(va)?;
+        if v == u64::MAX {
+            return Err(Errno::EINVAL);
+        }
+        let ev = self.m.eventfds.get_mut(e).ok_or(Errno::EBADF)?;
+        if v > u64::MAX - 1 - ev.count {
+            return Ok(false);
+        }
+        ev.count += v;
+        ev.gen += 1;
+        self.m.wake(Chan::Event(e));
+        Ok(true)
+    }
+    /// The process may not make files that long.
+    pub fn too_long(&mut self) -> Errno {
+        // Only a limit that somebody set has a signal; the greatest file that there can be has none.
+        if self.proc().rlimits.get(1).is_none_or(|r| r.0 >= i64::MAX as u64) {
+            return Errno::EFBIG;
+        }
+        let (pid, tid) = (self.pid(), self.m.cur);
+        let uid = self.creds().ruid();
+        self.m.send_sig(pid, Some(tid), SigInfo { sig: SIGXFSZ, code: SI_USER, pid, uid, val: 0 });
+        Errno::EFBIG
+    }
+    pub fn epipe(&mut self) -> Res {
+        let (pid, tid) = (self.pid(), self.m.cur);
+        let uid = self.creds().ruid();
+        self.m.send_sig(pid, Some(tid), SigInfo { sig: SIGPIPE, code: SI_USER, pid, uid, val: 0 });
+        Err(Errno::EPIPE)
+    }
+
+    /// Where reading of `maps` stands after `pos` bytes: the address to go on at and what is left of a record.
+    fn maps_seek(&mut self, m: u32, p: crate::state::P, mut pos: u64) -> (u64, Vec<u8>) {
+        let (mut from, mut rest) = (0, Vec::new());
+        while pos > 0 {
+            let (piece, next, left) = self.maps_piece(m, p, from, &rest, pos.min(4096) as usize);
+            if piece.is_empty() {
+                break;
+            }
+            self.cpu.icount = self.cpu.icount.saturating_add(piece.len() as u64 >> COPY_SHIFT);
+            (from, rest) = (next, left);
+            pos = pos.saturating_sub(piece.len() as u64);
+        }
+        (from, rest)
+    }
+    /// The state of an open `maps` after a call. What is left of records shares what open texts may hold.
+    fn keep_maps(&mut self, id: u32, p: crate::state::P, from: u64, rest: Vec<u8>, pos: u64) -> Result<(), Errno> {
+        if !rest.is_empty() {
+            self.cpu.icount = self.cpu.icount.saturating_add(self.m.files.len() as u64 / 8);
+            self.may_hold_text(rest.len())?;
+        }
+        if let Some(f) = self.m.files.get_mut(id) {
+            (f.kind, f.pos) = (FileKind::Maps(p, from, rest.into()), pos);
+        }
+        Ok(())
+    }
+    pub fn sys_lseek(&mut self, fd: u64, off: u64, whence: u64) -> Res {
+        let (id, f) = self.file(fd)?;
+        let (pos, ino) = (f.pos, f.ino);
+        if whence as u32 > 4 {
+            return Err(Errno::EINVAL);
+        }
+        let size = match &f.kind {
+            FileKind::Reg => self.m.fs.stat(ino)?.size,
+            FileKind::Dir | FileKind::ProcDir(_) => 0,
+            FileKind::Text(t) => t.len() as u64,
+            FileKind::ProcFile(_) => 0,
+            // As Linux's seq_lseek: there is no end to seek from.
+            FileKind::Maps(..) if !matches!(whence, 0 | 1) => return Err(Errno::EINVAL),
+            FileKind::Maps(..) => 0,
+            FileKind::IdMap(_, _, o) => o.0.len() as u64,
+            FileKind::Null | FileKind::Zero | FileKind::Full | FileKind::Random => return Ok(0),
+            FileKind::Event(_) | FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) => return Ok(0),
+            FileKind::Path(_) => return Err(Errno::EBADF),
+            _ => return Err(Errno::ESPIPE),
+        };
+        let p = match whence {
+            0..=2 => {
+                let base = [0, pos, size][whence as usize];
+                (base as i64).checked_add(off as i64).filter(|p| *p >= 0).ok_or(Errno::EINVAL)? as u64
+            }
+            // Holes are not reported: all data, then the hole at the end.
+            3 | 4 if off >= size => return Err(Errno::ENXIO),
+            3 => off,
+            4 => size,
+            _ => return Err(Errno::EINVAL),
+        };
+        match f.kind {
+            FileKind::Maps(what, ..) if p != pos => {
+                let (from, rest) = self.maps_seek(f.m, what, p);
+                self.keep_maps(id, what, from, rest, p)?;
+            }
+            _ => {
+                if let Some(f) = self.m.files.get_mut(id) {
+                    f.pos = p;
+                }
+            }
+        }
+        Ok(p)
+    }
+    pub fn sys_fsync(&mut self, fd: u64) -> Res {
+        match self.file(fd)?.1.kind {
+            FileKind::Reg | FileKind::Dir => {
+                self.m.emit(Event::Sync);
+                Ok(0)
+            }
+            FileKind::Path(_) => Err(Errno::EBADF),
+            _ => Err(Errno::EINVAL),
+        }
+    }
+    /// Write host bytes to a descriptor; may take fewer than offered.
+    fn sink(&mut self, kind: &FileKind, flags: u32, ino: Ino, pos: u64, b: &[u8]) -> Result<usize, Errno> {
+        let nb = flags & O_NONBLOCK != 0;
+        match *kind {
+            FileKind::Reg => {
+                let limit = self.proc().rlimits.get(1).map_or(u64::MAX, |r| r.0).min(i64::MAX as u64);
+                if !b.is_empty() && pos.saturating_add(b.len() as u64) > limit {
+                    // Also where some of it still goes in: Linux tries the rest at once.
+                    let e = self.too_long();
+                    if pos >= limit {
+                        return Err(e);
+                    }
+                }
+                let e = self.m.fs.epoch();
+                let end = if b.is_empty() { pos } else { self.write_room(ino, pos, pos.saturating_add(b.len() as u64).min(limit))? };
+                let r = self.fsw().write_at(ino, pos, &b[..(end - pos) as usize]);
+                self.sync_tlb(e);
+                self.m.note(ino, crate::inotify::MODIFY);
+                if flags & O_DSYNC != 0 {
+                    self.m.emit(Event::Sync);
+                }
+                r
+            }
+            FileKind::Pipe(p, _, true) => {
+                let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
+                if q.readers == 0 {
+                    return self.epipe().map(|n| n as usize);
+                }
+                match self.m.pipe_push(p, b) {
+                    0 if nb => Err(Errno::EAGAIN),
+                    0 => Err(self.block_on(Chan::PipeW(p))),
+                    n => Ok(n),
+                }
+            }
+            FileKind::Sock(s) => self.sock_push(s, b, nb),
+            FileKind::HostOut(pid, fd) => {
+                self.m.emit(Event::Output { pid, fd, data: b.to_vec() });
+                Ok(b.len())
+            }
+            FileKind::Tty(t) => {
+                self.tty_out(t, b);
+                Ok(b.len())
+            }
+            FileKind::Null | FileKind::Zero => Ok(b.len()),
+            _ => Err(Errno::EINVAL),
+        }
+    }
+    /// One end must be a pipe, and the source a pipe or a regular file. Moves what is there now.
+    pub fn sys_splice(&mut self, inp: u64, off_in: u64, out: u64, off_out: u64, len: u64, flags: u64) -> Res {
+        if len == 0 {
+            return Ok(0);
+        }
+        if flags & !0xf != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let (iid, i) = self.file(inp)?;
+        let (ikind, iflags, ino, ipos) = (i.kind.clone(), i.flags, i.ino, i.pos);
+        let (oid, o) = self.file(out)?;
+        let (okind, mut oflags, oino, opos) = (o.kind.clone(), o.flags, o.ino, o.pos);
+        if crate::vfs::no_read(iflags) || crate::vfs::no_write(oflags) {
+            return Err(Errno::EBADF);
+        }
+        let (ip, op) = (matches!(ikind, FileKind::Pipe(..)), matches!(okind, FileKind::Pipe(..)));
+        if (ip && off_in != 0) || (op && off_out != 0) {
+            return Err(Errno::ESPIPE);
+        }
+        if let (FileKind::Pipe(a, ..), FileKind::Pipe(b, ..)) = (&ikind, &okind) {
+            if a == b {
+                return Err(Errno::EINVAL);
+            }
+        }
+        if !(ip || op) || (off_out != 0 && okind != FileKind::Reg) || (!op && !matches!(okind, FileKind::Sock(_)) && oflags & O_APPEND != 0)
+        {
+            return Err(Errno::EINVAL);
+        }
+        if flags & 2 != 0 {
+            oflags |= O_NONBLOCK;
+        }
+        let dst = if off_out != 0 { self.get_u64(off_out)? } else { opos };
+        let src = if off_in != 0 { self.get_u64(off_in)? } else { ipos };
+        // Nor where the last byte asked for would have no position.
+        let far = |at: u64| (at as i64).checked_add(len.min(0x7fff_f000) as i64).is_none();
+        if src > i64::MAX as u64 || dst > i64::MAX as u64 || far(src) || far(dst) {
+            return Err(Errno::EINVAL);
+        }
+        let len = len.min(65536) as usize;
+        let b = match ikind {
+            FileKind::Pipe(p, ..) => match self.pipe_peek(p, len, (iflags | oflags) & O_NONBLOCK != 0)? {
+                b if b.is_empty() => return Ok(0),
+                b => b,
+            },
+            FileKind::Reg => {
+                let mut b = vec![0; len];
+                let n = self.m.fs.read_at(ino, src, &mut b)?;
+                b.truncate(n);
+                if n == 0 {
+                    return Ok(0);
+                }
+                b
+            }
+            _ => return Err(Errno::EINVAL),
+        };
+        if okind == FileKind::Reg {
+            self.drop_suid(oino);
+        }
+        self.cpu.icount += b.len() as u64 >> COPY_SHIFT;
+        let n = self.sink(&okind, oflags, oino, dst, &b)?;
+        if let FileKind::Pipe(p, ..) = ikind {
+            if let Some(q) = self.m.pipes.get_mut(p) {
+                q.buf.drain(..n.min(q.buf.len()));
+                // What is left of a packet stays one.
+                let mut gone = n;
+                while let Some(p) = q.packets.front_mut() {
+                    if gone < *p as usize {
+                        *p -= gone as u32;
+                        break;
+                    }
+                    gone -= *p as usize;
+                    q.packets.pop_front();
+                }
+                q.wgen += 1;
+            }
+            self.m.wake(Chan::PipeW(p));
+        } else if off_in != 0 {
+            self.put_u64(off_in, src + n as u64)?;
+        } else if let Some(f) = self.m.files.get_mut(iid) {
+            f.pos = src + n as u64;
+        }
+        if okind == FileKind::Reg {
+            self.code_changed(oino);
+            if off_out != 0 {
+                self.put_u64(off_out, dst + n as u64)?;
+            } else if let Some(f) = self.m.files.get_mut(oid) {
+                f.pos = dst + n as u64;
+            }
+        }
+        Ok(n as u64)
+    }
+    fn pipe_peek(&mut self, p: u32, len: usize, nb: bool) -> Result<Vec<u8>, Errno> {
+        let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
+        if q.buf.is_empty() && q.writers > 0 {
+            return Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::PipeR(p)) });
+        }
+        Ok(q.buf.iter().take(len).copied().collect())
+    }
+    pub fn sys_tee(&mut self, inp: u64, out: u64, len: u64, flags: u64) -> Res {
+        if flags & !0xf != 0 {
+            return Err(Errno::EINVAL);
+        }
+        if len == 0 {
+            return Ok(0);
+        }
+        let (i, o) = (self.file(inp)?.1, self.file(out)?.1);
+        let nb = (i.flags | o.flags) & O_NONBLOCK != 0 || flags & 2 != 0;
+        let (FileKind::Pipe(p, true, _), FileKind::Pipe(q, _, true)) = (i.kind.clone(), o.kind.clone()) else {
+            let bad = crate::vfs::no_read(i.flags) || crate::vfs::no_write(o.flags);
+            return Err(if bad { Errno::EBADF } else { Errno::EINVAL });
+        };
+        if p == q {
+            return Err(Errno::EINVAL);
+        }
+        let b = self.pipe_peek(p, len.min(65536) as usize, nb)?;
+        if b.is_empty() {
+            return Ok(0);
+        }
+        let kind = FileKind::Pipe(q, false, true);
+        self.sink(&kind, if nb { O_NONBLOCK } else { 0 }, 0, 0, &b).map(|n| n as u64)
+    }
+    /// sendfile, and copy_file_range if `range` holds its flags: move `len` bytes between descriptors through host memory.
+    pub fn sys_sendfile(&mut self, out: u64, inp: u64, off_in: u64, off_out: u64, len: u64, range: Option<u64>) -> Res {
+        let copy_range = range.is_some();
+        let (oid, o) = self.file(out)?;
+        let (okind, oflags, oino) = (o.kind.clone(), o.flags, o.ino);
+        let (iid, i) = self.file(inp)?;
+        let (ino, ipos) = (i.ino, i.pos);
+        if !matches!(i.kind, FileKind::Reg) || (copy_range && okind != FileKind::Reg) {
+            return Err(Errno::EINVAL);
+        }
+        if crate::vfs::no_read(i.flags) || crate::vfs::no_write(oflags) {
+            return Err(Errno::EBADF);
+        }
+        let src = if off_in != 0 { self.get_u64(off_in)? } else { ipos };
+        let dst = if off_out != 0 { self.get_u64(off_out)? } else { self.m.files.get(oid).map_or(0, |f| f.pos) };
+        // As Linux: neither writes to what is open for appending, and programs then use write. We would overwrite the start.
+        // Looked at once, like there; a call that goes on after a wait has passed.
+        let append = self.done == 0 && oflags & O_APPEND != 0;
+        if range.is_some_and(|f| f as u32 != 0) {
+            return Err(Errno::EINVAL);
+        }
+        if append && copy_range {
+            return Err(Errno::EBADF);
+        }
+        if src > i64::MAX as u64 || dst > i64::MAX as u64 || append && !matches!(okind, FileKind::Pipe(..)) {
+            return Err(Errno::EINVAL);
+        }
+        if !copy_range && len > i64::MAX as u64 {
+            return Err(Errno::EINVAL);
+        }
+        let mut len = len;
+        let far = |at: u64| (at as i64).checked_add(len.min(0x7fff_f000) as i64).is_none();
+        if !copy_range && (far(src) || far(dst)) {
+            return Err(Errno::EINVAL);
+        }
+        if copy_range {
+            if src.checked_add(len).is_none() || dst.checked_add(len).is_none() {
+                return Err(Errno::EOVERFLOW);
+            }
+            // Only what there is counts and what the process may write, also for whether the two places overlap. At the
+            // limit it is too much, even if there is nothing to copy.
+            len = len.min(self.m.fs.stat(ino)?.size.saturating_sub(src));
+            let limit = self.proc().rlimits.get(1).map_or(u64::MAX, |r| r.0);
+            if self.done == 0 && dst >= limit {
+                return Err(self.too_long());
+            }
+            len = len.min(limit.saturating_sub(dst));
+            if ino == oino && src < dst.saturating_add(len) && dst < src.saturating_add(len) {
+                return Err(Errno::EINVAL);
+            }
+            // In one go, or the call would find its own copy behind the end when it goes on.
+            len = if ino == oino { len.min(STEP) } else { len };
+        }
+        let len = len.min(MAX_RW) as usize;
+        if self.did() > 0 && okind != FileKind::Reg {
+            return Ok(self.did());
+        }
+        let start = (self.done & !BUSY) as usize;
+        let mut done = start;
+        let mut b = vec![0u8; 65536.min(len)];
+        let mut fail = None;
+        while done < len {
+            let want = (len - done).min(b.len());
+            let n = self.m.fs.read_at(ino, src.saturating_add(done as u64), &mut b[..want])?;
+            if n == 0 {
+                break;
+            }
+            self.cpu.icount += n as u64 >> COPY_SHIFT;
+            // Not before there is something to write: Linux leaves a file alone that gets nothing.
+            if done == start && okind == FileKind::Reg {
+                self.drop_suid(oino);
+            }
+            let r = self.sink(&okind, oflags, oino, dst.saturating_add(done as u64), &b[..n]);
+            match r {
+                Ok(k) => {
+                    done += k;
+                    // The file takes no more: too long for the process, or no room.
+                    if k < n && okind == FileKind::Reg {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    fail = Some(e);
+                    break;
+                }
+            }
+            // Everything the host has to take is counted here, whoever is at the other end.
+            if done - start >= HOST_CHUNK && done < len && okind != FileKind::Reg {
+                fail = Some(MORE);
+                break;
+            }
+            if done - start >= STEP as usize && done < len {
+                fail = Some(MORE);
+                break;
+            }
+        }
+        if okind == FileKind::Reg {
+            self.code_changed(oino);
+        }
+        if done > start {
+            self.m.note(ino, crate::inotify::ACCESS);
+        }
+        match fail {
+            Some(e @ (BLOCK | MORE)) => {
+                self.done = done as u64 | if okind == FileKind::Reg { BUSY } else { 0 };
+                return Err(e);
+            }
+            Some(e) if done == 0 => return Err(e),
+            _ => {}
+        }
+        if off_in != 0 {
+            self.put_u64(off_in, src + done as u64)?;
+        } else if let Some(f) = self.m.files.get_mut(iid) {
+            f.pos = src + done as u64;
+        }
+        if off_out != 0 {
+            self.put_u64(off_out, dst + done as u64)?;
+        } else if okind == FileKind::Reg {
+            if let Some(f) = self.m.files.get_mut(oid) {
+                f.pos = dst + done as u64;
+            }
+        }
+        Ok(done as u64)
+    }
+
+    // ---- pipes and small descriptors ----
+    /// Install two new files and store their numbers as two ints.
+    pub fn install_pair(&mut self, a: u32, b: u32, out: u64, cloexec: bool) -> Res {
+        let x = match self.install(a, 0, cloexec) {
+            Ok(x) => x,
+            Err(e) => {
+                self.m.drop_file(b);
+                return Err(e);
+            }
+        };
+        let r = self.install(b, 0, cloexec).and_then(|y| match self.put_u64(out, x | y << 32) {
+            Ok(()) => Ok(0),
+            Err(e) => {
+                let _ = self.sys_close(y);
+                Err(e)
+            }
+        });
+        if r.is_err() {
+            let _ = self.sys_close(x);
+        }
+        r
+    }
+    pub fn sys_pipe2(&mut self, out: u64, flags: u32) -> Res {
+        if flags & !(O_CLOEXEC | O_NONBLOCK | O_DIRECT) != 0 {
+            return Err(Errno::EINVAL);
+        }
+        if self.m.no_more_queues() {
+            return Err(Errno::ENFILE);
+        }
+        let cap = self.m.buf_cap();
+        let p = self.m.pipes.insert(Pipe { cap, readers: 1, writers: 1, ropens: 1, wopens: 1, ..Default::default() });
+        let nb = flags & O_NONBLOCK;
+        let r = match self.m.new_file(FileKind::Pipe(p, true, false), nb, 0) {
+            Ok(r) => r,
+            Err(e) => {
+                self.m.pipes.remove(p);
+                return Err(e);
+            }
+        };
+        let w = match self.m.new_file(FileKind::Pipe(p, false, true), nb | (flags & O_DIRECT) | O_WRONLY, 0) {
+            Ok(w) => w,
+            Err(e) => {
+                self.m.drop_file(r);
+                self.m.pipes.remove(p);
+                return Err(e);
+            }
+        };
+        self.made(r, 0o600);
+        self.made(w, 0o600);
+        self.install_pair(r, w, out, flags & O_CLOEXEC != 0)
+    }
+    pub fn open_fifo(&mut self, ino: Ino, flags: u32) -> Result<u32, Errno> {
+        if flags & O_ACCMODE == 3 {
+            return Err(Errno::EINVAL);
+        }
+        let (r, w) = (flags & O_ACCMODE != O_WRONLY, flags & O_ACCMODE != 0);
+        let nb = flags & O_NONBLOCK != 0;
+        let have = self.m.pipes.iter().find(|p| p.1.fifo == ino).map(|p| p.0);
+        let peer = have.and_then(|p| self.m.pipes.get(p)).is_some_and(|q| (r && q.writers > 0) || (w && q.readers > 0));
+        if w && !r && nb && !peer {
+            return Err(Errno::ENXIO);
+        }
+        let cap = self.m.buf_cap();
+        let p = match have {
+            Some(p) => p,
+            None => {
+                self.m.fs.incref(ino);
+                self.m.pipes.insert(Pipe { cap, fifo: ino, ..Default::default() })
+            }
+        };
+        let q = self.m.pipes.get_mut(p).ok_or(Errno::ENXIO)?;
+        // While an open waits, its side already counts as present; `done` remembers that.
+        if !self.resumed {
+            q.readers += r as u32;
+            q.writers += w as u32;
+            q.ropens += r as u64;
+            q.wopens += w as u64;
+            self.done = (p as u64 + 1) << 32 | if r { q.wopens } else { q.ropens } as u32 as u64;
+        }
+        let met = peer || nb || (r && w) || if r { q.wopens } else { q.ropens } as u32 != self.done as u32;
+        // Only a new end is news. Otherwise two that wait here wake each other for ever (`PK_HERD=1`, for the test of `Tune::rounds`).
+        if !self.resumed || herd() {
+            self.m.wake(Chan::Fifo(p));
+        }
+        if !met {
+            return Err(self.block_on(Chan::Fifo(p)));
+        }
+        self.done = 0;
+        self.m.new_file(FileKind::Pipe(p, r, w), flags, ino).inspect_err(|_| self.m.drop_pipe(p, r, w))
+    }
+    /// A signal interrupted a waiting FIFO open.
+    pub fn fifo_abort(&mut self, done: u64, flags: u32) {
+        self.m.drop_pipe(((done >> 32) as u32).wrapping_sub(1), flags & O_ACCMODE != O_WRONLY, flags & O_ACCMODE != 0);
+    }
+    /// Like `new_fd`, but frees the object behind `kind` if no descriptor can be made.
+    pub fn new_obj(&mut self, kind: FileKind, flags: u32, cloexec: bool) -> Res {
+        match self.m.new_file(kind.clone(), flags, 0) {
+            Ok(f) => {
+                if let FileKind::Sock(_) = kind {
+                    self.made(f, 0o777);
+                }
+                self.install(f, 0, cloexec)
+            }
+            Err(e) => {
+                match kind {
+                    FileKind::Event(i) => drop(self.m.eventfds.remove(i)),
+                    FileKind::Timer(i) => drop(self.m.timerfds.remove(i)),
+                    FileKind::Epoll(i) => drop(self.m.epolls.remove(i)),
+                    FileKind::Sock(i) => drop(self.m.socks.remove(i)),
+                    _ => {}
+                }
+                Err(e)
+            }
+        }
+    }
+    pub fn sys_eventfd(&mut self, init: u64, flags: u32) -> Res {
+        if flags & !(O_CLOEXEC | O_NONBLOCK | 1) != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let e = self.m.eventfds.insert(EventFd { count: init as u32 as u64, sema: flags & 1 != 0, ..Default::default() });
+        self.new_obj(FileKind::Event(e), O_RDWR | flags & O_NONBLOCK, flags & O_CLOEXEC != 0)
+    }
+    pub fn sys_signalfd(&mut self, fd: u64, mask: u64, size: u64, flags: u32) -> Res {
+        if size != 8 || flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let m = self.get_u64(mask)? & !UNBLOCKABLE;
+        if fd as i32 == -1 {
+            return self.new_obj(FileKind::Signal(m), O_RDWR | flags & O_NONBLOCK, flags & O_CLOEXEC != 0);
+        }
+        let id = self.fd(fd)?;
+        let f = self.m.files.get_mut(id).ok_or(Errno::EBADF)?;
+        if !matches!(f.kind, FileKind::Signal(_)) {
+            return Err(Errno::EINVAL);
+        }
+        f.kind = FileKind::Signal(m);
+        Ok(fd)
+    }
+
+    // ---- readiness ----
+    /// (ready mask, read generation, write generation)
+    pub fn poll_file(&self, id: u32, depth: u32) -> (u32, u64, u64) {
+        let Some(f) = self.m.files.get(id) else { return (NVAL, 0, 0) };
+        match f.kind {
+            FileKind::Pipe(p, r, w) => {
+                let Some(q) = self.m.pipes.get(p) else { return (ERR, 0, 0) };
+                let mut m = 0;
+                if r {
+                    m |= if q.buf.is_empty() { 0 } else { RD };
+                    m |= if q.writers == 0 && q.wopens > 0 { HUP } else { 0 };
+                }
+                if w {
+                    m |= if self.m.pipe_room(q) >= PIPE_BUF { WR } else { 0 };
+                    m |= if q.readers == 0 { ERR } else { 0 };
+                }
+                (m, q.rgen, q.wgen)
+            }
+            FileKind::Sock(s) => self.sock_poll(s),
+            FileKind::Event(e) => self.m.eventfds.get(e).map_or((ERR, 0, 0), |e| {
+                // Counters, timers and signals know no bands.
+                let read = if e.notes.is_some() { RD } else { IN };
+                (if e.count > 0 { read } else { 0 } | if e.count < u64::MAX - 1 && e.notes.is_none() { OUT } else { 0 }, e.gen, e.gen)
+            }),
+            FileKind::Timer(t) => self.m.timerfds.get(t).map_or((ERR, 0, 0), |t| (if t.fired > 0 { IN } else { 0 }, t.gen, 0)),
+            FileKind::Signal(m) => {
+                let set = (self.task().pending.set | self.proc().pending.set) & m;
+                (if set != 0 { IN } else { 0 }, set, 0)
+            }
+            FileKind::Pidfd(p) => (if self.m.procs.get(p).is_none_or(|p| p.exit.is_some()) { RD } else { 0 }, 0, 0),
+            FileKind::Epoll(e) => {
+                let ready = depth < 3
+                    && self.m.epolls.get(e).is_some_and(|v| {
+                        v.iter().any(|i| {
+                            let (m, r, w) = self.poll_file(i.file, depth + 1);
+                            ep_ready(i, m, r, w) != 0
+                        })
+                    });
+                (if ready { RD } else { 0 }, 0, 0)
+            }
+            FileKind::Tty(t) => self.tty_poll(t, false),
+            FileKind::Ptm(t) => self.tty_poll(t, true),
+            FileKind::Path(_) => (NVAL, 0, 0),
+            _ => (RD | WR, 0, 0),
+        }
+    }
+    /// Register the wait channels whose events can change `poll_file(id)`.
+    pub fn wait_file(&mut self, id: u32, events: u32, depth: u32) {
+        let Some(f) = self.m.files.get(id) else { return };
+        let wr = events & WR != 0;
+        match f.kind {
+            FileKind::Pipe(p, r, w) => {
+                if r {
+                    self.chans.push(Chan::PipeR(p));
+                }
+                if w {
+                    self.chans.push(Chan::PipeW(p));
+                }
+            }
+            FileKind::Sock(s) => {
+                // Errors and hangups are reported on the read channel.
+                self.chans.push(Chan::SockR(s));
+                if wr {
+                    self.chans.push(Chan::SockW(s));
+                    // A datagram socket also waits for its partner's queue.
+                    if let Some(Peer::Sock(p)) = self.m.socks.get(s).filter(|s| s.ty == crate::net::DGRAM).map(|s| s.peer) {
+                        self.chans.push(Chan::SockW(p));
+                    }
+                }
+            }
+            FileKind::Event(e) => self.chans.push(Chan::Event(e)),
+            FileKind::Timer(t) => self.chans.push(Chan::Timer(t)),
+            FileKind::Signal(_) => {
+                let pid = self.pid();
+                self.chans.push(Chan::Signal(pid));
+            }
+            FileKind::Pidfd(p) => self.chans.push(Chan::Exit(p)),
+            FileKind::Epoll(e) if depth < 3 => {
+                // What another thread arms in it from now on counts too.
+                self.chans.push(Chan::Event(EP_CHAN | e));
+                for i in self.m.epolls.get(e).cloned().unwrap_or_default() {
+                    self.wait_file(i.file, i.events, depth + 1);
+                }
+            }
+            FileKind::Tty(t) => {
+                self.chans.push(Chan::TtyR(t));
+                if wr {
+                    self.chans.push(Chan::TtyW(t));
+                }
+            }
+            // The master reads what the slave writes.
+            FileKind::Ptm(t) => self.chans.push(Chan::TtyW(t)),
+            _ => {}
+        }
+    }
+    fn poll_mask(&mut self, mask: u64, size: u64) -> Result<(), Errno> {
+        if mask != 0 {
+            if size != 8 {
+                return Err(Errno::EINVAL);
+            }
+            let m = self.get_u64(mask)?;
+            self.temp_mask(m);
+        }
+        Ok(())
+    }
+    pub fn sys_ppoll(&mut self, fds: u64, n: u64, limit: Limit, mask: u64, size: u64) -> Res {
+        if n > self.fd_limit() as u64 {
+            return Err(Errno::EINVAL);
+        }
+        self.timeout(|k| k.rel_timeout(limit))?;
+        let mut b = vec![0u8; n as usize * 8];
+        self.get(fds, &mut b)?;
+        self.poll_mask(mask, size)?;
+        let mut ready = 0;
+        let mut waits = Vec::new();
+        for e in b.chunks_exact_mut(8) {
+            let fd = i32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+            let ev = u16::from_le_bytes([e[4], e[5]]) as u32;
+            let r = if fd < 0 {
+                0
+            } else {
+                match self.fd(fd as u64) {
+                    Ok(id) => {
+                        waits.push((id, ev));
+                        self.poll_file(id, 0).0 & (ev | ERR | HUP | NVAL)
+                    }
+                    Err(_) => NVAL,
+                }
+            };
+            e[6..8].copy_from_slice(&(r as u16).to_le_bytes());
+            ready += (r != 0) as u64;
+        }
+        if ready == 0 && !self.timed_out() {
+            for (id, ev) in waits {
+                self.wait_file(id, ev, 0);
+            }
+            return Err(BLOCK);
+        }
+        self.put(fds, &b)?;
+        self.put_left(limit);
+        Ok(ready)
+    }
+    pub fn sys_pselect(&mut self, n: u64, sets: [u64; 3], limit: Limit, sig: u64) -> Res {
+        let n = n as i32;
+        if n < 0 {
+            return Err(Errno::EINVAL);
+        }
+        let n = (n as usize).min(self.proc().fds.len().max(64));
+        self.timeout(|k| k.rel_timeout(limit))?;
+        let bytes = n.div_ceil(64) * 8;
+        let mut inp = [vec![0u8; bytes], vec![0u8; bytes], vec![0u8; bytes]];
+        for (s, v) in sets.iter().zip(&mut inp) {
+            if *s != 0 {
+                self.get(*s, v)?;
+            }
+        }
+        if sig != 0 {
+            let (p, sz) = (self.get_u64(sig)?, self.get_u64(sig.wrapping_add(8))?);
+            self.poll_mask(p, sz)?;
+        }
+        let mut out = [vec![0u8; bytes], vec![0u8; bytes], vec![0u8; bytes]];
+        let mut ready = 0;
+        let mut waits = Vec::new();
+        for fd in 0..n {
+            let has = |v: &Vec<u8>| v[fd / 8] >> (fd % 8) & 1 != 0;
+            let want = [has(&inp[0]), has(&inp[1]), has(&inp[2])];
+            if want == [false; 3] {
+                continue;
+            }
+            let id = self.fd(fd as u64)?;
+            let m = self.poll_file(id, 0).0;
+            for (i, bits) in [RD | HUP | ERR, WR | ERR, PRI].into_iter().enumerate() {
+                if want[i] && m & bits != 0 {
+                    out[i][fd / 8] |= 1 << (fd % 8);
+                    ready += 1;
+                }
+            }
+            waits.push((id, if want[1] { WR } else { 0 }));
+        }
+        if ready == 0 && !self.timed_out() {
+            for (id, ev) in waits {
+                self.wait_file(id, ev, 0);
+            }
+            return Err(BLOCK);
+        }
+        for (s, v) in sets.iter().zip(&out) {
+            if *s != 0 {
+                self.put(*s, v)?;
+            }
+        }
+        self.put_left(limit);
+        Ok(ready)
+    }
+    pub fn sys_epoll_create(&mut self, flags: u32) -> Res {
+        if flags & !O_CLOEXEC != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let e = self.m.epolls.insert(Vec::new());
+        self.new_obj(FileKind::Epoll(e), O_RDWR, flags != 0)
+    }
+    fn epoll(&self, fd: u64) -> Result<u32, Errno> {
+        match self.file(fd)?.1.kind {
+            FileKind::Epoll(e) => Ok(e),
+            _ => Err(Errno::EINVAL),
+        }
+    }
+    fn epoll_of(&self, file: u32) -> Option<u32> {
+        match self.m.files.get(file)?.kind {
+            FileKind::Epoll(e) => Some(e),
+            _ => None,
+        }
+    }
+    pub fn sys_epoll_ctl(&mut self, ep: u64, op: u64, fd: u64, ev: u64) -> Res {
+        // In this order: the event, both descriptors, whether one can wait for the thing at all, and then what is asked.
+        let (events, data) = if op as u32 == 2 {
+            (0, 0)
+        } else {
+            (self.get_u32(ev)? | ERR | HUP, self.get_u64(ev.wrapping_add(crate::arch::EPOLL.1 as u64))?)
+        }; // these two are always told
+        self.file(ep)?;
+        let (file, f) = self.file(fd)?;
+        if matches!(
+            f.kind,
+            FileKind::Reg
+                | FileKind::Dir
+                | FileKind::ProcDir(_)
+                | FileKind::Text(_)
+                | FileKind::ProcFile(_)
+                | FileKind::Maps(..)
+                | FileKind::IdMap(..)
+                | FileKind::Path(_)
+                | FileKind::Null
+                | FileKind::Zero
+                | FileKind::Full
+        ) {
+            return Err(Errno::EPERM);
+        }
+        let e = self.epoll(ep)?;
+        // Who shall be the only one to wake up is said when the descriptor is added, with few other wishes, and never changed.
+        let exclusive = events & 1 << 28 != 0;
+        if exclusive
+            && (op as u32 == 3
+                || op as u32 == 1
+                    && (matches!(f.kind, FileKind::Epoll(_)) || events & !(IN | OUT | ERR | HUP | 1 << 29 | ET | 1 << 28) != 0))
+        {
+            return Err(Errno::EINVAL);
+        }
+        if let FileKind::Epoll(inner) = f.kind {
+            // One level of nesting keeps readiness checks linear.
+            let nested = self.m.epolls.get(inner).is_some_and(|v| v.iter().any(|i| self.epoll_of(i.file).is_some()));
+            let held = self.m.epolls.iter().any(|(_, v)| v.iter().any(|i| self.epoll_of(i.file) == Some(e)));
+            if inner == e || nested || held {
+                return Err(if inner == e { Errno::EINVAL } else { Errno::ELOOP });
+            }
+        }
+        // Like max_user_watches. Counted only once this set is large.
+        let len = self.m.epolls.get(e).map_or(0, |v| v.len());
+        let full = op == 1 && len >= 64 && self.m.epolls.iter().map(|e| e.1.len()).sum::<usize>() >= WATCHES;
+        self.cpu.icount += len as u64 / 4;
+        // Items are charged by whole steps (`epoll_bytes`): a set about to take one more step needs room for it.
+        if op == 1 && len.saturating_add(1).is_multiple_of(crate::kern::ITEM_STEP) {
+            self.m.room_for(crate::kern::epoll_bytes(len.saturating_add(1)).saturating_sub(crate::kern::epoll_bytes(len)))?;
+        }
+        let v = self.m.epolls.get_mut(e).ok_or(Errno::EBADF)?;
+        let at = v.iter().position(|i| i.fd == fd as i32 && i.file == file);
+        match (op, at) {
+            (1, None) if full => return Err(Errno::ENOSPC),
+            (1, None) => v.push(EpItem { fd: fd as i32, file, events, data, seen: (0, 0) }),
+            (1, Some(_)) => return Err(Errno::EEXIST),
+            (2, Some(i)) => drop(v.remove(i)),
+            (3, Some(i)) if v[i].events & 1 << 28 != 0 => return Err(Errno::EINVAL),
+            (3, Some(i)) => {
+                let it = &mut v[i];
+                (it.events, it.data, it.seen) = (events, data, (0, 0));
+            }
+            (2 | 3, None) => return Err(Errno::ENOENT),
+            _ => return Err(Errno::EINVAL),
+        }
+        // Another thread may be waiting on the old set.
+        self.m.wake(Chan::Event(EP_CHAN | e));
+        Ok(0)
+    }
+    pub fn sys_epoll_wait(&mut self, ep: u64, out: u64, max: u64, mask: u64, size: u64) -> Res {
+        self.file(ep)?;
+        let max = max as i32;
+        if max <= 0 {
+            return Err(Errno::EINVAL);
+        }
+        Iov::one(out, max as u64 * crate::arch::EPOLL.0 as u64).outside()?;
+        let e = self.epoll(ep)?;
+        self.poll_mask(mask, size)?;
+        let n = self.m.epolls.get(e).map_or(0, |v| v.len());
+        self.cpu.icount += n as u64;
+        let mut got: Vec<(usize, u32, u64, u64, u64)> = Vec::new();
+        for i in 0..n {
+            let Some(it) = self.m.epolls.get(e).and_then(|v| v.get(i)) else { break };
+            let (m, r, w) = self.poll_file(it.file, 1);
+            let ev = ep_ready(it, m, r, w);
+            if ev != 0 {
+                got.push((i, ev, it.data, r, w));
+                if got.len() == max as usize {
+                    break;
+                }
+            }
+        }
+        if got.is_empty() {
+            if self.timed_out() {
+                return Ok(0);
+            }
+            for i in self.m.epolls.get(e).cloned().unwrap_or_default() {
+                self.wait_file(i.file, i.events, 1);
+            }
+            self.chans.push(Chan::Event(EP_CHAN | e));
+            return Err(BLOCK);
+        }
+        for (k, g) in got.iter().enumerate() {
+            const LEN: usize = crate::arch::EPOLL.0;
+            let mut b = [0u8; LEN];
+            b[..4].copy_from_slice(&g.1.to_le_bytes());
+            b[crate::arch::EPOLL.1..].copy_from_slice(&g.2.to_le_bytes());
+            self.put(out.wrapping_add((k * LEN) as u64), &b)?;
+        }
+        let full = got.len() < n && got.len() == max as usize;
+        let edgy = self.m.epolls.get(e).is_some_and(|v| got.iter().any(|g| v[g.0].events & (ET | ONESHOT) != 0));
+        if let Some(v) = (edgy || full).then(|| self.m.epolls.get_mut(e)).flatten() {
+            for g in &got {
+                let it = &mut v[g.0];
+                if g.1 & !WR != 0 {
+                    it.seen.0 = g.3.wrapping_add(1);
+                }
+                if g.1 & WR != 0 {
+                    it.seen.1 = g.4.wrapping_add(1);
+                }
+                if it.events & ONESHOT != 0 {
+                    it.events &= ET | ONESHOT;
+                }
+            }
+            if full {
+                // Start behind the last reported entry next time, so none starves.
+                v.rotate_left(got[got.len() - 1].0 + 1);
+            }
+        }
+        Ok(got.len() as u64)
+    }
+
+    // ---- fcntl, locks, ioctl ----
+    pub fn sys_fcntl(&mut self, fd: u64, cmd: u64, arg: u64) -> Res {
+        let (id, f) = self.file(fd)?;
+        let slot = fd as u32 as usize;
+        // Opened for its path alone: it can be copied and asked about, no more.
+        if matches!(f.kind, FileKind::Path(_)) && !matches!(cmd, 0..=3 | 1027 | 1030) {
+            return Err(Errno::EBADF);
+        }
+        match cmd {
+            0 => self.sys_dup(fd, arg, false),
+            1030 => self.sys_dup(fd, arg, true),
+            1 => Ok(self.proc().fds[slot].is_some_and(|f| f.cloexec) as u64),
+            2 => {
+                if let Some(f) = &mut Arc::make_mut(&mut self.proc_mut().fds)[slot] {
+                    f.cloexec = arg & 1 != 0;
+                }
+                Ok(0)
+            }
+            // O_LARGEFILE is there on whatever has been opened by a name, except for O_PATH.
+            3 => {
+                let named = f.ino != 0
+                    || !matches!(
+                        f.kind,
+                        FileKind::Pipe(..)
+                            | FileKind::HostOut(..)
+                            | FileKind::Sock(_)
+                            | FileKind::Event(_)
+                            | FileKind::Epoll(_)
+                            | FileKind::Timer(_)
+                            | FileKind::Signal(_)
+                            | FileKind::Pidfd(_)
+                    );
+                Ok((f.flags | if named && f.flags & O_PATH == 0 { 0o100000 } else { 0 }) as u64)
+            }
+            4 => {
+                const SET: u32 = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME | O_ASYNC;
+                if let Some(f) = self.m.files.get_mut(id) {
+                    f.flags = f.flags & !SET | arg as u32 & SET;
+                }
+                Ok(0)
+            }
+            5 | 36 => self.get_lock(id, arg, cmd == 36),
+            6 | 7 => {
+                let pid = self.pid();
+                self.set_lock(id, arg, LockOwner::Proc(pid), cmd == 7)
+            }
+            37 | 38 => self.set_lock(id, arg, LockOwner::File(id), cmd == 38),
+            8 | 10 => {
+                let v = arg as i32;
+                if cmd == 10 && !(0..=64).contains(&v) || cmd == 8 && v == i32::MIN {
+                    return Err(Errno::EINVAL);
+                }
+                let v = if cmd == 8 { self.rp_signed(v)? } else { v };
+                let there = v == 0
+                    || self.m.tasks.get(v.unsigned_abs()).is_some()
+                    || self.m.procs.iter().any(|(p, q)| if v > 0 { p == v as u32 } else { q.pgid == v.unsigned_abs() });
+                if cmd == 8 && !there {
+                    return Err(Errno::ESRCH);
+                }
+                if let Some(f) = self.m.files.get_mut(id) {
+                    *(if cmd == 8 { &mut f.owner } else { &mut f.sig }) = v;
+                }
+                Ok(0)
+            }
+            9 => Ok(if f.owner < 0 { -(self.vp(f.owner.unsigned_abs()) as i64) } else { self.vp(f.owner as u32) as i64 } as u64),
+            11 => Ok(f.sig as u64),
+            // Seals are accepted but not enforced.
+            1031 | 1032 => {
+                let FileKind::Pipe(p, ..) = f.kind else { return Err(Errno::EBADF) };
+                // As much for all pipes as an ordinary user gets on Linux (`pipe-user-pages-soft`), and with the same errno.
+                const ALL: usize = 64 << 20;
+                let roomy = self.m.buf_cap() >= 65536;
+                let others = if cmd == 1031 { self.m.pipes.iter().filter(|q| q.0 != p).map(|q| q.1.cap).sum() } else { 0 };
+                let q = self.m.pipes.get_mut(p).ok_or(Errno::EBADF)?;
+                if cmd == 1031 {
+                    let want = (arg as u32).max(4096).checked_next_power_of_two().ok_or(Errno::EINVAL)? as usize;
+                    if want > q.cap && (want > 1 << 20 || !roomy || others + want > ALL) {
+                        return Err(Errno::EPERM);
+                    }
+                    if want < q.buf.len() {
+                        return Err(Errno::EBUSY);
+                    }
+                    q.cap = want;
+                }
+                Ok(q.cap as u64)
+            }
+            // F_GETLEASE: none.
+            1025 if f.kind == FileKind::Reg => Ok(2),
+            // F_NOTIFY: only turning it off.
+            1026 if arg & 0x7fff_ffff == 0 => Ok(0),
+            1033 => self.add_seals(id, arg),
+            1034 => self.m.seals_of(f.ino).map(|s| s as u64).ok_or(Errno::EINVAL),
+            _ => Err(Errno::EINVAL),
+        }
+    }
+    fn read_flock(&mut self, id: u32, at: u64, ofd: bool) -> Result<(i16, u64, u64), Errno> {
+        let b: [u8; 32] = self.get_n(at)?;
+        if ofd && b[24..28] != [0; 4] {
+            return Err(Errno::EINVAL);
+        }
+        let ty = i16::from_le_bytes([b[0], b[1]]);
+        let wh = i16::from_le_bytes([b[2], b[3]]);
+        let start = i64::from_le_bytes(b[8..16].try_into().unwrap());
+        let len = i64::from_le_bytes(b[16..24].try_into().unwrap());
+        let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
+        if f.ino == 0 {
+            return Err(Errno::EINVAL);
+        }
+        let base = match wh {
+            0 => 0,
+            1 => f.pos as i64,
+            2 => self.m.fs.stat(f.ino)?.size as i64,
+            _ => return Err(Errno::EINVAL),
+        };
+        let mut s = base.checked_add(start).ok_or(Errno::EOVERFLOW)?;
+        let mut e = if len == 0 { i64::MAX } else { s.checked_add(len).ok_or(Errno::EOVERFLOW)? };
+        if len < 0 {
+            std::mem::swap(&mut s, &mut e);
+        }
+        if s < 0 || e <= s {
+            return Err(Errno::EINVAL);
+        }
+        Ok((ty, s as u64, if len == 0 { u64::MAX } else { e as u64 }))
+    }
+    fn conflict(&self, ino: Ino, s: u64, e: u64, excl: bool, owner: LockOwner) -> Option<Lock> {
+        let flock = |o: LockOwner| matches!(o, LockOwner::Flock(_));
+        let hit =
+            |l: &&Lock| l.ino == ino && l.owner != owner && flock(l.owner) == flock(owner) && l.start < e && s < l.end && (excl || l.excl);
+        self.m.locks.iter().filter(hit).min_by_key(|l| l.start).copied()
+    }
+    fn get_lock(&mut self, id: u32, at: u64, ofd: bool) -> Res {
+        let (ty, s, e) = self.read_flock(id, at, ofd)?;
+        if !matches!(ty, 0 | 1) {
+            return Err(Errno::EINVAL);
+        }
+        let ino = self.m.files.get(id).map_or(0, |f| f.ino);
+        let owner = if ofd { LockOwner::File(id) } else { LockOwner::Proc(self.pid()) };
+        match self.conflict(ino, s, e, ty == 1, owner) {
+            None => self.put(at, &2i16.to_le_bytes())?,
+            Some(l) => {
+                let mut b = [0u8; 28];
+                b[0] = l.excl as u8;
+                b[8..16].copy_from_slice(&l.start.to_le_bytes());
+                let len = if l.end == u64::MAX { 0 } else { l.end - l.start };
+                b[16..24].copy_from_slice(&len.to_le_bytes());
+                let pid = if let LockOwner::Proc(p) = l.owner { self.vp(p) as i32 } else { -1 };
+                b[24..28].copy_from_slice(&pid.to_le_bytes());
+                self.put(at, &b)?;
+            }
+        }
+        Ok(0)
+    }
+    fn set_lock(&mut self, id: u32, at: u64, owner: LockOwner, wait: bool) -> Res {
+        let (ty, s, e) = self.read_flock(id, at, matches!(owner, LockOwner::File(_)))?;
+        let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
+        match (ty, f.flags & O_ACCMODE) {
+            (0, O_WRONLY | 3) | (1, 0 | 3) => return Err(Errno::EBADF),
+            (0..=2, _) => {}
+            _ => return Err(Errno::EINVAL),
+        }
+        self.do_lock(f.ino, s, e, ty, owner, wait)
+    }
+    fn do_lock(&mut self, ino: Ino, s: u64, e: u64, ty: i16, owner: LockOwner, wait: bool) -> Res {
+        if ty != 2 {
+            let hit = self.conflict(ino, s, e, ty == 1, owner);
+            if hit.is_some() {
+                if !wait {
+                    return Err(Errno::EAGAIN);
+                }
+                if let (LockOwner::Proc(me), Some(Lock { owner: LockOwner::Proc(p), .. })) = (owner, hit) {
+                    if crate::sysv::lock_cycle(self.m, me, p) {
+                        return Err(Errno::EDEADLK);
+                    }
+                    self.proc_mut().lock_on = p;
+                }
+                return Err(self.block_on(Chan::Lock));
+            }
+            if self.m.locks.len() >= 16384 {
+                return Err(Errno::ENOLCK);
+            }
+        }
+        // Neighbours of the same kind become one lock.
+        let near = |l: &&Lock| ty != 2 && l.ino == ino && l.owner == owner && l.excl == (ty == 1) && l.end >= s && l.start <= e;
+        let (s, e) = self.m.locks.iter().filter(near).fold((s, e), |r, l| (r.0.min(l.start), r.1.max(l.end)));
+        // Replace the owner's coverage of the range.
+        let mut out = Vec::with_capacity(self.m.locks.len() + 2);
+        for l in self.m.locks.iter() {
+            if l.ino != ino || l.owner != owner || l.end <= s || l.start >= e {
+                out.push(*l);
+                continue;
+            }
+            if l.start < s {
+                out.push(Lock { end: s, ..*l });
+            }
+            if l.end > e {
+                out.push(Lock { start: e, ..*l });
+            }
+        }
+        if ty != 2 {
+            out.push(Lock { ino, start: s, end: e, excl: ty == 1, owner });
+        }
+        self.m.locks = Arc::new(out);
+        self.m.wake(Chan::Lock);
+        Ok(0)
+    }
+    pub fn sys_flock(&mut self, fd: u64, op: u64) -> Res {
+        let ty = match op as u32 & !4 {
+            1 => 0,
+            2 => 1,
+            8 => 2,
+            // LOCK_MAND: Linux ignores it since 5.18.
+            o if o & 32 != 0 => return Ok(0),
+            _ => return Err(Errno::EINVAL),
+        };
+        let (id, f) = self.file(fd)?;
+        let ino = f.ino;
+        if f.flags & O_PATH != 0 {
+            return Err(Errno::EBADF);
+        }
+        if ino == 0 {
+            return Err(Errno::EINVAL);
+        }
+        self.do_lock(ino, 0, u64::MAX, ty, LockOwner::Flock(id), op & 4 == 0)
+    }
+    pub fn sys_ioctl(&mut self, fd: u64, cmd: u32, arg: u64) -> Res {
+        let (id, f) = self.file(fd)?;
+        let (kind, ino, pos) = (f.kind.clone(), f.ino, f.pos);
+        if matches!(kind, FileKind::Path(_)) {
+            return Err(Errno::EBADF);
+        }
+        match cmd {
+            // FIONBIO, FIONCLEX, FIOCLEX, FIOASYNC, FIONREAD
+            0x5421 => {
+                let on = self.get_u32(arg)? != 0;
+                if let Some(f) = self.m.files.get_mut(id) {
+                    f.flags = f.flags & !O_NONBLOCK | if on { O_NONBLOCK } else { 0 };
+                }
+                return Ok(0);
+            }
+            // FICLONE, FICLONERANGE: two files here never share what they hold. Said as a file system without it does, so programs copy.
+            0x4004_9409 | 0x4020_940d => {
+                let from = if cmd == 0x4004_9409 { arg } else { self.get_u64(arg)? };
+                let from = self.file(from as u32 as u64)?.1;
+                let to = self.file(fd)?.1;
+                let on_disk = |f: &File| matches!(f.kind, FileKind::Reg | FileKind::Dir);
+                return Err(if !on_disk(from) || !on_disk(to) {
+                    Errno::EXDEV
+                } else if from.kind == FileKind::Dir || to.kind == FileKind::Dir {
+                    Errno::EISDIR
+                } else if crate::vfs::no_read(from.flags) || crate::vfs::no_write(to.flags) || to.flags & O_APPEND != 0 {
+                    Errno::EBADF
+                } else {
+                    Errno::ENOTSUP
+                });
+            }
+            0x5450 | 0x5451 => return self.sys_fcntl(fd, 2, (cmd == 0x5451) as u64),
+            // Kept, but SIGIO never comes. nginx asks for it on a pair of sockets, and does not depend on it.
+            0x5452 => {
+                let on = self.get_u32(arg)? != 0;
+                let able =
+                    matches!(kind, FileKind::Pipe(..) | FileKind::Sock(_) | FileKind::Tty(_) | FileKind::Ptm(_) | FileKind::HostOut(..))
+                        || matches!(kind, FileKind::Event(e) if self.notes_len(e).is_some());
+                if on && !able {
+                    return Err(Errno::ENOTTY);
+                }
+                if let Some(f) = self.m.files.get_mut(id) {
+                    f.flags = f.flags & !O_ASYNC | if on { O_ASYNC } else { 0 };
+                }
+                return Ok(0);
+            }
+            // FIGETBSZ
+            2 if ino != 0 => {
+                self.put_u32(arg, 4096)?;
+                return Ok(0);
+            }
+            0x541b => {
+                let n = match kind {
+                    FileKind::Pipe(p, ..) => self.m.pipes.get(p).map_or(0, |p| p.buf.len()),
+                    FileKind::Sock(s) if self.m.socks.get(s).is_some_and(|s| s.listening) => return Err(Errno::EINVAL),
+                    FileKind::Sock(s) => self.m.socks.get(s).map_or(0, |s| {
+                        if s.ty == 1 {
+                            s.rx.len()
+                        } else if s.ty == 5 {
+                            s.rq.iter().map(|m| m.data.len()).sum()
+                        } else {
+                            s.rq.front().map_or(0, |m| m.data.len())
+                        }
+                    }),
+                    FileKind::Reg => self.m.fs.stat(ino)?.size.saturating_sub(pos) as usize,
+                    FileKind::Tty(t) => self.m.ttys.get(t).map_or(0, |t| t.input.len()),
+                    FileKind::Ptm(t) => self.m.ttys.get(t).map_or(0, |t| t.output.len()),
+                    FileKind::Event(e) => self.notes_len(e).ok_or(Errno::ENOTTY)?,
+                    _ => return Err(Errno::ENOTTY),
+                };
+                self.put_u32(arg, n.min(i32::MAX as usize) as u32)?;
+                return Ok(0);
+            }
+            _ => {}
+        }
+        match kind {
+            FileKind::Tty(t) => self.tty_ioctl(t, false, cmd, arg),
+            FileKind::Ptm(t) => self.tty_ioctl(t, true, cmd, arg),
+            FileKind::Sock(s) if (0x8910..0x8950).contains(&cmd) => self.if_ioctl(s, cmd, arg),
+            FileKind::Path(_) => Err(Errno::EBADF),
+            _ => Err(Errno::ENOTTY),
+        }
+    }
+    /// Place of a descriptor, for fstatfs and fchdir.
+    pub fn fd_loc(&self, fd: u64) -> Result<Loc, Errno> {
+        let f = self.file(fd)?.1;
+        Ok(match f.kind {
+            FileKind::ProcDir(p) => Loc::proc(f.m, p),
+            FileKind::ProcFile(p) | FileKind::Maps(p, ..) => Loc::proc(f.m, p),
+            FileKind::Path(l) => l,
+            FileKind::Text(_) | FileKind::IdMap(..) => Loc::proc(f.m, P::File(0)),
+            _ if f.ino != 0 => Loc::fs(f.m, f.ino),
+            _ => return Err(Errno::ENOTDIR),
+        })
+    }
+}
+/// Wait channel of an epoll set itself, for changes made by other threads.
+const EP_CHAN: u32 = 1 << 31;
+
+fn ep_ready(i: &EpItem, m: u32, rgen: u64, wgen: u64) -> u32 {
+    let armed = i.events & 0x0fff_ffff;
+    if armed == 0 && i.events & ONESHOT != 0 {
+        return 0;
+    }
+    let ev = m & (armed | ERR | HUP);
+    if i.events & ET == 0 {
+        return ev;
+    }
+    // `seen` is the reported generation plus one, so zero means "never reported".
+    // Anything new makes the whole state reported, as on Linux.
+    let new = ev & !(WR | WRBAND) != 0 && rgen.wrapping_add(1) != i.seen.0 || ev & (WR | WRBAND) != 0 && wgen.wrapping_add(1) != i.seen.1;
+    if new {
+        ev
+    } else {
+        0
+    }
+}
+
+impl Machine {
+    /// What a pipe takes now.
+    pub fn pipe_room(&self, q: &Pipe) -> usize {
+        self.queue_room(q.cap.saturating_sub(q.buf.len()), q.buf.len())
+    }
+    pub fn pipe_push(&mut self, p: u32, data: &[u8]) -> usize {
+        self.weigh();
+        let room = self.pipes.get(p).map_or(0, |q| self.pipe_room(q));
+        let Some(q) = self.pipes.get_mut(p) else { return 0 };
+        if q.readers == 0 {
+            return 0;
+        }
+        let n = data.len().min(room);
+        if n > 0 {
+            q.buf.extend(&data[..n]);
+            if !q.packets.is_empty() {
+                q.packets.extend(packets(n));
+            }
+            q.rgen += 1;
+            self.wake(Chan::PipeR(p));
+        }
+        n
+    }
+}
+
+/// Sizes of the packets `n` bytes written at once to an O_DIRECT pipe are split into.
+fn packets(n: usize) -> impl Iterator<Item = u32> {
+    (0..n.div_ceil(PIPE_BUF)).map(move |i| (n - i * PIPE_BUF).min(PIPE_BUF) as u32)
+}

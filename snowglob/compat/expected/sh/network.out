@@ -1,0 +1,18 @@
+over tcp
+<p>page</p>
+e071f707df7bbeee2a6a1eb48011ddd0  -
+e071f707df7bbeee2a6a1eb48011ddd0  -
+missing: 1
+parallel 1 ok
+parallel 2 ok
+parallel 3 ok
+parallel 4 ok
+parallel 5 ok
+parallel 6 ok
+<p>page</p>
+server 143
+refused: 1
+refused: 1
+ping 0
+1
+[exit 0]

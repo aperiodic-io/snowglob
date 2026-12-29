@@ -1,0 +1,46 @@
+setsockopt(L, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) = 0
+bind(L, (void *)&a, sizeof a) = 0
+listen(L, 16) = 0
+getsockname(L, (void *)&g, &l) = 0
+port > 1023: yes
+127.0.0.1
+bind(o, (void *)&a, sizeof a) = -1 EADDRINUSE
+connect(c, (void *)&a, sizeof a) = 0
+connect(c, (void *)&a, sizeof a) = -1 EISCONN
+getpeername(c, (void *)&h, &l) = 0
+ntohs(h.sin_port) == port: yes
+g.sin_port != h.sin_port: yes
+setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one) = 0
+getsockopt(c, IPPROTO_TCP, TCP_NODELAY, &v, &l) = 0
+v != 0 = 1
+got = 300003
+sum = 37414800
+bye
+sender: exit 0
+server: exit 0
+ioctl(s, FIONREAD, &v) = 0
+v = 3
+recv(s, b, 2, MSG_PEEK | MSG_WAITALL) = 2
+setsockopt(c, SOL_SOCKET, SO_LINGER, &li, sizeof li) = 0
+read(s, b, 9) = 3
+read(s, b, 1) = -1 ECONNRESET
+read(s, b, 1) = 0
+write(s, "x", 1) = -1 EPIPE
+v == 0 || errno == EINPROGRESS: yes
+read(c, b, 1) = -1 EAGAIN
+getsockopt(c, SOL_SOCKET, SO_ERROR, &v, &l) = 0
+v = 0
+read(c, b, 1) = 0
+connect(c, (void *)&a, sizeof a) = -1 ECONNREFUSED
+write(c, "x", 1) = -1 EPIPE
+read(c, b, 1) = -1 ENOTCONN
+shutdown(c, SHUT_RDWR) = -1 ENOTCONN
+shutdown(0, 0) = -1 ENOTSOCK
+setsockopt(q[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) = 0
+read(q[0], b, 1) = -1 EAGAIN
+socket(AF_INET, 77, 0) = -1 EINVAL
+socket(99, SOCK_STREAM, 0) = -1 EAFNOSUPPORT
+setsockopt(c, SOL_SOCKET, 9999, &one, sizeof one) = -1 ENOPROTOOPT
+connect(c, (void *)&a, sizeof a) = -1 ENETUNREACH
+bind(c, (void *)&a, sizeof a) = -1 EADDRNOTAVAIL
+[exit 0]

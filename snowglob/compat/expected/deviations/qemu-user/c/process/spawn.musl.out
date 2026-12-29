@@ -1,0 +1,9 @@
+vfork: exit 3
+x = 1
+posix_spawn(&p, "/proc/self/exe", &fa, 0, a, environ) = 0
+spawn: exit 4
+out: "spawned child
+"
+posix_spawn(&p, "/missing", 0, 0, a, environ) = ENOENT
+exit from thread: exit 17
+[exit 0]

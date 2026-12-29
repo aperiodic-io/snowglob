@@ -1,0 +1,21 @@
+not executable: 126
+./s.sh 1 a b
+12
+/tmp/t/s.sh 1 x
+s.sh 1 y
+3 sourced
+replaced
+via exec
+#!/bin/sh
+no shebang arg
+127
+123456123456123456123456123456123456123456
+108894
+20000
+20000
+0
+argument over 128 KiB fails: 126
+21
+0
+1
+[exit 0]

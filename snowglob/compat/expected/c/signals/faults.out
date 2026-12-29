@@ -1,0 +1,21 @@
+sigaltstack(&ss, 0) = 0
+sigaltstack(0, &os) = 0
+os.ss_sp == alt: yes
+os.ss_flags = 0
+*(volatile int *)0x1234 = 1: SIGSEGV code 1 alt 1
+addr == (void *)0x1234: yes
+*(volatile char *)ro = 1: SIGSEGV code 2 alt 1
+addr == ro: yes
+((void (*)(void))nx)(): SIGSEGV code 2 alt 1
+addr == nx: yes
+*(volatile char *)e: SIGBUS code 2 alt 1
+addr == e: yes
+__asm__ volatile(".4byte 0"): SIGILL code 1 alt 1
+__asm__ volatile("ebreak"): SIGTRAP code 1 alt 1
+*(volatile int *)0x1234 = 1: SIGSEGV code 1 alt 0
+sigaltstack(&ss, 0) = -1 ENOMEM
+sigaltstack(&ss, 0) = 0
+blocked SIGSEGV: killed by SIGSEGV
+ignored SIGSEGV: killed by SIGSEGV
+stack overflow: killed by SIGSEGV
+[exit 0]

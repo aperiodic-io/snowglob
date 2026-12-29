@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "strict": true, "noEmit": true, "module": "nodenext", "target": "es2022", "lib": ["esnext"], "types": ["node"], "skipLibCheck": true },
+  "files": ["use.ts"]
+}

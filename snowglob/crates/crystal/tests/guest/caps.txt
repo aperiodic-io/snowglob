@@ -1,0 +1,253 @@
+start
+  root: uid 0 0 0 gid 0 0 0 eff 1fffeffffff perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 0 dump 1 nnp 0
+  status: 1 1 1 1 1
+capset to nothing
+set(0, 0, 0) = 0 
+  now: uid 0 0 0 gid 0 0 0 eff 0 perm 0 inh 0 bound 1fffeffffff amb 0 keep 0 dump 1 nnp 0
+  status: 1 1 1 1 1
+op("secret", O_RDONLY) = -1 EACCES
+op("secret", O_WRONLY) = -1 EACCES
+op("closed", O_RDONLY) = -1 EACCES
+op("mine", O_RDWR) = 0 
+chroot("/tmp") = -1 EPERM
+setuid(1000) = -1 EPERM
+setgid(5) = -1 EPERM
+syscall(SYS_setgroups, 1, (gid_t[]){5}) = -1 EPERM
+chown(at("mine"), 1, 1) = -1 EPERM
+chmod(at("secret"), 0644) = -1 EPERM
+mknod(at("dev"), S_IFCHR | 0600, makedev(1, 3)) = -1 EPERM
+unlink(at("sticky/a")) = 0 
+sethostname("x", 1) = -1 EPERM
+kill(getppid(), 0) = 0 
+setpriority(PRIO_PROCESS, 0, -5) = -1 EACCES
+prctl(PR_CAPBSET_DROP, 5) = -1 EPERM
+set(B(0), B(0), 0) = -1 EPERM
+set(0, 0, B(0)) = -1 EPERM
+access(at("secret"), R_OK) = -1 EACCES
+setuid(0) = 0 
+only effective dropped
+set(0, F, 0) = 0 
+op("secret", O_RDONLY) = -1 EACCES
+set(F, F, 0) = 0 
+op("secret", O_RDONLY) = 0 
+effective beyond permitted
+set(F, B(1), 0) = -1 EPERM
+read but not write
+set(B(CAP_DAC_READ_SEARCH), B(CAP_DAC_READ_SEARCH), 0) = 0 
+op("secret", O_RDONLY) = 0 
+op("secret", O_RDWR) = -1 EACCES
+op("closed", O_RDONLY) = 0 
+mkdir(at("closed/x"), 0755) = -1 EACCES
+override
+set(B(CAP_DAC_OVERRIDE), B(CAP_DAC_OVERRIDE), 0) = 0 
+op("secret", O_RDWR) = 0 
+chmod(at("secret"), 0600) = -1 EPERM
+mkdir(at("closed/x"), 0755) = 0 
+rmdir(at("closed/x")) = 0 
+access(at("secret"), X_OK) = -1 EACCES
+owner's rights
+set(B(CAP_FOWNER), B(CAP_FOWNER), 0) = 0 
+chmod(at("secret"), 0600) = 0 
+op("secret", O_RDONLY) = -1 EACCES
+utimensat(AT_FDCWD, at("secret"), (struct timespec[2]){{1, 0}, {1, 0}}, 0) = 0 
+chown(at("mine"), 1, -1) = -1 EPERM
+chown only
+set(B(CAP_CHOWN), B(CAP_CHOWN), 0) = 0 
+chown(at("mine"), 1, 1) = 0 
+chown(at("mine"), 0, 0) = 0 
+chmod(at("secret"), 0600) = -1 EPERM
+chown of a set-id file
+set(B(CAP_CHOWN), B(CAP_CHOWN), 0) = 0 
+chown(at("mine"), 0, 0) = -1 EPERM
+set-id bits when writing
+  106755
+  100755
+setuid only
+set(B(CAP_SETUID), B(CAP_SETUID), 0) = 0 
+setgid(5) = -1 EPERM
+setuid(1000) = 0 
+  now: uid 1000 1000 1000 gid 0 0 0 eff 0 perm 0 inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+setuid(0) = -1 EPERM
+setgid only
+set(B(CAP_SETGID), B(CAP_SETGID), 0) = 0 
+setuid(1000) = -1 EPERM
+syscall(SYS_setgroups, 1, (gid_t[]){5}) = 0 
+setgid(5) = 0 
+  now: uid 0 0 0 gid 5 5 5 eff 40 perm 40 inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+setuid
+setuid(1000) = 0 
+  now: uid 1000 1000 1000 gid 0 0 0 eff 0 perm 0 inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+setuid(0) = -1 EPERM
+op("secret", O_RDONLY) = 0 
+op("mine", O_RDWR) = -1 EACCES
+set(0, 0, 0) = 0 
+set(1, 1, 0) = -1 EPERM
+seteuid and back
+seteuid(1000) = 0 
+  away: uid 0 1000 0 gid 0 0 0 eff 0 perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+op("closed", O_RDONLY) = 0 
+chown(at("mine"), 1, 1) = -1 EPERM
+seteuid(0) = 0 
+  back: uid 0 0 0 gid 0 0 0 eff 1fffeffffff perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+op("secret", O_RDONLY) = 0 
+setresuid keeps root in saved
+setresuid(1000, 1000, 0) = 0 
+  now: uid 1000 1000 0 gid 0 0 0 eff 0 perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+setuid(0) = 0 
+  back: uid 1000 0 0 gid 0 0 0 eff 1fffeffffff perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+keepcaps
+prctl(PR_SET_KEEPCAPS, 1) = 0 
+prctl(PR_SET_KEEPCAPS, 2) = -1 EINVAL
+setuid(1000) = 0 
+  now: uid 1000 1000 1000 gid 0 0 0 eff 0 perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 1 dump 0 nnp 0
+  status: 1 1 1 1 1
+chown(at("mine"), 0, 0) = -1 EPERM
+set(F, F, 0) = 0 
+chown(at("mine"), 0, 0) = 0 
+bounding
+prctl(PR_CAPBSET_DROP, CAP_KILL) = 0 
+prctl(PR_CAPBSET_DROP, 99) = -1 EINVAL
+prctl(PR_CAPBSET_READ, CAP_KILL) = 0 
+prctl(PR_CAPBSET_READ, 99) = -1 EINVAL
+  now: uid 0 0 0 gid 0 0 0 eff 1fffeffffff perm 1fffeffffff inh 0 bound 1fffeffffdf amb 0 keep 0 dump 1 nnp 0
+  status: 1 1 1 1 1
+set(F, F, B(CAP_KILL)) = -1 EPERM
+set(F, F & ~B(CAP_KILL), 0) = -1 EPERM
+set(F & ~B(CAP_KILL), F & ~B(CAP_KILL), 0) = 0 
+set(F & ~B(CAP_KILL), F & ~B(CAP_KILL), B(CAP_KILL)) = -1 EPERM
+ambient
+prctl(PR_CAP_AMBIENT, 2, CAP_KILL, 0, 0) = -1 EPERM
+set(F, F, B(CAP_KILL) | B(CAP_CHOWN)) = 0 
+prctl(PR_CAP_AMBIENT, 2, CAP_KILL, 0, 0) = 0 
+prctl(PR_CAP_AMBIENT, 2, CAP_CHOWN, 0, 0) = 0 
+prctl(PR_CAP_AMBIENT, 2, 99, 0, 0) = -1 EINVAL
+prctl(PR_CAP_AMBIENT, 1, CAP_KILL, 0, 0) = 1 
+prctl(PR_CAP_AMBIENT, 9, 0, 0, 0) = -1 EINVAL
+  raised: uid 0 0 0 gid 0 0 0 eff 1fffeffffff perm 1fffeffffff inh 21 bound 1fffeffffff amb 21 keep 0 dump 1 nnp 0
+  status: 1 1 1 1 1
+prctl(PR_CAP_AMBIENT, 3, CAP_KILL, 0, 0) = 0 
+set(F, F, 0) = 0 
+  inheritable gone: uid 0 0 0 gid 0 0 0 eff 1fffeffffff perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 0 dump 1 nnp 0
+  status: 1 1 1 1 1
+prctl(PR_CAP_AMBIENT, 4, 0, 0, 0) = 0 
+dumpable
+prctl(PR_SET_DUMPABLE, 2) = -1 EINVAL
+prctl(PR_SET_DUMPABLE, 0) = 0 
+prctl(PR_GET_DUMPABLE) = 0 
+prctl(PR_SET_DUMPABLE, 1) = 0 
+prctl(PR_GET_DUMPABLE) = 1 
+no new privileges
+prctl(PR_SET_NO_NEW_PRIVS, 0, 0, 0, 0) = -1 EINVAL
+prctl(PR_SET_NO_NEW_PRIVS, 1, 1, 0, 0) = -1 EINVAL
+prctl(PR_GET_NO_NEW_PRIVS, 1, 0, 0, 0) = -1 EINVAL
+prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) = 0 
+prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) = 1 
+others
+kill(k, 0) = 0 
+syscall(SYS_prlimit64, k, RLIMIT_CORE, 0, &l) = -1 EPERM
+kill(k, 0) = -1 EPERM
+syscall(SYS_tkill, k, 0) = -1 EPERM
+syscall(SYS_prlimit64, k, RLIMIT_CORE, 0, &l) = -1 EPERM
+syscall(SYS_get_robust_list, k, &h, &n) = -1 EPERM
+kill(k, 0) = 0 
+syscall(SYS_prlimit64, k, RLIMIT_CORE, 0, &l) = 0 
+kill(getppid(), 0) = -1 EPERM
+system V objects
+semctl(s, 0, GETVAL) = -1 EACCES
+shmat(m, 0, SHM_RDONLY) == (void *)-1 = 1 
+semctl(s, 0, IPC_RMID) = -1 EPERM
+shmctl(m, IPC_RMID, 0) = -1 EPERM
+semctl(s, 0, IPC_RMID) = 0 
+shmctl(m, IPC_RMID, 0) = 0 
+exec: root stays root
+  secure 0
+  after exec: uid 0 0 0 gid 0 0 0 eff 1fffeffffff perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 0 dump 1 nnp 0
+  status: 1 1 1 1 1
+exec: root gets dropped rights back
+  secure 0
+  after exec: uid 0 0 0 gid 0 0 0 eff 1fffeffffff perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+exec: but not beyond the bounding set
+  secure 0
+  after exec: uid 0 0 0 gid 0 0 0 eff 20 perm 20 inh 0 bound 20 amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+exec: nor with no_new_privs
+  secure 0
+  after exec: uid 0 0 0 gid 0 0 0 eff 20 perm 20 inh 0 bound 1fffeffffff amb 0 keep 0 dump 1 nnp 1
+  status: 1 1 1 1 1
+exec: user
+  secure 0
+  after exec: uid 1000 1000 1000 gid 1000 1000 1000 eff 0 perm 0 inh 0 bound 1fffeffffff amb 0 keep 0 dump 1 nnp 0
+  status: 1 1 1 1 1
+exec: user, unreadable program
+  secure 0
+  after exec: uid 1000 1000 1000 gid 1000 1000 1000 eff 0 perm 0 inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+exec: user, set-uid root
+  secure 1
+  after exec: uid 1000 0 0 gid 1000 1000 1000 eff 1fffeffffff perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+exec: user, set-uid root, no_new_privs
+  secure 0
+  after exec: uid 1000 1000 1000 gid 1000 1000 1000 eff 0 perm 0 inh 0 bound 1fffeffffff amb 0 keep 0 dump 1 nnp 1
+  status: 1 1 1 1 1
+exec: user, set-uid root, bounded
+  secure 1
+  after exec: uid 1000 0 0 gid 1000 1000 1000 eff 1fffeffffdf perm 1fffeffffdf inh 0 bound 1fffeffffdf amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+exec: root, set-uid user
+  secure 1
+  after exec: uid 0 1000 1000 gid 0 0 0 eff 0 perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+exec: user, set-gid
+  secure 1
+  after exec: uid 5 5 5 gid 5 1000 1000 eff 0 perm 0 inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+exec: ambient
+prctl(PR_CAP_AMBIENT, 2, CAP_KILL, 0, 0) = 0 
+  secure 0
+  after exec: uid 1000 1000 1000 gid 1000 1000 1000 eff 20 perm 20 inh 20 bound 1fffeffffff amb 20 keep 0 dump 1 nnp 0
+  status: 1 1 1 1 1
+exec: ambient, set-uid root
+  secure 1
+  after exec: uid 1000 0 0 gid 1000 1000 1000 eff 1fffeffffff perm 1fffeffffff inh 20 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+exec: keepcaps ends
+  secure 0
+  after exec: uid 1000 1000 1000 gid 1000 1000 1000 eff 0 perm 0 inh 0 bound 1fffeffffff amb 0 keep 0 dump 1 nnp 0
+  status: 1 1 1 1 1
+exec: effective user only
+  secure 1
+  after exec: uid 0 1000 1000 gid 0 0 0 eff 0 perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+exec: script
+  secure 1
+  after exec: uid 1000 0 0 gid 1000 1000 1000 eff 1fffeffffff perm 1fffeffffff inh 0 bound 1fffeffffff amb 0 keep 0 dump 0 nnp 0
+  status: 1 1 1 1 1
+proc: not dumpable
+stat(b, &s) = 0 
+  owner 0
+readlink(b, l, 255) > 0 = 1 
+readlink(b, l, 255) > 0 = 0 
+open(b, O_RDONLY) >= 0 = 0 
+open(b, O_RDONLY) >= 0 = 1 
+readlink("/proc/self/exe", l, 255) > 0 = 1 
+open("/proc/self/environ", O_RDONLY) >= 0 = 0 
+readlink(b, l, 255) > 0 = 0 
+proc: dumpable
+stat(b, &s) = 0 
+  owner 1000
+readlink(b, l, 255) > 0 = 1 
+readlink(b, l, 255) > 0 = 1 
+open(b, O_RDONLY) >= 0 = 1 
+open(b, O_RDONLY) >= 0 = 1 
+readlink("/proc/self/exe", l, 255) > 0 = 1 
+open("/proc/self/environ", O_RDONLY) >= 0 = 0 
+readlink(b, l, 255) > 0 = 0 

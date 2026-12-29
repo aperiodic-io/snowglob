@@ -1,0 +1,46 @@
+socketpair(AF_UNIX, SOCK_STREAM, 0, s) = 0
+write(s[0], "abcdef", 6) = 6
+recv(s[1], b, 3, MSG_PEEK) = 3
+read(s[1], b, 100) = 6
+abcdef
+recv(s[1], b, 1, MSG_DONTWAIT) = -1 EAGAIN
+shutdown(s[0], SHUT_WR) = 0
+read(s[1], b, 1) = 0
+write(s[0], "x", 1) = -1 EPIPE
+write(s[1], "back", 4) = 4
+read(s[0], b, 9) = 4
+read(s[0], b, 1) = 0
+send(s[0], "x", 1, MSG_NOSIGNAL) = -1 EPIPE
+fcntl(L, F_GETFD) = 1
+connect(L, (void *)&a, sizeof a) = -1 ENOENT
+bind(L, (void *)&a, sizeof a) = 0
+bind(L, (void *)&a, sizeof a) = -1 EADDRINUSE
+bind(c, (void *)&a, sizeof a) = -1 EADDRINUSE
+connect(c, (void *)&a, sizeof a) = -1 ECONNREFUSED
+accept(L, 0, 0) = -1 EINVAL
+listen(L, 5) = 0
+stat("sock", &st) = 0
+S_ISSOCK(st.st_mode): yes
+open("sock", O_RDWR) = -1 ENXIO
+l = 2
+getsockopt(n, SOL_SOCKET, SO_PEERCRED, &u, &l) = 0
+u.pid == p: yes
+u.uid = 0
+sendfd(n, f) = 1
+fcntl(fd, F_GETFD) = 1
+read(n, b, 100) = 4
+client: exit 0
+f: "written through a passed descriptor"
+read(n, b, 1) = 0
+getsockname(n, (void *)&g, &l) = 0
+sock
+unlink("sock") = 0
+connect(c, (void *)&a, sizeof a) = -1 ENOENT
+bind(A, (void *)&x, 11) = 0
+listen(A, 1) = 0
+connect(c, (void *)&x, 11) = 0
+connect(c, (void *)&x, 11) = -1 EISCONN
+accept(n, 0, 0) = -1 EINVAL
+connect(n, (void *)&x, 0) = -1 EINVAL
+connect(c, (void *)&a, 1) = -1 EINVAL
+[exit 0]

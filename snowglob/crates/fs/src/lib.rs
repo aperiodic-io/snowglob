@@ -1,0 +1,1117 @@
+//! Persistent in-memory POSIX filesystem.
+//!
+//! An [`Fs`] is a value: `clone` is O(1) and is a snapshot. Inodes live in two layers. The *base*
+//! is a flat immutable table shared by everything cloned from a template; looking something up in
+//! it touches no reference count. The *delta* is a persistent radix tree holding what changed.
+//! File contents are `PageMap`s, so mappings share frames with the file.
+//!
+//! The caller is trusted, its arguments are not: they come from a hostile guest. No argument value
+//! may panic.
+mod codec;
+mod dir;
+mod ns;
+mod radix;
+mod types;
+
+pub use codec::{decode_page_map, encode_page_map, hash, PageSink, PageSource};
+pub use ns::{DirEntry, ReadDir, Target};
+pub use types::*;
+
+use dir::Dir;
+use radix::Radix;
+use snowglob_flake::{held::Held, Frame, PageMap, Unread, MAX_PAGES, PAGE_SIZE};
+use std::collections::hash_map::{Entry as MapEntry, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::Arc;
+
+const PAGE: u64 = PAGE_SIZE as u64;
+/// Largest file size.
+pub const MAX_SIZE: u64 = MAX_PAGES * PAGE;
+/// Symlinks at least this long are charged one page.
+const LONG_LINK: usize = 128;
+
+#[derive(Clone)]
+enum Body {
+    File(PageMap),
+    Dir(Dir),
+    Link(Arc<[u8]>),
+    Special,
+}
+/// What an inode takes: itself, its place in the table and the text of a link, whose copies share it but count again.
+fn weight(b: &Body) -> Held {
+    Held::new(size_of::<Inode>() + 40 + if let Body::Link(t) = b { t.len() } else { 0 })
+}
+#[derive(Clone)]
+struct Inode {
+    stat: Stat,
+    /// Directory holding (one of) the names of this inode, and the key of that name. Exact for
+    /// directories; for files it may be stale and is checked on use.
+    parent: Ino,
+    key: u64,
+    body: Body,
+    /// Only its coming and going counts.
+    #[allow(dead_code)]
+    held: Held,
+}
+impl Inode {
+    fn dir(&self) -> Result<&Dir, Errno> {
+        match &self.body {
+            Body::Dir(d) => Ok(d),
+            _ => Err(Errno::ENOTDIR),
+        }
+    }
+    fn file(&self) -> Option<&PageMap> {
+        match &self.body {
+            Body::File(m) => Some(m),
+            _ => None,
+        }
+    }
+    fn not_file(&self) -> Errno {
+        if self.stat.kind == Kind::Dir {
+            Errno::EISDIR
+        } else {
+            Errno::EINVAL
+        }
+    }
+}
+
+/// Frozen inode table.
+#[derive(Default)]
+struct Base {
+    /// Sorted by inode number.
+    inodes: Vec<Inode>,
+    /// Position + 1 in `inodes` by inode number, or 0. Covers the dense low numbers only.
+    index: Vec<u32>,
+    /// Fingerprint, so that a delta is not applied to the wrong template.
+    tag: u64,
+}
+impl Base {
+    fn new(inodes: Vec<Inode>) -> Base {
+        let max = inodes.last().map_or(0, |i| i.stat.ino);
+        let mut index = vec![0; max.saturating_add(1).min(8 * inodes.len() as u64 + 1024) as usize];
+        let mut tag = 0;
+        for (p, i) in inodes.iter().enumerate() {
+            if let Some(e) = index.get_mut(i.stat.ino as usize) {
+                *e = p as u32 + 1;
+            }
+            tag = mix(tag, i);
+        }
+        Base { inodes, index, tag }
+    }
+    fn get(&self, ino: Ino) -> Option<&Inode> {
+        match self.index.get(ino as usize) {
+            Some(&p) => self.inodes.get((p as usize).wrapping_sub(1)),
+            None => self.inodes.binary_search_by_key(&ino, |i| i.stat.ino).ok().map(|p| &self.inodes[p]),
+        }
+    }
+}
+fn mix(h: u64, i: &Inode) -> u64 {
+    let s = &i.stat;
+    let len = i.dir().map_or(0, Dir::len) as u64;
+    [s.ino, s.st_mode() as u64, s.uid as u64, s.gid as u64, s.nlink as u64, s.size, s.pages, s.mtime as u64, s.ctime as u64, len]
+        .iter()
+        .fold(h, |h, x| codec::fold(h ^ x, 0x9E37_79B9_7F4A_7C15))
+}
+
+#[derive(Clone)]
+enum Slot {
+    /// Present in the base, deleted since.
+    Gone,
+    Live(Arc<Inode>),
+}
+
+/// See the crate documentation.
+#[derive(Clone)]
+pub struct Fs {
+    base: Option<Arc<Base>>,
+    delta: Radix<Slot>,
+    /// Open-file and mapping references, kept apart so that opening a file does not copy its inode.
+    /// A zero stays until the inode is deleted: reopening a file then allocates nothing.
+    refs: Radix<u32>,
+    next: Ino,
+    now: i64,
+    limits: Limits,
+    usage: Usage,
+    /// Bytes that files in memory may have. Not part of a snapshot: the owner knows what else is in memory.
+    memory: u64,
+    epoch: u64,
+    moved: Moved,
+    unread: Lost,
+}
+/// A page of this machine could not be read. A copy finds out by itself: it may be there again.
+#[derive(Default)]
+struct Lost(AtomicBool);
+impl Clone for Lost {
+    fn clone(&self) -> Lost {
+        Lost::default()
+    }
+}
+
+impl Default for Fs {
+    fn default() -> Fs {
+        Fs::new()
+    }
+}
+
+/// Which list of moves this is: positions in one say nothing about another. Whoever maps pages of files remembers `Fs::log` beside his position.
+struct Line {
+    id: u64,
+    /// How often it was copied: then no page is ours alone any more.
+    copies: AtomicU64,
+    /// The lists it was copied from, the nearest first, and how long each was then.
+    from: [(u64, u64); 4],
+}
+impl Default for Line {
+    fn default() -> Line {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Line { id: NEXT.fetch_add(1, Relaxed), copies: AtomicU64::new(0), from: [(0, 0); 4] }
+    }
+}
+/// Pages replaced or removed so far, for whoever maps pages of files. Positions go on across a `freeze`. In pieces, which copies
+/// share: a session keeps up to 64 earlier states, and each would otherwise have the whole list, 256 KiB that nobody counts.
+#[derive(Default)]
+struct Moved {
+    line: Line,
+    start: u64,
+    full: Vec<Arc<Vec<(Ino, u64)>>>,
+    last: Arc<Vec<(Ino, u64)>>,
+}
+impl Clone for Moved {
+    fn clone(&self) -> Moved {
+        snowglob_flake::may_copy();
+        self.line.copies.fetch_add(1, Relaxed);
+        let [a, b, c, _] = self.line.from;
+        let line = Line { from: [(self.line.id, self.len()), a, b, c], ..Line::default() };
+        Moved { line, start: self.start, full: self.full.clone(), last: self.last.clone() }
+    }
+}
+impl Moved {
+    /// A guest makes entries for nothing, by growing and cutting a file, so there is an end to them.
+    const MAX: usize = 1 << 14;
+    const PIECE: usize = 128;
+    /// Who follows closely never notices that old entries go; who is behind them has to start afresh.
+    fn note(&mut self, new: impl IntoIterator<Item = (Ino, u64)>) {
+        for e in new {
+            if self.last.len() == Moved::PIECE {
+                self.full.push(std::mem::take(&mut self.last));
+                if self.full.len() == Moved::MAX / Moved::PIECE {
+                    self.full.drain(..Moved::MAX / Moved::PIECE / 2);
+                    self.start += Moved::MAX as u64 / 2;
+                }
+            }
+            Arc::make_mut(&mut self.last).push(e);
+        }
+    }
+    fn len(&self) -> u64 {
+        self.start + (self.full.len() * Moved::PIECE + self.last.len()) as u64
+    }
+    fn since(&self, at: u64) -> Option<impl Iterator<Item = (Ino, u64)> + '_> {
+        let at = at.checked_sub(self.start).filter(|_| at <= self.len())? as usize;
+        let pieces = self.full.iter().skip(at / Moved::PIECE).chain([&self.last]);
+        // Beyond the full ones there is only the last.
+        let skip = at - (at / Moved::PIECE).min(self.full.len()) * Moved::PIECE;
+        Some(pieces.flat_map(|p| p.iter().copied()).skip(skip))
+    }
+}
+impl Fs {
+    fn note_moved(&mut self, ino: Ino, page: u64) {
+        // Only the native engine maps pages elsewhere and has to follow them one by one.
+        if cfg!(feature = "native") {
+            self.moved.note([(ino, page)]);
+        }
+    }
+    /// Pages replaced or removed since position `at`; page `u64::MAX` is any page of the file.
+    /// `None` if that is no longer known: any page of any file.
+    pub fn moved_since(&self, at: u64) -> Option<impl Iterator<Item = (Ino, u64)> + '_> {
+        self.moved.since(at)
+    }
+    pub fn moved_len(&self) -> u64 {
+        self.moved.len()
+    }
+    /// Which list of moves it has, and how often it was copied. Another list: what is remembered of pages of files is good for nothing, but see
+    /// `knows`. More copies: no right to write to such a page is left.
+    #[inline]
+    pub fn log(&self) -> (u64, u64) {
+        (self.moved.line.id, self.moved.line.copies.load(Relaxed))
+    }
+    /// Does our list hold all that the list `id` held up to position `at`?
+    pub fn knows(&self, id: u64, at: u64) -> bool {
+        id == self.moved.line.id || self.moved.line.from.iter().any(|f| id != 0 && f.0 == id && at <= f.1)
+    }
+    /// Just "/" (ino 1, mode 0755, root).
+    pub fn new() -> Fs {
+        let mut fs = Fs {
+            base: None,
+            delta: Radix::default(),
+            refs: Radix::default(),
+            next: 0,
+            now: 0,
+            limits: Limits::default(),
+            usage: Usage::default(),
+            memory: u64::MAX,
+            epoch: 0,
+            moved: Moved::default(),
+            unread: Lost::default(),
+        };
+        let root = fs.alloc(false, Kind::Dir, 0o755, (0, 0), 0, Body::Dir(Dir::default()));
+        debug_assert_eq!(root, Ok(ROOT));
+        if let Some(r) = fs.inode_mut(ROOT) {
+            r.stat.nlink = 2;
+            r.parent = ROOT;
+        }
+        fs
+    }
+
+    fn inode(&self, ino: Ino) -> Option<&Inode> {
+        match self.delta.get(ino) {
+            Some(Slot::Live(i)) => Some(i),
+            Some(Slot::Gone) => None,
+            None => self.base.as_ref()?.get(ino),
+        }
+    }
+    fn node(&self, ino: Ino) -> Result<&Inode, Errno> {
+        self.inode(ino).ok_or(Errno::ENOENT)
+    }
+    fn inode_mut(&mut self, ino: Ino) -> Option<&mut Inode> {
+        Fs::writable(&self.base, &mut self.delta, ino)
+    }
+    /// `inode_mut` that leaves the other fields free to use.
+    fn writable<'a>(base: &Option<Arc<Base>>, delta: &'a mut Radix<Slot>, ino: Ino) -> Option<&'a mut Inode> {
+        let copy = || Some(Slot::Live(Arc::new(base.as_ref()?.get(ino)?.clone())));
+        match delta.get_mut_or(ino, copy)? {
+            Slot::Live(i) => Some(Arc::make_mut(i)),
+            Slot::Gone => None,
+        }
+    }
+    /// Contents of the files that no copy of this file system has too. The maps may still share pages with others.
+    pub fn own_files(&self) -> Vec<&PageMap> {
+        let mut v = vec![];
+        self.delta.for_each_own(&mut |s| {
+            if let Slot::Live(i) = s {
+                v.extend(i.file().filter(|_| Arc::strong_count(i) == 1));
+            }
+        });
+        v
+    }
+    pub fn all_inodes(&self) -> Vec<Ino> {
+        self.inodes().into_iter().map(|i| i.stat.ino).collect()
+    }
+    /// All live inodes in ascending order.
+    fn inodes(&self) -> Vec<&Inode> {
+        let mut changed = Vec::new();
+        self.delta.for_each(&mut |k, s| changed.push((k, s)));
+        let base = self.base.as_ref().map_or(&[][..], |b| &b.inodes);
+        let mut out = Vec::with_capacity(base.len() + changed.len());
+        let mut b = base.iter().peekable();
+        for (k, s) in changed {
+            while let Some(i) = b.next_if(|i| i.stat.ino < k) {
+                out.push(i);
+            }
+            b.next_if(|i| i.stat.ino == k);
+            if let Slot::Live(i) = s {
+                out.push(i);
+            }
+        }
+        out.extend(b);
+        out
+    }
+
+    fn alloc(&mut self, memory: bool, kind: Kind, mode: u32, (uid, gid): (u32, u32), rdev: u64, body: Body) -> Result<Ino, Errno> {
+        let ino = self.next + !memory as u64;
+        let (size, pages) = match &body {
+            Body::Link(t) => (t.len() as u64, (t.len() >= LONG_LINK) as u64),
+            Body::Dir(_) => (PAGE, 0),
+            _ => (0, 0),
+        };
+        if self.usage.inodes >= self.limits.inodes || ino >= i64::MAX as u64 || self.room(ino) < pages {
+            return Err(Errno::ENOSPC);
+        }
+        self.next += 2;
+        self.usage.inodes += 1;
+        self.charge(ino, pages, 0);
+        let t = self.now;
+        let stat = Stat { ino, kind, mode, nlink: 1, uid, gid, rdev, size, pages, atime: t, mtime: t, ctime: t };
+        self.delta.insert(ino, Slot::Live(Arc::new(Inode { stat, parent: 0, key: 0, held: weight(&body), body })));
+        Ok(ino)
+    }
+    /// Release the inode if neither a name nor a reference keeps it.
+    fn reap(&mut self, ino: Ino) {
+        let Some(i) = self.inode(ino) else { return };
+        if i.stat.nlink > 0 || self.refs.get(ino).is_some_and(|&n| n > 0) {
+            return;
+        }
+        let pages = i.stat.pages;
+        self.charge(ino, 0, pages);
+        self.usage.inodes = self.usage.inodes.saturating_sub(1);
+        self.refs.remove(ino);
+        if self.base.as_ref().is_some_and(|b| b.get(ino).is_some()) {
+            self.delta.insert(ino, Slot::Gone);
+        } else {
+            self.delta.remove(ino);
+        }
+    }
+    /// Pages that a file like this may still get.
+    pub fn room(&self, ino: Ino) -> u64 {
+        let (used, most) = if in_memory(ino) { (self.usage.memory, self.memory) } else { (self.usage.bytes, self.limits.bytes) };
+        most.saturating_sub(used) / PAGE
+    }
+    fn charge(&mut self, ino: Ino, more: u64, less: u64) {
+        let u = if in_memory(ino) { &mut self.usage.memory } else { &mut self.usage.bytes };
+        *u = u.saturating_add(more.saturating_mul(PAGE)).saturating_sub(less.saturating_mul(PAGE));
+    }
+    /// Bytes that files in memory may have from now on. They may have more already.
+    pub fn set_memory(&mut self, bytes: u64) {
+        self.memory = bytes;
+    }
+
+    // ---- metadata ----
+
+    pub fn stat(&self, ino: Ino) -> Result<&Stat, Errno> {
+        Ok(&self.node(ino)?.stat)
+    }
+    pub fn readlink(&self, ino: Ino) -> Result<&[u8], Errno> {
+        match &self.node(ino)?.body {
+            Body::Link(t) => Ok(t),
+            _ => Err(Errno::EINVAL),
+        }
+    }
+    /// `mask` of `R_OK`/`W_OK`/`X_OK`.
+    pub fn access(&self, ino: Ino, mask: u32, cred: &Cred) -> Result<(), Errno> {
+        perm(self.node(ino)?, mask, cred)
+    }
+    pub fn chmod(&mut self, ino: Ino, mode: u32, cred: &Cred) -> Result<(), Errno> {
+        let s = self.stat(ino)?;
+        if s.kind == Kind::Symlink {
+            return Err(Errno::ENOTSUP);
+        }
+        if !cred.owns(s) {
+            return Err(Errno::EPERM);
+        }
+        let mut mode = mode & 0o7777;
+        if !cred.has_over(cap::FSETID, s) && !cred.in_group(s.gid) {
+            mode &= !0o2000;
+        }
+        self.touch(ino, |s| s.mode = mode)
+    }
+    pub fn chown(&mut self, ino: Ino, uid: Option<u32>, gid: Option<u32>, cred: &Cred) -> Result<(), Errno> {
+        let s = self.stat(ino)?;
+        let owner = cred.uid == s.uid;
+        let any = cred.has_over(cap::CHOWN, s);
+        let uid_ok = any || uid.is_none_or(|u| owner && u == s.uid);
+        let gid_ok = any || gid.is_none_or(|g| owner && (g == s.gid || cred.in_group(g)));
+        let mode = if s.kind == Kind::Dir { s.mode } else { without_suid(s, cred) };
+        // Dropping setuid counts as a chmod even if no id changes.
+        if !(uid_ok && gid_ok && (cred.owns(s) || mode == s.mode)) {
+            return Err(Errno::EPERM);
+        }
+        self.touch(ino, |s| {
+            s.uid = uid.unwrap_or(s.uid);
+            s.gid = gid.unwrap_or(s.gid);
+            s.mode = mode;
+        })
+    }
+    /// Clear setuid/setgid as Linux does when a process without CAP_FSETID writes to a file.
+    pub fn drop_suid(&mut self, ino: Ino, cred: &Cred) {
+        if let Ok(s) = self.stat(ino) {
+            let mode = without_suid(s, cred);
+            if !cred.has_over(cap::FSETID, s) && s.kind == Kind::File && mode != s.mode {
+                let _ = self.touch(ino, |s| s.mode = mode);
+            }
+        }
+    }
+    pub fn utimens(&mut self, ino: Ino, atime: SetTime, mtime: SetTime, cred: &Cred) -> Result<(), Errno> {
+        let i = self.node(ino)?;
+        if (atime, mtime) == (SetTime::Omit, SetTime::Omit) {
+            return Ok(());
+        }
+        if !cred.owns(&i.stat) {
+            if (atime, mtime) != (SetTime::Now, SetTime::Now) {
+                return Err(Errno::EPERM);
+            }
+            perm(i, W_OK, cred)?;
+        }
+        let now = self.now;
+        let pick = |t: SetTime, old: i64| match t {
+            SetTime::Omit => old,
+            SetTime::Now => now,
+            SetTime::At(t) => t,
+        };
+        self.touch(ino, |s| (s.atime, s.mtime) = (pick(atime, s.atime), pick(mtime, s.mtime)))
+    }
+    /// Apply `f` and set ctime.
+    fn touch(&mut self, ino: Ino, f: impl FnOnce(&mut Stat)) -> Result<(), Errno> {
+        let now = self.now;
+        let i = self.inode_mut(ino).ok_or(Errno::ENOENT)?;
+        f(&mut i.stat);
+        i.stat.ctime = now;
+        Ok(())
+    }
+
+    // ---- data; permissions are checked at open, by the caller ----
+
+    /// Whoever looked at a page of the machine that these files belong to tells here what became of it. If it could not be read, `is_unread` says
+    /// so from now on, whatever is done with the error: the machine must not go on. A copy of it tries by itself.
+    pub fn seen<T>(&self, r: Result<T, Unread>) -> Result<T, Errno> {
+        r.map_err(|_| {
+            self.unread.0.store(true, Relaxed);
+            Errno::EIO
+        })
+    }
+    pub fn is_unread(&self) -> bool {
+        self.unread.0.load(Relaxed)
+    }
+    /// Bytes read; 0 at end of file and for anything but a regular file. `EIO`: see `seen`.
+    pub fn read_at(&self, ino: Ino, off: u64, buf: &mut [u8]) -> Result<usize, Errno> {
+        // SAFETY: `buf` is a valid slice of `buf.len()` writable bytes.
+        unsafe { self.read_raw(ino, off, buf.as_mut_ptr(), buf.len()) }
+    }
+
+    /// `read_at` to a raw destination. Each byte is written exactly once with `raw::copy` /
+    /// `raw::clear`, so `dst` may be guest memory a sibling CPU touches concurrently without forming a
+    /// `&mut [u8]` over it; the file's frames are the source, never read from `dst`.
+    ///
+    /// # Safety
+    /// `dst` points to at least `len` writable bytes, disjoint from the file's own frames (a
+    /// self-mapped file) -- callers that cannot guarantee that must stage through a buffer.
+    pub unsafe fn read_raw(&self, ino: Ino, off: u64, dst: *mut u8, len: usize) -> Result<usize, Errno> {
+        let Some((i, m)) = self.inode(ino).and_then(|i| Some((i, i.file()?))) else { return Ok(0) };
+        let n = (len as u64).min(i.stat.size.saturating_sub(off)) as usize;
+        let mut done = 0;
+        while done < n {
+            let at = off + done as u64;
+            let o = (at % PAGE) as usize;
+            let take = (n - done).min(PAGE_SIZE - o);
+            let d = dst.add(done);
+            match m.get(at / PAGE) {
+                Some(f) => snowglob_flake::raw::copy(self.seen(f.ready())?.add(o), d, take),
+                None => snowglob_flake::raw::clear(d, take),
+            }
+            done += take;
+        }
+        Ok(n)
+    }
+
+    /// Writes past the end extend the file. A short count means the byte limit was reached.
+    pub fn write_at(&mut self, ino: Ino, off: u64, data: &[u8]) -> Result<usize, Errno> {
+        // SAFETY: `data` is a valid slice of `data.len()` readable bytes.
+        unsafe { self.write_raw(ino, off, data.as_ptr(), data.len()) }
+    }
+
+    /// `write_at` from a raw source. Each source byte is read exactly once with `Frame::from_raw` (whole
+    /// pages) or a single `raw::copy` (partial pages), so `src` may be guest memory a sibling CPU
+    /// writes concurrently without forming a `&[u8]` over it; a race yields mixed bytes in the guest's own
+    /// data, as on Linux, never a torn file or a second read.
+    ///
+    /// # Safety
+    /// `src` points to at least `len` readable bytes, disjoint from the file's own frames (a
+    /// self-mapped file) -- callers that cannot guarantee that must stage through a buffer and call
+    /// `write_at`, so the single `raw::copy` is never overlapping.
+    pub unsafe fn write_raw(&mut self, ino: Ino, off: u64, src: *const u8, len: usize) -> Result<usize, Errno> {
+        let i = self.node(ino)?;
+        if i.file().is_none() {
+            return Err(i.not_file());
+        }
+        if len == 0 {
+            return Ok(0);
+        }
+        if off >= MAX_SIZE {
+            return Err(Errno::EFBIG);
+        }
+        let len = (MAX_SIZE - off).min(len as u64) as usize;
+        let old = i.stat.size;
+        let mut epoch = self.epoch;
+        let mut moves = vec![];
+        let mut room = self.room(ino);
+        let now = self.now;
+        let Some(i) = self.inode_mut(ino) else { return Err(Errno::ENOENT) };
+        let Body::File(m) = &mut i.body else { return Err(Errno::EINVAL) };
+        if off > old {
+            match clear_tail(m, old) {
+                Ok(moved) => epoch += moved as u64,
+                Err(e) => return self.seen(Err(e)),
+            }
+            moves.push(old / PAGE);
+        }
+        let (mut done, mut added, mut unread) = (0, 0, None);
+        while done < len {
+            let at = off + done as u64;
+            let (idx, o) = (at / PAGE, (at % PAGE) as usize);
+            let take = (len - done).min(PAGE_SIZE - o);
+            let sp = src.add(done);
+            let mappable = idx * PAGE < old;
+            let was = m.get(idx).map(|f| (f.index(), f.is_unique() && !f.seems_cold()));
+            if was.is_none() {
+                if room == 0 {
+                    break;
+                }
+                room -= 1;
+                added += 1;
+            }
+            // Filling a hole below the old end also counts: a reader may have the zero page mapped.
+            let moved = if take == PAGE_SIZE && !was.is_some_and(|w| w.1) {
+                m.insert(idx, Frame::from_raw(sp, take));
+                was.is_some() || mappable
+            } else {
+                let p = match m.own_ptr(idx) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        unread = Some(e);
+                        break;
+                    }
+                };
+                // SAFETY: `take` bytes within one page; `sp` from the caller; non-overlapping per contract.
+                snowglob_flake::raw::copy(sp, p.add(o), take);
+                was.map_or(mappable, |w| m.get(idx).is_some_and(|f| f.index() != w.0))
+            };
+            epoch += moved as u64;
+            if moved {
+                moves.push(idx);
+            }
+            done += take;
+        }
+        if done > 0 {
+            i.stat.size = old.max(off + done as u64);
+            i.stat.pages += added;
+            (i.stat.mtime, i.stat.ctime) = (now, now);
+        }
+        self.charge(ino, added, 0);
+        self.epoch = epoch;
+        moves.into_iter().for_each(|p| self.note_moved(ino, p));
+        self.seen(unread.map_or(Ok(()), Err))?;
+        if done > 0 {
+            Ok(done)
+        } else {
+            Err(Errno::ENOSPC)
+        }
+    }
+
+    pub fn truncate(&mut self, ino: Ino, size: u64) -> Result<(), Errno> {
+        if size > MAX_SIZE {
+            return Err(Errno::EFBIG);
+        }
+        let now = self.now;
+        self.edit_pages(ino, |i, m| {
+            let mut moved;
+            if size == 0 {
+                moved = i.pages > 0;
+                *m = PageMap::new();
+                i.pages = 0;
+            } else if size < i.size {
+                moved = clear_tail(m, size)?;
+                moved |= drop_pages(i, m, size.div_ceil(PAGE)..MAX_PAGES);
+            } else {
+                moved = clear_tail(m, i.size)?;
+            }
+            i.size = size;
+            (i.mtime, i.ctime) = (now, now);
+            Ok(moved)
+        })
+    }
+
+    /// Deallocate a byte range; it then reads as zeroes. The size does not change.
+    pub fn punch_hole(&mut self, ino: Ino, off: u64, len: u64) -> Result<(), Errno> {
+        let now = self.now;
+        self.edit_pages(ino, |i, m| {
+            let end = off.saturating_add(len).min(MAX_SIZE);
+            let off = off.min(end);
+            let (first, last) = (off.div_ceil(PAGE), end / PAGE);
+            let mut moved = false;
+            if off / PAGE == last {
+                moved |= clear(m, off, end)?;
+            } else {
+                moved |= clear(m, off, first * PAGE)?;
+                moved |= clear(m, last * PAGE, end)?;
+                moved |= drop_pages(i, m, first..last);
+            }
+            (i.mtime, i.ctime) = (now, now);
+            Ok(moved)
+        })
+    }
+    /// Run `f`, which reports whether pages moved or vanished, and settle the accounts. After an error they may have moved.
+    fn edit_pages(&mut self, ino: Ino, f: impl FnOnce(&mut Stat, &mut PageMap) -> Result<bool, Unread>) -> Result<(), Errno> {
+        let i = self.node(ino)?;
+        if i.file().is_none() {
+            return Err(i.not_file());
+        }
+        let Some(i) = self.inode_mut(ino) else { return Err(Errno::ENOENT) };
+        let Body::File(m) = &mut i.body else { return Err(Errno::EINVAL) };
+        let was = i.stat.pages;
+        let r = f(&mut i.stat, m);
+        let moved = r.unwrap_or(true);
+        let freed = was - i.stat.pages;
+        self.charge(ino, 0, freed);
+        self.epoch += moved as u64;
+        if moved {
+            self.note_moved(ino, u64::MAX);
+        }
+        self.seen(r.map(|_| ()))
+    }
+
+    /// Contents of a regular file. Bytes after the end of file in the last page may be non-zero if
+    /// a mapping wrote them.
+    /// Whoever has the map can copy it, so from here on no page of files counts as this machine's alone.
+    pub fn pages(&self, ino: Ino) -> Option<&PageMap> {
+        self.moved.line.copies.fetch_add(1, Relaxed);
+        self.map_of(ino)
+    }
+    /// The same for the engine, which gives nobody a page. `scripts/surface.py` keeps it from Linux.
+    #[doc(hidden)]
+    pub fn map_of(&self, ino: Ino) -> Option<&PageMap> {
+        self.inode(ino)?.file()
+    }
+    /// Is this page there, and not a hole?
+    pub fn has_page(&self, ino: Ino, idx: u64) -> bool {
+        self.map_of(ino).is_some_and(|m| m.get(idx).is_some())
+    }
+    /// How many pages of files no layer below has.
+    pub fn own_frames(&self) -> usize {
+        self.own_files().iter().map(|m| m.own_frames()).sum()
+    }
+    /// Would `page_mut` give the page that is there now, because no copy of this file system has it as well? The map of the file alone
+    /// can't tell: a copy shares the whole file at first.
+    #[cfg(feature = "native")]
+    pub fn page_alone(&self, ino: Ino, idx: u64) -> bool {
+        matches!(self.delta.alone(ino), Some(Slot::Live(i)) if Arc::strong_count(i) == 1 && i.file().is_some_and(|m| m.is_owned(idx)))
+    }
+    /// Raw access. Pages added this way are not charged against the limits: prefer
+    /// [`Fs::page_mut`]. Any page may be another one afterwards, so all of them count as moved.
+    pub fn pages_mut(&mut self, ino: Ino) -> Option<&mut PageMap> {
+        self.map_of(ino)?;
+        self.epoch += 1;
+        self.note_moved(ino, u64::MAX);
+        match &mut self.inode_mut(ino)?.body {
+            Body::File(m) => Some(m),
+            _ => None,
+        }
+    }
+    /// Frames as consecutive pages from `first` on, for a file that has none there yet and is then `size` bytes long, or longer if it was.
+    /// `ENOSPC` changes nothing.
+    pub fn add_frames(&mut self, ino: Ino, first: u64, frames: Vec<Frame>, size: u64) -> Result<(), Errno> {
+        let n = frames.len() as u64;
+        if size > MAX_SIZE || first.saturating_add(n) > MAX_PAGES {
+            return Err(Errno::EFBIG);
+        }
+        if n > self.room(ino) {
+            return Err(Errno::ENOSPC);
+        }
+        if (first..first + n).any(|i| self.map_of(ino).is_none_or(|m| m.get(i).is_some())) {
+            return Err(Errno::EINVAL);
+        }
+        let now = self.now;
+        let i = self.inode_mut(ino).ok_or(Errno::ENOENT)?;
+        let Body::File(m) = &mut i.body else { return Err(Errno::EINVAL) };
+        frames.into_iter().zip(first..).for_each(|(f, i)| m.insert(i, f));
+        i.stat.size = i.stat.size.max(size);
+        i.stat.pages += n;
+        (i.stat.mtime, i.stat.ctime) = (now, now);
+        self.charge(ino, n, 0);
+        self.epoch += 1;
+        self.note_moved(ino, u64::MAX);
+        Ok(())
+    }
+    /// Writable page for a `MAP_SHARED` write fault, allocated and charged if it was a hole.
+    /// `ENXIO` beyond the end of file and `ENOSPC` at the limit; Linux raises SIGBUS for both.
+    pub fn page_ptr(&mut self, ino: Ino, idx: u64) -> Result<*mut u8, Errno> {
+        let i = self.node(ino)?;
+        let was = match i.file() {
+            None => return Err(i.not_file()),
+            Some(_) if idx >= i.stat.size.div_ceil(PAGE) => return Err(Errno::ENXIO),
+            Some(m) => m.get(idx).map(Frame::index),
+        };
+        if was.is_none() && self.room(ino) == 0 {
+            return Err(Errno::ENOSPC);
+        }
+        let i = Fs::writable(&self.base, &mut self.delta, ino).ok_or(Errno::ENOENT)?;
+        let Body::File(m) = &mut i.body else { return Err(Errno::EINVAL) };
+        let page = match m.own_ptr(idx) {
+            Ok(p) => p,
+            Err(e) => return self.seen(Err(e)),
+        };
+        let now = m.get(idx).map(Frame::index);
+        i.stat.mtime = self.now;
+        if was.is_none() {
+            i.stat.pages += 1;
+            self.charge(ino, 1, 0);
+        }
+        if now != was {
+            self.epoch += 1;
+            self.note_moved(ino, idx);
+        }
+        Ok(page)
+    }
+    /// The same, for files that no guest has mapped.
+    pub fn page_mut(&mut self, ino: Ino, idx: u64) -> Result<&mut [u8; PAGE_SIZE], Errno> {
+        // SAFETY: a live page of this file system alone, and `self` stays borrowed.
+        self.page_ptr(ino, idx).map(|p| unsafe { &mut *p.cast() })
+    }
+    /// Nobody is interested in earlier moves any more.
+    pub fn forget_moves(&mut self) {
+        let line = std::mem::take(&mut self.moved.line);
+        self.moved = Moved { line, start: self.moved_len(), ..Moved::default() };
+    }
+    /// Moves whenever an operation replaced or removed a page that might be mapped. If it moved
+    /// across a call on a file that is mapped, drop TLB entries of that file. Not guest visible.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    // ---- lifetime ----
+
+    /// Unlinked regular file with mode 0600 and no references. It lives until a `decref` leaves
+    /// none. `memory`: not on disk.
+    pub fn anon_inode(&mut self, memory: bool) -> Result<Ino, Errno> {
+        let ino = self.alloc(memory, Kind::File, 0o600, (0, 0), 0, Body::File(PageMap::new()))?;
+        if let Some(i) = self.inode_mut(ino) {
+            i.stat.nlink = 0;
+        }
+        Ok(ino)
+    }
+    /// Forget the counts that are zero: about 150 bytes for each file or directory ever opened. For a machine that rests.
+    pub fn tidy(&mut self) {
+        let (mut zeros, mut live) = (0, Vec::new());
+        self.refs.for_each(&mut |k, n| if *n > 0 { live.push((k, *n)) } else { zeros += 1 });
+        if zeros > 64 {
+            self.refs = Radix::default();
+            live.into_iter().for_each(|(k, n)| _ = self.refs.insert(k, n));
+        }
+    }
+    /// This file without a name may get one by `link` (`O_TMPFILE`). The mark is being its own parent; the name replaces it.
+    pub fn linkable(&mut self, ino: Ino) {
+        if let Some(i) = self.inode_mut(ino) {
+            i.parent = ino;
+        }
+    }
+    /// Every open file, mapping, cwd and root directory should hold a reference.
+    /// An empty directory with no name anywhere, the root of a tree of its own. It has one reference, and ".." leads to itself.
+    pub fn new_root(&mut self, mode: u32, uid: u32, gid: u32) -> Result<Ino, Errno> {
+        let ino = self.alloc(true, Kind::Dir, mode & 0o7777, (uid, gid), 0, Body::Dir(Dir::default()))?;
+        if let Some(i) = self.inode_mut(ino) {
+            i.stat.nlink = 2;
+            i.parent = ino;
+        }
+        self.incref(ino);
+        Ok(ino)
+    }
+    /// Remove a tree that `new_root` began. What is still open stays until it is closed.
+    pub fn drop_root(&mut self, root: Ino) {
+        let mut dirs = vec![root];
+        while let Some(&d) = dirs.last() {
+            let next = self.readdir(d, 2).ok().and_then(|mut r| r.next().map(|e| (e.name.to_vec(), e.ino, e.kind)));
+            match next {
+                Some((_, ino, Kind::Dir)) if self.readdir(ino, 2).is_ok_and(|mut r| r.next().is_some()) => dirs.push(ino),
+                Some((name, ino, _)) => self.forget_name(d, &name, ino),
+                None => drop(dirs.pop()),
+            }
+        }
+        self.forget_root(root);
+        self.decref(root);
+    }
+    pub fn incref(&mut self, ino: Ino) {
+        if let Some(n) = self.refs.get_mut(ino) {
+            *n = n.saturating_add(1);
+        } else if self.inode(ino).is_some() {
+            self.refs.insert(ino, 1);
+        }
+    }
+    /// How often `incref` holds it.
+    pub fn holds(&self, ino: Ino) -> u32 {
+        self.refs.get(ino).copied().unwrap_or(0)
+    }
+    pub fn decref(&mut self, ino: Ino) {
+        match self.refs.get_mut(ino) {
+            Some(n) if *n > 1 => *n -= 1,
+            Some(n) => {
+                *n = 0;
+                self.reap(ino);
+            }
+            None => self.reap(ino),
+        }
+    }
+    /// Time used for all timestamps from here on.
+    pub fn set_time(&mut self, ns: i64) {
+        self.now = ns;
+    }
+    pub fn set_limits(&mut self, l: Limits) {
+        self.limits = l;
+    }
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+    pub fn usage(&self) -> Usage {
+        self.usage
+    }
+
+    // ---- values ----
+
+    /// Inodes that differ from the shared base layer. The cost follows their number.
+    pub fn changed(&self) -> usize {
+        let mut n = 0;
+        self.delta.for_each(&mut |_, _| n += 1);
+        n
+    }
+    /// Seal as a template: fold everything into the shared base layer, store identical pages once
+    /// and turn zero pages into holes. Clone the result to boot from it.
+    pub fn freeze(&mut self) {
+        self.freeze_except(&Default::default());
+    }
+    /// `freeze`, but the pages of the files in `keep` stay the frames they are, zero pages too. Database pages are in shared memory and
+    /// in a file: merging them would scatter memory that was just laid out.
+    pub fn freeze_except(&mut self, keep: &std::collections::BTreeSet<Ino>) {
+        let first = self.base.is_none();
+        let mut seen: HashMap<u64, Frame> = HashMap::new();
+        let mut freed = vec![];
+        let mut gone = vec![];
+        let mut inodes: Vec<Inode> = Vec::new();
+        for i in self.inodes() {
+            let mut i = i.clone();
+            // Files still in the base were deduplicated before; they only feed the table.
+            let fresh = self.delta.get(i.stat.ino).is_some();
+            let merge = !keep.contains(&i.stat.ino);
+            if let Body::File(m) = &mut i.body {
+                let mut edits = Vec::new();
+                m.for_each(0..MAX_PAGES, |idx, f| {
+                    // Still in the file of its template, which was merged before it was written. Looking at it would read it. Files that are
+                    // folded now have to be read: whether a page is a hole counts in `Fs::tag`, and must be the same after every start. Not
+                    // those of an image that is being made: this happens once, and what comes of it is stored. A large one would not fit.
+                    if (!fresh || first) && f.seems_cold() {
+                        return;
+                    }
+                    let h = codec::hash(f.bytes());
+                    if merge && h == codec::ZERO_PAGE && f.bytes() == &[0; PAGE_SIZE] {
+                        edits.push((idx, None));
+                        return;
+                    }
+                    if !merge {
+                        return;
+                    }
+                    match seen.entry(h) {
+                        MapEntry::Vacant(e) => {
+                            e.insert(f.clone());
+                        }
+                        MapEntry::Occupied(e) => {
+                            if e.get().index() != f.index() && e.get().bytes() == f.bytes() {
+                                edits.push((idx, Some(e.get().clone())));
+                            }
+                        }
+                    }
+                });
+                if fresh {
+                    if !edits.is_empty() {
+                        gone.push((i.stat.ino, u64::MAX));
+                    }
+                    for (idx, f) in edits {
+                        match f {
+                            Some(f) => m.insert(idx, f),
+                            None => {
+                                m.remove(idx);
+                                i.stat.pages = i.stat.pages.saturating_sub(1);
+                                freed.push(i.stat.ino);
+                            }
+                        }
+                    }
+                    *m = m.freeze();
+                }
+            }
+            inodes.push(i);
+        }
+        freed.into_iter().for_each(|ino| self.charge(ino, 0, 1));
+        self.base = Some(Arc::new(Base::new(inodes)));
+        self.delta = Radix::default();
+        self.epoch += 1;
+        if cfg!(feature = "native") {
+            self.moved.note(gone);
+        }
+    }
+
+    /// Inodes that differ from the older snapshot `old`, ascending. The cost follows the amount of
+    /// change if both come from the same template.
+    pub fn changes_since(&self, old: &Fs) -> Vec<(Ino, Change)> {
+        let inos = if self.same_base(old) {
+            self.delta.diff(&old.delta)
+        } else {
+            let mut v: Vec<Ino> = self.inodes().iter().chain(&old.inodes()).map(|i| i.stat.ino).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let mut out = Vec::new();
+        for ino in inos {
+            match (self.inode(ino), old.inode(ino)) {
+                (None, None) => {}
+                (Some(_), None) => out.push((ino, Change::Created)),
+                (None, Some(_)) => out.push((ino, Change::Removed)),
+                (Some(a), Some(b)) => {
+                    let mut pages = Vec::new();
+                    let same_body = match (&a.body, &b.body) {
+                        _ if std::ptr::eq(a, b) => continue,
+                        (Body::File(x), Body::File(y)) => {
+                            pages = x.diff(y).unwrap_or_else(|| {
+                                let mut all = Vec::new();
+                                x.for_each(0..MAX_PAGES, |i, _| all.push(i));
+                                y.for_each(0..MAX_PAGES, |i, _| all.push(i));
+                                all.sort_unstable();
+                                all.dedup();
+                                all
+                            });
+                            pages.is_empty()
+                        }
+                        (Body::Dir(x), Body::Dir(y)) => x.same(y),
+                        _ => true,
+                    };
+                    if !same_body || a.stat != b.stat || (a.parent, a.key) != (b.parent, b.key) {
+                        out.push((ino, Change::Modified { pages }));
+                    }
+                }
+            }
+        }
+        out
+    }
+    /// Every inode that differs from `old`, an earlier state of the same lineage, with the pages that differ.
+    /// `None`: another lineage.
+    pub fn changed_since(&self, old: &Fs) -> Option<Vec<(Ino, Vec<u64>)>> {
+        if !self.same_base(old) {
+            return None;
+        }
+        let mut out = vec![];
+        for ino in self.delta.diff(&old.delta) {
+            let (new, was) = (self.inode(ino), old.inode(ino));
+            if new.map(std::ptr::from_ref) == was.map(std::ptr::from_ref) {
+                continue;
+            }
+            let none = PageMap::new();
+            let (n, w) = (new.and_then(Inode::file).unwrap_or(&none), was.and_then(Inode::file).unwrap_or(&none));
+            out.push((ino, n.diff(w).unwrap_or_else(|| all_of(n, w))));
+        }
+        Some(out)
+    }
+    fn same_base(&self, o: &Fs) -> bool {
+        match (&self.base, &o.base) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+fn perm(i: &Inode, mask: u32, cred: &Cred) -> Result<(), Errno> {
+    let m = i.stat.mode;
+    let bits = if cred.uid == i.stat.uid {
+        m >> 6
+    } else if cred.in_group(i.stat.gid) {
+        m >> 3
+    } else {
+        m
+    };
+    let dir = i.stat.kind == Kind::Dir;
+    let ok = mask & 7 & !bits == 0
+        || (cred.has_over(cap::DAC_OVERRIDE, &i.stat) && (mask & X_OK == 0 || dir || m & 0o111 != 0))
+        || (cred.has_over(cap::DAC_READ_SEARCH, &i.stat) && if dir { mask & W_OK == 0 } else { mask & 7 == R_OK });
+    if ok {
+        Ok(())
+    } else {
+        Err(Errno::EACCES)
+    }
+}
+fn without_suid(s: &Stat, cred: &Cred) -> u32 {
+    let sgid = s.mode & 0o10 != 0 || (!cred.has_over(cap::FSETID, s) && !cred.in_group(s.gid));
+    s.mode & !0o4000 & !(if sgid { 0o2000 } else { 0 })
+}
+/// Differences of two maps that share nothing.
+pub fn all_of(new: &PageMap, old: &PageMap) -> Vec<u64> {
+    let mut v = std::collections::BTreeSet::new();
+    old.for_each(0..MAX_PAGES, |i, _| _ = v.insert(i));
+    new.for_each(0..MAX_PAGES, |i, f| {
+        if old.get(i).map(Frame::index) == Some(f.index()) {
+            v.remove(&i);
+        } else {
+            v.insert(i);
+        }
+    });
+    v.into_iter().collect()
+}
+/// Zero `[from, to)`, which lies within one page. True if that page moved.
+fn clear(m: &mut PageMap, from: u64, to: u64) -> Result<bool, Unread> {
+    let (idx, a) = (from / PAGE, (from % PAGE) as usize);
+    let n = to.saturating_sub(from) as usize;
+    let Some(f) = m.get(idx) else { return Ok(false) };
+    let mut b = [0u8; PAGE_SIZE];
+    // The file may be mapped. SAFETY: within one page.
+    unsafe { snowglob_flake::raw::copy(f.ready()?.add(a), b.as_mut_ptr(), n) };
+    if b[..n].iter().all(|&b| b == 0) {
+        return Ok(false);
+    }
+    let was = f.index();
+    let p = m.own_ptr(idx)?;
+    // SAFETY: as above, and the page belongs to this map alone.
+    unsafe { snowglob_flake::raw::clear(p.add(a), n) };
+    Ok(m.get(idx).is_some_and(|f| f.index() != was))
+}
+/// Zero the rest of the page after the end of file, so that growing the file exposes zeroes.
+fn clear_tail(m: &mut PageMap, size: u64) -> Result<bool, Unread> {
+    if size.is_multiple_of(PAGE) {
+        return Ok(false);
+    }
+    clear(m, size, size.next_multiple_of(PAGE))
+}
+fn drop_pages(i: &mut Stat, m: &mut PageMap, r: std::ops::Range<u64>) -> bool {
+    let mut n = 0;
+    if i.pages > 0 {
+        m.for_each(r.clone(), |_, _| n += 1);
+    }
+    if n > 0 {
+        m.remove_range(r);
+        i.pages = i.pages.saturating_sub(n);
+    }
+    n > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moves_are_known_for_a_while_and_never_pile_up() {
+        let mut m = Moved::default();
+        let mut near = 0;
+        for i in 0..5 * Moved::MAX as u64 {
+            m.note([(7, i)]);
+            assert_eq!(m.len(), i + 1);
+            if i % 100 == 99 {
+                assert_eq!(m.since(near).map(|x| x.collect::<Vec<_>>()), Some((near..=i).map(|p| (7, p)).collect()));
+                near = i + 1;
+            }
+        }
+        assert!(m.full.len() * Moved::PIECE <= Moved::MAX, "{}", m.full.len());
+        assert!(m.since(0).is_none(), "what was dropped must not look like nothing happened");
+        assert_eq!(m.since(m.len()).map(|x| x.count()), Some(0));
+        assert!(m.since(m.len() + 1).is_none());
+    }
+    /// From every position, around the ends of the pieces above all.
+    #[test]
+    fn moves_since_any_position() {
+        let mut m = Moved::default();
+        for i in 0..3 * Moved::PIECE as u64 {
+            m.note([(7, i)]);
+            for at in 0..=i + 1 {
+                assert!(m.since(at).unwrap().eq((at..=i).map(|p| (7, p))), "{at} of {i}");
+            }
+        }
+    }
+    /// Each earlier state of a session is a copy.
+    #[test]
+    fn copies_share_the_list_of_moves() {
+        let mut m = Moved::default();
+        let mut kept = vec![];
+        for i in 0..4 * Moved::MAX as u64 {
+            m.note([(7, i)]);
+            if i % 100 == 0 {
+                kept.push(snowglob_flake::at_rest(|| m.clone()));
+                kept.drain(..kept.len().saturating_sub(64));
+            }
+        }
+        let own: std::collections::HashSet<_> =
+            kept.iter().flat_map(|k| k.full.iter().chain([&k.last]).map(|p| (Arc::as_ptr(p), p.capacity()))).collect();
+        let bytes = own.iter().map(|p| p.1 * 16).sum::<usize>() + kept.iter().map(|k| k.full.capacity() * 8).sum::<usize>();
+        assert!(bytes < 1 << 20, "{bytes} bytes for 64 states");
+    }
+}

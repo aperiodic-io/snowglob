@@ -1,0 +1,153 @@
+# Which parts of tests/native/test.sh must run when a file changes.
+# Read by tests/native/parts.py (used by .github/workflows/ci.yml) and scripts/queue.py (always from the main branch).
+#
+#   PATTERN   PART... | all | none
+#
+# First matching line wins; `*` also matches `/`, so `snowglob/crates/*/tests/*` is any path below crates/ with /tests/ in it. Paths are
+# repository-relative (`snowglob/...`, `.github/...`). Any file that no line names runs `all`; parts.py --self-test checks that no crate pk is
+# built from runs none. When crates are split or renamed (the modularization: engine, linux, walls and others), their files match no line
+# and run all, which is safe but slow: rewrite this table in that landing.
+# Valid parts (canonical test.sh order):
+#   evil snap control machines forks programs caps own spaces trace book model sockets
+
+# Test harness, CI, workspace manifests, and toolchain: run everything.
+snowglob/tests/native/test.sh                 all
+snowglob/tests/native/runner.sh               all
+snowglob/tests/native/parts.txt               all
+snowglob/tests/native/parts.py                all
+snowglob/tests/native/guest/setup.sh          all
+snowglob/tests/native/ci.sh                   all
+snowglob/Cargo.toml                           all
+snowglob/Cargo.lock                           all
+snowglob/packaging/toolchain                  all
+.github/*                                 all
+
+# Hostile test programs and fixtures under snowglob/tests/native/.
+snowglob/tests/native/sockets/*               sockets
+snowglob/tests/native/guest/spaces/*          spaces
+# control runs /own/poolstale.
+snowglob/tests/native/guest/own/*             own control
+snowglob/tests/native/guest/trace.c           trace
+snowglob/tests/native/guest/calls.c           trace
+snowglob/tests/native/guest/nsnum.*           spaces
+snowglob/tests/native/guest/fixes.c           caps
+snowglob/tests/native/guest/notes.*           caps
+snowglob/tests/native/guest/stack.c           caps
+snowglob/tests/native/guest/futex.*           caps
+snowglob/tests/native/guest/mt.c              snap
+snowglob/tests/native/guest/evil.c            evil snap control book
+snowglob/tests/native/guest/reads.c           evil control book model
+snowglob/tests/native/guest/naps.c            machines control
+snowglob/tests/native/guest/hoard.c           machines control
+snowglob/tests/native/guest/sleeper.c         machines
+snowglob/tests/native/guest/tick.c            machines
+snowglob/tests/native/guest/holds.c           machines
+snowglob/tests/native/guest/behind.c          evil control
+snowglob/tests/native/guest/bloat.c           evil
+snowglob/tests/native/guest/edges.c           evil
+snowglob/tests/native/guest/frames.c          evil
+snowglob/tests/native/guest/fresh.c           evil
+snowglob/tests/native/guest/gate.c            evil control
+snowglob/tests/native/guest/opened.c          evil control
+snowglob/tests/native/guest/shared.c          evil control
+snowglob/tests/native/guest/hog.c             evil
+snowglob/tests/native/guest/steps.c           evil
+snowglob/tests/native/guest/stuck.c           evil
+snowglob/tests/native/guest/vfork.c           evil
+snowglob/tests/native/guest/victim.c          evil
+snowglob/tests/native/guest/xattr.c           evil
+snowglob/tests/native/*                       all
+
+# Verification files invoked directly by test.sh.
+snowglob/verify/pages/*                       model
+snowglob/verify/book/*                        book
+snowglob/verify/*                             none
+
+# Rust test fixtures used by test.sh; other Rust integration tests do not affect pk/test.sh.
+snowglob/crates/crystal/tests/guest/caps.*      caps
+snowglob/crates/crystal/tests/guest/bomb.c      evil
+snowglob/crates/*/tests/*                     none
+snowglob/crates/*.md                          none
+
+# Memory, CPU, filesystem, worker agent, and log door.
+snowglob/crates/flake/src/book.rs               book
+snowglob/crates/flake/*                         all
+snowglob/crates/flurry/src/trace.rs           model
+snowglob/crates/flurry/*                      all
+snowglob/crates/children.rs                   all
+snowglob/crates/fs/*                          all
+snowglob/crates/agent/*                       all
+snowglob/crates/glint/*                         evil
+
+# Kernel subsystems; core kernel files fall through to snowglob/crates/crystal/* -> all.
+snowglob/crates/crystal/src/net.rs              sockets machines spaces own programs
+snowglob/crates/crystal/src/cmsg.rs             sockets spaces own
+snowglob/crates/crystal/src/mcast.rs            sockets
+snowglob/crates/crystal/src/netlink.rs          sockets spaces
+snowglob/crates/crystal/src/ports.rs            sockets
+snowglob/crates/crystal/src/queue.rs            sockets machines own
+snowglob/crates/crystal/src/queues.rs           sockets machines own
+snowglob/crates/crystal/src/sockopt.rs          sockets spaces
+snowglob/crates/crystal/src/ptrace.rs           trace evil own
+snowglob/crates/crystal/src/caps.rs             caps spaces own
+snowglob/crates/crystal/src/nspace.rs           spaces caps own sockets programs
+snowglob/crates/crystal/src/mount.rs            spaces caps own programs
+snowglob/crates/crystal/src/creds.rs            spaces caps own sockets programs
+snowglob/crates/crystal/src/inotify.rs          caps machines own
+snowglob/crates/crystal/src/openssl.rs          programs snap control
+snowglob/crates/crystal/src/sysv.rs             machines own programs
+snowglob/crates/crystal/src/seal.rs             spaces own
+snowglob/crates/crystal/src/procfs.rs           spaces caps own trace programs
+snowglob/crates/crystal/src/tty.rs              own programs
+snowglob/crates/crystal/*                       all
+
+# pk subcommands; shared pk files and build.rs fall through to snowglob/crates/pk/* -> all.
+snowglob/crates/pk/src/snap.rs                snap control book trace
+snowglob/crates/pk/src/damage.rs              snap
+snowglob/crates/pk/src/rest.rs                machines control
+snowglob/crates/pk/src/lives.rs               machines
+snowglob/crates/pk/src/hoard.rs               machines control
+snowglob/crates/pk/src/panics.rs              machines
+snowglob/crates/pk/src/crash.rs               machines
+snowglob/crates/pk/src/late.rs                evil book
+snowglob/crates/pk/src/output.rs              evil control
+snowglob/crates/pk/src/pause.rs               evil control
+snowglob/crates/pk/src/returns.rs             evil control
+snowglob/crates/pk/src/secrets.rs             programs
+snowglob/crates/pk/src/bench.rs               none
+snowglob/crates/pk/src/prof.rs                none
+snowglob/crates/pk/*                          all
+
+# External CI harness for the forks part.
+snowglob/arch/cicd/*                          forks
+
+# Outside pk and tests/native/test.sh. Not snowglob-mold: pk and snowglob-crystal link it, so it runs all (above, by no line naming it).
+snowglob/crates/base-server/*                      none
+snowglob/crates/net/*                         none
+snowglob/crates/base-sched/*                       none
+snowglob/crates/base-edge/*                        none
+snowglob/crates/storage/*                     none
+snowglob/crates/scene/*                    none
+snowglob/crates/noise.rs                      none
+snowglob/crates/not_run.rs                    none
+AGENTS.md                                 none
+snowglob/README.md                            none
+snowglob/docs/*                               none
+snowglob/arch/*                               none
+snowglob/bench/*                              none
+snowglob/compat/*                             none
+snowglob/testkit/*                            none
+snowglob/fuzz/*                               none
+snowglob/sdk/*                                none
+snowglob/python/*                             none
+snowglob/mcp/*                                none
+snowglob/console/*                            none
+snowglob/node/*                               none
+snowglob/postgres/*                           none
+snowglob/runtimes/*                           none
+snowglob/packaging/*                          none
+snowglob/scripts/*                            none
+snowglob/rustfmt.toml                         none
+snowglob/clippy.toml                          none
+snowglob/.gitignore                           none
+.gitignore                                none

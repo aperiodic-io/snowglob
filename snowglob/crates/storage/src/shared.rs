@@ -1,0 +1,139 @@
+//! Small pieces that storage and the server share: CRC-32C and the checksum of a page, a lock that survives a panic, randomness, how long
+//! to spin. Moved from the server's `util.rs`, unchanged.
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+pub fn random<const N: usize>() -> [u8; N] {
+    // Every machine needs some, so fetch it in blocks: one system call per boot would show. Bytes
+    // are erased once handed out.
+    thread_local!(static POOL: std::cell::RefCell<([u8; 1024], usize)> = const { std::cell::RefCell::new(([0; 1024], 1024)) });
+    const { assert!(N <= 1024) };
+    POOL.with_borrow_mut(|(pool, used)| {
+        if *used + N > pool.len() {
+            let mut n = 0;
+            while n < pool.len() {
+                // SAFETY: the pointer and length describe the rest of a live array.
+                let r = unsafe { libc::getrandom(pool[n..].as_mut_ptr().cast(), pool.len() - n, 0) };
+                if r < 0 {
+                    let e = std::io::Error::last_os_error();
+                    assert_eq!(e.kind(), std::io::ErrorKind::Interrupted, "no randomness: {e}");
+                    continue;
+                }
+                n += r as usize;
+            }
+            *used = 0;
+        }
+        let out = pool[*used..*used + N].try_into().unwrap();
+        pool[*used..*used + N].fill(0);
+        *used += N;
+        out
+    })
+}
+/// Lock that survives a contained panic elsewhere: the data is only reached again by code that
+/// re-validates it, and one crashed machine must not take the server down.
+pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ---- hashes ----
+
+pub fn crc32c(seed: u32, data: &[u8]) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("sse4.2") {
+        // SAFETY: the feature was just checked.
+        return unsafe { crc_hw(seed, data) };
+    }
+    crc_sw(seed, data)
+}
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.2")]
+fn crc_hw(seed: u32, data: &[u8]) -> u32 {
+    use std::arch::x86_64::{_mm_crc32_u64, _mm_crc32_u8};
+    let mut c = !seed as u64;
+    let mut it = data.chunks_exact(8);
+    for w in &mut it {
+        c = _mm_crc32_u64(c, u64::from_le_bytes(w.try_into().unwrap()));
+    }
+    let mut c = c as u32;
+    for &b in it.remainder() {
+        c = _mm_crc32_u8(c, b);
+    }
+    !c
+}
+/// The checksum of a page: `crc32c` of its four quarters' own. The processor works on them side by side, in less than half of the time.
+pub fn page_sum(seed: u32, p: &[u8; 4096]) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("sse4.2") {
+        // SAFETY: just checked.
+        return crc32c(seed, &unsafe { quarters_hw(p) });
+    }
+    crc32c(seed, &quarters_sw(p))
+}
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.2")]
+fn quarters_hw(p: &[u8; 4096]) -> [u8; 16] {
+    use std::arch::x86_64::_mm_crc32_u64;
+    let word = |at: usize| u64::from_le_bytes(p[at..at + 8].try_into().unwrap());
+    let mut c = [!0u32 as u64; 4];
+    for i in (0..1024).step_by(8) {
+        c = [
+            _mm_crc32_u64(c[0], word(i)),
+            _mm_crc32_u64(c[1], word(i + 1024)),
+            _mm_crc32_u64(c[2], word(i + 2048)),
+            _mm_crc32_u64(c[3], word(i + 3072)),
+        ];
+    }
+    join(c.map(|c| !(c as u32)))
+}
+fn quarters_sw(p: &[u8; 4096]) -> [u8; 16] {
+    join([0, 1024, 2048, 3072].map(|at| crc_sw(0, &p[at..at + 1024])))
+}
+fn join(c: [u32; 4]) -> [u8; 16] {
+    std::array::from_fn(|i| c[i / 4].to_le_bytes()[i % 4])
+}
+fn crc_sw(seed: u32, data: &[u8]) -> u32 {
+    static T: OnceLock<[u32; 256]> = OnceLock::new();
+    let t =
+        T.get_or_init(|| std::array::from_fn(|i| (0..8).fold(i as u32, |c, _| if c & 1 == 1 { (c >> 1) ^ 0x82F6_3B78 } else { c >> 1 })));
+    !data.iter().fold(!seed, |c, &b| t[((c ^ b as u32) & 255) as usize] ^ (c >> 8))
+}
+
+pub fn spin_budget() -> Duration {
+    static N: OnceLock<usize> = OnceLock::new();
+    let n = *N.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    Duration::from_micros(if n > 1 { 40 } else { 0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn random_never_repeats() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..1000 {
+            assert!(seen.insert(random::<24>()));
+        }
+    }
+    #[test]
+    fn hashes() {
+        assert_eq!(crc32c(0, b"123456789"), 0xE306_9283);
+        assert_eq!(crc_sw(0, b"123456789"), 0xE306_9283);
+        // With and without the instruction, and no bit and no quarter is left out.
+        let mut p = [0u8; 4096];
+        (0..512).for_each(|i| p[i * 8..i * 8 + 8].copy_from_slice(&(i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).to_le_bytes()));
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("sse4.2") {
+            // SAFETY: just checked.
+            assert_eq!(unsafe { quarters_hw(&p) }, quarters_sw(&p));
+        }
+        let right = page_sum(1, &p);
+        assert_ne!(page_sum(2, &p), right);
+        for i in 0..4096 * 8 {
+            p[i / 8] ^= 1 << (i % 8);
+            assert_ne!(page_sum(1, &p), right, "bit {i}");
+            p[i / 8] ^= 1 << (i % 8);
+        }
+        p.rotate_left(1024);
+        assert_ne!(page_sum(1, &p), right);
+    }
+}

@@ -1,0 +1,495 @@
+//! The HTTP API: routing, authentication and the JSON shapes described in docs/HTTP_API.md.
+use snowglob_glint::say;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use snowglob_base_edge::api::exec::{Call as Asked, Command, Exec, Target};
+use snowglob_base_edge::api::fork::Fork;
+use snowglob_base_edge::api::routes::{open_at_home, NOT_YOURS};
+use snowglob_base_edge::api::sessions::{Create, Limit, LimitAsk, TemplateWish};
+use snowglob_base_edge::api::socket::Op as SocketOp;
+use snowglob_base_edge::api::{self as door, fail, route, Console, Fail, Route, Templates, V1};
+
+use crate::auth::{now_s, shown, Key, Shown, COOKIE};
+use crate::foreign::{number, Foreign};
+use crate::http::{Conn, Request};
+use crate::hub::Hub;
+use crate::obj;
+use crate::outbound::Access;
+use crate::session::{Cell, Done, FileOut, Limits, Mode, Msg, Op, OpKind, Out};
+use crate::share::no_more;
+use crate::tmpl::{BuildRequest, Template};
+use crate::util::{hex, lock, random, sha256, unix_ns, Chan, J};
+
+include!(concat!(env!("OUT_DIR"), "/console.rs"));
+
+const MAX_FILE: usize = door::files::MAX_FILE;
+const MAX_TEMPLATES: usize = 32;
+const COOKIE_LIFE: u64 = 7 * 86_400;
+/// Visitors with a demo key at one time.
+const DEMO_KEYS: usize = 256;
+const DEMO_LIFE: Duration = Duration::from_secs(300);
+const DEMO: crate::auth::Limits = crate::auth::Limits { rps: 12.0, burst: 40.0, in_flight: 6, max_keys: 0 };
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; \
+                   connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+type Reply = Result<(u16, J), Fail>;
+
+pub struct Api {
+    pub hub: Arc<Hub>,
+    /// SHA-256 of a console cookie -> key id, expiry.
+    logins: Mutex<HashMap<[u8; 32], (String, u64)>>,
+    /// Name of a demo session -> id of the token that made it, and of the session: the name can be somebody else's by now.
+    demo: Mutex<HashMap<String, (String, u64)>>,
+    /// Id of a demo token -> where it was asked for.
+    visitors: Mutex<HashMap<String, u64>>,
+    last_burst: Mutex<Option<Instant>>,
+}
+
+/// How often who waits for a machine looks whether the server stops.
+const LOOK: Duration = Duration::from_millis(500);
+/// A key that was lost must end when it is revoked. If it could make others, or revoke those of the owner, it would not.
+fn operator(k: &Key) -> Result<(), Fail> {
+    // The control of a test (SNOWGLOB_ANY_OPERATOR=1): any key may.
+    if k.admin || snowglob_flake::switch("SNOWGLOB_ANY_OPERATOR").is_ok_and(|v| v == "1") {
+        Ok(())
+    } else {
+        fail(403, "only an admin token makes and revokes keys; `snowglob keys admin LABEL` makes one")
+    }
+}
+/// Whether the browser came over https, which ends at a proxy: the operator says so, or the page's address, or the proxy. Who lies harms only
+/// themselves.
+fn secure(r: &Request, public: Option<&str>) -> &'static str {
+    let https = public.is_some_and(|p| p.starts_with("https://"))
+        || r.header("origin").is_some_and(|o| o.starts_with("https://"))
+        || r.header("x-forwarded-proto") == Some("https");
+    if https {
+        "; Secure"
+    } else {
+        ""
+    }
+}
+/// The address in `--public-url` as browsers write it in `Origin` (crates/base-edge).
+pub use snowglob_base_edge::api::console::public_origin;
+
+thread_local! {
+    /// When to try again, in seconds, for the refusal that this thread sends next.
+    static RETRY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+/// A machine that crashes in a loop has to wait before it works again.
+fn calm(cell: &Cell) -> Result<(), Fail> {
+    let Some(d) = lock(&cell.crashes).rest(Instant::now()) else { return Ok(()) };
+    let s = d.as_secs() + 1;
+    RETRY.set(s);
+    fail(429, format!("this session crashed again and again; it rests for {s} s more. Undo goes back at once"))
+}
+
+/// One command, ready to be sent to a machine.
+struct Call {
+    kind: OpKind,
+    timeout: Duration,
+}
+
+mod console;
+mod exec;
+mod fork;
+mod sessions;
+mod socket;
+mod templates;
+mod v1;
+
+pub use console::{burst, pick, Burst};
+pub use socket::serve_socket;
+
+impl Api {
+    pub fn new(hub: Arc<Hub>) -> std::io::Result<Arc<Api>> {
+        let a = Arc::new(Api {
+            hub,
+            logins: Mutex::default(),
+            demo: Mutex::default(),
+            visitors: Mutex::default(),
+            last_burst: Mutex::default(),
+        });
+        let w = Arc::downgrade(&a);
+        std::thread::Builder::new().name("janitor".into()).spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(10));
+            let Some(a) = w.upgrade() else { return };
+            a.sweep();
+        })?;
+        Ok(a)
+    }
+    /// Remove sessions of expired demo tokens; keep the key file's counters fresh.
+    fn sweep(&self) {
+        let live: Vec<String> =
+            self.hub.auth.all().iter().filter(|k| k.expires_unix.is_some_and(|e| e > now_s())).map(|k| k.id.clone()).collect();
+        lock(&self.visitors).retain(|k, _| live.contains(k));
+        let dead: Vec<(String, u64)> =
+            lock(&self.demo).iter().filter(|(_, o)| !live.contains(&o.0)).map(|(s, o)| (s.clone(), o.1)).collect();
+        for (s, sid) in dead {
+            // Under its name there may be a customer's session by now.
+            if self.hub.cell(&s).is_some_and(|c| c.sid == sid) {
+                let _ = self.delete_session(&s);
+            }
+            lock(&self.demo).remove(&s);
+        }
+        lock(&self.logins).retain(|_, l| l.1 > now_s());
+    }
+    pub fn handle<S: Read + Write>(&self, req: Request, c: &mut Conn<S>) {
+        let t0 = Instant::now();
+        self.hub.stats.requests.fetch_add(1, Relaxed);
+        let segs = req.segments();
+        let s: Vec<&str> = segs.iter().map(String::as_str).collect();
+        if open_at_home(&s) {
+            if let Err(e) = self.at_home(&req, c) {
+                c.close();
+                return self.finish(c, Err(e));
+            }
+        }
+        let r = match route(&req.method, &s) {
+            // Without --console there is none: its pages, the sign-in and its calls are answered as paths that don't exist.
+            Route::Console(_) if !self.hub.cfg.console => fail(404, "no such endpoint"),
+            Route::Asset if !self.hub.cfg.console => return c.error(404, "not found"),
+            Route::Health => Ok((200, self.health())),
+            Route::V1(v) => match self.data_plane(&req, &s[1..], v, c, t0) {
+                Some(r) => r,
+                None => return,
+            },
+            Route::Console(k) => match self.console(&req, k, c, t0) {
+                Some(r) => r,
+                None => return,
+            },
+            Route::NoEndpoint => fail(404, "no such endpoint"),
+            Route::Asset => return self.asset(&req, c),
+        };
+        self.finish(c, r);
+    }
+    /// Behind the front strangers are served by the tenant `local`. Who gets to another one without a good key, with a cookie that is over,
+    /// hears nothing there, also of what is open to everybody.
+    fn at_home<S: Read + Write>(&self, req: &Request, c: &Conn<S>) -> Result<(), Fail> {
+        let open = !self.hub.cfg.behind_front || self.hub.auth.tenant() == "local" || c.known;
+        if open {
+            Ok(())
+        } else {
+            self.who(req, c.served).map(|_| ())
+        }
+    }
+    fn finish<S: Read + Write>(&self, c: &mut Conn<S>, r: Reply) {
+        match r {
+            Ok((code, mut j)) => {
+                if j.get("ok") == &J::Null {
+                    if let J::Obj(o) = &mut j {
+                        o.insert(0, ("ok".into(), true.into()));
+                    }
+                }
+                c.json(code, &j)
+            }
+            Err((code, m)) => {
+                self.hub.stats.errors.fetch_add(1, Relaxed);
+                let mut j = obj! {"ok" => false, "error" => m};
+                if code == 429 {
+                    j.push("retry_after_s", RETRY.take().max(1));
+                }
+                c.json(code, &j)
+            }
+        }
+    }
+    fn health(&self) -> J {
+        obj! {
+            "status" => "ok", "active_sessions" => self.hub.cells.read().unwrap_or_else(|e| e.into_inner()).len(),
+            "healthy_backends" => 1, "total_backends" => 1, "version" => env!("CARGO_PKG_VERSION"),
+            "storage" => self.hub.keep().and_then(|k| k.trouble()).map_or(J::Null, J::from),
+            "features" => vec![J::from("expiry"), J::from("strict_fields"), J::from("fresh")],
+        }
+    }
+    fn asset<S: Read + Write>(&self, req: &Request, c: &mut Conn<S>) {
+        if req.method != "GET" && req.method != "HEAD" {
+            return c.error(405, "method not allowed");
+        }
+        let p = req.path.trim_start_matches('/');
+        let p = if p.is_empty() { "index.html" } else { p };
+        let find = |n: &str| FILES.iter().find(|f| f.0 == n);
+        let f = find(p).or_else(|| find(&format!("{p}.html"))).or_else(|| if p.contains('.') { None } else { find("index.html") });
+        let Some((name, mime, data)) = f else { return c.error(404, "not found") };
+        let cache = if name.ends_with(".woff2") { "public, max-age=31536000" } else { "no-cache" };
+        let h = [
+            ("Content-Security-Policy", CSP.to_string()),
+            ("X-Content-Type-Options", "nosniff".into()),
+            ("Referrer-Policy", "no-referrer".into()),
+            ("Cache-Control", cache.into()),
+        ];
+        c.reply(200, mime, &h, data)
+    }
+
+    // ---- who is asking ----
+    /// The key behind a bearer token or console cookie. A cookie only counts for requests that
+    /// come from our own pages.
+    fn identify(&self, req: &Request) -> Result<Arc<Key>, Fail> {
+        let auth = &self.hub.auth;
+        let cookie = match shown(req) {
+            Some(Shown::Key(k)) => return auth.lookup(k).ok_or((401, "invalid API key".into())),
+            Some(Shown::Cookie(c)) => c,
+            None => return fail(401, "missing API key: send 'Authorization: Bearer <key>'"),
+        };
+        let id = lock(&self.logins).get(&sha256(cookie.as_bytes())).filter(|l| l.1 > now_s()).map(|l| l.0.clone());
+        let key = id.and_then(|id| auth.all().into_iter().find(|k| k.id == id && k.active.load(Relaxed)));
+        let key = key.ok_or((401, "signed out".to_string()))?;
+        if req.method != "GET" && req.method != "HEAD" {
+            let origin = req.header("origin");
+            let ours = match &self.hub.cfg.public {
+                Some(p) => origin == Some(p),
+                // We don't know how browsers reach us, so the scheme can't be compared.
+                None => origin.is_some_and(|o| o.split_once("://").map(|(_, h)| h) == req.header("host")),
+            };
+            if !ours {
+                return fail(403, "cross-origin request refused");
+            }
+        }
+        Ok(key)
+    }
+    /// Whose request this is, `served` being how many this connection has had before it.
+    pub fn who(&self, req: &Request, served: u64) -> Result<Arc<Key>, Fail> {
+        self.identify(req).map_err(|e| {
+            if e.0 == 401 && self.hub.cfg.behind_front && served > 0 {
+                // Connections are bound to the tenant of their first request.
+                return (421, "this connection belongs to another key; use a new connection".into());
+            }
+            e
+        })
+    }
+    /// Identify, then charge the request to the key's limits.
+    fn admit<S: Read + Write>(&self, req: &Request, c: &mut Conn<S>) -> Option<(Arc<Key>, crate::auth::Pass)> {
+        let key = match self.who(req, c.served) {
+            Ok(k) => {
+                c.known = true;
+                k
+            }
+            Err(e) => {
+                if e.0 == 421 {
+                    c.close();
+                }
+                self.finish(c, Err(e));
+                return None;
+            }
+        };
+        match self.hub.auth.admit(&key) {
+            Ok(p) => Some((key, p)),
+            Err(wait) => {
+                let s = wait.ceil().max(1.0) as u64;
+                c.json(429, &obj! {"ok" => false, "error" => "rate limit exceeded", "retry_after_s" => s});
+                None
+            }
+        }
+    }
+
+    // ---- /v1 ----
+    /// The demo token that this very session was made with.
+    fn visitor(&self, c: &Cell) -> Option<String> {
+        lock(&self.demo).get(&c.name).filter(|o| o.1 == c.sid).map(|o| o.0.clone())
+    }
+    /// The session, for somebody with this key: a demo token opens what it made, and nothing by its name alone.
+    fn cell_for(&self, name: &str, demo: Option<&Arc<Key>>) -> Result<Arc<Cell>, Fail> {
+        let c = self.cell(name)?;
+        // The control of a test (PK_DEMO=theirs): any demo- session is a visitor's, as S2 of the first outside review found it.
+        let any = snowglob_flake::switch("PK_DEMO").is_ok_and(|v| v == "theirs");
+        if demo.is_some_and(|k| self.visitor(&c).as_ref() != Some(&k.id)) && !any {
+            return fail(403, NOT_YOURS);
+        }
+        Ok(c)
+    }
+    fn cell(&self, name: &str) -> Result<Arc<Cell>, Fail> {
+        self.hub.free(Some(name))?;
+        self.hub.cell(name).ok_or(()).or_else(|_| {
+            self.hub.sound(name)?;
+            self.stored(None, self.hub.left(Some(name)))?;
+            fail(404, format!("no session named '{name}'"))
+        })
+    }
+    fn template(&self, w: &TemplateWish) -> Result<Arc<Template>, Fail> {
+        self.hub.template(w.name())
+    }
+    /// That something is not there is an answer too, and waits until the disk has what took it away.
+    fn missing(&self, cell: &Cell, e: Fail) -> Fail {
+        let lsn = if e.0 == 404 { cell.last_lsn.load(Relaxed) } else { 0 };
+        self.commit(cell, lsn).map_or_else(|e| e, |_| e)
+    }
+    fn commit(&self, cell: &Cell, lsn: u64) -> Result<(), Fail> {
+        self.stored(Some(cell), lsn)
+    }
+    fn stored(&self, cell: Option<&Cell>, lsn: u64) -> Result<(), Fail> {
+        match self.hub.keep() {
+            Some(w) if lsn > 0 && !w.commit(lsn) => {
+                // Whose share it was: then there is something to be done about it.
+                let why = cell.and_then(|c| c.share.why()).filter(|_| w.lost(lsn)).map_or(String::new(), |why| format!(": {why}"));
+                fail(507, format!("this could not be stored; nothing was acknowledged{why}"))
+            }
+            _ => Ok(()),
+        }
+    }
+    /// What a machine answers, or why it doesn't: once the server stops it runs no more.
+    fn wait<T>(&self, ch: &Chan<T>) -> Result<T, Fail> {
+        for _ in 0..60 {
+            let stops = self.hub.sched.quit.load(Relaxed);
+            // What was running then may just be done.
+            match ch.recv(if stops { LOOK / 20 } else { LOOK }) {
+                Some(v) => return Ok(v),
+                None if stops => return fail(503, "shutting down"),
+                None => {}
+            }
+        }
+        fail(503, "the machine did not answer")
+    }
+    /// Send a message that is answered with a value.
+    fn ask(&self, cell: &Arc<Cell>, m: impl FnOnce(Arc<Chan<Out>>) -> Msg) -> Result<J, Fail> {
+        let ch = Arc::new(Chan::default());
+        cell.send(&self.hub, m(ch.clone()), Mode::Request);
+        match self.wait(&ch)? {
+            Out::Val { r, lsn } => {
+                let j = r.map_err(|e| self.missing(cell, e))?;
+                self.commit(cell, lsn)?;
+                Ok(j)
+            }
+            _ => fail(503, "the machine did not answer"),
+        }
+    }
+    /// Run on the thread that may use the file system, and wait.
+    fn on_clerk<T: Send + 'static>(&self, f: impl FnOnce(&Arc<Hub>) -> T + Send + 'static) -> T {
+        let ch = Arc::new(Chan::default());
+        let c2 = ch.clone();
+        self.hub.defer(move |h| c2.send(f(h)));
+        ch.recv(Duration::from_secs(60)).expect("clerk is running")
+    }
+}
+
+pub fn hostname() -> String {
+    static H: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    H.get_or_init(|| {
+        let mut b = [0u8; 256];
+        // SAFETY: the buffer is valid and one byte longer than the length given.
+        unsafe { libc::gethostname(b.as_mut_ptr().cast(), 255) };
+        String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]).into_owned()
+    })
+    .clone()
+}
+fn expires(c: &Cell) -> Option<u64> {
+    Some(c.limits.idle_s).filter(|s| *s > 0)
+}
+fn last_used_first<T>(v: &mut [T], used: impl Fn(&T) -> &AtomicU64) {
+    // Looked at once each: a machine that runs changes it at any moment.
+    v.sort_by_cached_key(|c| std::cmp::Reverse(used(c).load(Relaxed)));
+}
+fn session_json(c: &Arc<Cell>) -> J {
+    let now = unix_ns();
+    // One look, since a second one in the same expression would wait for the first for ever.
+    let (crashes, rest) = {
+        let k = lock(&c.crashes);
+        (k.all, k.rest(Instant::now()))
+    };
+    let ram = c.ram_kib.load(Relaxed);
+    let cwd = c.core.try_lock().map(|g| g.s.cwd.clone()).unwrap_or_else(|_| c.template.cwd.clone());
+    obj! {
+        "session_id" => c.name.as_str(), "template" => c.template.name.as_str(), "cwd" => cwd, "mode" => c.mode(),
+        "age_s" => now.saturating_sub(c.created_ns) / 1_000_000_000,
+        "idle_secs" => now.saturating_sub(c.used_ns.load(Relaxed)) / 1_000_000_000, "expires_after_s" => expires(c),
+        "snapshot_ram_kib" => ram, "ram_delta_kib" => ram,
+        "disk_delta_kib" => c.disk_kib.load(Relaxed).saturating_sub(c.template.disk_kib), "stored_kib" => c.share.all() / 1024,
+        "crashes" => crashes, "rests_for_s" => rest.map(|d| d.as_secs() + 1),
+        "key_id" => Some(c.share.key_id()).filter(|k| !k.is_empty()),
+    }
+}
+/// The limits a request asked for (checked at the door), on top of `have`.
+fn limits(ask: &LimitAsk, mut have: Limits) -> Limits {
+    // Not inherited: a copy is often made to be kept.
+    have.idle_s = ask.idle_s();
+    for &(which, v) in ask.set() {
+        *match which {
+            Limit::CpuS => &mut have.cpu_s,
+            Limit::LifeS => &mut have.life_s,
+            Limit::OutputKib => &mut have.output_kib,
+            Limit::StoredMib => &mut have.stored_mib,
+        } = v;
+    }
+    have
+}
+/// A command as the door let it through, as the machine takes it.
+fn call(c: Asked) -> Call {
+    let timeout = c.timeout();
+    let kind = match c.into_command() {
+        Command::Exec { cmd, env } => OpKind::Exec { cmd, env: env.into_pairs() },
+        Command::Rpc { code, payload, env } => OpKind::Rpc { code, payload, env: env.into_pairs() },
+    };
+    Call { kind, timeout }
+}
+
+// ---- Unix socket ----
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    /// The standard library ends a sort whose order contradicts itself: the list of 50 busy machines was an internal error now and then.
+    #[test]
+    fn machines_can_be_listed_while_they_run() {
+        let all: Vec<AtomicU64> = (0..200).map(AtomicU64::new).collect();
+        let over = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for i in (0..u64::MAX).take_while(|_| !over.load(Relaxed)) {
+                    all[(i * 7919 % 200) as usize].store(i * 104_729 % 1000, Relaxed);
+                }
+            });
+            let r = std::panic::catch_unwind(|| (0..20_000).for_each(|_| last_used_first(&mut all.iter().collect::<Vec<_>>(), |c| c)));
+            over.store(true, Relaxed);
+            assert!(r.is_ok());
+        });
+    }
+    /// A server without files whose template is the scripted machine, and a key of it.
+    fn served() -> (Arc<Api>, Arc<Key>) {
+        use crate::vm::{fake::Fake, Slot, Vm};
+        let l = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 100, max_keys: 10 };
+        let auth = crate::auth::Auth::open(None, "local", l).unwrap();
+        let key = auth.add("test", false, None).1;
+        let cfg = crate::hub::Cfg { slots: 1, ..Default::default() };
+        let hub = Hub::open(cfg, auth, Box::new(Slot::plain), Box::new(Fake::default())).unwrap();
+        let mut vm = Fake::default();
+        let w =
+            crate::vm::Input::Spawn { argv: vec!["python3".into()], env: vec![], cwd: "/work".into(), user: (0, 0, vec![]), stdin: true };
+        let pid = vm.apply(&w);
+        let mut t = Template::from_vm("default", Box::new(vm), vec![], "/work");
+        (t.python, t.rpc) = (Some("python3".into()), Some(pid as u32));
+        hub.add_template(t).unwrap();
+        (Api::new(hub).unwrap(), key)
+    }
+    /// What the console starts takes memory like anything else. On nobody's account it was outside of `--key-memory-mib`.
+    #[test]
+    fn what_the_console_starts_is_on_the_account_of_its_key() {
+        for (path, body) in
+            [("playground", "{\"code\":\"1\"}"), ("playground", "{\"code\":\"1\",\"session_id\":\"a\"}"), ("burst", "{\"count\":1}")]
+        {
+            let (a, key) = served();
+            let r = if path == "burst" {
+                a.burst(door::console::burst(body.as_bytes(), 1000).unwrap(), &key)
+            } else {
+                a.playground(door::console::playground(body.as_bytes()).unwrap(), &key, Instant::now())
+            };
+            assert!(r.is_ok(), "{path} {body}: {r:?}");
+            assert!(a.hub.has_number(key.owner()), "{path} {body}: nobody was charged");
+        }
+    }
+    /// Asking for a name that is taken costs a look at it, not a copy of a machine each time.
+    #[test]
+    fn a_name_that_is_taken_copies_no_machine() {
+        let (a, key) = served();
+        let copies = || crate::vm::fake::COPIES.get();
+        let before = copies();
+        let named = || Create::parse(br#"{"session_id":"a"}"#, false).unwrap();
+        let (one, new) = a.create(named(), Some(&key)).unwrap();
+        assert!(new && copies() > before, "the control: a new one is a copy");
+        let before = copies();
+        let (two, new) = a.create(named(), Some(&key)).unwrap();
+        assert!(!new && Arc::ptr_eq(&one, &two));
+        assert_eq!(copies(), before, "a machine was copied and thrown away");
+    }
+}

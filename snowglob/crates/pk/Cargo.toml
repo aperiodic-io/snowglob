@@ -1,0 +1,25 @@
+[package]
+name = "pk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The kernel by itself: the hostile tests, their controls and measurements (tests/native/test.sh).
+[features]
+default = ["native"]
+native = ["snowglob-flake/native", "snowglob-flurry/native", "snowglob-fs/native", "snowglob-crystal/native"]
+hostile = ["native", "snowglob-flurry/hostile", "snowglob-crystal/hostile"]
+
+[[bin]]
+name = "pk"
+path = "src/main.rs"
+required-features = ["native"]
+
+[dependencies]
+snowglob-flake.workspace = true
+snowglob-flurry.workspace = true
+snowglob-fs.workspace = true
+snowglob-crystal.workspace = true
+snowglob-mold.workspace = true
+libc.workspace = true

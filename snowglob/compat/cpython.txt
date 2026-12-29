@@ -1,0 +1,79 @@
+# Modules of CPython 3.12's own test suite, run by cpython_run.py: MODULE [-x PATTERN]...
+# -x leaves out tests whose id contains PATTERN. All of these also fail on real Linux here:
+#   test_fcntl_64_bit            Alpine's kernel has no dnotify (F_NOTIFY)
+#   test_fpathconf, test_makedev musl answers differently from glibc
+#   test_locale_*                musl has no 8-bit locales
+#   test_disk_usage              wants a file system that is not empty, but the root is an overlay on tmpfs
+test_asyncio.test_events
+test_asyncio.test_subprocess
+test_asyncio.test_unix_events
+test_asyncio.test_streams
+test_builtin
+test_bytes
+test_bz2
+test_cmath
+test_codecs
+test_concurrent_futures.test_thread_pool
+test_epoll
+test_eintr
+test_exceptions
+test_fcntl -x test_fcntl_64_bit
+test_file
+test_fileio
+test_float
+test_fork1
+test_gc
+test_glob
+test_grp
+test_gzip
+test_hashlib
+test_httpservers
+test_int
+test_io
+test_largefile
+test_lzma
+test_math
+test_mmap
+test_os -x test_fpathconf
+test_pathlib
+test_pipes
+test_poll
+test_popen
+test_posix -x test_makedev
+test_posixpath
+test_pty
+test_pwd
+test_queue
+test_random
+test_re -x test_locale_caching -x test_locale_compiled
+test_resource
+test_select
+test_selectors
+test_shutil -x test_disk_usage
+test_signal
+test_socket
+test_socketserver -u network
+test_sqlite3.test_dbapi
+test_sqlite3.test_transactions
+test_stat
+test_statistics
+test_struct
+test_subprocess
+test_tarfile
+test_tempfile
+test_termios
+test_thread
+test_threading
+test_threadsignals
+test_time
+test_timeout
+test_unicodedata
+test_urllib2_localnet
+test_uuid
+test_wait3
+test_wait4
+test_zipfile
+test_zlib
+test_threadedtempfile
+test_decimal
+test_format

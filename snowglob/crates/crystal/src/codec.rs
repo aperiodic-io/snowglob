@@ -1,0 +1,949 @@
+//! Serialization of whole machines.
+use std::collections::VecDeque;
+
+use snowglob_fs::{Fs, PageSink, PageSource};
+
+use crate::kern::Machine;
+use crate::mm::Mm;
+use crate::state::*;
+use crate::util::{Codec, FAR, R, W};
+use crate::{codec, Event};
+
+macro_rules! fields {
+    ($do:ident) => {
+        $do!(
+            proc_ino,
+            boot_id,
+            hostname,
+            mem_limit,
+            max_procs,
+            icount,
+            time_base,
+            wall_off,
+            rng,
+            tasks,
+            procs,
+            files,
+            pipes,
+            socks,
+            epolls,
+            eventfds,
+            inotifies,
+            cookie,
+            nameless,
+            used,
+            turns,
+            load,
+            load_was,
+            load_at,
+            tracing,
+            gone,
+            timerfds,
+            ttys,
+            shms,
+            sems,
+            msgqs,
+            locks,
+            seals,
+            waiters,
+            futexes,
+            runq,
+            cur,
+            seed,
+            fork_salt,
+            slice_start,
+            slice_end,
+            reservation,
+            next_timer,
+            conns,
+            next_conn,
+            stdin,
+            host_ttys,
+            next_pid,
+            next_port,
+            next_shm,
+            syscalls,
+            out,
+            out_bytes,
+            outbound,
+            queries,
+            next_query,
+            users,
+            pidns,
+            nets,
+            utses,
+            ipcs,
+            cgroups,
+            mntns,
+            mounts,
+            fscs,
+            ns_serial
+        )
+    };
+}
+
+/// Raise the last number when a type below `Machine` is stored in another way; the machine's own fields count by themselves.
+const MAGIC: u64 = 0x6d6f_7465_0015 | layout(NAMES) << 48;
+const NAMES: &str = {
+    macro_rules! names { ($($f:ident),*) => { concat!($(stringify!($f), ","),*) }; }
+    fields!(names)
+};
+const fn layout(names: &str) -> u64 {
+    let (b, mut h, mut i) = (names.as_bytes(), 0xcbf2_9ce4_8422_2325u64, 0);
+    while i < b.len() {
+        h = (h ^ b[i] as u64).wrapping_mul(0x100_0000_01b3);
+        i += 1;
+    }
+    (h ^ h >> 16 ^ h >> 32 ^ h >> 48) & 0xffff
+}
+
+codec!(enum Event { 0 => Output { pid, fd, data }, 1 => Exit { pid, status, cwd }, 2 => Listen { port }, 3 => Unlisten { port },
+    4 => Accepted { conn }, 5 => ConnData { conn, data }, 6 => ConnClosed { conn }, 7 => Sync, 8 => Dial { conn, addr },
+    9 => Datagram { id, to, data }, 10 => ConnGone { conn } });
+
+pub fn encode(m: &Machine, base: Option<&Machine>, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
+    let mut fs = Vec::new();
+    m.fs.encode_pages(base.map(|b| &b.fs), &mut fs, sink);
+    let mut w = W { out, sink };
+    MAGIC.enc(&mut w);
+    base.is_some().enc(&mut w);
+    fs.len().enc(&mut w);
+    w.out.extend_from_slice(&fs);
+    let (slots, free) = m.mms.raw();
+    slots.len().enc(&mut w);
+    for s in slots {
+        s.is_some().enc(&mut w);
+        if let Some(mm) = s {
+            mm.enc(base.filter(|_| mm.origin != 0).and_then(|b| b.mms.get(mm.origin - 1)), &mut w);
+        }
+    }
+    free.enc(&mut w);
+    macro_rules! put { ($($f:ident),*) => { $(m.$f.enc(&mut w);)* }; }
+    fields!(put);
+}
+
+pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> Option<Machine> {
+    let mut r = R { inp, src };
+    if u64::dec(&mut r)? != MAGIC || bool::dec(&mut r)? != base.is_some() {
+        return None;
+    }
+    let n = usize::dec(&mut r)?;
+    let fs = Fs::decode_pages(base.map(|b| &b.fs), r.inp.get(..n)?, r.src)?;
+    r.inp = &r.inp[n..];
+    let n = usize::dec(&mut r)?;
+    if n > r.inp.len() {
+        return None;
+    }
+    let mut slots = Vec::new();
+    for _ in 0..n {
+        let have = bool::dec(&mut r)?;
+        slots.push(if have { Some(Mm::dec(|o| base?.mms.get(o.checked_sub(1)?).cloned(), &mut r)?) } else { None });
+    }
+    let mms = crate::util::Table::from_raw(slots, Codec::dec(&mut r)?)?;
+    let mem_used = mms.iter().map(|m: (u32, &Mm)| m.1.charged).sum();
+    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, #[cfg(feature = "native")] kept: Default::default(), swept: 0, over: Default::default(), xinos: None, generator: Default::default(), #[cfg(feature = "native")] hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), drawn: None, #[cfg(feature = "native")] busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
+    let mut m = fields!(get);
+    // What limits a queue is what it says it holds.
+    if m.socks.iter().any(|(_, s)| s.rq_bytes != s.rq.iter().map(|q| q.data.len() + crate::net::MSG_COST).sum::<usize>())
+        || m.msgqs.iter().any(|(_, q)| q.bytes != q.msgs.iter().map(|x| x.1.len()).sum::<usize>())
+    {
+        return None;
+    }
+    if !r.inp.is_empty() {
+        return None;
+    }
+    // The control of `pk damage`.
+    #[cfg(feature = "native")]
+    let credulous = *CREDULOUS.get_or_init(|| snowglob_flurry::mem::switch("PK_CREDULOUS").is_ok());
+    #[cfg(not(feature = "native"))]
+    let credulous = false;
+    if !credulous && !sane(&m) {
+        return None;
+    }
+    recount(&mut m);
+    m.share_filters();
+    m.share_texts();
+    m.share_creds();
+    m.order_undo();
+    m.count_tables();
+    m.share_memory();
+    // It holds them from now on, whether it ever runs or not.
+    #[cfg(feature = "native")]
+    m.count_kept();
+    Some(m)
+}
+
+impl Machine {
+    /// Undo entries are searched as an ordered list; machines saved before they were kept so have them as they came.
+    fn order_undo(&mut self) {
+        let unordered = |p: &Proc| !p.sem_undo.is_sorted_by_key(|u| (u.0, u.1));
+        for id in self.procs.iter().filter(|p| unordered(p.1)).map(|p| p.0).collect::<Vec<_>>() {
+            if let Some(p) = self.procs.get_mut(id) {
+                p.sem_undo.sort_unstable_by_key(|u| (u.0, u.1));
+            }
+        }
+    }
+    /// And each thread's credentials and their list of groups: a thousand threads may have saved one long list.
+    fn share_creds(&mut self) {
+        use crate::creds::Creds;
+        use std::sync::Arc;
+        let mut lists = std::collections::BTreeSet::<Arc<[u32]>>::new();
+        let mut seen = std::collections::BTreeMap::<(*const u32, u32, u32, u64), Vec<Arc<Creds>>>::new();
+        let mut one = |c: &mut Arc<Creds>| {
+            let groups = &c.cred().groups;
+            match lists.get(groups) {
+                Some(first) if !Arc::ptr_eq(first, groups) => *c = Arc::new(c.with_groups(first.clone())),
+                Some(_) => {}
+                None => _ = lists.insert(groups.clone()),
+            }
+            let like = seen.entry((c.cred().groups.as_ptr(), c.cred().uid, c.ruid(), c.cred().caps)).or_default();
+            match like.iter().find(|o| **o == *c) {
+                Some(first) => *c = first.clone(),
+                None => like.push(c.clone()),
+            }
+        };
+        for id in self.tasks.keys() {
+            if let Some(t) = self.tasks.get_mut(id) {
+                one(&mut t.creds);
+            }
+        }
+        for id in self.procs.keys() {
+            if let Some(c) = self.procs.get_mut(id).and_then(|p| p.left.as_mut()) {
+                one(c);
+            }
+        }
+    }
+    /// A saved machine holds each process's texts by itself. Equal ones become one again, as with filter programs.
+    fn share_texts(&mut self) {
+        let mut texts = std::collections::BTreeSet::<std::sync::Arc<[u8]>>::new();
+        let long: Vec<u32> =
+            self.procs.iter().filter(|p| p.1.texts().iter().any(|t| crate::kern::text_bytes(t) > 0)).map(|p| p.0).collect();
+        for id in long {
+            let Some(p) = self.procs.get_mut(id) else { continue };
+            for t in [&mut p.exe_path, &mut p.cmdline, &mut p.environ] {
+                match texts.get(t) {
+                    Some(first) => *t = first.clone(),
+                    None => _ = texts.insert(t.clone()),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "native")]
+static CREDULOUS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// The one look at a whole machine that was read: what no running kernel can have made is refused, whatever would become of it.
+/// What is wrong with a single value by itself is refused where that is read. Code that runs looks things up with checks all the same.
+fn sane(m: &Machine) -> bool {
+    if !files_ok(m) || !pids_ok(m) || !crate::ptrace::tracers_ok(m) || crate::tables::fault(m).is_some() {
+        return false;
+    }
+    let task_ok =
+        |(id, t): (u32, &Task)| t.tid == id && id != 0 && m.procs.get(t.pid).is_some_and(|p| p.exit.is_none() && p.threads.contains(&id));
+    let proc_ok = |(id, p): (u32, &Proc)| {
+        let alive = p.exit.is_none();
+        p.pid == id
+            && p.actions.len() == 65
+            && p.rlimits.len() == 16
+            && p.threads.iter().all(|t| m.tasks.get(*t).is_some_and(|t| t.pid == id))
+            && alive != p.threads.is_empty()
+            && (!alive || m.mms.get(p.mm).is_some())
+            // A parent lives, for its children get another when it ends. One that is missing could come into being later and close a circle.
+            && (p.ppid == 0 || m.procs.get(p.ppid).is_some_and(|q| q.exit.is_none()))
+            && spaces_ok(m, p)
+    };
+    // No file is mapped executable here and shared writable there; see `alias_ok`.
+    let (mut code, mut data) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    for v in m.mms.iter().flat_map(|m| m.1.vmas()) {
+        let w = v.shared() && v.prot & crate::mm::WR != 0;
+        if v.prot & crate::mm::X != 0 {
+            code.insert((v.ino, w));
+        }
+        if w {
+            data.insert(v.ino);
+        }
+    }
+    // Mappings refer to files that exist, and address spaces know how many processes use them.
+    let users = |id: u32| m.procs.iter().filter(|p| p.1.exit.is_none() && p.1.mm == id).count();
+    if !m.mms.iter().all(|(id, mm)| mm.users as usize == users(id) && mm.vmas().iter().all(|v| v.ino == 0 || m.fs.stat(v.ino).is_ok())) {
+        return false;
+    }
+    // Following parents must end.
+    let mut ends = std::collections::BTreeSet::new();
+    for (pid, _) in m.procs.iter() {
+        let (mut at, mut path) = (pid, vec![]);
+        while let Some(p) = m.procs.get(at).filter(|_| !ends.contains(&at)) {
+            if path.len() > m.procs.len() {
+                return false;
+            }
+            path.push(at);
+            at = p.ppid;
+        }
+        ends.extend(path);
+    }
+    let shares = |id: u32| m.procs.iter().filter(|p| p.1.exit.is_none() && p.1.fsc == id).count();
+    if !counts_ok(m) || !trees_end(m) || !m.fscs.iter().all(|(id, c)| c.users as usize == shares(id) && c.users > 0) {
+        return false;
+    }
+    let queued: &VecDeque<u32> = &m.runq;
+    m.tasks.iter().all(task_ok)
+        && m.procs.iter().all(proc_ok)
+        && (m.cur == 0 || m.tasks.get(m.cur).is_some_and(|t| t.run == Run::Ready) && !queued.contains(&m.cur))
+        && m.max_procs <= 16384
+        && m.queries.len() <= crate::net::QUERIES_MAX
+        // Kernel-internal codes must not come back as a socket's error.
+        && m.socks.iter().all(|(id, s)| (0..=crate::net::ERRNO_MAX).contains(&s.err)
+            && !matches!(s.peer, Peer::Dialing(c) if !m.conns.contains(&(c, id))))
+        && (cfg!(feature = "native") || !code.iter().any(|&(ino, w)| w || (ino != 0 && data.contains(&ino))))
+        // They run without a look at each instruction.
+        && m.tasks.iter().all(|t| t.1.filters.iter().all(|f| crate::filter::valid(f)))
+        && m.tasks.iter().all(|t| t.1.name.len() == 16 && !t.1.pending.q.iter().any(|s| !(1..=64).contains(&s.sig)))
+        && m.procs.iter().all(|p| !p.1.pending.q.iter().any(|s| !(1..=64).contains(&s.sig)))
+}
+
+/// How many bytes wait in a queue is counted here, not believed.
+fn recount(m: &mut Machine) {
+    let queued = |s: &Sock| s.rq.iter().map(|m| m.data.len() + crate::net::MSG_COST).sum::<usize>();
+    for (i, n) in m.socks.iter().map(|(i, s)| (i, queued(s))).collect::<Vec<_>>() {
+        m.socks.get_mut(i).into_iter().for_each(|s| s.rq_bytes = n);
+    }
+    let held = |q: &crate::sysv::MsgQ| q.msgs.iter().map(|m| m.1.len()).sum::<usize>();
+    for (i, n) in m.msgqs.iter().map(|(i, q)| (i, held(q))).collect::<Vec<_>>() {
+        m.msgqs.get_mut(i).into_iter().for_each(|q| q.bytes = n);
+    }
+}
+/// Numbers that only grow by use are nowhere near their end, and others are in the range that the calls keep them in, so the code may
+/// calculate with them without a look. `pk damage` found the first of them as sums that ran over. Times are not among them: a guest
+/// may set any.
+fn counts_ok(m: &Machine) -> bool {
+    let long = |v: &[u64]| v.iter().all(|&n| n < FAR);
+    let short = |v: &[u32]| v.iter().all(|&n| n < 1 << 30);
+    let sem = |v: i32, least: i32| (least..=crate::sysv::SEM_MAX).contains(&v);
+    let runs = |v: &[(u32, u32, u32)]| v.iter().all(|r| r.0.checked_add(r.2).is_some() && r.1.checked_add(r.2).is_some());
+    long(&[m.icount, m.time_base, m.slice_start, m.next_conn, m.next_query, m.syscalls])
+        // They are counted in pages and in bytes.
+        && m.mem_limit < 1 << 50
+        && m.out_bytes < 1 << 50
+        && m.eventfds.iter().all(|(_, e)| e.notes.as_ref().is_none_or(|n| n.last <= i32::MAX as u32))
+        && m.tasks.iter().all(|(_, t)| long(&[t.cpu, t.done & !crate::kern::BUSY]))
+        && m.procs.iter().all(|(_, p)| long(&[p.cpu, p.child_cpu, p.started]) && (-20..=19).contains(&p.nice) && p.threads.iter().all(|&t| m.tasks.get(t).is_none_or(|t| (-20..=19).contains(&t.nice))) && p.sem_undo.iter().all(|u| sem(u.2, -crate::sysv::SEM_MAX)))
+        && m.sems.iter().all(|(_, s)| s.sems.iter().all(|v| sem(v.0, 0)))
+        && m.locks.iter().all(|l| l.start < l.end)
+        && m.users.iter().all(|(_, n)| short(&[n.level]) && runs(&n.uid) && runs(&n.gid))
+        && m.pidns.iter().all(|(_, n)| short(&[n.level]))
+}
+/// Every descriptor that stands for an open file: in a process's table, or on its way over a socket.
+fn holders(m: &Machine) -> impl Iterator<Item = u32> + '_ {
+    let sent = m.socks.iter().flat_map(|(_, s)| s.anc.iter().flat_map(|a| &a.1).chain(s.rq.iter().flat_map(|q| &q.files)));
+    let open = m.procs.iter().flat_map(|p| p.1.fds.iter().flatten().map(|f| &f.file));
+    sent.chain(open).copied()
+}
+/// In debug builds, after every call: an open file is counted at least as often as it is held. Counted too rarely it is
+/// freed under somebody, and the next one to be opened takes its place under their descriptor. From first review's
+/// prototype (827d188b).
+#[cfg(debug_assertions)]
+pub(crate) fn count_fault(m: &Machine) -> Option<String> {
+    // The same for what is charged by itself: the total is what the objects weigh now.
+    let weigh: usize = m.epolls.iter().map(|(_, v)| crate::util::Weight::weight(v)).sum();
+    if m.epolls.weighed() != weigh {
+        return Some(format!("epoll sets: {} bytes charged, {weigh} held", m.epolls.weighed()));
+    }
+    let weigh: usize = m.ttys.iter().map(|(_, t)| crate::util::Weight::weight(t)).sum();
+    if m.ttys.weighed() != weigh {
+        return Some(format!("terminals: {} bytes charged, {weigh} held", m.ttys.weighed()));
+    }
+    let weigh: usize = m.procs.iter().map(|(_, p)| crate::util::Weight::weight(p)).sum();
+    if m.procs.weighed() != weigh {
+        return Some(format!("descriptor tables: {} bytes charged, {weigh} held", m.procs.weighed()));
+    }
+    if let Some(rule) = crate::tables::due(m).then(|| crate::tables::fault(m)).flatten() {
+        return Some(format!("no longer true: {rule}"));
+    }
+    let mut held = std::collections::BTreeMap::<u32, u32>::new();
+    holders(m).for_each(|f| *held.entry(f).or_default() += 1);
+    held.into_iter().find_map(|(f, n)| {
+        let refs = m.files.get(f).map_or(0, |f| f.refs);
+        (refs < n).then(|| format!("file {f}: counted {refs} times, held {n} times"))
+    })
+}
+/// What an open file stands for is there, and each count is at least that of the holders: a file, a pipe or a terminal that ends too early
+/// would leave descriptors that lead to whatever gets its number next. A count that is too high only keeps something for too long.
+fn files_ok(m: &Machine) -> bool {
+    use std::collections::BTreeMap;
+    let (mut held, mut ends, mut alone) =
+        (BTreeMap::<u32, u32>::new(), BTreeMap::<(u32, u8), u32>::new(), std::collections::BTreeSet::new());
+    holders(m).for_each(|f| *held.entry(f).or_default() += 1);
+    let mut there = true;
+    for (_, f) in m.files.iter() {
+        let mut end = |i: u32, k: u8| *ends.entry((i, k)).or_default() += 1;
+        there &= match f.kind {
+            FileKind::Pipe(i, r, w) => {
+                r.then(|| end(i, 0));
+                w.then(|| end(i, 1));
+                m.pipes.get(i).is_some()
+            }
+            // Only of the two files made as they are read, and never more left over than a record can be.
+            FileKind::Maps(p, _, ref rest) => crate::kern::K::is_maps(p).is_some() && rest.len() <= 1 << 16,
+            FileKind::Tty(i) => {
+                end(i, 2);
+                m.ttys.get(i).is_some()
+            }
+            FileKind::Ptm(i) => {
+                end(i, 3);
+                m.ttys.get(i).is_some()
+            }
+            // These end with their only file.
+            FileKind::Sock(i) => m.socks.get(i).is_some() && alone.insert((i, 0)),
+            FileKind::Epoll(i) => m.epolls.get(i).is_some() && alone.insert((i, 1)),
+            FileKind::Event(i) => m.eventfds.get(i).is_some() && alone.insert((i, 2)),
+            FileKind::Timer(i) => m.timerfds.get(i).is_some() && alone.insert((i, 3)),
+            _ => true,
+        };
+    }
+    // The host's end of what it feeds, and connections that nobody has accepted yet.
+    m.stdin.iter().for_each(|s| *ends.entry((s.1, 1)).or_default() += 1);
+    let waits = m.socks.iter().flat_map(|s| &s.1.accept).all(|&i| m.socks.get(i).is_some() && alone.insert((i, 0)));
+    let enough = |(&(i, k), &n): (&(u32, u8), &u32)| match k {
+        0 => m.pipes.get(i).is_some_and(|p| p.readers >= n),
+        1 => m.pipes.get(i).is_some_and(|p| p.writers >= n),
+        2 => m.ttys.get(i).is_some_and(|t| t.slaves >= n),
+        _ => m.ttys.get(i).is_some_and(|t| t.masters >= n),
+    };
+    there
+        && waits
+        && held.iter().all(|(&f, &n)| m.files.get(f).is_some_and(|f| f.refs >= n))
+        && ends.iter().all(enough)
+        && m.eventfds.iter().filter(|e| e.1.notes.is_some()).count() == m.inotifies as usize
+}
+/// Process 1 of a namespace is there as long as others can come. Its parent, and theirs, are outside: else a process could become its
+/// own parent when its parent ends, and following parents would not end.
+fn pids_ok(m: &Machine) -> bool {
+    let inside = |mut ns: u32, top: u32| {
+        // Levels fall on the way up; see `trees_end`, which comes later.
+        for _ in 0..=m.pidns.len() {
+            if ns == top || ns == 0 {
+                break;
+            }
+            ns = m.pidns.get(ns).map_or(0, |n| n.parent);
+        }
+        ns == top
+    };
+    let first = |(i, n): (u32, &crate::nspace::PidNs)| {
+        let here = |p: &Proc| p.ns.pid == i && m.procs.get(p.ppid).is_none_or(|q| q.ns.pid != i);
+        match m.procs.get(n.init) {
+            Some(p) => here(p),
+            // The first namespace goes on without; numbers below 300 are given out once only.
+            None if i == 0 => n.init == 1 && (m.next_pid > 1 || m.procs.len() == 0),
+            None => n.dead || n.init == 0,
+        }
+    };
+    (1..=32767).contains(&m.next_pid)
+        && m.pidns.iter().all(first)
+        && m.pidns.iter().all(|(i, n)| if i == 0 { n.next == 0 && n.map.is_empty() } else { (1..=32767).contains(&n.next) && (n.init != 0 || n.next == 1 && n.map.is_empty()) })
+        // A process is in the namespace of its parent or below it.
+        && m.procs.iter().all(|(_, p)| m.procs.get(p.ppid).is_none_or(|q| inside(p.ns.pid, q.ns.pid)))
+        // Who has filters asks them about every call.
+        && m.tasks.iter().filter(|t| t.1.strict || !t.1.filters.is_empty()).all(|t| m.procs.get(t.1.pid).and_then(|p| m.mms.get(p.mm)).is_none_or(|mm| mm.filtered))
+}
+
+/// The namespaces of a process exist, and its ids are translated as its user namespace says.
+fn spaces_ok(m: &Machine, p: &Proc) -> bool {
+    let s = &p.ns;
+    let user = |c: &crate::creds::Creds| {
+        let (ns, map) = (c.cred().ns, &c.cred().map);
+        m.users.get(ns).is_some_and(|n| match map {
+            None => ns == 0,
+            Some(c) => ns != 0 && c.uid == n.uid && c.gid == n.gid,
+        })
+    };
+    // It has its leader or what the leader left.
+    (m.tasks.get(p.pid).is_some_and(|t| t.pid == p.pid) || p.left.is_some())
+        && p.left.as_deref().is_none_or(user)
+        && p.threads.iter().filter_map(|&t| m.tasks.get(t)).all(|t| user(&t.creds))
+        && m.pidns.get(s.pid).is_some()
+        && m.pidns.get(s.pid_kids).is_some()
+        && m.nets.get(s.net).is_some()
+        && (p.exit.is_some()
+            || m.fscs.get(p.fsc).is_some()
+                && m.utses.get(s.uts).is_some()
+                && m.ipcs.get(s.ipc).is_some()
+                && m.cgroups.get(s.cgroup).is_some()
+                && m.mntns.get(s.mnt).is_some())
+}
+/// Number 0 of each kind is there, parents come to an end at it, and mounts hang on mounts.
+fn trees_end(m: &Machine) -> bool {
+    let first = m.users.get(0).is_some()
+        && m.pidns.get(0).is_some()
+        && m.nets.get(0).is_some()
+        && m.mntns.get(0).is_some()
+        && m.mounts.get(0).is_some();
+    // Each step up lowers the level, so there is an end.
+    let users = m.users.iter().all(|(i, n)| i == 0 || m.users.get(n.parent).is_some_and(|p| p.level < n.level));
+    let sorted = |v: &[(u32, u32)]| v.windows(2).all(|w| w[0].0 < w[1].0);
+    let pids = m.pidns.iter().all(|(i, n)| {
+        sorted(&n.map) && (1..=32768).contains(&n.next) | (i == 0) && (i == 0 || m.pidns.get(n.parent).is_some_and(|p| p.level < n.level))
+    });
+    let ends = |mut at: u32| {
+        for _ in 0..=m.mounts.len() {
+            match m.mounts.get(at) {
+                Some(x) if x.parent == at => return true,
+                Some(x) => at = x.parent,
+                None => return false,
+            }
+        }
+        false
+    };
+    first && users && pids && m.mounts.iter().all(|x| ends(x.0) && m.fs.stat(x.1.top).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mm::{Vma, R as READ, WR};
+    use crate::procfs::{CHILDREN, PID_FILES, ROOT_FILES};
+    use snowglob_flurry::mem::Frame;
+    use snowglob_flurry::VA_LIMIT;
+    #[derive(Default)]
+    struct Pages(Vec<Frame>);
+    impl PageSink for Pages {
+        fn page(&mut self, f: &Frame) -> u64 {
+            self.0.push(f.clone());
+            self.0.len() as u64 - 1
+        }
+    }
+    impl PageSource for Pages {
+        fn page(&mut self, n: u64) -> Option<Frame> {
+            self.0.get(n as usize).cloned()
+        }
+    }
+    fn again(m: &Machine) -> Option<Machine> {
+        let (mut v, mut p) = (vec![], Pages::default());
+        m.encode(None, &mut v, &mut p);
+        Machine::decode(None, &v, &mut p)
+    }
+    /// A machine with a pipe, a file of /proc and an address space, to which `f` does something.
+    fn with(f: impl FnOnce(&mut Machine)) -> bool {
+        let mut m = Machine::new(
+            Fs::new(),
+            crate::Config { hostname: "t".into(), mem_limit_frames: 16384, max_procs: 100, seed: [7; 32], wall_ns: 0 },
+        );
+        let file = |kind| File { refs: 1, flags: 0, pos: 0, ino: 0, m: NO_MOUNT, kind, owner: 0, sig: 0, own: None };
+        m.pipes.insert(Pipe { readers: 1, writers: 1, cap: 4096, ..Default::default() });
+        m.files.insert(file(FileKind::Pipe(0, true, true)));
+        m.files.insert(file(FileKind::ProcFile(P::PidFile(1, 3))));
+        let mut mm = Mm::new();
+        mm.users = 0;
+        mm.vmas_mut().push(Vma { start: 1 << 30, end: (1 << 30) + (64 << 20), ino: 0, off: 0, shm: 0, prot: READ | WR, flags: 0 });
+        m.mms.insert(mm);
+        assert!(again(&m).is_some(), "the machine is refused as it is");
+        f(&mut m);
+        again(&m).is_some()
+    }
+    fn kind(k: FileKind) -> bool {
+        with(|m| m.files.get_mut(1).unwrap().kind = k)
+    }
+    /// Counts that are only shown stay at their end, and don't begin again: a stored machine may bring any, and is not refused for them.
+    #[test]
+    fn counts_stay_at_their_end() {
+        let full = crate::state::Count { waits: u64::MAX, turns: u64::MAX, faults: u64::MAX, peak: 1, io: [u64::MAX; 4] };
+        let mut c = full;
+        c.add(&full);
+        assert_eq!((c.waits, c.turns, c.faults, c.peak, c.io), (u64::MAX, u64::MAX, u64::MAX, 1, [u64::MAX; 4]));
+    }
+    /// A long environment that processes share by fork is charged once, also in a machine that was saved and read again.
+    #[test]
+    fn a_shared_text_is_counted_once_after_a_load() {
+        assert!(with(|m| {
+            traced(m, |_, _| 0, 0);
+            let environ: std::sync::Arc<[u8]> = vec![b'x'; 1 << 20].into();
+            for id in m.procs.iter().map(|p| p.0).collect::<Vec<_>>() {
+                m.procs.get_mut(id).unwrap().environ = environ.clone();
+            }
+            m.count_tables();
+            let before = m.mem_tables();
+            assert!((256..512).contains(&before), "{before} frames");
+            assert_eq!(again(m).unwrap().mem_tables(), before);
+        }));
+    }
+    /// A machine read from disk holds its queues and tables before it has run, and they count from then on.
+    #[cfg(feature = "native")]
+    #[test]
+    fn what_a_loaded_machine_keeps_counts_before_it_runs() {
+        assert!(with(|m| {
+            traced(m, |_, _| 0, 0);
+            let id = m.procs.iter().next().unwrap().0;
+            m.procs.get_mut(id).unwrap().environ = vec![b'x'; 1 << 20].into();
+            m.count_tables();
+            // A number that no other test counts on.
+            let _for = snowglob_flurry::mem::count_on(60_001);
+            let loaded = again(m).unwrap();
+            let held = snowglob_flurry::mem::costs(60_001).1;
+            assert!(held >= 256, "{held} pages counted for a machine that holds {}", loaded.mem_tables());
+            drop(loaded);
+            assert_eq!(snowglob_flurry::mem::costs(60_001).1, 0, "and it goes with the machine");
+        }));
+    }
+    /// Threads that share a long list of groups are charged for it once, also in a machine that was saved and read again.
+    #[test]
+    fn equal_credentials_are_one_again_after_a_load() {
+        assert!(with(|m| {
+            traced(m, |_, _| 0, 0);
+            let ids: Vec<u32> = m.tasks.keys();
+            let first = m.tasks.get(ids[0]).unwrap().creds.clone();
+            let many = std::sync::Arc::new(first.with_groups(vec![7; 1 << 16].into()));
+            for &id in &ids {
+                m.tasks.get_mut(id).unwrap().creds = many.clone();
+            }
+            m.count_tables();
+            let before = m.mem_tables();
+            let loaded = again(m).unwrap();
+            assert_eq!(loaded.mem_tables(), before);
+            assert!(std::sync::Arc::ptr_eq(&loaded.tasks.get(ids[0]).unwrap().creds, &loaded.tasks.get(ids[1]).unwrap().creds));
+        }));
+    }
+    #[test]
+    fn undo_entries_are_ordered_after_a_load() {
+        assert!(with(|m| {
+            traced(m, |_, _| 0, 0);
+            let id = m.procs.iter().next().unwrap().0;
+            m.procs.get_mut(id).unwrap().sem_undo = vec![(2, 0, 1), (1, 5, 1), (1, 3, 1)];
+            assert_eq!(again(m).unwrap().procs.get(id).unwrap().sem_undo, [(1, 3, 1), (1, 5, 1), (2, 0, 1)]);
+        }));
+    }
+    /// Two processes of one thread; the first is traced by `by` and stands still for `sig`. Its number and that of the second.
+    fn traced(m: &mut Machine, by: impl Fn(u32, u32) -> u32, sig: i32) {
+        let root = snowglob_fs::Cred::root();
+        let mut b = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0".to_vec();
+        b.extend_from_slice(&(crate::arch::MACHINE as u16).to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        [0x400078u64, 64, 0].iter().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
+        b.extend_from_slice(&0u32.to_le_bytes());
+        [64u16, 56, 1, 64, 0, 0].iter().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
+        [1u32, 5].iter().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
+        [0u64, 0x400000, 0x400000, 128, 128, 4096].iter().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
+        b.resize(128, 0x90);
+        let f = m.fs.create(snowglob_fs::ROOT, b"p", 0o755, &root).unwrap();
+        m.fs.write_at(f, 0, &b).unwrap();
+        let mut one = || {
+            let s = crate::Spawn {
+                argv: vec![b"/p".to_vec()],
+                env: vec![],
+                cwd: b"/".to_vec(),
+                uid: 0,
+                gid: 0,
+                groups: vec![],
+                stdin: crate::Io::Null,
+                stdout: crate::Io::Null,
+                stderr: crate::Io::Null,
+                tty: false,
+            };
+            m.spawn(s).unwrap()
+        };
+        let (a, b) = (one(), one());
+        m.tracing = true;
+        let t = &mut m.tasks.get_mut(a).unwrap().trace;
+        (t.by, t.halt.sig) = (by(a, b), sig);
+    }
+    /// The same, and the tracer gave it `sig` to go on with.
+    fn given(m: &mut Machine, sig: i32) {
+        traced(m, |_, b| b, 0);
+        let t = m.tasks.iter().find(|(_, t)| t.trace.by != 0).unwrap().0;
+        m.tasks.get_mut(t).unwrap().trace.give.sig = sig;
+    }
+    /// What no running kernel can have made is refused, whatever would become of it. Each of these was accepted once.
+    #[test]
+    fn what_we_cannot_have_made_is_refused() {
+        #[cfg(feature = "native")]
+        let ns = |next, init| crate::nspace::PidNs { parent: 0, level: 1, user: 0, serial: 9, init, dead: false, next, map: vec![] };
+        let mm = |f: fn(&mut Mm)| with(|m| f(m.mms.get_mut(0).unwrap()));
+        #[cfg_attr(not(feature = "native"), allow(unused_mut))]
+        let mut all = vec![
+            ("a file of /proc/PID past the end", kind(FileKind::ProcFile(P::PidFile(1, PID_FILES.len() as u8)))),
+            ("a file of /proc/PID/task past the end", kind(FileKind::ProcFile(P::TaskFile(1, 1, PID_FILES.len() as u8)))),
+            ("the children of a process instead of a thread", kind(FileKind::ProcFile(P::PidFile(1, CHILDREN)))),
+            ("a folder of /proc past the end", kind(FileKind::ProcDir(P::File(ROOT_FILES.len() as u8)))),
+            ("the status read as a list of mappings", kind(FileKind::Maps(P::PidFile(1, 3), 0, [].into()))),
+            ("more left of a record than a record can be", kind(FileKind::Maps(P::PidFile(1, 9), 0, vec![0; 1 << 17].into()))),
+            ("a namespace past the end", kind(FileKind::Path(Loc::proc(NO_MOUNT, P::Ns(1, 7))))),
+            ("a pipe that is not there", kind(FileKind::Pipe(1, true, false))),
+            ("a socket that is not there", kind(FileKind::Sock(0))),
+            ("an epoll that is not there", kind(FileKind::Epoll(u32::MAX))),
+            ("an eventfd that is not there", kind(FileKind::Event(0))),
+            ("a timer that is not there", kind(FileKind::Timer(0))),
+            ("a terminal that is not there", kind(FileKind::Tty(0))),
+            ("a file that nobody holds", with(|m| m.files.get_mut(1).unwrap().refs = 0)),
+            ("a pipe with fewer readers than files", with(|m| m.pipes.get_mut(0).unwrap().readers = 0)),
+            (
+                "a file with fewer holders than descriptors",
+                with(|m| {
+                    let mut s = Sock::new(1, 1, (0, 0, 0), 0);
+                    s.anc.push_back((0, vec![0, 0], 1, None));
+                    m.files.get_mut(1).unwrap().kind = FileKind::Sock(m.socks.insert(s));
+                }),
+            ),
+            (
+                "a socket with two files",
+                with(|m| {
+                    let s = m.socks.insert(Sock::new(1, 1, (0, 0, 0), 0));
+                    [0, 1].iter().for_each(|&f| m.files.get_mut(f).unwrap().kind = FileKind::Sock(s));
+                }),
+            ),
+            ("more inotify instances than there are", with(|m| m.inotifies = 1)),
+            ("a tracer that is not there", with(|m| traced(m, |_, b| b + 1, 0))),
+            ("a thread that stands still for nobody", with(|m| traced(m, |_, _| 0, 19))),
+            ("a thread that traces itself", with(|m| traced(m, |a, _| a, 0))),
+            // `bit` shifts by the number: beyond 64 another signal would be taken for it.
+            ("a halt for a signal that does not exist", with(|m| traced(m, |_, b| b, 100))),
+            ("a halt for a signal below all", with(|m| traced(m, |_, b| b, -5))),
+            ("a signal from the tracer that does not exist", with(|m| given(m, 100))),
+            ("a signal from the tracer below all", with(|m| given(m, -5))),
+            (
+                "a tracer that nobody looks for",
+                with(|m| {
+                    traced(m, |_, b| b, 19);
+                    m.tracing = false
+                }),
+            ),
+            (
+                "an end to be told to a tracer that is not there",
+                with(|m| {
+                    m.tracing = true;
+                    m.gone.push(crate::ptrace::Gone { by: 9, ..Default::default() })
+                }),
+            ),
+            ("the next process is 0", with(|m| m.next_pid = 0)),
+            ("the next process is 32768", with(|m| m.next_pid = 32768)),
+            ("process 1 is one that may come", with(|m| m.pidns.get_mut(0).unwrap().init = 300)),
+            ("the next process of a namespace is 32768", with(|m| _ = m.pidns.insert(ns(32768, 0)))),
+            ("process 1 of a namespace is one that may come", with(|m| _ = m.pidns.insert(ns(2, 300)))),
+            ("more memory than there can be", with(|m| m.mem_limit = 1 << 52)),
+            ("a count at its end", with(|m| m.pipes.get_mut(0).unwrap().rgen = u64::MAX)),
+            ("a mapping past the end of its file", mm(|m| m.vmas_mut()[0].off = i64::MAX as u64 & !4095)),
+            ("a page above all mappings", mm(|m| m.add_page(VA_LIMIT >> 12, Frame::zeroed()))),
+            ("a page far above", mm(|m| m.add_page(snowglob_flurry::mem::MAX_PAGES - 1, Frame::zeroed()))),
+        ];
+        #[cfg(feature = "native")]
+        all.extend([
+            ("a pool over the end", mm(|m| m.pool = crate::mm::MMAP_TOP - 4096)),
+            ("a pool where nothing is mapped", mm(|m| m.pool = 2 << 30)),
+            ("a pool although calls are filtered", mm(|m| (m.pool, m.filtered) = (1 << 30, true))),
+        ]);
+        #[cfg(feature = "native")]
+        assert!(mm(|m| m.pool = 1 << 30));
+        let bad: Vec<&str> = all.iter().filter(|a| a.1).map(|a| a.0).collect();
+        assert!(bad.is_empty(), "accepted: {bad:#?}");
+        // Not everything is refused.
+        assert!(with(|m| traced(m, |_, b| b, 19)) && with(|m| traced(m, |_, _| 0, 0)));
+        assert!(with(|m| _ = m.pidns.insert(ns(1, 0))) && with(|m| m.files.get_mut(0).unwrap().refs = 2));
+        assert!(with(|m| m.next_pid = 32767) && kind(FileKind::ProcFile(P::TaskFile(1, 1, PID_FILES.len() as u8 - 1))));
+    }
+    /// One damaged example at least for each rule of `tables`, refused for that rule.
+    #[test]
+    fn tables_that_do_not_fit_together_are_refused() {
+        type Harm = Box<dyn FnOnce(&mut Machine)>;
+        fn first(m: &mut Machine) -> &mut Proc {
+            let id = m.procs.iter().next().unwrap().0;
+            m.procs.get_mut(id).unwrap()
+        }
+        fn tid(m: &Machine) -> u32 {
+            m.tasks.iter().next().unwrap().0
+        }
+        fn block(m: &mut Machine) -> u32 {
+            let t = tid(m);
+            m.tasks.get_mut(t).unwrap().run = Run::Blocked;
+            m.runq.retain(|x| *x != t);
+            t
+        }
+        fn open(m: &mut Machine, kind: FileKind) -> u32 {
+            m.new_file(kind, 0, 0).unwrap()
+        }
+        fn epoll(m: &mut Machine, files: &[u32]) -> u32 {
+            let v = files.iter().map(|&file| EpItem { fd: 5, file, events: 1, data: 0, seen: (0, 0) }).collect();
+            let e = m.epolls.insert(v);
+            open(m, FileKind::Epoll(e))
+        }
+        fn notes(watches: &'static [(u32, u64)], events: &'static [&'static [u8]], count: u64) -> Harm {
+            Box::new(move |m| {
+                let n = crate::inotify::Inotify::with(watches, events.iter().map(|e| e.to_vec()).collect());
+                let e = m.eventfds.insert(EventFd { count, notes: Some(Box::new(n)), ..Default::default() });
+                m.inotifies = 1;
+                open(m, FileKind::Event(e));
+            })
+        }
+        fn lock(m: &mut Machine, start: u64, end: u64, excl: bool, owner: LockOwner) {
+            std::sync::Arc::make_mut(&mut m.locks).push(Lock { ino: 1, start, end, excl, owner });
+        }
+        fn futex(tid: u32) -> FutexWait {
+            FutexWait { key: FutexKey { shared: false, space: 0, off: 64 }, tid, mask: 1, pi: 0 }
+        }
+        fn segment(ino: u64) -> Shm {
+            #[rustfmt::skip]
+            let s = Shm { key: 7, ns: 0, ino, size: 4096, mode: 0, uid: 0, gid: 0, cuid: 0, cgid: 0, cpid: 0, lpid: 0, atime: 0, dtime: 0, ctime: 0, dead: false, seq: 0 };
+            s
+        }
+        fn shared(m: &mut Machine, shm: u32) {
+            m.mms.get_mut(0).unwrap().vmas_mut()[0].shm = shm;
+        }
+        const EVENT: &[u8] = &[1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        const SHORT: &[u8] = &[0; 15];
+        const LONGER: &[u8] = &[1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0];
+        fn harm(f: impl FnOnce(&mut Machine) + 'static) -> Harm {
+            Box::new(f)
+        }
+        let all: Vec<(&str, Harm)> = vec![
+            ("seals", harm(|m| m.seals = vec![(9, 1), (4, 1)].into())),
+            ("seals", harm(|m| m.seals = vec![(4, 1), (4, 0)].into())),
+            ("inotify", notes(&[(1, 9), (2, 4)], &[], 0)),
+            ("inotify", notes(&[(1, 4), (1, 9)], &[], 0)),
+            ("inotify", notes(&[(0, 4)], &[], 0)),
+            ("inotify", notes(&[], &[EVENT], 0)),
+            ("inotify", notes(&[], &[EVENT, SHORT], 2)),
+            ("inotify", notes(&[], &[LONGER], 1)),
+            ("epoll", harm(|m| _ = epoll(m, &[99]))),
+            ("epoll", harm(|m| _ = epoll(m, &[0, 0]))),
+            (
+                "epoll",
+                harm(|m| {
+                    let one = epoll(m, &[]);
+                    let two = epoll(m, &[one]);
+                    epoll(m, &[two]);
+                }),
+            ),
+            ("threads wait for their turn", harm(|m| m.runq.push_back(tid(m)))),
+            ("threads wait for their turn", harm(|m| m.runq.push_back(9999))),
+            ("threads wait for their turn", harm(|m| m.runq.clear())),
+            (
+                "threads of a process",
+                harm(|m| {
+                    let p = first(m);
+                    p.threads.push(p.threads[0]);
+                }),
+            ),
+            ("descriptors", harm(|m| first(m).fd_hint = 4)),
+            (
+                "descriptors",
+                harm(|m| {
+                    let f = first(m).fds[1].unwrap().file;
+                    m.files.get_mut(f).unwrap().refs += 1; // too high a count is no fault
+                    std::sync::Arc::make_mut(&mut first(m).fds)[1] = None;
+                }),
+            ),
+            (
+                "timers",
+                harm(|m| {
+                    #[rustfmt::skip]
+                    let t = |id| PosixTimer { id, sig: 14, tid: 0, val: 0, realtime: false, cpu: None, t: Itimer::default(), over: 0 };
+                    first(m).timers = vec![t(1), t(0)];
+                }),
+            ),
+            ("a semaphore", harm(|m| first(m).sem_undo = vec![(1, 5, 1), (1, 3, 1), (1, 5, 2)])),
+            ("who waits", harm(|m| m.waiters.push((Chan::Lock, tid(m))))),
+            ("who waits", harm(|m| m.waiters.push((Chan::Lock, 9999)))),
+            ("who waits", harm(|m| m.futexes.push(futex(tid(m))))),
+            (
+                "who waits",
+                harm(|m| {
+                    let t = block(m);
+                    m.tasks.get_mut(t).unwrap().in_sys = true;
+                    m.futexes.extend([futex(t), futex(t)]);
+                }),
+            ),
+            ("shared segments", harm(|m| shared(m, 1))),
+            (
+                "shared segments",
+                harm(|m| {
+                    m.shms.insert(segment(1));
+                    m.fs.incref(1);
+                    shared(m, 1);
+                }),
+            ),
+            ("shared segments", harm(|m| _ = m.shms.insert(segment(12345)))),
+            ("a key", harm(|m| m.two_with_key(5))),
+            ("mounts", harm(|m| m.mounts.get_mut(0).unwrap().ns = 3)),
+            ("mounts", harm(|m| m.mntns.get_mut(0).unwrap().root = 999)),
+            ("locks", harm(|m| lock(m, 0, 9, true, LockOwner::Proc(9999)))),
+            ("locks", harm(|m| lock(m, 0, 9, true, LockOwner::File(99)))),
+            (
+                "locks",
+                harm(|m| {
+                    lock(m, 0, 9, false, LockOwner::File(0));
+                    lock(m, 8, 20, true, LockOwner::File(1));
+                }),
+            ),
+            (
+                "locks",
+                harm(|m| {
+                    lock(m, 0, 90, true, LockOwner::Flock(0));
+                    lock(m, 8, 20, false, LockOwner::Flock(1));
+                }),
+            ),
+            (
+                "locks",
+                harm(|m| {
+                    lock(m, 0, 9, false, LockOwner::File(0));
+                    lock(m, 3, 5, false, LockOwner::File(0));
+                }),
+            ),
+            ("connections", harm(|m| m.conns.push((1, 99)))),
+            ("connections", harm(|m| m.queries.push((1, 99)))),
+            (
+                "connections",
+                harm(|m| {
+                    let s = m.socks.insert(Sock::new(2, 1, (0, 0, 0), 0));
+                    m.conns.push((1, s));
+                }),
+            ),
+            ("terminals", harm(|m| m.host_ttys.push((1, 99)))),
+            ("terminals", harm(|m| first(m).tty = Some(99))),
+            (
+                "terminals",
+                harm(|m| {
+                    let t = m.ttys.insert(Tty { lines: vec![3, usize::MAX].into(), ..Tty::new() });
+                    open(m, FileKind::Ptm(t));
+                    m.ttys.get_mut(t).unwrap().masters = 1;
+                }),
+            ),
+            ("files are held", harm(|m| m.files.get_mut(1).unwrap().ino = 7)),
+            (
+                "files are held",
+                harm(|m| {
+                    let e = first(m).exe;
+                    m.fs.decref(e);
+                }),
+            ),
+        ];
+        let sound = with(|m| traced(m, |_, _| 0, 0));
+        assert!(sound, "refused before it is damaged");
+        for (i, (rule, f)) in all.into_iter().enumerate() {
+            let mut said = None;
+            let taken = with(|m| {
+                traced(m, |_, _| 0, 0);
+                f(m);
+                said = crate::tables::fault(m);
+            });
+            assert!(said.is_some_and(|s| s.starts_with(rule)), "example {i}, {rule}: {said:?}");
+            assert!(!taken, "example {i}, {rule}: accepted");
+        }
+        // What looks like it and is right.
+        assert!(with(|m| {
+            traced(m, |_, _| 0, 0);
+            let one = epoll(m, &[0, 1]);
+            epoll(m, &[one]);
+            m.seals = vec![(4, 1), (9, 0)].into();
+            lock(m, 0, 9, false, LockOwner::File(0));
+            lock(m, 3, 20, false, LockOwner::File(1));
+            lock(m, 20, 30, true, LockOwner::File(0));
+            lock(m, 0, 30, true, LockOwner::Flock(0));
+            m.two_with_key(0);
+            let t = block(m);
+            m.waiters.extend([(Chan::PipeR(0), t), (Chan::PipeR(0), t)]);
+        }));
+    }
+    #[test]
+    fn another_layout_is_refused() {
+        assert_ne!(super::layout("tasks,procs,"), super::layout("tasks,cookie,procs,"));
+        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0015);
+        assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ns_serial,"));
+    }
+}

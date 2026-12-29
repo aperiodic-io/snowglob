@@ -1,0 +1,41 @@
+val("MemTotal") > 0 && val("MemFree") > 0 && val("MemAvailable") > 0: yes
+val("MemTotal") >= val("MemAvailable"): yes
+val("SwapTotal") >= 0: yes
+val("Buffers") >= 0 && val("Cached") >= 0: yes
+!strncmp(b, "cpu  ", 5): yes
+strstr(b, "\ncpu0 "): yes
+val("btime") > 1500000000: yes
+val("processes") > 0: yes
+sscanf(b, "%lf %lf", &u, &i) == 2 && u > 0: yes
+sscanf(b, "%f %f %f %d/%d", &x, &y, &z, &r, &t) == 5: yes
+!strncmp(b, "Linux version ", 14): yes
+strstr(b, "tmpfs") && strstr(b, "proc"): yes
+strstr(b, " / "): yes
+b[0]: yes
+Linux
+compat
+atoi(b) >= 4: yes
+atoi(b) >= 32768: yes
+strlen(b) = 37
+b[8] == '-' && b[14] == '4': yes
+strcmp(o, b): yes
+!strcmp(o, b): yes
+b[0] >= '0' && b[0] <= '2': yes
+atol(b) > 0: yes
+strtoul(b, 0, 10) > 1 << 25: yes
+atoi(b) >= 128: yes
+atoi(b) >= 36: yes
+65536
+me: yes
+one: yes
+atoi(l) == getpid(): yes
+rd(l) > 0: yes
+zombie state Z
+child: exit 0
+access(l, F_OK) = -1 ENOENT
+open("/proc/nope", O_RDONLY) = -1 ENOENT
+mkdir("/proc/x", 0755) = -1 ENOENT
+unlink("/proc/version") = -1 EPERM
+strstr(b, "lo:"): yes
+strstr(b, "local_address"): yes
+[exit 0]

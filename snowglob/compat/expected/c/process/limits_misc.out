@@ -1,0 +1,41 @@
+setrlimit(RLIMIT_NOFILE, &r) = 0
+stopped with EMFILE
+n <= 8 && n >= 5: yes
+fcntl(1, F_DUPFD, 10) = -1 EINVAL
+setrlimit(RLIMIT_NOFILE, &r) = -1 EINVAL
+getrlimit(RLIMIT_NOFILE, &r) = 0
+10 1024
+pipe(p) = 0
+getrlimit(99, &r) = -1 EINVAL
+getrlimit(RLIMIT_STACK, &r) = 0
+stack 8388608
+write(fd, b, 150) = 100
+write(fd, b, 1) = -1 EFBIG
+fsize: killed by SIGXFSZ
+uname(&u) = 0
+Linux compat
+atoi(u.release) >= 4: yes
+getpriority(PRIO_PROCESS, 0) - 0 = 0
+setpriority(PRIO_PROCESS, 0, 5) = 0
+getpriority(PRIO_PROCESS, 0) = 5
+nice(3) = 8
+prctl(PR_SET_NAME, "0123456789abcdefXYZ") = 0
+0123456789abcde
+prctl(PR_SET_PDEATHSIG, SIGKILL) = 0
+prctl(PR_GET_PDEATHSIG, &s) = 0
+s = 9
+prctl(PR_GET_DUMPABLE) = 1
+prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) = 0
+prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) = 1
+prctl(99999) = -1 EINVAL
+times(&t) != -1: yes
+getrusage(RUSAGE_SELF, &ru) = 0
+getrusage(77, &ru) = -1 EINVAL
+sysconf(_SC_PAGESIZE) = 4096
+sysconf(_SC_CLK_TCK) = 100
+sysconf(_SC_NPROCESSORS_ONLN) >= 1: yes
+sysconf(_SC_PHYS_PAGES) > 0: yes
+sched_getaffinity(0, sizeof cs, &cs) = 0
+CPU_COUNT(&cs) >= 1: yes
+sched_yield() = 0
+[exit 0]

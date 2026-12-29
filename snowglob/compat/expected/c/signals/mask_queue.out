@@ -1,0 +1,26 @@
+sigprocmask(SIG_BLOCK, &all, &old) = 0
+sigpending(&pen) = 0
+sigismember(&pen, SIGUSR1) = 1
+sigismember(&pen, SIGUSR2) = 0
+n1 = 0
+sigprocmask(SIG_SETMASK, &old, 0) = 0
+n1 = 1
+nr = 6
+100 101 102 103 104 105 
+sigprocmask(77, &all, 0) = -1 EINVAL
+sigwait(&s, &g) = 0
+SIGUSR2
+sigtimedwait(&s, &si, &z) = -1 EAGAIN
+sigtimedwait(&s, &si, &z) = -1 EAGAIN
+now_ms() - t >= 19: yes
+sigwaitinfo(&s, &si) == SIGUSR2: yes
+si.si_pid == p: yes
+child: exit 0
+sigsuspend(&s) = -1 EINTR
+n1 = 1
+sigismember(&s, SIGUSR1) = 1
+child: exit 0
+sigismember(&s, SIGKILL) = 0
+sigismember(&s, SIGSTOP) = 0
+sigismember(&pen, SIGUSR1) = 1
+[exit 0]

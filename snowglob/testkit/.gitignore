@@ -1,0 +1,7 @@
+*.egg-info/
+__pycache__/
+node_modules/
+dist/
+.tmp/
+package-lock.json
+generated/

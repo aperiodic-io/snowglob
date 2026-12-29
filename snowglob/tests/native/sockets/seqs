@@ -1,0 +1,6235 @@
+#0
+sock 0 2 1 1
+listen 0 0
+name 0 0
+shutdown 0 2
+name 0 0
+connect 0 0 0
+name 0 0
+listen 0 0
+shutdown 0 0
+connect 0 0 0
+connect 0 8 0
+connect 0 0 0
+.
+#1
+sock 0 2 1 1
+bind 0 0 0
+listen 0 0
+shutdown 0 2
+connect 0 0 1
+connect 0 0 1
+.
+#2
+sock 0 2 1 1
+bind 0 0 0
+listen 0 0
+connect 0 8 0
+name 0 0
+connect 0 0 1
+.
+#3
+sock 0 2 1 1
+connect 0 0 0
+shutdown 0 2
+connect 0 0 0
+connect 0 0 0
+listen 0 0
+.
+#4
+sock 0 2 1 0
+connect 0 0 0
+shutdown 0 2
+connect 0 0 0
+connect 0 0 0
+.
+#5
+sock 2 1 1 1
+ep 1 2 0x40000000
+epwait 0
+.
+#6
+pair 0 1 1 0
+shutdown 1 2
+sock 2 1 1 1
+ep 1 2 0x40000000
+epwait 0
+.
+#7
+pair 0 1 1 0
+shutdown 1 2
+sock 2 1 1 1
+ep 1 0 0x2005
+ep 1 2 0x40000000
+epwait 0
+epwait 0
+.
+#8
+sock 0 2 1 0
+connect 0 0 1
+listen 0 1
+bind 0 0 0
+listen 0 1
+.
+#9
+sock 0 2 1 0
+connect 0 0 1
+bind 0 0 0
+listen 0 1
+.
+#10
+sock 0 2 1 0
+bind 0 0 0
+connect 0 0 1
+listen 0 1
+connect 0 8 0
+listen 0 1
+.
+#11
+sock 0 2 1 1
+connect 0 0 1
+listen 0 1
+connect 0 0 1
+listen 0 1
+.
+#12
+sock 0 2 1 0
+connect 0 0 1
+connect 0 8 0
+listen 0 1
+.
+#13
+sock 0 2 1 0
+bind 0 0 0
+listen 0 1
+sock 1 2 1 0
+connect 1 0 0
+connect 1 8 0
+listen 1 0
+connect 1 0 0
+.
+#14
+pair 0 1 5 1
+set 1 3 1
+send 1 3 3000 0 -1 0 0
+close 0
+send 1 0 60000 0 -1 0 0
+.
+#15
+pair 0 1 5 1
+sock 3 1 5 1
+send 0 4 65508 0 -1 0 1
+close 1
+bg send 0 0 100 0
+.
+#16
+sock 0 1 1 1
+bind 0 6 0
+listen 0 0
+sock 1 1 1 0
+connect 1 10 0
+accept 0 2 1
+send 2 3 10 64 -1 0 0
+send 2 3 10 0 -1 0 0
+recv 1 4 100 256 4
+.
+#17
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+connect 1 10 0
+ep 1 1 0x80000005
+epwait 0
+connect 1 7 0
+epwait 0
+.
+#18
+sock 0 1 1 1
+bind 0 7 0
+listen 0 5
+sock 1 1 1 0
+connect 1 10 0
+accept 0 2 1
+send 2 3 10 0 -1 0 0
+recv 1 3 100 256 5
+.
+#19
+sock 0 2 2 0
+ep 1 0 0x80000005
+epwait 0
+set 0 3 1
+epwait 0
+.
+#20
+sock 3 2 2 1
+send 3 5 100 1 0 0 3
+bind 3 3 1
+.
+#21
+sock 0 2 1 1
+listen 0 1
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+connect 2 8 0
+listen 2 -1
+.
+#22
+sock 0 2 1 1
+listen 0 1
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 1
+send 2 0 100 32768 -1 0 0
+close 1
+connect 2 8 0
+.
+#23
+sock 0 1 2 0
+sock 1 1 2 1
+bind 0 7 0
+connect 1 10 0
+fill 1 1000
+connect 0 8 0
+.
+#24
+sock 0 2 1 1
+listen 0 5
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 1
+connect 2 8 0
+listen 2 -1
+.
+#25
+sock 1 2 2 1
+send 1 0 10 1 3 0 0
+bind 1 4 0
+.
+#26
+sock 0 2 1 1
+bind 0 0 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+close 0
+bind 1 0 0
+close 1
+send 6 0 100 0 -1 0 0
+set 6 23 5000
+epwait 0
+linger 7 1 0
+shutdown 2 2
+shutdown 6 0
+send 6 3 0 0 -1 0 0
+.
+#27
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 0 0
+connect 0 10 1
+close 1
+sock 6 2 2 1
+ep 1 6 0x80002003
+recv 0 1 100000 0 7
+send 0 7 0 0 -1 0 1
+bind 0 1 2
+recv 7 2 2000 0 7
+send 0 0 10 0 0 0 0
+send 0 2 1 0 -1 0 0
+ep 1 0 0x80002003
+.
+#28
+listen 8 1
+recv 9 3 1 0 6
+fill 6 5000
+recv 6 0 0 0 -1
+sock 6 1 1 0
+fill 6 1000
+dup 6 1
+send 1 4 10 16384 -1 0 6
+bg connect 1 10 0
+recv 1 3 100000 0 6
+recv 6 3 1 0 4
+join
+recv 1 4 100 0 -1
+send 6 6 1000 0 -1 0 0
+ep 1 6 0x40002005
+send 4 4 1000 16384 -1 0 1
+close 4
+close 6
+send 1 3 1 0 -1 0 0
+bind 1 10 1
+name 1 1
+connect 1 11 1
+send 1 0 65508 0 -1 0 0
+.
+#29
+sock 0 1 2 1
+sock 1 1 2 0
+bind 0 7 0
+connect 1 10 0
+recv 1 3 2000 0 6
+shutdown 6 0
+linger 6 1 0
+shutdown 0 2
+recv 1 0 100 0 -1
+recv 1 0 50 0 4
+shutdown 4 0
+recv 4 4 5 0 -1
+connect 4 7 1
+shutdown 0 0
+recv 6 3 0 0 4
+get 4 20
+recv 6 0 50 0 6
+shutdown 6 0
+send 0 3 0 0 7 2 0
+ep 1 1 0x40000000
+recv 3 4 1 0 -1
+.
+#30
+sock 0 1 5 1
+bind 0 6 0
+listen 0 5
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+connect 1 10 2
+send 1 2 1000 0 -1 0 0
+send 1 2 1 0 -1 0 0
+drain 2 -1
+epwait 0
+send 0 7 100 0 -1 0 33
+bind 2 7 0
+ep 1 1 0x80000004
+recv 1 2 100 0 7
+ep 2 7 0x40002003
+recv 1 3 5 8192 6
+send 6 4 1000 0 -1 0 6
+recv 7 0 100 0 -1
+epwait 3
+recv 2 1 2000 8192 -1
+connect 2 7 1
+epwait 3
+recv 2 3 2000 0 -1
+.
+#31
+pair 0 1 5 0
+name 1 1
+get 1 20
+send 1 0 100 0 -1 0 0
+send 1 8 1000 0 0 0 0
+listen 1 -1
+accept 0 4 1
+recv 0 0 5 0 -1
+send 1 0 0 0 -1 0 0
+drain 1 -1
+send 5 7 1000 0 -1 0 33
+sock 1 1 1 1
+.
+#32
+sock 0 2 1 0
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+send 2 7 0 0 -1 0 33
+epwait 0
+close 2
+recv 1 0 5 0 -1
+send 1 3 0 64 -1 0 0
+bind 1 0 1
+recv 0 1 0 0 -1
+send 1 2 100 0 -1 0 0
+close 1
+ep 1 0 0x80000004
+recv 0 2 2000 64 4
+connect 0 0 2
+ep 1 4 0x40000005
+.
+#33
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 1 0
+bind 1 0 1
+connect 1 10 0
+connect 0 10 1
+recv 0 3 5 0 -1
+send 0 2 0 0 0 1 0
+send 1 1 1000 0 -1 0 0
+accept 0 1 1
+accept 1 1 1
+recv 0 0 100 8192 -1
+epwait 0
+shutdown 0 1
+recv 1 0 100 0 -1
+bind 1 10 0
+close 0
+linger 1 1 0
+listen 1 0
+epwait 0
+recv 1 1 100000 32 7
+send 7 0 10 0 -1 0 0
+connect 1 4 2
+recv 7 2 100 34 -1
+.
+#34
+pair 0 1 1 1
+dup 0 3
+send 3 0 100 0 -1 0 0
+fill 0 5000
+connect 3 6 0
+accept 0 4 1
+close 1
+recv 4 0 50 0 -1
+ep 2 0 0x80002003
+epwait 0
+.
+#35
+sock 0 1 2 0
+sock 1 1 2 1
+bind 0 7 0
+connect 1 10 0
+listen 0 1
+send 1 0 0 0 -1 0 0
+close 1
+drain 0 0
+sock 5 1 2 1
+send 5 0 3000 64 6 1 0
+name 5 1
+send 0 7 1000 0 -1 0 100
+shutdown 0 2
+recv 0 3 5 0 -1
+send 0 3 100 64 -1 0 0
+recv 0 3 100 64 7
+recv 0 2 1 0 6
+bind 7 7 1
+.
+#36
+pair 0 1 5 1
+recv 1 0 100000 0 -1
+epwait 0
+recv 0 1 100000 0 -1
+epwait 0
+send 1 2 0 0 7 2 0
+recv 0 4 100000 0 6
+recv 1 2 100 8192 -1
+send 1 5 1 0 -1 0 2
+ep 1 6 0x2005
+close 6
+drain 1 0
+.
+#37
+sock 0 1 2 0
+sock 1 1 2 1
+bind 0 7 0
+connect 1 10 0
+connect 0 10 1
+name 1 1
+send 0 4 9000 0 -1 0 0
+send 1 6 1 0 -1 0 100
+connect 0 10 0
+name 1 1
+recv 1 3 0 0 -1
+ep 2 1 0x80000004
+recv 1 0 50 0 -1
+recv 0 3 100 0 5
+.
+#38
+sock 0 2 1 0
+bind 0 1 0
+listen 0 1
+sock 1 2 1 1
+connect 1 10 0
+recv 1 2 0 0 5
+shutdown 5 0
+recv 1 0 100 0 7
+recv 0 4 1 0 -1
+send 0 0 1000 0 -1 0 0
+shutdown 7 1
+send 1 2 100 0 -1 0 0
+dup 7 3
+ep 3 5 0x40000005
+.
+#39
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 0 0
+connect 1 10 0
+connect 0 10 1
+connect 1 0 2
+ep 3 0 0x4
+shutdown 0 1
+set 0 21 1
+sock 3 2 2 1
+send 0 4 3000 0 5 1 1
+ep 1 0 0x80002003
+linger 1 1 0
+send 3 8 1000 0 -1 0 0
+close 3
+recv 0 0 100 0 -1
+shutdown 0 1
+send 1 5 0 0 0 2 0
+accept 0 2 0
+fill 2 5000
+recv 1 3 0 0 5
+send 5 7 1 0 -1 0 2
+send 2 5 10 0 -1 0 3
+recv 5 3 2000 0 6
+send 1 8 100 0 1 2 0
+close 1
+.
+#40
+pair 0 1 1 1
+shutdown 0 2
+connect 0 7 1
+send 0 8 1000 16384 -1 0 5
+recv 1 3 50 256 7
+shutdown 9 2
+get 1 20
+shutdown 0 2
+inq 1
+bind 1 7 2
+bind 7 10 1
+recv 0 3 1 0 6
+connect 0 9 0
+.
+#41
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+bind 1 7 1
+connect 1 10 0
+ep 3 1 0x80000005
+close 0
+connect 1 10 1
+.
+#42
+sock 0 1 5 1
+bind 0 6 0
+listen 0 0
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 0
+send 6 8 100 0 -1 0 0
+close 1
+recv 0 3 1 0 -1
+recv 0 0 0 0 -1
+recv 2 2 50 0 -1
+inq 0
+set 2 15 1
+.
+#43
+sock 0 2 1 1
+bind 0 1 0
+listen 0 1
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+shutdown 8 1
+accept 0 2 1
+close 0
+recv 1 2 5 0 6
+recv 2 1 2000 0 -1
+listen 1 -1
+ep 2 6 0x40000004
+send 1 4 100 0 -1 0 6
+send 2 0 0 0 -1 0 0
+ep 3 6 0x80000000
+name 1 1
+shutdown 1 2
+recv 6 0 100 0 -1
+name 6 1
+recv 6 0 5 0 -1
+send 6 7 1 0 -1 0 1
+recv 6 1 0 0 -1
+.
+#44
+sock 0 2 1 1
+bind 0 0 0
+listen 0 0
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 1
+listen 2 0
+recv 1 4 100 0 4
+send 4 2 100 0 -1 0 0
+get 1 14
+ep 3 9 0x80002005
+send 1 6 100 0 -1 0 1000
+shutdown 0 2
+send 4 1 0 0 -1 0 0
+send 0 0 3000 32768 -1 0 0
+recv 1 0 50 0 5
+ep 3 2 0x1
+set 5 11 0
+close 2
+get 0 20
+recv 5 0 50 8192 4
+.
+#45
+sock 0 2 2 0
+sock 1 2 2 1
+sock 2 2 2 1
+bind 0 0 0
+bind 1 0 1
+connect 1 10 0
+shutdown 0 2
+recv 2 2 50 0 7
+get 2 15
+connect 2 4 0
+recv 0 2 0 0 -1
+send 7 0 100 32768 -1 0 0
+shutdown 2 1
+connect 0 5 2
+accept 2 1 1
+shutdown 1 1
+send 1 7 100 0 -1 0 33
+send 0 0 3000 0 -1 0 0
+shutdown 7 0
+epwait 0
+fill 2 5000
+inq 1
+get 2 26
+dup 7 9
+connect 7 1 0
+recv 1 0 0 0 5
+.
+#46
+sock 0 1 2 1
+sock 1 1 2 0
+sock 2 1 2 1
+bind 0 6 0
+bind 1 7 1
+bind 1 7 0
+recv 2 4 5 0 4
+recv 2 1 100000 0 7
+bind 1 7 2
+close 4
+send 0 1 100 0 -1 0 0
+recv 2 1 5 0 4
+send 1 5 100 0 -1 0 2
+listen 4 0
+close 2
+recv 7 2 0 0 7
+recv 7 0 100000 0 6
+connect 1 9 1
+.
+#47
+pair 0 1 5 1
+drain 0 -1
+dup 1 5
+linger 0 1 0
+bind 5 11 5
+recv 0 2 100000 32 -1
+connect 5 10 5
+send 5 6 100 0 -1 0 0
+close 1
+recv 0 2 1 0 -1
+send 5 0 1 0 -1 0 0
+shutdown 5 2
+send 5 0 1 0 7 1 0
+name 5 0
+recv 5 0 100 0 5
+drain 0 -1
+close 5
+epwait 3
+listen 0 1
+recv 0 3 100 0 4
+shutdown 0 0
+.
+#48
+sock 0 1 1 1
+bind 0 7 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+recv 1 3 0 0 6
+epwait 0
+drain 1 -1
+recv 8 2 1 0 -1
+linger 1 0 0
+epwait 0
+send 0 0 3000 64 10 1 0
+send 0 0 1 0 -1 0 0
+.
+#49
+sock 0 2 1 1
+bind 0 0 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+send 0 1 3000 0 -1 0 0
+recv 2 3 1 0 6
+recv 2 0 0 0 6
+recv 6 0 2000 0 -1
+shutdown 6 0
+send 1 0 100 0 -1 0 0
+.
+#50
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 0 0
+connect 1 10 0
+send 1 0 0 0 -1 0 0
+bg epwait 1000
+drain 1 -1
+join
+recv 6 3 100000 256 -1
+recv 0 0 0 64 -1
+epwait 0
+get 5 11
+dup 1 6
+listen 0 0
+close 0
+.
+#51
+pair 0 1 1 1
+bind 1 9 1
+send 0 0 0 0 -1 0 0
+accept 1 7 1
+epwait 0
+inq 0
+send 0 4 100 0 -1 0 0
+send 0 2 1000 0 -1 0 0
+shutdown 1 2
+shutdown 7 2
+set 0 2 1
+fill 0 100
+.
+#52
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 6 0
+bind 1 7 1
+connect 1 10 0
+recv 1 4 1 256 5
+epwait 0
+recv 5 0 50 0 4
+recv 0 2 100 0 5
+shutdown 1 1
+close 5
+fill 4 1
+.
+#53
+sock 0 1 5 0
+bind 0 6 0
+listen 0 5
+sock 1 1 5 0
+connect 1 10 0
+sock 3 1 5 1
+recv 1 3 0 256 -1
+recv 1 3 50 0 -1
+recv 0 1 1 32 7
+close 1
+.
+#54
+sock 0 2 2 0
+sock 1 2 2 1
+bind 0 0 0
+connect 0 7 2
+set 0 3 1
+send 1 3 1 0 9 2 0
+recv 0 0 2000 0 -1
+bg accept 1 9 1
+recv 0 1 100 0 -1
+send 0 0 10 0 -1 0 0
+join
+drain 0 -1
+close 0
+ep 1 1 0x2003
+.
+#55
+sock 0 2 1 1
+bind 0 1 0
+listen 0 1
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 0
+recv 2 1 1 0 -1
+ep 1 1 0x80000000
+recv 1 3 100000 0 5
+bind 0 5 2
+fill 1 5000
+shutdown 2 2
+send 5 1 100 0 -1 0 0
+ep 1 2 0x80000004
+get 0 18
+recv 2 3 50 0 -1
+recv 1 4 100000 64 5
+sock 4 2 1 0
+recv 2 3 5 32 -1
+.
+#56
+sock 0 2 2 1
+sock 1 2 2 1
+sock 2 2 2 0
+bind 0 0 0
+connect 1 10 0
+ep 1 2 0x1
+send 2 7 100 0 -1 0 2
+ep 1 0 0x80000000
+send 1 7 1000 64 1 1 64
+epwait 0
+epwait 0
+recv 1 0 100 0 5
+close 5
+close 1
+recv 2 4 50 0 -1
+send 0 1 100 0 -1 0 0
+dup 0 2
+epwait 0
+recv 2 3 100 8192 7
+fill 0 5000
+send 2 1 100 0 -1 0 0
+.
+#57
+pair 0 1 1 0
+recv 0 0 100000 0 -1
+recv 1 4 100 0 5
+accept 1 3 1
+recv 0 0 100000 0 6
+shutdown 6 1
+dup 6 3
+recv 0 1 50 0 4
+recv 3 3 50 0 -1
+drain 5 3
+recv 1 3 50 0 -1
+recv 1 3 5 8192 5
+fill 3 100
+send 0 4 0 0 7 1 1
+connect 4 10 1
+epwait 0
+close 3
+shutdown 6 1
+epwait 0
+recv 0 1 1 8192 4
+.
+#58
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+connect 1 10 0
+name 0 1
+recv 0 0 50 8192 -1
+close 0
+bg accept 1 9 1
+recv 1 4 100000 0 -1
+join
+recv 1 3 2000 0 -1
+close 1
+send 5 6 3000 0 7 0 100
+close 6
+dup 8 8
+recv 8 3 0 0 4
+close 4
+epwait 0
+send 8 0 0 0 -1 0 0
+shutdown 8 2
+send 8 0 0 0 -1 0 0
+send 8 5 0 0 6 0 2
+fill 8 100
+ep 2 8 0x80000004
+shutdown 8 2
+recv 8 3 0 0 -1
+send 8 3 100 0 7 0 0
+.
+#59
+sock 0 1 5 1
+bind 0 7 0
+listen 0 0
+sock 1 1 5 0
+connect 1 10 0
+accept 0 2 1
+sock 3 1 5 1
+recv 3 3 0 2 5
+recv 3 3 50 0 4
+fill 4 1000
+close 0
+recv 3 4 100000 0 -1
+epwait 0
+connect 4 10 2
+recv 5 3 2000 0 -1
+recv 3 3 50 0 -1
+close 3
+sock 1 1 5 1
+recv 4 1 100000 8192 5
+send 4 3 0 0 -1 0 0
+recv 5 1 5 0 7
+close 7
+shutdown 4 0
+accept 4 1 1
+send 1 4 1 0 -1 0 4
+listen 4 5
+close 2
+ep 2 6 0x4
+.
+#60
+sock 0 2 1 1
+bind 0 0 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+linger 2 0 0
+drain 0 0
+name 1 0
+.
+#61
+sock 0 2 1 1
+bind 0 0 0
+listen 0 5
+sock 1 2 1 0
+connect 1 10 0
+sock 1 2 1 1
+linger 1 0 0
+drain 1 -1
+send 0 3 1000 0 -1 0 0
+send 1 4 3000 0 -1 0 1
+shutdown 1 2
+epwait 0
+drain 0 -1
+recv 0 0 5 64 6
+send 0 3 100 0 -1 0 0
+send 1 5 1000 0 -1 0 0
+pair 2 6 1 0
+ep 2 0 0x40000005
+recv 6 0 2000 8192 5
+.
+#62
+sock 0 2 2 1
+sock 1 2 2 1
+sock 2 2 2 1
+bind 0 0 0
+recv 2 4 50 0 -1
+send 1 0 3000 0 -1 0 0
+shutdown 1 2
+recv 1 2 5 0 -1
+close 1
+recv 0 1 1 0 -1
+dup 2 5
+recv 0 3 2000 0 -1
+name 2 0
+epwait 0
+send 2 1 10 0 -1 0 0
+linger 2 1 0
+send 2 4 1 0 -1 0 2
+send 5 3 1000 0 1 1 0
+shutdown 0 2
+epwait 0
+epwait 0
+.
+#63
+sock 0 1 1 1
+bind 0 7 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 0
+close 0
+send 1 6 1000 0 -1 0 0
+close 1
+send 2 0 3000 16384 7 0 0
+accept 2 2 1
+send 2 3 100 0 -1 0 0
+linger 2 1 0
+ep 2 2 0x40002005
+recv 2 3 50 32 7
+recv 7 1 5 34 6
+recv 2 0 2000 2 -1
+set 6 8 1000
+send 6 3 10 0 -1 0 0
+bind 2 9 0
+recv 7 2 2000 0 6
+.
+#64
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 1
+bind 0 6 0
+bind 1 7 1
+connect 1 10 0
+send 0 0 0 0 11 2 0
+bind 2 7 1
+get 2 20
+recv 1 3 0 0 -1
+recv 2 0 1 0 4
+bind 0 7 1
+accept 4 6 1
+send 0 2 10 0 6 2 0
+accept 1 7 0
+send 4 0 0 0 -1 0 0
+.
+#65
+sock 0 1 5 1
+bind 0 6 0
+listen 0 1
+sock 1 1 5 0
+connect 1 10 0
+sock 3 1 5 1
+close 1
+accept 3 7 1
+close 7
+send 0 6 10 0 -1 0 1000
+close 3
+send 0 0 3000 0 -1 0 0
+send 0 1 1000 0 -1 0 0
+close 0
+recv 8 3 2000 0 -1
+shutdown 4 0
+get 6 20
+ep 1 9 0x80000000
+epwait 0
+bind 6 7 2
+.
+#66
+sock 0 2 1 0
+bind 0 0 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 0
+recv 0 3 50 0 -1
+connect 0 1 1
+send 2 0 3000 0 -1 0 0
+send 1 0 10 0 -1 0 0
+name 1 0
+send 2 0 1000 0 9 1 0
+sock 5 2 1 1
+close 0
+send 1 7 100 0 -1 0 2
+get 2 22
+close 1
+recv 5 0 100000 0 7
+shutdown 2 1
+set 2 8 1
+recv 7 3 50 2 4
+drain 7 4
+recv 7 3 100 0 -1
+recv 2 0 0 0 6
+close 4
+.
+#67
+send 0 1 3000 0 0 1 0
+set 5 18 100
+send 6 3 1000 0 -1 0 0
+shutdown 1 1
+shutdown 4 0
+recv 3 0 50 0 4
+send 4 0 3000 0 -1 0 0
+epwait 3
+set 4 4 100
+recv 4 2 2000 0 4
+send 4 3 100 16384 -1 0 0
+listen 4 5
+send 4 5 0 0 -1 0 0
+bind 4 11 4
+send 4 7 10 0 -1 0 1
+close 4
+.
+#68
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 1 0
+connect 0 10 1
+recv 1 0 2000 34 -1
+send 0 8 1 0 -1 0 0
+recv 0 0 2000 0 6
+send 0 3 0 0 -1 0 0
+close 5
+recv 6 3 2000 256 6
+accept 6 5 1
+recv 5 1 100 0 7
+epwait 0
+send 6 0 1 0 -1 0 0
+unlink 0 2
+connect 0 1 0
+send 1 3 3000 0 10 5 0
+send 5 0 100 0 -1 0 0
+send 1 7 10 0 4 0 100
+close 7
+.
+#69
+pair 0 1 1 1
+send 0 6 100 32768 -1 0 100
+ep 3 1 0x80000004
+ep 2 0 0x5
+dup 0 9
+get 1 10
+recv 0 0 5 0 4
+sock 1 1 1 1
+drain 0 9
+send 0 5 10 0 -1 0 3
+recv 1 4 0 0 6
+send 6 1 100 0 -1 0 0
+recv 6 3 100000 0 5
+send 6 3 1000 0 -1 0 0
+send 4 3 10 0 -1 0 0
+.
+#70
+sock 0 1 2 0
+sock 1 1 2 1
+sock 2 1 2 1
+bind 0 7 0
+connect 1 10 0
+recv 2 1 1 8192 5
+send 0 3 3000 0 6 0 0
+listen 0 0
+get 1 20
+epwait 0
+send 5 3 1000 0 6 1 0
+send 2 4 1000 0 7 1 5
+recv 5 4 50 0 5
+shutdown 1 1
+send 0 0 0 0 -1 0 0
+close 5
+listen 1 0
+epwait 0
+recv 0 3 1 0 -1
+accept 2 0 1
+bind 1 10 0
+recv 0 1 100000 32 -1
+close 0
+send 1 2 3000 32768 10 2 0
+.
+#71
+shutdown 8 1
+send 1 4 3000 0 -1 0 0
+recv 3 3 50 0 4
+epwait 0
+recv 4 3 50 8192 5
+shutdown 5 1
+epwait 0
+recv 5 1 1 0 4
+.
+#72
+pair 0 1 5 1
+shutdown 0 0
+send 1 8 100 0 -1 0 0
+shutdown 1 0
+connect 1 4 2
+close 0
+ep 1 1 0x80002003
+fill 1 5000
+epwait 0
+send 1 7 3000 0 7 0 64
+shutdown 1 1
+send 1 3 100 16384 -1 0 0
+epwait 0
+ep 2 1 0x80000000
+recv 1 1 0 8192 7
+.
+#73
+sock 0 2 1 1
+bind 0 1 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+recv 2 3 100000 0 -1
+recv 0 3 2000 0 -1
+send 2 0 10 0 -1 0 0
+recv 2 0 50 0 -1
+.
+#74
+sock 0 2 2 0
+sock 1 2 2 1
+bind 0 1 0
+bind 1 0 1
+connect 1 10 0
+send 0 2 1 0 -1 0 0
+send 0 8 3000 0 5 0 5
+recv 0 2 5 0 7
+shutdown 7 0
+inq 7
+recv 1 3 50 0 -1
+send 1 5 1000 0 -1 0 2
+connect 7 5 1
+recv 1 3 50 256 5
+send 1 8 1000 0 10 6 0
+close 5
+send 7 3 100 0 0 1 0
+linger 1 1 0
+bg poll 0 8193 1000
+recv 7 3 100000 0 4
+join
+connect 4 10 1
+send 4 0 10 0 -1 0 0
+.
+#75
+pair 0 1 1 1
+close 1
+recv 0 3 100 8192 6
+epwait 0
+connect 0 10 0
+recv 0 0 0 0 4
+close 6
+inq 4
+send 0 1 1000 0 -1 0 0
+accept 4 1 1
+epwait 0
+send 1 3 100 0 -1 0 0
+recv 4 1 5 8192 4
+send 0 8 100 0 -1 0 0
+name 0 1
+.
+#76
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 6 0
+bind 1 7 1
+connect 1 10 0
+fill 0 100
+close 0
+epwait 0
+send 1 3 0 16384 -1 0 0
+drain 1 -1
+accept 1 7 1
+send 1 0 100 64 -1 0 0
+dup 1 7
+close 1
+.
+#77
+sock 0 1 5 1
+bind 0 7 0
+listen 0 1
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+send 0 2 100 0 7 0 0
+recv 1 1 100000 0 6
+epwait 3
+send 0 3 100 0 -1 0 0
+recv 0 3 50 8192 -1
+connect 2 7 2
+send 6 2 100 0 -1 0 0
+recv 2 1 0 0 4
+send 2 5 1 0 -1 0 1
+bind 0 10 0
+send 6 0 1000 32768 -1 0 0
+recv 4 3 2000 0 6
+bg epwait 1000
+recv 2 4 1 32 -1
+name 6 0
+join
+recv 2 3 1 2 5
+.
+#78
+sock 3 1 2 0
+get 3 20
+send 3 6 10 0 -1 0 1000
+recv 3 3 100 0 4
+recv 4 0 100 0 7
+connect 7 4 0
+close 3
+fill 7 100
+send 7 3 3000 0 1 2 0
+name 4 1
+accept 4 0 0
+shutdown 4 0
+connect 0 9 1
+epwait 0
+recv 0 4 50 0 -1
+accept 4 4 1
+recv 4 0 2000 0 -1
+.
+#79
+sock 0 2 1 1
+bind 0 0 0
+listen 0 1
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+shutdown 2 1
+shutdown 2 0
+close 2
+accept 1 1 1
+.
+#80
+sock 0 2 2 1
+sock 1 2 2 0
+bind 0 1 0
+connect 1 10 0
+connect 0 10 1
+sock 3 2 2 1
+bind 0 0 0
+fill 0 1000
+send 3 1 100 0 -1 0 0
+send 3 0 1 0 3 0 0
+recv 0 4 5 2 -1
+connect 0 0 0
+recv 1 3 5 0 6
+close 6
+recv 0 3 2000 32 5
+connect 5 2 1
+send 3 1 10 0 5 1 0
+recv 3 0 0 0 6
+send 1 3 100 0 -1 0 0
+send 1 4 1 0 10 0 6
+connect 1 4 0
+accept 0 7 0
+epwait 0
+.
+#81
+sock 0 1 1 1
+bind 0 7 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+recv 2 0 50 8192 4
+shutdown 4 1
+recv 2 3 0 0 -1
+ep 2 4 0x80000000
+send 2 4 1000 0 -1 0 1
+epwait 0
+.
+#82
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 6 0
+connect 1 10 0
+connect 0 10 1
+dup 0 7
+listen 0 5
+drain 1 7
+recv 0 3 2000 0 4
+epwait 0
+.
+#83
+sock 0 1 5 1
+bind 0 7 0
+listen 0 5
+sock 1 1 5 0
+connect 1 10 0
+accept 0 2 1
+send 2 3 0 0 -1 0 0
+recv 2 0 1 0 4
+fill 1 1000
+listen 4 0
+set 0 16 1
+shutdown 4 2
+recv 1 2 0 34 5
+shutdown 4 0
+send 0 1 100 0 -1 0 0
+shutdown 2 2
+name 0 0
+ep 1 0 0x40000000
+send 2 3 100 0 -1 0 0
+accept 2 2 1
+send 1 6 100 0 -1 0 500
+epwait 0
+send 4 8 0 0 -1 0 5
+recv 5 0 1 8192 4
+fill 0 100
+close 5
+inq 4
+.
+#84
+pair 0 1 1 1
+recv 0 3 1 0 7
+recv 0 2 5 0 7
+listen 0 5
+connect 0 11 0
+.
+#85
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+send 0 0 1000 0 -1 0 0
+ep 2 1 0x5
+sock 0 2 1 1
+recv 1 4 100000 0 5
+recv 5 1 0 0 6
+send 1 0 3000 0 -1 0 0
+get 6 20
+ep 1 1 0x4
+recv 6 3 0 0 7
+recv 2 0 2000 0 4
+inq 6
+send 6 0 0 0 -1 0 0
+sock 1 2 1 1
+set 2 5 0
+bg accept 6 9 1
+recv 4 0 100000 0 7
+sock 4 2 1 1
+join
+send 7 0 1 0 -1 0 0
+send 6 2 1 0 -1 0 0
+inq 4
+send 6 3 0 0 -1 0 0
+epwait 3
+.
+#86
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 0 0
+connect 1 10 0
+connect 0 10 1
+epwait 0
+ep 3 1 0x40002003
+listen 1 5
+recv 0 3 100 34 -1
+recv 0 3 2000 0 5
+close 0
+send 5 6 0 0 0 0 1000
+send 1 4 100 0 -1 0 5
+connect 1 0 2
+ep 1 5 0x40000001
+epwait 0
+close 5
+ep 1 1 0x40000005
+pair 3 4 5 0
+send 4 0 3000 0 1 1 0
+.
+#87
+sock 0 1 1 1
+bind 0 7 0
+listen 0 0
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+close 1
+ep 1 2 0x80002003
+recv 2 2 50 2 7
+accept 2 0 0
+shutdown 0 0
+recv 2 1 100 0 5
+send 5 2 100 0 9 0 0
+set 5 4 1000
+recv 2 0 100000 0 -1
+send 0 0 1 0 -1 0 0
+epwait 0
+recv 7 2 50 0 -1
+epwait 0
+recv 0 1 5 64 5
+send 0 0 10 0 -1 0 0
+close 2
+inq 0
+send 0 3 1 0 -1 0 0
+epwait 0
+ep 1 0 0x4
+.
+#88
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 6 0
+sock 3 1 2 1
+name 1 0
+recv 1 3 5 0 -1
+recv 1 3 0 0 7
+recv 3 0 50 0 6
+recv 6 4 1 0 6
+linger 7 1 0
+epwait 0
+set 0 12 100
+recv 1 3 50 0 -1
+shutdown 0 2
+connect 7 7 1
+send 1 6 1000 0 -1 0 1000
+bind 3 7 2
+recv 0 3 0 0 -1
+.
+#89
+send 1 3 100 16384 -1 0 0
+bind 5 6 1
+recv 8 0 100000 0 7
+connect 7 6 0
+recv 7 0 100 32 -1
+send 7 1 0 0 -1 0 0
+sock 6 1 5 0
+recv 7 0 0 0 7
+get 6 0
+send 7 8 0 0 -1 0 0
+recv 6 4 5 0 -1
+close 7
+send 6 6 1000 0 -1 0 1000
+bg send 6 0 100 0
+recv 6 0 100 8192 -1
+join
+accept 6 1 1
+recv 6 4 100000 32 -1
+send 1 2 100 0 -1 0 0
+.
+#90
+pair 0 1 5 1
+recv 1 0 0 0 7
+recv 7 3 100 0 4
+close 7
+ep 2 9 0x80000004
+connect 4 7 1
+close 0
+connect 4 4 2
+bind 4 11 1
+send 1 0 10 0 -1 0 0
+recv 1 1 2000 0 -1
+recv 1 0 50 0 -1
+recv 4 0 100 0 6
+send 6 7 1000 0 -1 0 100
+sock 3 2 1 1
+ep 2 1 0x80002005
+close 1
+.
+#91
+sock 0 2 1 0
+bind 0 1 0
+listen 0 5
+sock 1 2 1 0
+connect 1 10 0
+listen 0 1
+set 0 5 1
+send 1 0 1 0 -1 0 0
+drain 0 0
+recv 0 0 1 256 6
+inq 1
+shutdown 0 1
+epwait 3
+shutdown 0 2
+set 1 3 0
+bg recv 6 3 100 0
+connect 0 0 0
+ep 1 1 0x80002003
+join
+bind 1 0 2
+epwait 0
+send 6 0 10 0 -1 0 0
+.
+#92
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 0 0
+bind 1 0 1
+epwait 3
+recv 0 3 2000 0 -1
+send 0 6 3000 0 -1 0 0
+send 1 0 10 0 0 0 0
+.
+#93
+sock 0 1 1 1
+bind 0 7 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+listen 1 5
+ep 1 1 0x80000001
+send 2 0 3000 0 -1 0 0
+connect 1 6 0
+.
+#94
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 6 0
+connect 0 10 1
+fill 0 1000
+connect 0 9 0
+pair 7 4 1 1
+recv 0 3 100 0 -1
+connect 7 7 0
+fill 1 1000
+epwait 0
+send 0 2 100 0 -1 0 0
+unlink 0 1
+close 7
+recv 4 1 100 34 4
+name 4 0
+get 4 20
+.
+#95
+pair 0 1 5 1
+sock 3 1 5 1
+bg poll 3 1 1000
+connect 1 7 2
+join
+recv 1 4 5 0 -1
+connect 3 6 2
+send 1 3 100 0 -1 0 0
+.
+#96
+sock 0 1 1 1
+bind 0 7 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+close 1
+send 0 1 0 0 -1 0 0
+listen 0 -1
+sock 7 2 2 1
+epwait 0
+send 7 6 100 0 3 2 0
+send 0 0 0 0 -1 0 0
+recv 7 4 100 0 -1
+send 0 0 0 0 7 0 0
+drain 7 0
+dup 0 9
+recv 0 3 2000 0 -1
+epwait 3
+.
+#97
+sock 0 2 1 1
+bind 0 0 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+send 2 0 1000 0 -1 0 0
+name 0 1
+recv 1 3 100 0 4
+inq 4
+connect 0 0 2
+get 2 20
+close 0
+connect 2 3 1
+connect 4 10 1
+close 2
+recv 1 4 1 0 4
+bind 1 4 1
+send 1 3 100 0 -1 0 0
+recv 4 0 2000 0 -1
+recv 4 0 5 2 -1
+send 4 2 1 0 -1 0 0
+.
+#98
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 1 0
+connect 1 10 0
+ep 1 0 0x80000001
+shutdown 0 0
+ep 1 0 0x40002003
+connect 1 0 0
+connect 0 10 1
+listen 1 0
+recv 4 3 100000 8192 6
+accept 6 6 1
+connect 1 0 2
+epwait 0
+close 0
+recv 1 0 100 0 5
+connect 1 10 6
+ep 1 5 0x4
+recv 1 2 1 0 4
+sock 2 2 2 0
+send 2 7 100 0 0 1 1
+.
+#99
+pair 0 1 1 1
+recv 1 2 5 0 -1
+recv 0 3 50 0 -1
+recv 1 4 100000 2 7
+recv 0 0 100 2 -1
+recv 1 0 1 0 -1
+recv 7 0 2000 2 -1
+bind 0 7 1
+fill 1 5000
+.
+#100
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+sock 3 1 2 1
+fill 3 5000
+send 3 4 3000 0 10 0 3
+recv 0 0 2000 0 4
+send 0 3 1 0 10 4 0
+send 3 3 100 0 7 1 0
+send 4 5 3000 0 -1 0 0
+bind 3 7 2
+shutdown 4 1
+fill 1 5000
+send 3 7 100 0 -1 0 2
+set 4 5 1000
+shutdown 1 0
+linger 3 1 0
+sock 5 1 2 1
+epwait 3
+recv 3 3 0 0 7
+send 4 6 3000 0 5 1 100
+connect 5 11 3
+send 1 8 1 0 -1 0 0
+recv 1 4 1 0 -1
+.
+#101
+sock 0 1 5 1
+bind 0 7 0
+listen 0 1
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+bind 1 7 2
+ep 3 2 0x80000005
+shutdown 2 2
+accept 1 2 0
+drain 1 0
+recv 0 4 2000 0 5
+bind 5 7 0
+epwait 0
+drain 2 4
+close 5
+listen 0 5
+recv 0 1 2000 34 6
+name 2 1
+send 1 0 1 0 -1 0 0
+unlink 0 2
+close 1
+ep 1 0 0x40000005
+.
+#102
+sock 0 1 5 1
+bind 0 6 0
+listen 0 0
+sock 1 1 5 0
+connect 1 10 0
+accept 0 2 1
+sock 3 1 5 1
+recv 0 1 5 0 -1
+dup 2 8
+epwait 0
+epwait 0
+listen 3 5
+send 3 3 100 0 -1 0 0
+sock 7 2 1 1
+set 2 0 5000
+ep 1 0 0x1
+close 3
+set 7 22 1
+bind 0 11 0
+send 8 6 10 0 -1 0 0
+ep 1 1 0x2005
+linger 8 0 0
+.
+#103
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+send 0 3 1000 0 -1 0 0
+dup 2 5
+set 1 7 1
+get 2 20
+ep 3 0 0x80000001
+drain 2 -1
+epwait 0
+recv 2 3 5 0 -1
+send 5 3 100 0 -1 0 0
+.
+#104
+sock 0 2 2 0
+sock 1 2 2 1
+bind 0 1 0
+bind 1 0 1
+sock 3 2 2 0
+ep 1 3 0x2003
+send 3 4 3000 0 0 2 3
+send 3 1 0 0 3 2 0
+epwait 0
+recv 1 4 5 0 -1
+bg poll 3 1 1000
+get 1 17
+ep 3 0 0x40000004
+join
+recv 3 4 2000 0 7
+close 7
+ep 1 1 0x80000004
+get 0 17
+recv 3 4 100000 0 -1
+name 0 0
+send 0 0 100 0 -1 0 0
+ep 1 1 0x2005
+recv 3 3 100000 0 -1
+recv 0 1 50 0 -1
+recv 3 2 0 34 7
+send 1 3 9000 0 0 1 0
+connect 3 0 1
+send 0 0 100 0 10 2 0
+.
+#105
+pair 0 1 1 0
+close 0
+recv 1 1 2000 0 -1
+connect 1 6 0
+inq 1
+send 1 3 1000 0 -1 0 0
+.
+#106
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 0
+bind 0 7 0
+connect 1 10 0
+recv 0 4 0 34 7
+recv 1 3 1 0 5
+listen 2 5
+bind 5 6 0
+send 5 0 100 0 -1 0 0
+recv 5 3 50 0 -1
+recv 0 3 50 0 -1
+recv 7 3 1 0 -1
+bind 0 7 2
+epwait 0
+close 7
+recv 1 3 100 0 4
+name 2 1
+send 2 3 1000 0 -1 0 0
+send 4 1 10 0 -1 0 0
+connect 1 11 2
+send 1 3 0 0 7 2 0
+inq 2
+.
+#107
+pair 0 1 5 1
+send 1 0 100 0 -1 0 0
+send 1 0 100 0 -1 0 0
+set 1 11 100
+sock 7 1 5 1
+epwait 0
+recv 1 0 100000 0 7
+bg poll 1 1 1000
+send 0 0 1000 0 -1 0 0
+join
+recv 1 0 100 0 -1
+send 7 7 1 0 -1 0 2
+send 7 0 3000 0 -1 0 0
+recv 7 0 100000 0 -1
+connect 7 9 0
+close 0
+recv 7 3 1 0 4
+get 7 23
+dup 1 3
+set 7 6 0
+accept 1 5 1
+.
+#108
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 1
+bind 0 7 0
+connect 0 10 1
+shutdown 1 1
+recv 0 0 5 0 6
+shutdown 6 1
+recv 2 2 0 0 5
+name 2 1
+recv 2 0 0 0 5
+recv 0 3 5 0 -1
+recv 0 3 5 0 5
+.
+#109
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+recv 6 2 50 0 -1
+send 0 8 1 0 0 0 5
+accept 0 1 0
+recv 7 3 100000 0 -1
+shutdown 2 1
+send 0 3 0 0 -1 0 0
+recv 1 1 50 0 -1
+recv 0 3 100000 2 -1
+get 0 24
+send 1 7 1 0 -1 0 64
+shutdown 1 1
+shutdown 0 2
+recv 2 3 5 0 -1
+epwait 0
+close 1
+fill 0 100
+.
+#110
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 0 0
+connect 1 10 0
+connect 0 10 1
+send 0 6 3000 64 1 2 100
+connect 1 0 1
+shutdown 0 0
+close 1
+listen 0 -1
+recv 4 0 0 0 4
+listen 0 1
+shutdown 0 1
+nb 4 0
+recv 0 2 1 0 -1
+send 0 6 10 0 -1 0 1000
+recv 4 3 5 8192 -1
+ep 1 4 0x80000001
+bind 0 10 0
+.
+#111
+pair 0 1 1 1
+recv 0 1 0 0 -1
+send 0 2 3000 0 -1 0 0
+send 1 3 100 0 -1 0 0
+send 0 0 0 0 -1 0 0
+send 0 8 1000 0 -1 0 5
+.
+#112
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 6 0
+bind 1 7 1
+send 1 2 0 0 -1 0 0
+set 1 22 100
+epwait 0
+.
+#113
+sock 0 1 5 1
+bind 0 7 0
+listen 0 5
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+send 2 3 0 0 7 2 0
+send 0 0 100 0 -1 0 0
+recv 0 3 5 0 7
+shutdown 2 2
+send 2 0 1000 0 -1 0 0
+ep 1 7 0x80000001
+shutdown 2 1
+close 0
+send 2 3 0 0 -1 0 0
+name 1 0
+recv 7 3 100000 0 7
+name 7 1
+recv 1 3 1 0 6
+epwait 0
+recv 7 4 5 0 -1
+recv 7 3 0 32 -1
+send 7 1 0 0 -1 0 0
+ep 3 1 0x80002005
+send 6 2 10 0 -1 0 0
+recv 6 3 1 0 -1
+.
+#114
+connect 2 0 0
+set 6 0 0
+ep 1 4 0x80002005
+drain 5 1
+recv 4 3 5 0 -1
+.
+#115
+sock 0 2 1 0
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+send 0 5 100 0 10 0 0
+inq 1
+send 1 4 1 0 -1 0 1
+send 0 1 70000 0 -1 0 0
+send 0 0 0 0 -1 0 0
+nb 0 1
+recv 0 0 1 0 7
+.
+#116
+sock 0 2 2 1
+sock 1 2 2 0
+bind 0 0 0
+bind 1 0 1
+connect 0 10 1
+recv 0 2 5 0 7
+name 7 1
+ep 1 1 0x80000004
+recv 0 0 100 0 -1
+recv 0 1 2000 0 -1
+shutdown 7 1
+recv 0 0 0 0 -1
+shutdown 1 2
+.
+#117
+sock 0 1 1 1
+bind 0 6 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+recv 0 0 1 0 -1
+bind 1 7 1
+drain 1 0
+recv 1 0 100 256 5
+connect 0 11 5
+.
+#118
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+connect 1 10 0
+fill 1 1
+recv 1 0 50 0 6
+send 0 0 10 0 -1 0 0
+send 1 0 100 16384 -1 0 0
+recv 1 0 5 0 -1
+send 1 5 100 0 10 1 1
+bind 6 10 6
+send 4 0 100 0 9 1 0
+send 6 4 10 0 11 0 0
+set 1 18 5000
+drain 1 1
+name 6 0
+recv 6 2 100000 0 -1
+close 6
+recv 0 0 1 0 -1
+epwait 0
+sock 6 1 2 1
+listen 1 1
+listen 1 -1
+recv 6 3 100000 0 -1
+.
+#119
+sock 0 1 5 1
+bind 0 7 0
+listen 0 5
+sock 1 1 5 1
+connect 1 10 0
+sock 3 1 5 1
+shutdown 3 1
+ep 1 0 0x40000005
+recv 0 4 50 0 -1
+bind 1 7 1
+close 3
+recv 0 0 100000 0 -1
+send 1 6 0 0 -1 0 100
+recv 1 4 100000 0 -1
+ep 1 1 0x80000004
+recv 1 3 100 0 -1
+send 1 1 1000 0 -1 0 0
+send 1 6 1000 0 7 1 500
+recv 7 0 50 2 6
+sock 1 1 5 1
+send 1 2 0 0 -1 0 0
+recv 6 0 0 0 7
+recv 1 0 0 0 7
+recv 1 4 0 0 -1
+accept 7 7 1
+epwait 0
+.
+#120
+linger 2 1 0
+close 1
+sock 3 1 5 1
+send 3 2 100 0 1 2 0
+ep 1 3 0x80002003
+connect 3 10 3
+send 3 7 100 16384 0 0 64
+recv 3 1 2000 0 -1
+send 2 3 3000 0 -1 0 0
+send 3 2 0 0 0 1 0
+shutdown 3 2
+shutdown 3 2
+send 3 5 10 0 -1 0 3
+recv 3 0 100000 32 -1
+recv 3 0 0 0 5
+name 3 1
+.
+#121
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 0
+recv 0 2 2000 2 -1
+get 0 26
+name 1 1
+send 2 0 100 0 -1 0 0
+send 1 8 100 0 -1 0 0
+recv 1 3 50 0 -1
+drain 1 0
+bg accept 1 9 1
+shutdown 0 1
+epwait 0
+join
+recv 0 1 100000 2 -1
+epwait 0
+recv 1 0 0 0 7
+send 1 7 1000 0 -1 0 100
+.
+#122
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 1 0
+connect 1 10 0
+epwait 0
+recv 0 3 100 0 -1
+send 1 7 1000 16384 1 0 1
+name 1 1
+epwait 0
+bind 1 3 0
+shutdown 0 2
+close 0
+epwait 0
+recv 1 1 100000 0 -1
+epwait 0
+ep 1 1 0x2005
+epwait 0
+send 1 7 100 0 3 2 100
+recv 1 3 50 0 -1
+.
+#123
+sock 0 1 1 1
+bind 0 7 0
+listen 0 1
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+name 2 1
+fill 0 1000
+pair 0 6 5 1
+accept 1 3 1
+send 6 0 0 0 -1 0 0
+recv 1 0 100 2 6
+epwait 0
+inq 3
+shutdown 0 1
+send 3 3 1000 1 -1 0 0
+recv 0 2 1 0 -1
+close 6
+.
+#124
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+bind 1 7 1
+connect 1 10 0
+ep 1 1 0x80000001
+send 0 3 10 64 -1 0 0
+ep 1 1 0x40000005
+fill 1 1000
+recv 0 3 2000 0 -1
+shutdown 0 1
+send 0 0 100 0 -1 0 0
+recv 0 1 2000 0 -1
+close 0
+send 1 5 100 0 -1 0 3
+.
+#125
+sock 0 1 5 0
+bind 0 7 0
+listen 0 0
+sock 1 1 5 1
+connect 1 10 0
+send 1 3 60000 0 -1 0 0
+send 1 7 1000 0 -1 0 1
+recv 0 4 50 0 -1
+recv 1 0 100000 0 4
+close 4
+epwait 0
+send 1 2 100 0 -1 0 0
+ep 2 0 0x0
+send 0 2 1 0 -1 0 0
+send 1 6 1 0 -1 0 500
+recv 1 0 100 64 -1
+.
+#126
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 6 0
+connect 0 10 1
+recv 0 3 50 0 -1
+send 0 6 1 0 -1 0 0
+ep 1 1 0x80002003
+connect 1 10 0
+connect 0 3 1
+bg accept 0 9 1
+send 0 3 3000 0 -1 0 0
+join
+connect 0 0 1
+send 0 0 100 0 -1 0 0
+close 0
+close 1
+recv 6 0 1 0 -1
+send 3 0 100 0 -1 0 0
+recv 2 3 1 64 -1
+send 0 4 10 16384 -1 0 9
+.
+#127
+sock 0 2 1 0
+bind 0 0 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+close 0
+connect 1 10 2
+send 1 0 3000 0 -1 0 0
+send 1 3 10 0 -1 0 0
+recv 1 1 50 2 -1
+drain 2 -1
+send 1 0 1 64 -1 0 0
+dup 2 5
+.
+#128
+sock 0 2 2 1
+sock 1 2 2 1
+sock 2 2 2 1
+bind 0 0 0
+bind 1 0 1
+recv 2 3 100 0 -1
+send 0 4 1 0 10 0 0
+recv 0 3 100 0 6
+send 1 1 1000 0 -1 0 0
+close 6
+recv 0 1 100000 0 4
+recv 6 0 100 34 -1
+.
+#129
+sock 0 1 2 1
+sock 1 1 2 0
+bind 0 6 0
+bind 1 7 1
+connect 1 10 0
+send 1 8 100 0 6 2 0
+send 1 5 0 0 -1 0 1
+shutdown 0 2
+recv 0 1 5 0 -1
+get 0 2
+shutdown 1 0
+recv 1 2 0 0 -1
+recv 1 3 100000 0 4
+set 0 6 100
+recv 4 3 1 0 -1
+dup 4 1
+shutdown 9 2
+send 0 0 3000 0 -1 0 0
+connect 1 7 2
+send 4 8 1 0 -1 0 0
+recv 0 3 1 0 -1
+recv 0 3 0 64 -1
+recv 0 2 0 0 7
+ep 1 2 0x40000001
+recv 1 0 100000 0 4
+recv 1 3 0 0 5
+.
+#130
+send 0 5 100 0 -1 0 1
+recv 5 3 5 64 -1
+send 1 0 100 0 -1 0 0
+set 7 25 1
+recv 5 0 100 0 4
+set 4 5 5000
+connect 4 10 4
+send 4 0 100 0 -1 0 0
+recv 4 0 0 0 -1
+recv 9 1 100 0 7
+.
+#131
+epwait 0
+ep 3 9 0x40002003
+send 7 8 100 0 -1 0 0
+recv 4 0 100 0 -1
+epwait 0
+inq 7
+send 9 0 3000 0 -1 0 0
+recv 8 3 1 8192 -1
+name 7 0
+linger 5 1 0
+recv 4 0 2000 32 -1
+recv 4 3 100 64 -1
+.
+#132
+sock 0 2 1 0
+bind 0 0 0
+listen 0 5
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 0
+shutdown 0 2
+recv 1 3 100000 256 6
+send 1 0 0 0 -1 0 0
+connect 6 3 1
+drain 6 6
+recv 1 2 100 2 -1
+ep 2 2 0x80002005
+recv 6 0 5 0 6
+recv 2 3 50 64 -1
+send 6 0 10 0 -1 0 0
+send 1 3 0 0 -1 0 0
+bg connect 1 10 0
+send 2 4 1 0 -1 0 2
+listen 0 5
+join
+ep 1 6 0x80002003
+.
+#133
+sock 0 2 2 1
+sock 1 2 2 0
+bind 0 1 0
+bind 1 0 1
+connect 1 10 0
+sock 3 2 2 0
+drain 3 -1
+sock 4 2 2 1
+close 0
+send 1 3 1000 0 -1 0 0
+accept 4 1 1
+drain 1 1
+recv 4 1 1 0 -1
+recv 5 3 1 0 -1
+recv 3 3 100 0 7
+.
+#134
+drain 5 3
+ep 1 3 0x80000001
+recv 7 1 2000 0 -1
+ep 1 0 0x40002003
+linger 7 1 0
+send 8 0 10 0 -1 0 0
+close 9
+epwait 3
+listen 4 1
+recv 3 3 1 0 -1
+.
+#135
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 0
+bind 0 7 0
+connect 1 10 0
+connect 0 10 1
+sock 4 1 2 1
+send 1 8 10 16384 7 1 5
+sock 2 1 2 1
+epwait 0
+recv 2 3 2000 2 -1
+connect 4 7 2
+recv 1 0 1 0 -1
+epwait 0
+send 2 7 9000 0 -1 0 64
+inq 0
+recv 4 4 1 8192 -1
+close 4
+set 1 16 100
+pair 0 5 2 1
+recv 2 3 50 0 -1
+fill 2 1000
+recv 5 0 100000 0 -1
+.
+#136
+sock 0 1 5 1
+bind 0 6 0
+listen 0 5
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 0
+sock 3 1 5 0
+ep 1 2 0x2005
+recv 0 3 5 0 6
+fill 2 1
+name 6 1
+recv 3 0 2000 0 -1
+recv 6 0 50 0 5
+send 1 3 1000 0 -1 0 0
+name 5 0
+send 6 5 100 0 -1 0 0
+send 3 3 3000 32768 -1 0 0
+recv 3 4 100000 0 6
+get 3 15
+close 3
+epwait 0
+recv 0 2 1 0 6
+send 6 8 10 0 -1 0 0
+send 2 0 0 0 -1 0 0
+ep 1 6 0x80000005
+recv 1 2 100 0 6
+drain 0 6
+shutdown 2 2
+.
+#137
+send 0 7 0 32768 -1 0 33
+get 1 15
+send 7 5 3000 0 -1 0 0
+send 1 4 3000 0 -1 0 9
+send 5 4 3000 0 1 2 2
+epwait 0
+recv 3 1 100000 0 6
+bind 6 5 0
+fill 6 5000
+accept 6 6 1
+set 6 0 1
+.
+#138
+sock 0 2 1 1
+bind 0 0 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 0
+recv 1 4 0 0 4
+sock 3 2 1 1
+close 4
+recv 0 0 1 0 6
+connect 3 4 1
+drain 3 2
+recv 2 3 0 0 -1
+shutdown 6 1
+listen 3 5
+bind 3 0 2
+.
+#139
+send 8 0 10 0 2 0 0
+drain 5 4
+linger 6 1 0
+.
+#140
+sock 0 1 1 0
+bind 0 6 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 0
+epwait 0
+listen 1 -1
+sock 1 1 1 0
+bind 0 7 0
+recv 2 1 50 0 -1
+send 0 0 1 16384 -1 0 0
+set 2 10 5000
+recv 0 2 5 0 -1
+epwait 0
+get 0 22
+epwait 0
+bind 1 6 1
+recv 1 0 100 256 -1
+close 2
+shutdown 1 1
+epwait 0
+send 0 7 1 0 -1 0 33
+.
+#141
+sock 0 1 2 1
+sock 1 1 2 0
+bind 0 6 0
+bind 1 7 1
+connect 1 10 0
+fill 0 100
+bind 1 9 2
+recv 1 3 100 64 -1
+ep 1 0 0x80000005
+.
+#142
+pair 0 1 5 1
+send 1 0 3000 16384 -1 0 0
+recv 1 0 2000 0 7
+send 0 3 1000 0 -1 0 0
+recv 0 3 50 0 -1
+name 1 0
+epwait 0
+.
+#143
+sock 0 2 2 1
+sock 1 2 2 0
+bind 0 0 0
+connect 1 10 0
+send 0 5 0 0 0 2 3
+send 1 5 10 0 -1 0 1
+shutdown 1 1
+listen 1 0
+recv 1 0 100000 2 5
+set 5 4 0
+send 0 3 3000 0 -1 0 0
+send 0 6 65507 0 -1 0 500
+shutdown 5 0
+shutdown 5 1
+send 1 0 0 0 -1 0 0
+recv 1 2 0 0 -1
+.
+#144
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+recv 2 1 2000 256 -1
+epwait 0
+sock 4 2 1 1
+close 0
+ep 1 2 0x2003
+get 1 20
+close 4
+epwait 0
+send 1 5 1 0 -1 0 0
+send 2 0 1 0 -1 0 0
+ep 1 2 0x80000004
+send 2 2 1 0 -1 0 0
+shutdown 1 1
+recv 1 3 50 0 -1
+close 1
+close 2
+recv 1 3 2000 256 -1
+shutdown 7 2
+connect 5 5 1
+pair 6 1 5 1
+ep 1 1 0x40000001
+.
+#145
+sock 0 2 2 0
+sock 1 2 2 0
+bind 0 0 0
+bind 1 0 1
+connect 1 10 0
+recv 0 3 0 0 -1
+recv 1 4 2000 32 -1
+shutdown 1 2
+set 1 10 1
+recv 0 3 2000 0 -1
+shutdown 1 1
+send 0 8 100 0 -1 0 0
+.
+#146
+sock 0 1 1 1
+bind 0 7 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+shutdown 0 1
+connect 1 6 0
+shutdown 0 1
+shutdown 1 2
+recv 1 1 1 0 6
+shutdown 6 1
+ep 1 0 0x80000000
+shutdown 0 1
+send 2 4 1 64 -1 0 0
+send 0 7 100 0 -1 0 100
+listen 2 1
+epwait 0
+recv 2 0 100000 0 -1
+connect 1 7 2
+epwait 0
+recv 0 3 100 0 -1
+connect 2 9 1
+bind 0 10 6
+recv 2 0 50 0 -1
+bind 6 11 1
+shutdown 2 2
+.
+#147
+dup 5 0
+fill 0 5000
+bind 0 11 0
+send 0 6 1 0 -1 0 100
+epwait 0
+send 0 6 1 0 -1 0 500
+shutdown 0 2
+set 0 3 1
+send 0 0 100 0 -1 0 0
+shutdown 0 1
+.
+#148
+sock 0 1 5 1
+bind 0 6 0
+listen 0 1
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+linger 2 0 0
+name 0 1
+send 0 0 100 0 -1 0 0
+send 0 3 100 16384 9 1 0
+send 0 3 1000 0 -1 0 0
+epwait 0
+drain 1 2
+send 1 5 100 0 -1 0 1
+recv 0 3 2000 0 -1
+epwait 0
+accept 2 5 1
+epwait 3
+.
+#149
+recv 7 3 1 0 6
+send 6 1 100 0 4 2 0
+send 6 8 0 0 -1 0 5
+recv 6 3 100 0 -1
+recv 6 4 2000 256 -1
+.
+#150
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+fill 2 1
+dup 1 8
+shutdown 8 0
+recv 0 3 5 0 -1
+epwait 0
+recv 7 0 1 0 -1
+ep 3 0 0x40000004
+recv 0 1 1 0 -1
+recv 8 3 2000 32 5
+epwait 0
+epwait 0
+recv 8 3 1 256 -1
+sock 2 2 1 1
+.
+#151
+close 0
+recv 9 0 0 0 6
+pair 2 1 5 1
+ep 1 2 0x5
+recv 1 3 50 0 4
+ep 2 4 0x80000004
+set 1 5 5000
+recv 2 3 5 0 7
+epwait 0
+connect 2 0 1
+send 1 0 3000 0 11 1 0
+send 7 0 1 0 3 2 0
+accept 6 7 0
+send 7 3 1 0 -1 0 0
+connect 7 0 0
+bind 7 1 2
+.
+#152
+pair 0 1 1 0
+nb 0 1
+dup 0 7
+close 0
+drain 1 -1
+send 7 0 10 0 -1 0 0
+.
+#153
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 1
+bind 0 6 0
+sock 3 1 2 1
+epwait 0
+shutdown 2 0
+bind 2 10 0
+epwait 3
+send 1 3 3000 0 -1 0 0
+send 1 0 1 0 -1 0 0
+listen 1 0
+recv 0 4 100000 0 4
+send 2 1 1000 0 10 0 0
+send 1 0 10 16384 -1 0 0
+recv 3 3 0 0 -1
+bind 2 9 2
+send 4 0 100 16384 -1 0 0
+send 4 2 100 0 -1 0 0
+set 7 19 1
+recv 3 1 0 34 6
+send 0 7 100 0 -1 0 1
+close 1
+recv 3 4 50 64 4
+send 3 0 1 0 -1 0 0
+send 0 0 1000 0 -1 0 0
+.
+#154
+sock 0 1 5 1
+bind 0 6 0
+listen 0 0
+sock 1 1 5 0
+connect 1 10 0
+accept 0 2 0
+bind 1 11 2
+send 1 3 3000 0 -1 0 0
+recv 2 0 2000 0 -1
+fill 2 1000
+send 2 0 1000 0 -1 0 0
+bg recv 1 3 100 0
+name 0 1
+join
+send 0 4 100 0 -1 0 2
+inq 1
+send 1 3 0 0 -1 0 0
+bind 0 7 0
+connect 1 10 1
+bg poll 1 1 1000
+recv 1 2 2000 0 5
+name 1 1
+join
+send 1 0 1000 0 -1 0 0
+recv 0 1 2000 0 6
+connect 2 9 1
+set 0 4 0
+recv 0 3 100000 0 -1
+recv 6 3 1 0 7
+recv 2 1 2000 0 5
+send 0 2 1 32768 -1 0 0
+.
+#155
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 1 0
+bind 1 0 1
+connect 1 10 0
+send 0 1 10 0 -1 0 0
+bind 1 2 1
+bind 0 2 2
+recv 1 3 2000 34 -1
+send 0 0 10 0 7 0 0
+send 1 8 1 0 -1 0 5
+recv 1 2 0 0 -1
+recv 0 3 100 0 -1
+recv 0 3 0 2 5
+close 5
+connect 1 7 0
+send 0 8 10 0 10 0 0
+.
+#156
+sock 0 2 1 0
+bind 0 1 0
+listen 0 5
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 1
+send 1 4 10 0 -1 0 2
+epwait 0
+inq 0
+recv 0 3 50 0 6
+epwait 0
+ep 1 1 0x2003
+ep 1 2 0x40000000
+recv 6 3 1 0 6
+listen 2 -1
+fill 6 1000
+shutdown 6 2
+send 2 8 10 0 -1 0 0
+inq 6
+send 1 3 0 0 -1 0 0
+send 0 5 1 0 -1 0 0
+recv 6 4 100 0 6
+accept 1 6 1
+.
+#157
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 1 0
+connect 1 10 0
+sock 2 2 2 1
+accept 0 2 1
+send 2 0 3000 0 -1 0 0
+recv 2 3 0 2 -1
+bg connect 2 10 0
+send 2 3 100 0 5 0 0
+join
+close 0
+send 2 0 0 0 11 1 0
+recv 2 3 1 0 -1
+fill 2 5000
+.
+#158
+pair 0 1 1 1
+close 1
+connect 0 7 2
+connect 0 7 1
+recv 0 3 100 0 7
+recv 7 1 100 0 -1
+recv 0 2 2000 0 -1
+recv 0 3 100 0 6
+send 0 3 3000 64 -1 0 0
+connect 0 6 0
+bind 7 7 1
+recv 7 4 50 64 -1
+recv 7 3 100 8192 6
+send 7 3 10 0 -1 0 0
+shutdown 0 1
+get 6 20
+bg recv 6 3 100 0
+close 7
+send 0 0 1 0 -1 0 0
+join
+send 0 6 0 16384 -1 0 500
+recv 0 4 1 2 -1
+dup 6 9
+.
+#159
+sock 3 1 2 1
+name 3 1
+drain 3 3
+bind 3 9 1
+get 3 20
+send 3 4 100 0 -1 0 3
+send 3 3 100 64 -1 0 0
+close 3
+recv 9 0 100 0 -1
+accept 0 2 1
+get 2 5
+connect 2 7 0
+.
+#160
+sock 0 1 5 0
+bind 0 7 0
+listen 0 5
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+recv 1 0 5 0 -1
+send 1 0 1000 0 -1 0 0
+sock 6 1 5 0
+recv 6 1 100 256 7
+shutdown 6 2
+bind 7 7 0
+bg recv 6 0 100 0
+epwait 0
+join
+send 1 4 10 0 -1 0 6
+inq 0
+send 1 5 0 64 10 1 3
+recv 1 3 100 0 7
+recv 1 1 100000 0 -1
+.
+#161
+recv 0 0 100000 0 5
+name 5 0
+recv 5 3 100 8192 -1
+recv 5 3 1 0 5
+ep 1 5 0x80002005
+send 3 8 100 0 3 2 0
+bind 5 0 0
+sock 3 2 1 1
+epwait 0
+pair 2 7 5 1
+close 3
+recv 5 0 2000 0 -1
+send 7 4 100 0 -1 0 2
+accept 2 0 1
+close 5
+.
+#162
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+recv 1 3 100 0 5
+recv 5 0 5 0 5
+recv 0 3 2000 0 4
+shutdown 0 1
+recv 4 3 100000 0 -1
+drain 5 4
+recv 0 3 2000 0 5
+shutdown 0 0
+send 1 7 100 0 -1 0 100
+connect 0 0 2
+recv 4 3 100 64 -1
+send 0 0 3000 0 -1 0 0
+send 1 5 1000 0 -1 0 3
+epwait 0
+.
+#163
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 1 0
+bind 1 0 1
+recv 3 3 100 0 -1
+send 1 3 100 0 0 1 0
+sock 1 2 2 1
+recv 0 2 1 0 -1
+close 0
+send 1 3 0 0 10 1 0
+connect 1 0 0
+connect 1 11 1
+shutdown 1 2
+recv 1 4 50 0 -1
+epwait 0
+close 1
+send 0 0 100 0 1 0 0
+bind 6 11 2
+recv 7 0 2000 0 -1
+connect 0 0 1
+.
+#164
+sock 0 1 1 1
+bind 0 6 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 0
+send 2 1 1 0 -1 0 0
+shutdown 0 0
+get 1 16
+bind 1 7 0
+epwait 0
+send 1 4 3000 0 -1 0 1
+recv 1 3 100 0 -1
+drain 0 2
+send 1 0 1000 0 -1 0 0
+sock 7 1 1 1
+.
+#165
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 1
+bind 0 6 0
+connect 1 10 0
+send 0 5 3000 0 7 0 2
+send 0 0 1 0 -1 0 0
+sock 2 1 2 0
+set 2 25 0
+recv 1 0 100 0 -1
+accept 0 4 1
+connect 0 9 0
+recv 0 0 1 0 5
+inq 4
+recv 4 2 1 0 -1
+fill 5 100
+ep 1 5 0x4
+recv 5 3 1 256 4
+send 2 4 100 0 7 2 4
+listen 4 1
+ep 1 4 0x80002005
+send 0 4 100 0 7 1 5
+recv 4 4 2000 2 4
+connect 1 9 1
+fill 4 1000
+.
+#166
+pair 0 1 5 1
+inq 0
+accept 1 7 1
+connect 0 10 0
+recv 7 4 100000 256 4
+accept 4 5 1
+inq 4
+listen 7 0
+.
+#167
+sock 0 2 2 1
+sock 1 2 2 1
+sock 2 2 2 1
+bind 0 1 0
+bind 1 0 1
+connect 1 10 0
+connect 0 10 1
+dup 5 5
+name 5 0
+send 2 0 60000 0 -1 0 0
+accept 0 1 1
+recv 0 2 100000 0 -1
+listen 0 5
+send 5 0 1000 0 3 0 0
+recv 0 3 0 0 6
+send 1 7 100 0 -1 0 100
+connect 1 0 1
+send 5 2 0 0 -1 0 0
+bind 2 6 0
+close 5
+send 2 1 100 0 -1 0 0
+.
+#168
+sock 0 2 1 0
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+send 1 5 10 0 -1 0 1
+connect 5 1 2
+send 0 0 1 0 -1 0 0
+listen 1 1
+shutdown 0 0
+close 1
+recv 0 0 0 0 6
+nb 0 1
+recv 0 2 100 0 7
+send 7 0 3000 0 -1 0 0
+name 6 1
+ep 1 7 0x0
+recv 7 4 100000 0 -1
+accept 6 2 0
+.
+#169
+sock 0 2 2 0
+sock 1 2 2 0
+sock 2 2 2 1
+bind 0 1 0
+connect 1 10 0
+connect 0 10 1
+ep 1 2 0x40000005
+bind 0 3 1
+recv 2 2 2000 0 -1
+close 0
+close 2
+bind 1 10 1
+recv 1 2 100000 0 -1
+send 1 0 100 0 3 0 0
+recv 1 0 2000 0 5
+connect 1 0 0
+accept 5 6 0
+send 5 0 100 0 5 0 0
+recv 1 3 2000 0 5
+recv 6 0 0 0 6
+close 5
+shutdown 2 1
+.
+#170
+sock 0 1 1 0
+bind 0 7 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+recv 2 3 50 0 4
+close 1
+get 4 13
+recv 0 3 100 32 -1
+send 0 7 10 0 -1 0 33
+set 0 15 1
+send 0 8 100 0 7 2 5
+connect 2 7 1
+get 2 20
+recv 2 0 100 0 6
+epwait 0
+recv 2 1 100000 0 -1
+shutdown 6 2
+dup 2 0
+recv 0 0 1 0 7
+accept 4 6 0
+.
+#171
+sock 0 1 2 0
+sock 1 1 2 1
+bind 0 7 0
+connect 1 10 0
+connect 0 10 1
+send 1 0 100 0 -1 0 0
+get 0 15
+shutdown 1 1
+send 0 8 1000 16384 7 2 5
+recv 0 0 1 0 7
+fill 1 1000
+send 0 0 10 0 -1 0 0
+bg epwait 1000
+accept 7 4 1
+join
+recv 4 3 0 0 4
+listen 4 1
+shutdown 4 0
+recv 4 2 0 34 4
+connect 0 6 2
+listen 7 0
+sock 0 1 2 0
+send 0 4 0 0 6 2 0
+recv 7 0 1 0 5
+recv 1 2 2000 0 -1
+get 4 20
+connect 1 9 2
+.
+#172
+sock 0 1 5 1
+bind 0 6 0
+listen 0 5
+sock 1 1 5 0
+connect 1 10 0
+accept 0 2 1
+connect 2 10 1
+recv 2 3 5 64 -1
+ep 1 2 0x80002003
+recv 0 0 0 0 -1
+close 0
+recv 1 3 2000 0 5
+.
+#173
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 1 0
+connect 1 10 0
+connect 0 10 1
+connect 1 10 1
+send 0 3 1 0 6 0 0
+send 0 4 1 0 -1 0 1
+close 1
+send 0 3 70000 0 -1 0 0
+close 0
+send 5 4 1 0 -1 0 5
+close 4
+recv 1 1 2000 8192 -1
+close 5
+sock 3 1 5 1
+send 3 2 3000 0 0 1 0
+get 3 11
+set 3 20 1000
+listen 3 1
+shutdown 3 2
+linger 3 1 0
+set 3 3 1000
+send 3 1 10 0 5 2 0
+recv 3 3 5 2 5
+shutdown 3 1
+.
+#174
+sock 0 2 1 1
+bind 0 0 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+send 2 4 1 0 -1 0 1
+bg epwait 1000
+connect 1 10 2
+recv 2 4 100000 8192 -1
+join
+recv 2 1 1 0 -1
+close 1
+send 0 3 10 0 -1 0 0
+drain 0 -1
+ep 1 0 0x2005
+shutdown 0 1
+ep 1 0 0x80000000
+recv 2 0 2000 34 -1
+epwait 0
+send 2 8 1 0 -1 0 0
+.
+#175
+sock 0 2 2 1
+sock 1 2 2 0
+bind 0 1 0
+connect 1 10 0
+bind 0 0 0
+send 0 4 1000 0 5 1 0
+dup 0 8
+close 8
+recv 1 1 100 0 -1
+send 1 2 1 0 -1 0 0
+recv 0 3 1 0 6
+send 6 8 100 0 -1 0 0
+.
+#176
+sock 0 1 1 1
+bind 0 6 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+ep 1 0 0x2005
+connect 2 9 1
+recv 0 4 100 0 4
+recv 0 0 2000 0 -1
+close 4
+send 2 5 10 0 -1 0 1
+recv 1 3 2000 0 -1
+fill 1 100
+epwait 0
+ep 1 1 0x80002005
+name 0 0
+epwait 0
+epwait 0
+send 0 0 10 0 -1 0 0
+.
+#177
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 0
+bind 0 6 0
+bind 1 7 1
+connect 1 10 0
+name 1 0
+recv 5 0 5 8192 -1
+connect 1 7 2
+recv 2 2 0 0 -1
+recv 0 3 2000 0 7
+send 1 0 1000 0 6 2 0
+recv 1 3 2000 0 -1
+.
+#178
+sock 0 1 5 1
+bind 0 6 0
+listen 0 5
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+recv 0 0 0 8192 6
+send 2 0 100 0 -1 0 0
+send 1 3 1000 16384 6 0 0
+connect 0 7 2
+fill 0 5000
+send 1 0 10 0 -1 0 0
+.
+#179
+pair 0 1 5 1
+send 0 3 1 0 3 1 0
+bind 1 10 1
+fill 1 1
+recv 0 0 100000 0 -1
+send 1 4 65508 0 10 1 0
+close 0
+recv 1 0 100000 0 -1
+recv 1 0 2000 34 6
+recv 6 4 100 0 -1
+bind 1 10 1
+drain 1 1
+recv 6 3 5 256 5
+recv 5 2 0 0 7
+listen 5 5
+.
+#180
+sock 0 2 1 1
+bind 0 1 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+ep 1 0 0x40000004
+recv 1 2 2000 0 -1
+send 1 0 100 16384 -1 0 0
+.
+#181
+recv 9 0 5 0 4
+sock 3 2 2 1
+shutdown 4 0
+fill 3 1000
+sock 4 2 2 1
+recv 3 1 100 0 -1
+close 4
+recv 3 0 100000 32 -1
+inq 3
+shutdown 3 2
+listen 3 -1
+recv 3 1 100000 34 -1
+listen 3 1
+connect 3 4 2
+send 3 0 1 32768 0 1 0
+listen 3 0
+recv 3 3 0 0 -1
+fill 3 5000
+recv 3 4 2000 0 6
+send 3 3 100 0 0 0 0
+send 6 3 10 1 10 6 0
+.
+#182
+sock 0 1 1 1
+bind 0 6 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+sock 3 1 1 1
+send 3 0 100 64 -1 0 0
+recv 2 2 100 64 -1
+shutdown 9 2
+epwait 0
+send 0 0 100 0 -1 0 0
+epwait 0
+sock 6 1 1 1
+send 6 8 0 0 -1 0 5
+recv 6 0 100000 34 4
+recv 6 0 100 34 4
+listen 2 5
+send 3 4 10 0 -1 0 4
+recv 1 0 100000 32 -1
+epwait 0
+send 2 0 3000 0 -1 0 0
+recv 3 3 50 0 5
+dup 3 6
+close 4
+.
+#183
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+connect 1 10 0
+name 1 1
+send 0 3 3000 0 -1 0 0
+recv 0 1 1 0 6
+ep 1 0 0x0
+epwait 3
+connect 1 6 0
+send 0 4 3000 0 7 1 1
+connect 0 9 0
+send 1 3 1000 0 7 0 0
+close 1
+listen 6 -1
+send 6 2 0 0 -1 0 0
+epwait 0
+bg connect 0 10 0
+inq 0
+join
+.
+#184
+pair 0 1 5 0
+sock 3 1 5 1
+recv 3 0 50 0 -1
+send 3 0 1000 0 -1 0 0
+shutdown 1 2
+ep 3 1 0x80000001
+epwait 0
+send 1 3 100 0 -1 0 0
+recv 1 3 100000 2 -1
+shutdown 3 1
+recv 3 4 5 0 -1
+send 0 0 10 0 7 0 0
+recv 3 3 1 0 -1
+get 3 17
+name 0 1
+ep 3 3 0x2003
+recv 0 0 5 0 4
+linger 0 0 0
+recv 1 1 100 0 7
+close 3
+recv 4 3 0 0 -1
+.
+#185
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 6 0
+connect 1 10 0
+send 1 3 3000 0 3 0 0
+name 1 0
+send 1 6 100 0 -1 0 100
+recv 6 0 5 0 -1
+close 0
+epwait 0
+send 1 4 100 0 -1 0 1
+ep 1 1 0x80000004
+recv 1 3 100000 0 -1
+recv 1 3 1 0 5
+dup 5 9
+send 1 3 10 0 -1 0 0
+recv 5 3 5 2 5
+shutdown 1 2
+ep 1 1 0x40000000
+shutdown 9 1
+recv 1 3 1 0 -1
+.
+#186
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+bind 1 0 1
+ep 1 1 0x2003
+bg connect 2 10 0
+close 0
+join
+bind 2 0 2
+recv 2 3 50 0 4
+accept 1 7 1
+set 1 17 0
+close 4
+recv 7 0 100000 0 7
+shutdown 2 2
+recv 1 2 100000 0 5
+shutdown 2 2
+ep 2 7 0x4
+epwait 0
+send 1 0 3000 16384 -1 0 0
+recv 2 3 100 32 4
+epwait 0
+send 2 5 100 0 -1 0 2
+close 3
+accept 7 1 0
+accept 7 1 1
+.
+#187
+sock 0 2 2 1
+sock 1 2 2 1
+sock 2 2 2 1
+bind 0 1 0
+connect 1 10 0
+bg poll 1 1 1000
+close 1
+bg send 0 0 100 0
+get 0 0
+ep 1 0 0x40000001
+join
+join
+dup 0 1
+recv 1 4 1 64 -1
+send 1 0 0 0 0 1 0
+send 0 3 100 0 10 1 0
+send 2 6 100 0 0 2 0
+epwait 0
+recv 0 0 100000 0 6
+recv 1 0 2000 2 5
+accept 5 3 1
+close 6
+send 2 0 100 0 1 0 0
+bind 2 10 1
+epwait 0
+recv 5 4 5 0 4
+.
+#188
+pair 0 1 1 1
+bind 0 7 2
+get 1 20
+recv 1 0 100000 0 -1
+send 1 4 1000 0 -1 0 0
+recv 1 4 2000 34 -1
+send 0 0 1 0 7 2 0
+close 1
+bind 0 6 0
+send 0 2 10 64 -1 0 0
+send 0 0 1 0 -1 0 0
+recv 0 1 0 0 -1
+recv 0 2 100 0 -1
+drain 0 0
+recv 0 2 1 0 5
+accept 5 5 1
+connect 5 7 0
+recv 0 3 5 0 5
+dup 0 2
+send 0 0 0 0 6 2 0
+recv 2 1 5 0 -1
+recv 2 1 100 0 -1
+.
+#189
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+bind 1 7 1
+connect 1 10 0
+shutdown 1 2
+send 1 5 70000 0 7 0 3
+recv 1 4 5 8192 -1
+send 0 2 100 16384 -1 0 0
+send 1 0 1 0 -1 0 0
+ep 1 0 0x0
+connect 0 7 2
+send 1 3 10 0 9 2 0
+shutdown 1 1
+recv 0 3 5 0 7
+shutdown 1 1
+send 0 0 1000 0 11 7 0
+send 1 2 10 0 11 0 0
+.
+#190
+pair 0 1 5 1
+epwait 0
+accept 1 7 1
+connect 7 6 0
+recv 0 3 100 0 6
+recv 0 0 100 0 -1
+send 1 5 100 0 -1 0 0
+get 1 20
+epwait 0
+send 6 4 10 0 -1 0 0
+recv 8 3 5 0 -1
+epwait 0
+set 7 12 5000
+recv 0 0 5 0 -1
+linger 6 1 0
+bind 0 10 6
+.
+#191
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 6 0
+send 0 0 1000 0 10 1 0
+send 1 0 0 0 -1 0 0
+sock 0 1 1 1
+shutdown 0 0
+connect 1 0 1
+dup 0 0
+recv 0 0 2000 0 -1
+name 1 0
+send 8 0 100 0 -1 0 0
+recv 1 2 100 8192 -1
+shutdown 1 2
+.
+#192
+sock 0 2 1 1
+bind 0 1 0
+listen 0 1
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 0
+ep 1 2 0x4
+get 1 20
+send 2 3 0 0 -1 0 0
+send 2 0 1000 16384 -1 0 0
+get 2 2
+fill 0 1
+close 1
+sock 3 2 1 1
+send 0 0 3000 0 -1 0 0
+send 3 0 10 16384 -1 0 0
+recv 3 3 5 0 5
+get 4 21
+epwait 0
+send 5 0 3000 0 -1 0 0
+close 5
+recv 0 1 2000 0 7
+send 3 4 3000 0 -1 0 7
+.
+#193
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 0 0
+bind 1 0 1
+connect 1 10 0
+connect 0 10 1
+connect 1 5 2
+send 9 3 10 16384 -1 0 0
+shutdown 0 3
+send 0 0 0 16384 11 1 0
+recv 0 3 50 0 -1
+send 0 4 0 0 -1 0 1
+get 0 20
+.
+#194
+sock 0 1 1 1
+bind 0 6 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+send 0 0 0 0 -1 0 0
+connect 2 10 0
+send 2 6 0 0 -1 0 500
+send 0 3 1000 0 -1 0 0
+bind 0 9 2
+dup 0 1
+send 2 0 3000 0 -1 0 0
+bind 1 9 0
+drain 2 0
+ep 2 1 0x2003
+sock 7 1 1 1
+close 2
+set 0 12 1
+send 1 5 0 0 -1 0 0
+recv 1 0 100 0 4
+send 1 3 1 0 -1 0 0
+dup 7 2
+ep 3 2 0x80002003
+recv 2 2 100000 0 -1
+.
+#195
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 1
+bind 0 6 0
+connect 1 10 0
+recv 2 3 2000 0 -1
+send 1 5 10 0 -1 0 1
+recv 0 0 1 34 -1
+.
+#196
+sock 0 1 5 0
+bind 0 6 0
+listen 0 5
+sock 1 1 5 0
+connect 1 10 0
+accept 0 2 0
+ep 3 1 0x80000000
+shutdown 2 0
+send 1 0 1000 0 -1 0 0
+connect 1 11 0
+set 1 1 1
+send 0 3 0 0 -1 0 0
+ep 1 1 0x40000001
+recv 2 3 5 0 6
+recv 1 3 5 0 -1
+recv 2 2 50 0 -1
+pair 4 7 5 1
+fill 2 1
+send 6 4 3000 0 -1 0 6
+recv 7 3 50 0 -1
+.
+#197
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 0 0
+bind 1 0 1
+send 3 0 100 0 -1 0 0
+recv 1 1 5 0 -1
+bind 1 9 2
+recv 1 3 50 32 -1
+recv 1 0 1 0 -1
+shutdown 1 1
+recv 1 4 2000 0 4
+recv 0 4 5 32 -1
+dup 1 6
+epwait 0
+accept 6 2 1
+.
+#198
+sock 0 2 1 0
+bind 0 0 0
+listen 0 5
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 0
+send 0 6 1000 0 -1 0 1000
+recv 1 3 50 32 7
+send 7 0 0 0 -1 0 0
+recv 0 0 50 0 5
+listen 5 1
+recv 7 1 0 0 7
+recv 2 0 0 0 -1
+fill 2 5000
+bind 7 10 1
+inq 0
+send 7 0 100 0 -1 0 0
+ep 1 0 0x40000000
+epwait 0
+.
+#199
+sock 0 2 2 0
+sock 1 2 2 1
+sock 2 2 2 1
+bind 0 0 0
+bind 1 0 1
+connect 1 10 0
+recv 2 4 2000 0 -1
+recv 1 3 5 0 -1
+accept 2 0 1
+.
+#200
+recv 4 4 2000 0 -1
+ep 3 0 0x80000001
+connect 7 7 2
+name 1 1
+send 9 3 1 0 -1 0 0
+recv 4 2 100000 8192 6
+recv 6 3 0 0 -1
+recv 6 1 50 2 5
+recv 5 1 5 2 -1
+send 5 7 100 0 -1 0 2
+send 6 0 0 0 -1 0 0
+epwait 0
+send 6 0 3000 0 -1 0 0
+drain 5 6
+send 6 3 100 0 -1 0 0
+send 5 0 3000 0 -1 0 0
+bind 6 7 2
+.
+#201
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+connect 1 10 0
+send 1 2 0 0 -1 0 0
+recv 0 0 50 0 -1
+close 1
+ep 3 0 0x2005
+send 0 0 3000 16384 7 2 0
+send 0 0 10 0 -1 0 0
+close 0
+.
+#202
+sock 0 1 5 1
+bind 0 6 0
+listen 0 5
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+close 1
+send 0 3 100 0 -1 0 0
+connect 2 11 2
+dup 2 2
+.
+#203
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+bind 1 7 1
+connect 1 10 0
+bg poll 1 8193 1000
+send 0 7 100 0 7 1 100
+join
+send 1 7 100 0 4 0 100
+shutdown 0 1
+shutdown 0 0
+set 1 5 0
+send 1 4 10 32768 1 1 0
+recv 1 1 2000 0 -1
+close 1
+.
+#204
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 0
+accept 1 4 1
+send 0 0 3000 0 -1 0 0
+connect 4 3 1
+recv 4 1 100 0 -1
+set 0 12 1000
+close 0
+recv 3 3 50 0 -1
+ep 1 4 0x2005
+accept 1 6 1
+recv 1 0 5 0 -1
+accept 6 3 1
+.
+#205
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 0 0
+close 0
+send 1 2 10 0 10 1 0
+connect 1 2 1
+ep 1 1 0x80000000
+send 1 0 0 0 -1 0 0
+recv 1 0 1 0 5
+connect 5 0 2
+close 5
+send 1 6 1000 0 -1 0 0
+sock 6 2 2 1
+recv 1 3 2000 0 -1
+recv 6 3 5 0 -1
+.
+#206
+sock 0 1 1 1
+bind 0 6 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+set 1 26 0
+bind 1 9 1
+bg poll 0 0 1000
+shutdown 0 1
+join
+shutdown 1 0
+bind 1 9 0
+shutdown 1 2
+send 1 4 1000 0 -1 0 1
+recv 1 0 2000 8192 -1
+.
+#207
+sock 0 1 2 1
+sock 1 1 2 0
+bind 0 6 0
+connect 1 10 0
+close 0
+recv 1 1 1 0 4
+send 4 1 3000 0 -1 0 0
+bind 4 9 1
+epwait 0
+recv 1 1 2000 0 5
+close 1
+recv 4 0 2000 0 7
+name 5 1
+accept 4 5 1
+.
+#208
+pair 0 1 5 0
+send 0 0 1000 0 -1 0 0
+epwait 0
+set 1 23 100
+ep 1 1 0x40000005
+epwait 0
+epwait 0
+recv 0 4 1 0 -1
+close 1
+send 0 2 1 0 -1 0 0
+recv 0 0 2000 0 5
+drain 5 -1
+send 5 4 10 0 -1 0 0
+send 0 7 100 0 -1 0 2
+recv 5 0 1 0 6
+connect 0 9 1
+ep 1 0 0x4
+recv 6 1 1 0 -1
+bg accept 0 9 1
+recv 6 1 100 0 6
+join
+.
+#209
+pair 0 1 5 1
+sock 3 1 5 1
+connect 0 10 1
+shutdown 3 1
+ep 3 1 0x80000001
+close 0
+recv 3 0 1 0 7
+send 1 1 3000 0 -1 0 0
+ep 2 1 0x40002003
+bg recv 1 3 100 0
+send 1 3 0 0 -1 0 0
+join
+.
+#210
+sock 0 2 1 1
+bind 0 0 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+send 0 0 3000 0 -1 0 0
+close 0
+listen 2 5
+listen 2 5
+get 0 18
+ep 1 2 0x4
+send 1 7 100 0 -1 0 1
+shutdown 2 2
+name 1 0
+send 1 3 10 0 -1 0 0
+recv 2 0 50 256 -1
+close 2
+send 1 7 100 0 -1 0 2
+dup 1 9
+name 9 0
+.
+#211
+sock 0 2 2 0
+sock 1 2 2 1
+bind 0 1 0
+bind 1 0 1
+connect 1 10 0
+shutdown 0 2
+accept 1 0 0
+recv 0 3 100000 0 6
+send 0 1 100 0 -1 0 0
+shutdown 1 1
+close 0
+.
+#212
+sock 0 1 1 1
+bind 0 7 0
+listen 0 1
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 0
+recv 1 4 100000 0 5
+get 2 20
+accept 2 6 1
+recv 1 2 100000 0 -1
+listen 2 5
+shutdown 5 2
+shutdown 0 2
+ep 3 6 0x80000000
+.
+#213
+send 7 3 10 0 -1 0 0
+shutdown 0 2
+recv 8 4 50 0 -1
+accept 3 7 1
+bind 7 11 7
+epwait 0
+name 7 0
+send 7 0 1 0 6 2 0
+recv 7 3 1 0 4
+set 4 2 5000
+ep 2 4 0x40002005
+.
+#214
+sock 0 1 5 0
+bind 0 7 0
+listen 0 0
+sock 1 1 5 0
+connect 1 10 0
+epwait 0
+recv 0 2 5 0 -1
+recv 0 0 1 0 7
+send 0 2 100 32768 -1 0 0
+name 0 0
+recv 7 4 5 0 6
+epwait 0
+send 7 3 100 0 -1 0 0
+epwait 0
+send 6 0 1000 0 -1 0 0
+inq 6
+send 1 8 10 0 -1 0 0
+connect 7 11 7
+connect 7 7 2
+shutdown 7 2
+sock 2 1 5 1
+close 6
+close 7
+ep 1 2 0x40000000
+.
+#215
+pair 0 1 1 1
+sock 3 2 2 1
+bind 1 10 0
+sock 7 1 2 1
+ep 1 3 0x80000001
+connect 7 6 2
+.
+#216
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+shutdown 0 1
+send 2 4 1 0 -1 0 1
+shutdown 1 0
+unlink 0 1
+linger 2 0 0
+send 1 2 100 0 -1 0 0
+inq 1
+connect 1 10 1
+get 2 0
+sock 7 2 1 0
+set 0 8 100
+get 2 20
+shutdown 2 0
+bg accept 0 9 1
+close 0
+join
+name 2 0
+name 1 0
+bg connect 7 10 0
+send 7 0 1000 0 -1 0 0
+recv 7 0 5 0 -1
+join
+send 1 0 1 0 -1 0 0
+sock 6 2 1 0
+fill 9 5000
+recv 2 4 100 0 -1
+.
+#217
+sock 0 2 2 1
+sock 1 2 2 1
+sock 2 2 2 1
+bind 0 1 0
+connect 1 10 0
+connect 0 10 1
+send 0 8 3000 0 3 2 5
+listen 0 1
+ep 1 0 0x1
+sock 4 2 2 1
+send 1 3 3000 0 -1 0 0
+dup 1 6
+send 6 3 3000 0 -1 0 0
+get 0 20
+bg epwait 1000
+listen 6 0
+dup 2 1
+join
+recv 1 3 0 0 6
+recv 2 3 100 0 6
+linger 6 0 0
+ep 1 2 0x40000001
+linger 4 0 0
+recv 6 0 100000 0 6
+send 0 3 100 0 1 1 0
+pair 1 3 5 1
+.
+#218
+pair 0 1 1 1
+ep 2 0 0x2003
+epwait 0
+send 1 0 100 16384 -1 0 0
+accept 0 0 1
+close 0
+recv 1 3 100000 0 6
+shutdown 1 2
+recv 6 1 100000 0 -1
+recv 6 4 0 0 6
+shutdown 1 2
+bind 1 9 0
+connect 1 7 0
+recv 1 1 100000 2 -1
+recv 1 0 100 0 5
+send 5 7 100 0 11 6 1
+shutdown 5 1
+epwait 0
+fill 5 1
+close 5
+bind 6 7 0
+.
+#219
+sock 0 1 2 0
+sock 1 1 2 1
+bind 0 6 0
+bind 1 7 1
+connect 1 10 0
+recv 1 3 0 0 -1
+recv 1 2 5 0 5
+send 5 3 3000 0 7 0 0
+sock 1 1 2 1
+send 0 3 1000 0 -1 0 0
+recv 0 1 100 0 -1
+sock 1 1 2 1
+close 1
+recv 0 1 50 0 -1
+inq 0
+connect 0 10 0
+.
+#220
+pair 0 1 5 1
+sock 5 1 5 1
+recv 1 0 0 64 5
+connect 1 7 2
+name 5 1
+recv 5 0 100 0 -1
+send 1 0 100 0 -1 0 0
+recv 0 4 5 0 4
+connect 1 7 0
+ep 1 4 0x4
+epwait 0
+linger 1 1 0
+bind 1 9 1
+send 1 1 1 0 -1 0 0
+fill 4 1
+send 0 0 1000 0 -1 0 0
+send 4 0 1000 0 -1 0 0
+send 5 5 0 0 -1 0 3
+.
+#221
+sock 0 2 2 0
+sock 1 2 2 1
+sock 2 2 2 1
+bind 0 1 0
+bind 1 0 1
+connect 1 10 0
+linger 0 1 0
+send 0 2 1000 64 -1 0 0
+recv 0 0 2000 34 -1
+send 0 4 1000 0 -1 0 0
+recv 1 0 5 0 -1
+send 1 0 100 0 -1 0 0
+.
+#222
+sock 0 2 1 1
+bind 0 0 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 0
+ep 1 1 0x80000004
+recv 2 0 100 34 -1
+set 2 17 1000
+epwait 0
+shutdown 0 2
+recv 0 1 5 0 -1
+accept 2 5 1
+ep 1 5 0x5
+send 4 4 1000 0 -1 0 1
+get 0 26
+.
+#223
+sock 0 2 2 1
+sock 1 2 2 0
+sock 2 2 2 1
+bind 0 0 0
+recv 2 1 50 0 -1
+send 1 0 100 0 -1 0 0
+fill 0 5000
+send 2 0 100 16384 1 1 0
+send 0 6 10 0 1 1 1000
+ep 2 1 0x80000000
+recv 0 3 1 0 -1
+bg accept 0 9 1
+listen 0 0
+join
+recv 1 0 50 0 6
+epwait 0
+recv 0 3 100000 0 -1
+epwait 0
+epwait 0
+recv 0 3 2000 0 -1
+accept 6 3 1
+send 3 2 1 0 -1 0 0
+connect 0 1 0
+recv 3 3 5 256 6
+send 0 7 100 16384 -1 0 2
+shutdown 2 1
+.
+#224
+pair 0 1 1 1
+send 0 0 1000 16384 -1 0 0
+send 1 2 1 0 -1 0 0
+send 1 6 3000 0 -1 0 0
+close 1
+send 0 3 1 0 -1 0 0
+listen 0 1
+recv 0 0 5 0 5
+shutdown 5 2
+name 0 1
+ep 3 0 0x40002003
+epwait 3
+ep 1 0 0x1
+send 5 1 3000 32768 -1 0 0
+send 0 6 3000 0 -1 0 1000
+send 5 0 3000 0 -1 0 0
+set 5 18 1
+close 0
+recv 5 3 0 0 -1
+bind 5 9 1
+send 5 0 0 0 -1 0 0
+send 5 2 10 16384 -1 0 0
+.
+#225
+sock 0 1 2 1
+sock 1 1 2 0
+bind 0 6 0
+bind 1 7 1
+connect 1 10 0
+connect 0 10 1
+close 0
+recv 1 2 2000 0 -1
+recv 1 0 5 0 -1
+name 1 1
+recv 6 3 5 0 5
+send 5 3 100 0 -1 0 0
+.
+#226
+pair 0 1 5 1
+accept 1 4 1
+close 0
+ep 1 1 0x40002005
+ep 1 1 0x5
+connect 4 6 1
+recv 1 0 0 0 -1
+send 4 5 100 0 -1 0 1
+pair 4 5 1 0
+bg poll 5 0 1000
+recv 1 0 50 0 -1
+join
+.
+#227
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+epwait 3
+set 1 26 5000
+ep 1 1 0x40002003
+recv 0 3 2000 0 -1
+drain 0 -1
+name 1 1
+shutdown 0 0
+connect 1 0 2
+accept 1 5 1
+recv 0 0 5 0 -1
+get 0 5
+send 1 7 100 0 -1 0 2
+epwait 0
+close 0
+epwait 3
+connect 1 10 1
+send 5 8 1000 0 -1 0 0
+connect 1 7 0
+send 5 5 1 0 -1 0 1
+recv 1 3 50 8192 7
+listen 5 1
+.
+#228
+sock 0 2 1 1
+bind 0 0 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+epwait 0
+send 1 0 1 0 10 0 0
+shutdown 0 0
+recv 1 4 50 34 7
+recv 2 2 0 0 4
+pair 2 4 2 1
+send 0 6 65507 0 10 0 100
+recv 7 3 0 0 -1
+close 2
+epwait 0
+fill 7 5000
+.
+#229
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 0 0
+connect 1 10 0
+accept 1 2 1
+name 1 1
+dup 2 8
+connect 8 11 2
+close 8
+fill 0 5000
+epwait 0
+recv 1 2 100 2 4
+pair 3 5 2 1
+drain 5 -1
+recv 1 2 5 2 -1
+close 3
+set 0 20 1000
+.
+#230
+sock 0 1 1 1
+bind 0 6 0
+listen 0 5
+sock 1 1 1 0
+connect 1 10 0
+send 0 0 3000 0 -1 0 0
+recv 0 2 100000 0 6
+drain 1 -1
+send 1 3 100 0 -1 0 0
+.
+#231
+recv 4 3 0 0 4
+connect 4 5 2
+send 4 1 10 0 -1 0 0
+get 4 20
+close 4
+ep 3 3 0x40000001
+pair 7 2 5 0
+get 2 20
+send 2 6 3000 0 10 7 0
+drain 2 7
+send 7 8 100 0 7 0 5
+send 7 0 3000 64 -1 0 0
+dup 7 0
+bind 7 9 1
+recv 2 0 1 0 4
+listen 7 1
+recv 4 2 100000 0 4
+.
+#232
+send 0 6 100 0 -1 0 1000
+shutdown 6 1
+connect 1 10 5
+set 3 1 5000
+send 4 0 3000 0 -1 0 0
+listen 7 5
+name 5 0
+recv 9 0 0 8192 -1
+.
+#233
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 1 0
+bind 1 0 1
+connect 1 10 0
+name 1 1
+connect 0 0 0
+send 1 8 60000 0 -1 0 0
+epwait 0
+connect 1 1 1
+recv 0 3 100 0 -1
+send 1 0 3000 16384 -1 0 0
+bind 0 7 1
+shutdown 1 0
+send 1 0 3000 16384 -1 0 0
+send 0 4 1 0 -1 0 0
+ep 1 0 0x40000000
+pair 5 7 1 1
+send 1 0 1 0 0 1 0
+recv 7 4 1 8192 7
+listen 7 -1
+.
+#234
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+set 0 25 100
+shutdown 2 2
+close 1
+close 2
+send 0 8 1000 0 -1 0 5
+unlink 0 2
+name 0 0
+.
+#235
+sock 0 2 2 1
+sock 1 2 2 1
+sock 2 2 2 1
+bind 0 0 0
+recv 0 0 100 0 -1
+shutdown 0 1
+set 1 20 0
+.
+#236
+pair 0 1 1 1
+send 0 0 0 0 -1 0 0
+recv 1 3 100000 8192 -1
+ep 1 1 0x40000000
+bind 0 7 1
+send 1 1 10 0 9 0 0
+send 1 0 100 0 -1 0 0
+send 1 3 100 0 -1 0 0
+set 0 20 100
+send 1 7 100 0 -1 0 64
+epwait 0
+pair 4 5 5 1
+send 4 3 10 0 -1 0 0
+recv 0 3 1 2 7
+connect 1 7 2
+recv 0 3 1 0 -1
+shutdown 0 1
+ep 1 1 0x80000004
+send 7 0 1 0 -1 0 0
+recv 4 3 2000 0 -1
+connect 4 7 2
+recv 4 3 50 0 5
+.
+#237
+sock 0 1 2 1
+sock 1 1 2 0
+sock 2 1 2 1
+bind 0 7 0
+bind 1 7 1
+fill 2 100
+shutdown 2 1
+connect 2 7 2
+fill 1 5000
+unlink 0 2
+send 2 2 0 0 -1 0 0
+send 2 6 1000 0 -1 0 100
+recv 1 1 100000 0 5
+.
+#238
+sock 0 1 5 1
+bind 0 6 0
+listen 0 5
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+recv 1 3 100 0 4
+fill 4 1
+shutdown 1 0
+send 0 3 1 0 -1 0 0
+send 1 1 3000 0 -1 0 0
+recv 4 0 1 0 -1
+.
+#239
+sock 0 2 1 0
+bind 0 0 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+recv 0 1 100 0 7
+set 0 20 5000
+bg recv 0 3 100 0
+recv 7 2 0 0 -1
+join
+send 1 1 0 0 7 0 0
+sock 5 1 2 0
+send 1 5 10 0 -1 0 0
+fill 0 1000
+.
+#240
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 0
+recv 1 4 2000 8192 7
+recv 1 0 0 0 -1
+close 7
+recv 1 3 50 0 7
+.
+#241
+sock 0 2 2 1
+sock 1 2 2 1
+sock 2 2 2 1
+bind 0 1 0
+bind 1 0 1
+connect 0 10 1
+set 0 21 100
+shutdown 2 1
+connect 0 7 2
+fill 1 5000
+.
+#242
+sock 0 1 1 1
+bind 0 6 0
+listen 0 0
+sock 1 1 1 1
+connect 1 10 0
+close 1
+recv 0 3 5 8192 -1
+recv 0 3 100000 8192 -1
+recv 0 3 2000 0 7
+close 0
+set 7 14 5000
+accept 7 0 1
+ep 1 0 0x40002005
+recv 7 3 2000 2 -1
+close 7
+recv 0 1 50 0 -1
+bind 0 10 0
+inq 0
+recv 0 2 2000 0 -1
+send 0 7 100 0 -1 0 1
+name 0 0
+recv 0 3 0 34 6
+recv 6 2 2000 0 -1
+.
+#243
+sock 0 1 2 0
+sock 1 1 2 1
+bind 0 6 0
+send 0 2 100 0 -1 0 0
+recv 0 3 2000 0 -1
+epwait 0
+recv 0 0 5 0 7
+shutdown 1 0
+recv 1 0 100000 0 -1
+recv 0 4 1 2 -1
+send 7 3 1000 0 -1 0 0
+send 1 0 0 0 -1 0 0
+send 0 0 1000 0 11 1 0
+recv 7 3 100 0 -1
+connect 7 7 1
+shutdown 1 0
+dup 7 5
+.
+#244
+pair 0 1 5 0
+shutdown 0 2
+bg accept 1 9 1
+send 0 2 0 0 -1 0 0
+join
+bind 0 10 0
+epwait 3
+epwait 0
+send 1 0 9000 0 -1 0 0
+send 0 0 100 0 -1 0 0
+recv 0 3 5 32 6
+recv 1 3 2000 0 -1
+recv 1 3 1 0 -1
+.
+#245
+sock 0 1 1 1
+bind 0 7 0
+listen 0 1
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+sock 3 1 1 0
+recv 0 3 5 0 -1
+close 3
+drain 1 -1
+shutdown 2 0
+connect 1 7 0
+recv 0 4 100 0 -1
+get 2 20
+recv 2 1 100000 0 -1
+accept 2 7 1
+.
+#246
+sock 0 2 1 1
+bind 0 1 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+sock 3 2 1 1
+recv 1 3 0 256 4
+send 1 2 3000 1 -1 0 0
+close 0
+send 2 0 1000 0 -1 0 0
+bg epwait 1000
+send 3 2 1 0 -1 0 0
+epwait 0
+join
+.
+#247
+recv 5 3 5 2 -1
+send 1 0 1 0 -1 0 0
+recv 1 0 5 0 4
+set 4 5 1
+dup 4 7
+send 7 0 100 0 -1 0 0
+fill 4 100
+ep 1 7 0x40002005
+send 7 0 100 0 0 2 0
+send 7 7 0 0 -1 0 1
+bg send 4 0 100 0
+recv 7 4 5 0 -1
+join
+.
+#248
+pair 0 1 1 1
+connect 1 7 1
+send 0 1 100 0 -1 0 0
+get 0 20
+connect 0 7 0
+send 0 7 1 0 -1 0 2
+bind 0 6 2
+accept 0 6 1
+linger 0 0 0
+recv 0 3 100000 0 5
+bind 0 9 1
+accept 1 0 1
+shutdown 5 1
+listen 1 0
+.
+#249
+sock 0 1 2 1
+sock 1 1 2 0
+bind 0 6 0
+bind 1 7 1
+connect 1 10 0
+connect 0 10 1
+recv 0 2 100000 0 -1
+fill 4 1000
+recv 1 3 5 0 -1
+send 4 1 1 0 -1 0 0
+.
+#250
+sock 0 1 5 0
+bind 0 7 0
+listen 0 0
+sock 1 1 5 0
+connect 1 10 0
+epwait 0
+close 0
+send 1 1 0 0 -1 0 0
+name 1 0
+name 1 0
+close 1
+.
+#251
+sock 0 1 5 1
+bind 0 7 0
+listen 0 1
+sock 1 1 5 1
+connect 1 10 0
+close 1
+get 0 8
+recv 0 0 1 0 -1
+.
+#252
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 1
+sock 3 2 1 0
+recv 2 3 5 0 -1
+listen 0 1
+pair 4 1 1 1
+recv 0 2 100000 0 -1
+recv 4 0 100 8192 6
+recv 2 1 50 0 6
+shutdown 0 2
+ep 2 6 0x0
+dup 2 0
+.
+#253
+sock 0 2 2 0
+sock 1 2 2 0
+sock 2 2 2 0
+bind 0 1 0
+sock 3 2 2 1
+listen 2 1
+recv 0 1 1 2 -1
+recv 2 1 5 0 -1
+fill 3 1
+close 3
+recv 2 0 50 0 -1
+epwait 0
+send 1 1 100 0 -1 0 0
+recv 1 3 100000 0 5
+shutdown 1 2
+accept 1 1 1
+close 5
+recv 2 3 1 0 4
+.
+#254
+sock 0 1 1 1
+bind 0 6 0
+listen 0 5
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+send 0 0 3000 0 -1 0 0
+send 0 0 100 0 -1 0 0
+bg connect 1 10 0
+accept 2 1 1
+join
+shutdown 8 1
+shutdown 2 1
+bg recv 0 0 100 0
+send 2 3 0 0 -1 0 0
+join
+.
+#255
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 0
+bind 0 6 0
+bind 1 7 1
+connect 1 10 0
+name 0 1
+recv 0 4 0 0 7
+send 0 8 1000 0 -1 0 0
+recv 7 4 50 0 6
+recv 6 4 0 0 -1
+send 2 0 100 16384 -1 0 0
+drain 2 -1
+shutdown 6 3
+.
+#256
+pair 0 1 5 1
+get 1 20
+recv 0 0 2000 0 5
+send 5 3 10 0 -1 0 0
+listen 0 -1
+epwait 0
+accept 5 2 1
+ep 1 1 0x80000001
+recv 0 4 50 0 6
+recv 2 0 0 0 -1
+nb 1 0
+recv 1 3 1 0 -1
+close 1
+sock 4 1 5 1
+.
+#257
+pair 0 1 1 1
+sock 3 2 1 1
+epwait 0
+send 3 0 3000 0 -1 0 0
+shutdown 3 2
+connect 1 7 2
+send 1 0 1000 0 -1 0 0
+accept 0 3 1
+send 1 4 3000 16384 -1 0 0
+ep 1 3 0x40000005
+epwait 0
+recv 3 0 1 0 -1
+send 0 0 1000 0 10 1 0
+recv 1 2 100000 0 7
+fill 3 1000
+.
+#258
+sock 0 2 1 1
+bind 0 0 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+unlink 0 1
+drain 2 2
+send 1 3 1000 32768 2 1 0
+accept 2 6 1
+connect 6 10 1
+.
+#259
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 1 0
+connect 1 10 0
+ep 1 0 0x40000004
+recv 0 4 50 0 7
+recv 1 1 5 0 4
+.
+#260
+sock 0 1 2 0
+sock 1 1 2 1
+bind 0 6 0
+bind 1 7 1
+listen 1 0
+listen 0 -1
+epwait 0
+ep 2 0 0x80002005
+set 0 2 100
+ep 1 1 0x2003
+send 1 7 10 0 -1 0 100
+recv 1 4 50 0 5
+dup 5 9
+ep 3 0 0x40000004
+recv 9 3 100000 0 7
+recv 7 4 50 0 -1
+send 1 5 0 0 -1 0 2
+connect 5 6 2
+connect 9 6 1
+send 7 3 1000 0 -1 0 0
+ep 1 9 0x80000000
+recv 0 1 100000 0 -1
+send 9 3 100 0 -1 0 0
+recv 7 0 1 0 -1
+.
+#261
+sock 0 1 5 1
+bind 0 7 0
+listen 0 5
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+name 2 1
+connect 0 10 0
+close 0
+recv 2 0 1 0 4
+connect 2 7 1
+sock 1 1 5 1
+send 4 0 1000 0 -1 0 0
+recv 2 0 5 32 6
+recv 1 3 2000 64 7
+send 1 8 3000 0 -1 0 0
+epwait 0
+.
+#262
+sock 0 2 2 1
+sock 1 2 2 0
+bind 0 0 0
+bind 1 0 1
+connect 0 10 1
+ep 2 0 0x80000004
+sock 1 1 5 1
+recv 0 4 0 0 4
+connect 4 7 2
+recv 1 3 50 0 4
+send 0 0 3000 16384 -1 0 0
+send 4 0 3000 0 -1 0 0
+recv 4 3 100000 0 6
+.
+#263
+sock 0 2 1 1
+bind 0 1 0
+listen 0 0
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 1
+get 1 23
+ep 1 2 0x1
+recv 0 0 100 8192 6
+ep 1 2 0x80000000
+pair 0 4 1 1
+shutdown 1 1
+close 0
+recv 1 3 100000 8192 -1
+close 6
+shutdown 1 0
+drain 2 1
+send 3 3 10 0 -1 0 0
+connect 2 0 2
+close 1
+recv 2 0 0 0 -1
+send 4 3 1 16384 -1 0 0
+send 4 5 3000 0 -1 0 0
+send 4 8 10 0 -1 0 5
+dup 2 1
+.
+#264
+bind 6 5 0
+close 0
+epwait 0
+send 7 0 100 0 -1 0 0
+.
+#265
+pair 0 1 1 0
+connect 0 9 2
+listen 1 5
+send 1 0 100 0 -1 0 0
+send 0 0 10 0 -1 0 0
+close 0
+send 2 0 3000 0 -1 0 0
+.
+#266
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+bind 1 7 1
+recv 1 3 100 32 -1
+nb 1 1
+epwait 0
+.
+#267
+pair 0 1 5 0
+recv 1 2 50 0 5
+bind 1 10 5
+recv 1 0 5 0 4
+epwait 0
+accept 1 5 0
+sock 2 1 5 0
+recv 1 2 5 8192 4
+ep 1 0 0x40000000
+name 5 0
+recv 5 3 1 0 6
+.
+#268
+sock 0 2 1 1
+bind 0 0 0
+listen 0 1
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 1
+close 2
+close 0
+connect 1 10 1
+sock 5 2 2 1
+connect 1 5 1
+connect 1 11 5
+send 5 7 10 0 7 2 64
+set 1 21 0
+close 1
+recv 5 1 100000 0 6
+dup 6 7
+connect 7 5 1
+recv 6 0 100000 0 7
+.
+#269
+drain 8 0
+fill 8 100
+recv 1 0 0 0 6
+epwait 0
+epwait 0
+connect 6 10 6
+shutdown 6 0
+.
+#270
+sock 0 1 2 0
+sock 1 1 2 1
+bind 0 7 0
+connect 1 10 0
+send 1 7 1000 0 -1 0 100
+nb 2 1
+fill 2 1000
+bg send 2 0 100 0
+close 1
+join
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+drain 0 -1
+join
+bg poll 0 5 1000
+send 1 0 1 0 -1 0 0
+join
+bg recv 1 0 100 2 -1
+send 2 0 1 0 10 1 0
+join
+.
+#271
+sock 0 2 1 1
+bind 0 0 0
+listen 0 1
+sock 1 2 1 1
+connect 1 10 0
+dup 0 8
+bg poll 0 8192 1000
+send 1 0 100 0 -1 0 0
+join
+bg recv 0 3 100 0 -1
+send 1 0 10 0 -1 0 0
+join
+.
+#272
+sock 0 1 5 1
+bind 0 6 0
+listen 0 0
+sock 1 1 5 0
+connect 1 10 0
+accept 0 2 0
+recv 2 0 100000 0 -1
+bg recv 2 3 100 0 -1
+shutdown 1 1
+join
+nb 1 1
+fill 1 1000
+bg send 1 0 100 0
+shutdown 0 2
+join
+.
+#273
+pair 0 1 5 1
+bg poll 0 1 1000
+sock 4 1 5 1
+connect 4 10 0
+join
+recv 0 2 100 0 6
+bg poll 1 8193 1000
+send 0 0 10 0 -1 0 0
+join
+send 4 7 0 0 -1 0 2
+bg recv 1 0 100 2 -1
+send 0 0 100 0 -1 0 0
+join
+.
+#274
+sock 0 2 1 1
+bind 0 1 0
+listen 0 1
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 1
+bg poll 1 0 1000
+close 2
+join
+connect 0 11 1
+bg recv 2 0 100 0 -1
+shutdown 2 0
+join
+.
+#276
+sock 3 1 1 0
+sock 0 1 1 0
+bind 0 7 0
+listen 0 1
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+bg recv 0 0 100 0 -1
+send 1 0 100 0 -1 0 0
+join
+bg recv 2 0 100 2 -1
+close 1
+join
+.
+#277
+sock 0 1 5 1
+bind 0 6 0
+listen 0 5
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+close 0
+bg recv 1 0 100 2 -1
+send 2 0 100 0 -1 0 0
+join
+ep 1 1 0x80000001
+epwait 0
+bg epwait 1000
+send 0 0 1 0 -1 0 0
+join
+nb 2 1
+fill 2 1000
+bg poll 2 4 1000
+drain 1 -1
+join
+.
+#278
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+bg recv 0 0 100 2 -1
+shutdown 1 2
+join
+bg recv 1 0 100 0 -1
+send 2 0 1 0 -1 0 0
+join
+ep 1 2 0x1
+epwait 0
+bg epwait 1000
+shutdown 1 1
+join
+.
+#279
+sock 0 2 1 1
+bind 0 1 0
+listen 0 1
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+fill 0 5000
+bg poll 1 1 1000
+shutdown 0 1
+join
+bg recv 0 0 100 0 -1
+send 1 0 1 0 -1 0 0
+join
+ep 1 0 0x80000005
+epwait 0
+bg epwait 1000
+close 1
+join
+ep 1 0 0x80002001
+epwait 0
+bg epwait 1000
+shutdown 1 1
+join
+.
+#281
+pair 0 1 5 1
+send 1 4 1000 0 -1 0 0
+bg poll 2 1 1000
+shutdown 1 2
+join
+ep 1 1 0x40000001
+epwait 0
+bg epwait 1000
+send 2 0 1 0 -1 0 0
+join
+recv 1 3 2000 0 4
+nb 1 1
+fill 1 1000
+bg send 1 0 100 0
+drain 0 -1
+join
+ep 1 0 0x80002001
+epwait 0
+bg epwait 1000
+send 1 0 10 0 -1 0 0
+join
+.
+#282
+pair 0 1 1 0
+nb 2 1
+fill 2 1000
+bg send 2 0 100 0
+close 1
+join
+nb 1 1
+fill 1 1000
+bg send 1 0 100 0
+shutdown 0 2
+join
+.
+#283
+pair 0 1 5 0
+bg poll 2 8193 1000
+send 1 0 100 0 -1 0 0
+join
+bg recv 2 3 100 0 -1
+shutdown 2 0
+join
+ep 1 1 0x80002001
+epwait 0
+bg epwait 1000
+send 0 0 1 0 -1 0 0
+join
+.
+#284
+sock 0 2 1 1
+bind 0 1 0
+listen 0 1
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+bg poll 2 8193 1000
+send 1 0 1 0 -1 0 0
+join
+send 1 2 100 32768 -1 0 0
+ep 1 0 0x80002001
+epwait 0
+bg epwait 1000
+send 1 0 100 0 -1 0 0
+join
+bg recv 1 3 100 0 -1
+send 2 0 10 0 -1 0 0
+join
+.
+#285
+sock 0 1 1 1
+bind 0 6 0
+listen 0 0
+sock 1 1 1 0
+connect 1 10 0
+recv 1 3 100 0 -1
+bg recv 0 0 100 0 -1
+shutdown 1 2
+join
+bg poll 2 8192 1000
+shutdown 1 1
+join
+send 1 4 1 64 -1 0 0
+ep 1 1 0x80000005
+epwait 0
+bg epwait 1000
+send 0 0 100 0 -1 0 0
+join
+bg recv 0 0 100 0 -1
+close 1
+join
+.
+#287
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 1
+bind 0 6 0
+connect 1 10 0
+bg recv 2 0 100 256 -1
+close 1
+join
+bg poll 2 8193 1000
+send 1 0 100 0 -1 0 0
+join
+shutdown 1 1
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+close 2
+join
+nb 2 1
+fill 2 1000
+bg send 2 0 100 0
+close 1
+join
+.
+#288
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 6 0
+bind 1 7 1
+connect 0 10 1
+nb 0 1
+fill 0 1000
+bg poll 0 4 1000
+drain 1 -1
+join
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+drain 2 -1
+join
+.
+#290
+sock 3 1 1 1
+pair 0 1 1 1
+ep 1 0 0x40000001
+epwait 0
+bg epwait 1000
+send 1 0 100 0 -1 0 0
+join
+bg recv 1 3 100 0 -1
+shutdown 1 2
+join
+.
+#292
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 0 0
+connect 0 10 1
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+drain 2 -1
+join
+ep 1 0 0x5
+epwait 0
+bg epwait 1000
+send 1 0 1 0 10 0 0
+join
+bg poll 1 8193 1000
+shutdown 0 2
+join
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+drain 2 -1
+join
+.
+#293
+sock 3 2 1 1
+sock 0 2 1 1
+bind 0 0 0
+listen 0 5
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 1
+bg recv 1 3 100 0 -1
+close 2
+join
+bg recv 0 0 100 256 -1
+close 1
+join
+bg poll 1 0 1000
+close 2
+join
+shutdown 1 0
+ep 1 1 0x80000001
+epwait 0
+bg epwait 1000
+send 2 0 10 0 -1 0 0
+join
+.
+#294
+sock 0 2 1 1
+bind 0 0 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+bg recv 2 0 100 2 -1
+shutdown 1 1
+join
+bg recv 0 0 100 256 -1
+send 1 0 10 0 -1 0 0
+join
+.
+#295
+sock 0 2 2 1
+sock 1 2 2 0
+bind 0 0 0
+connect 1 10 0
+nb 0 1
+fill 0 1000
+bg send 0 0 100 0
+shutdown 1 2
+join
+nb 0 1
+fill 0 1000
+bg poll 0 4 1000
+shutdown 1 2
+join
+bg recv 1 0 100 0 -1
+send 0 0 10 0 10 1 0
+join
+bg recv 1 3 100 0 -1
+shutdown 1 2
+join
+.
+#296
+sock 0 1 1 0
+bind 0 7 0
+listen 0 1
+sock 1 1 1 1
+connect 1 10 0
+accept 0 2 1
+bind 0 7 1
+bg recv 1 0 100 0 -1
+send 2 0 10 0 -1 0 0
+join
+ep 1 1 0x80000001
+epwait 0
+bg epwait 1000
+close 2
+join
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+shutdown 0 2
+join
+.
+#298
+sock 0 2 1 1
+bind 0 0 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 0
+bg poll 1 1 1000
+close 0
+join
+bg poll 0 1 1000
+sock 4 2 1 1
+connect 4 10 0
+join
+bg accept 0 9 1
+sock 4 2 1 1
+connect 4 10 0
+join
+.
+#299
+sock 0 2 1 1
+bind 0 0 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+bg poll 2 1 1000
+close 1
+join
+ep 1 0 0x80000005
+epwait 0
+bg epwait 1000
+send 1 0 100 0 -1 0 0
+join
+.
+#301
+sock 3 1 2 1
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+bind 1 7 1
+ep 1 1 0x80000001
+ep 1 1 0x5
+epwait 0
+bg epwait 1000
+send 0 0 10 0 10 1 0
+join
+bg recv 1 0 100 0 -1
+send 0 0 100 0 10 1 0
+join
+.
+#302
+pair 0 1 1 0
+recv 0 4 50 0 5
+ep 1 2 0x40000001
+epwait 0
+bg epwait 1000
+send 1 0 10 0 -1 0 0
+join
+bg recv 1 3 100 0 -1
+shutdown 0 1
+join
+ep 1 1 0x1
+epwait 0
+bg epwait 1000
+send 0 0 100 0 -1 0 0
+join
+.
+#303
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+bg poll 1 8192 1000
+close 0
+join
+connect 2 1 2
+bg accept 0 9 1
+sock 4 2 1 1
+connect 4 10 0
+join
+bg recv 0 3 100 2 -1
+send 1 0 1 0 -1 0 0
+join
+listen 1 1
+nb 0 1
+fill 0 1000
+bg poll 0 4 1000
+drain 1 -1
+join
+.
+#305
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 0
+ep 1 0 0x80000005
+epwait 0
+bg epwait 1000
+shutdown 1 1
+join
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+drain 0 -1
+join
+ep 1 1 0x40000005
+epwait 0
+bg epwait 1000
+shutdown 2 2
+join
+ep 1 2 0x80000001
+epwait 0
+bg epwait 1000
+send 1 0 10 0 -1 0 0
+join
+.
+#306
+sock 0 2 2 1
+sock 1 2 2 0
+sock 2 2 2 1
+bind 0 0 0
+unlink 0 2
+bg recv 0 3 100 0 -1
+shutdown 1 2
+join
+bind 1 2 1
+ep 1 1 0x40002001
+epwait 0
+bg epwait 1000
+close 0
+join
+bg recv 1 3 100 0 -1
+send 0 0 10 0 10 1 0
+join
+close 2
+bg recv 2 0 100 0 -1
+send 1 0 10 0 10 2 0
+join
+.
+#307
+pair 0 1 1 0
+bg poll 1 0 1000
+close 0
+join
+nb 2 1
+fill 2 1000
+bg send 2 0 100 0
+close 1
+join
+ep 1 1 0x2001
+epwait 0
+bg epwait 1000
+send 0 0 10 0 -1 0 0
+join
+bg poll 0 8193 1000
+send 1 0 10 0 -1 0 0
+join
+.
+#308
+sock 0 2 1 1
+bind 0 0 0
+listen 0 5
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 0
+ep 1 1 0x80002001
+epwait 0
+bg epwait 1000
+send 2 0 1 0 -1 0 0
+join
+bg recv 0 0 100 256 -1
+shutdown 0 0
+join
+bg recv 1 0 100 2 -1
+shutdown 2 1
+join
+bg recv 1 0 100 0 -1
+close 2
+join
+.
+#309
+sock 0 1 2 1
+sock 1 1 2 0
+sock 2 1 2 1
+bind 0 6 0
+send 2 0 100 0 7 1 0
+bg recv 1 0 100 2 -1
+shutdown 0 1
+join
+set 0 8 1
+bg recv 0 3 100 0 -1
+shutdown 0 0
+join
+recv 0 1 2000 0 -1
+nb 2 1
+fill 2 1000
+bg poll 2 4 1000
+drain 1 -1
+join
+.
+#311
+sock 3 1 2 1
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 1
+bind 0 7 0
+bind 1 7 1
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+close 2
+join
+ep 1 1 0x80000001
+epwait 0
+bg epwait 1000
+send 2 0 10 0 10 1 0
+join
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+close 0
+join
+bg connect 0 10 0
+epwait 0
+join
+bg poll 0 8192 1000
+send 1 0 10 0 -1 0 0
+join
+.
+#312
+pair 0 1 1 0
+bg poll 1 8193 1000
+send 2 0 100 0 -1 0 0
+join
+bg poll 0 1 1000
+sock 4 1 1 1
+connect 4 10 0
+join
+bg accept 0 9 1
+sock 4 1 1 1
+shutdown 0 2
+join
+.
+#314
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 1
+bind 0 7 0
+connect 1 10 0
+nb 1 1
+fill 1 1000
+bg send 1 0 100 0
+drain 0 -1
+join
+ep 1 1 0x40000005
+epwait 0
+bg epwait 1000
+shutdown 0 1
+join
+ep 1 0 0x2005
+bg recv 1 0 100 0 -1
+shutdown 1 0
+join
+.
+#315
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+ep 1 1 0x80000004
+bg recv 1 0 100 2 -1
+send 2 0 100 0 -1 0 0
+join
+nb 0 1
+fill 0 1000
+bg poll 0 4 1000
+shutdown 1 2
+join
+.
+#316
+sock 3 1 2 1
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 0
+bind 0 6 0
+bind 1 7 1
+connect 1 10 0
+ep 1 2 0x40002001
+epwait 0
+bg epwait 1000
+shutdown 1 2
+join
+nb 2 1
+fill 2 1000
+bg poll 2 4 1000
+drain 1 -1
+join
+.
+#317
+sock 0 1 2 1
+sock 1 1 2 0
+bind 0 6 0
+bind 1 7 1
+send 0 4 100 0 9 1 0
+ep 1 0 0x40000001
+epwait 0
+bg epwait 1000
+send 1 0 100 0 -1 0 0
+join
+bg poll 0 8192 1000
+close 1
+join
+bg recv 2 0 100 0 -1
+close 1
+join
+ep 1 1 0x80000005
+epwait 0
+bg epwait 1000
+shutdown 0 1
+join
+.
+#318
+sock 3 2 1 1
+sock 0 2 1 1
+bind 0 1 0
+listen 0 1
+sock 1 2 1 1
+connect 1 10 0
+recv 1 3 0 32 -1
+bg poll 1 5 1000
+shutdown 2 1
+join
+nb 2 1
+fill 2 1000
+bg send 2 0 100 0
+close 1
+join
+bg poll 0 1 1000
+sock 4 2 1 0
+connect 4 10 0
+join
+bg poll 1 5 1000
+close 2
+join
+.
+#319
+sock 0 2 1 0
+bind 0 0 0
+listen 0 1
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+ep 1 1 0x80000001
+epwait 0
+bg epwait 1000
+send 2 0 10 0 -1 0 0
+join
+bg poll 0 1 1000
+sock 4 2 1 0
+connect 4 10 0
+join
+recv 4 1 100000 0 -1
+bg poll 1 8192 1000
+send 2 0 1 0 -1 0 0
+join
+bg poll 0 1 1000
+sock 4 2 1 1
+shutdown 0 0
+join
+.
+#320
+sock 0 1 2 1
+sock 1 1 2 1
+sock 2 1 2 1
+bind 0 6 0
+bind 1 7 1
+connect 1 10 0
+connect 0 10 1
+set 1 13 100
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+drain 0 -1
+join
+ep 1 0 0x2001
+epwait 0
+bg epwait 1000
+shutdown 1 2
+join
+nb 0 1
+fill 0 1000
+bg poll 0 4 1000
+drain 1 -1
+join
+.
+#321
+pair 0 1 1 1
+dup 0 3
+bg recv 0 0 100 0 -1
+close 1
+join
+send 3 3 1 0 -1 0 0
+bg poll 0 1 1000
+sock 4 1 1 1
+shutdown 0 0
+join
+bg poll 2 8192 1000
+shutdown 1 1
+join
+bg poll 2 5 1000
+send 1 0 100 0 -1 0 0
+join
+.
+#322
+sock 0 2 2 0
+sock 1 2 2 1
+bind 0 0 0
+bg recv 0 3 100 0 -1
+send 1 0 100 0 10 0 0
+join
+recv 0 0 100 0 -1
+nb 2 1
+fill 2 1000
+bg send 2 0 100 0
+drain 1 -1
+join
+listen 1 -1
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+shutdown 2 2
+join
+bg recv 1 0 100 0 -1
+shutdown 0 2
+join
+.
+#323
+sock 0 2 2 1
+sock 1 2 2 1
+sock 2 2 2 1
+bind 0 1 0
+nb 1 1
+fill 1 1000
+bg send 1 0 100 0
+close 0
+join
+send 1 0 1000 0 -1 0 0
+bg poll 1 5 1000
+send 2 0 100 0 -1 0 0
+join
+.
+#324
+sock 0 1 5 1
+bind 0 7 0
+listen 0 5
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+bg poll 1 8192 1000
+send 2 0 1 0 -1 0 0
+join
+nb 0 1
+fill 0 1000
+bg send 0 0 100 0
+drain 1 -1
+join
+bg poll 2 5 1000
+close 1
+join
+unlink 0 1
+ep 1 0 0x40002001
+epwait 0
+bg epwait 1000
+close 1
+join
+.
+#326
+sock 0 2 1 1
+bind 0 1 0
+listen 0 1
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+epwait 0
+bg recv 1 3 100 0 -1
+shutdown 2 1
+join
+bg poll 1 8192 1000
+close 0
+join
+bg poll 0 1 1000
+sock 4 2 1 0
+connect 4 10 0
+join
+.
+#327
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+shutdown 2 1
+ep 1 2 0x2001
+epwait 0
+bg epwait 1000
+send 1 0 1 0 -1 0 0
+join
+bg poll 1 0 1000
+close 0
+join
+ep 1 1 0x5
+epwait 0
+bg epwait 1000
+send 2 0 100 0 -1 0 0
+join
+.
+#328
+sock 0 1 2 0
+sock 1 1 2 1
+bind 0 6 0
+connect 1 10 0
+set 1 20 1000
+ep 1 1 0x5
+epwait 0
+bg epwait 1000
+shutdown 2 2
+join
+bg recv 1 3 100 256 -1
+shutdown 0 1
+join
+epwait 0
+nb 2 1
+fill 2 1000
+bg send 2 0 100 0
+shutdown 1 2
+join
+bg recv 1 0 100 0 -1
+send 2 0 100 0 10 1 0
+join
+.
+#330
+sock 0 2 1 1
+bind 0 0 0
+listen 0 1
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+close 1
+ep 1 1 0x80000005
+epwait 0
+bg epwait 1000
+close 2
+join
+nb 1 1
+fill 1 1000
+bg send 1 0 100 0
+close 2
+join
+bg recv 1 0 100 0 -1
+shutdown 1 0
+join
+.
+#334
+sock 0 1 5 1
+bind 0 6 0
+listen 0 5
+sock 1 1 5 1
+connect 1 10 0
+accept 0 2 1
+close 2
+bg poll 0 8193 1000
+send 1 0 10 0 -1 0 0
+join
+bg accept 0 9 1
+sock 4 1 5 1
+shutdown 0 2
+join
+.
+#336
+sock 0 2 2 1
+sock 1 2 2 1
+sock 2 2 2 1
+bind 0 0 0
+send 0 0 100 0 -1 0 0
+nb 0 1
+fill 0 1000
+bg send 0 0 100 0
+drain 1 -1
+join
+recv 0 1 5 0 7
+bg poll 2 8193 1000
+shutdown 1 2
+join
+ep 1 2 0x80002001
+epwait 0
+bg epwait 1000
+shutdown 1 1
+join
+.
+#337
+sock 0 1 2 1
+sock 1 1 2 0
+sock 2 1 2 1
+bind 0 6 0
+connect 0 10 1
+bg poll 0 0 1000
+close 1
+join
+send 2 0 1000 0 7 1 0
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+shutdown 0 2
+join
+ep 1 1 0x40002001
+epwait 0
+bg epwait 1000
+shutdown 0 2
+join
+bg recv 1 3 100 2 -1
+shutdown 0 1
+join
+.
+#339
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 6 0
+connect 1 10 0
+ep 1 2 0x40000005
+epwait 0
+bg epwait 1000
+send 1 0 10 0 -1 0 0
+join
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+close 0
+join
+nb 0 1
+fill 0 1000
+bg poll 0 4 1000
+close 1
+join
+send 0 3 1000 0 -1 0 0
+bg recv 0 0 100 2 -1
+send 1 0 100 0 10 0 0
+join
+.
+#340
+pair 0 1 1 1
+bg accept 0 9 1
+sock 4 1 1 1
+connect 4 10 0
+join
+inq 0
+bg recv 1 3 100 0 -1
+send 0 0 100 0 -1 0 0
+join
+ep 1 0 0x80000005
+epwait 0
+bg epwait 1000
+send 1 0 100 0 -1 0 0
+join
+bg accept 0 9 1
+sock 4 1 1 1
+connect 4 10 0
+join
+.
+#341
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+bg poll 1 0 1000
+send 2 0 10 0 -1 0 0
+join
+bg poll 1 8192 1000
+shutdown 2 2
+join
+.
+#344
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+bg poll 1 8193 1000
+close 0
+join
+ep 1 0 0x5
+epwait 0
+bg epwait 1000
+send 1 0 1 0 -1 0 0
+join
+bg recv 1 3 100 0 -1
+close 2
+join
+bg recv 1 0 100 256 -1
+close 0
+join
+.
+#345
+sock 0 2 1 1
+bind 0 0 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+ep 1 0 0x40000005
+epwait 0
+bg epwait 1000
+close 1
+join
+send 1 3 1 0 -1 0 0
+bg poll 2 1 1000
+close 1
+join
+.
+#346
+sock 0 2 1 0
+bind 0 0 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+bg poll 1 8193 1000
+send 0 0 100 0 -1 0 0
+join
+epwait 0
+bg recv 1 0 100 0 -1
+send 0 0 100 0 -1 0 0
+join
+bg poll 0 1 1000
+sock 4 2 1 0
+connect 4 10 0
+join
+.
+#347
+sock 3 1 1 0
+pair 0 1 1 1
+bg poll 1 1 1000
+close 0
+join
+ep 1 1 0x2001
+epwait 0
+bg epwait 1000
+send 2 0 1 0 -1 0 0
+join
+bg recv 0 3 100 0 -1
+send 1 0 1 0 -1 0 0
+join
+nb 0 1
+fill 0 1000
+bg poll 0 4 1000
+close 1
+join
+.
+#348
+sock 0 2 1 0
+bind 0 0 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 0
+send 1 0 1 0 -1 0 0
+bg recv 1 0 100 0 -1
+close 0
+join
+bg poll 1 5 1000
+send 0 0 10 0 -1 0 0
+join
+ep 1 1 0x40002001
+epwait 0
+bg epwait 1000
+close 2
+join
+.
+#352
+pair 0 1 1 1
+ep 1 0 0x2001
+epwait 0
+bg epwait 1000
+shutdown 1 2
+join
+bg recv 1 0 100 0 -1
+shutdown 1 0
+join
+ep 1 2 0x40002001
+epwait 0
+bg epwait 1000
+close 1
+join
+.
+#353
+sock 0 1 2 1
+sock 1 1 2 1
+bind 0 7 0
+bind 1 7 1
+connect 1 10 0
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+drain 2 -1
+join
+bg recv 2 0 100 0 -1
+send 1 0 100 0 10 2 0
+join
+bg poll 1 8193 1000
+send 0 0 1 0 10 1 0
+join
+.
+#354
+sock 0 2 1 1
+bind 0 1 0
+listen 0 5
+sock 1 2 1 1
+connect 1 10 0
+bg poll 2 1 1000
+shutdown 1 2
+join
+bg accept 0 9 1
+sock 4 2 1 1
+shutdown 0 0
+join
+shutdown 0 1
+bg recv 1 3 100 0 -1
+close 0
+join
+.
+#355
+sock 3 2 1 1
+sock 0 2 1 1
+bind 0 0 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+bg poll 0 1 1000
+send 1 0 10 0 -1 0 0
+join
+bg poll 1 0 1000
+send 0 0 1 0 -1 0 0
+join
+ep 1 2 0x80002001
+epwait 0
+bg epwait 1000
+send 1 0 100 0 -1 0 0
+join
+.
+#356
+sock 0 2 2 1
+sock 1 2 2 1
+bind 0 0 0
+epwait 0
+bg recv 1 3 100 256 -1
+send 2 0 10 0 -1 0 0
+join
+bg recv 2 0 100 0 -1
+shutdown 2 2
+join
+bg poll 1 1 1000
+close 2
+join
+.
+#357
+sock 0 2 1 0
+bind 0 0 0
+listen 0 0
+sock 1 2 1 1
+connect 1 10 0
+accept 0 2 1
+nb 0 1
+fill 0 1000
+bg send 0 0 100 0
+shutdown 1 2
+join
+nb 1 1
+fill 1 1000
+bg poll 1 4 1000
+shutdown 2 2
+join
+send 2 3 1 0 -1 0 0
+ep 1 2 0x1
+epwait 0
+bg epwait 1000
+shutdown 1 1
+join
+bg poll 0 8193 1000
+send 1 0 1 0 -1 0 0
+join
+.
+#358
+sock 0 1 1 1
+bind 0 6 0
+listen 0 5
+sock 1 1 1 0
+connect 1 10 0
+accept 0 2 1
+drain 2 -1
+bg recv 1 0 100 256 -1
+send 0 0 1 0 -1 0 0
+join
+bg recv 1 3 100 0 -1
+shutdown 1 2
+join
+send 2 7 3000 0 -1 0 33
+bg poll 2 0 1000
+send 1 0 100 0 -1 0 0
+join
+.
+#359
+sock 0 1 2 1
+sock 1 1 2 0
+bind 0 7 0
+bind 1 7 1
+connect 1 10 0
+connect 0 10 1
+send 0 3 60000 0 -1 0 0
+ep 1 1 0x80000001
+epwait 0
+bg epwait 1000
+close 0
+join
+.
+#360
+sock 0 2 1 0
+listen 0 5
+sock 1 2 1 0
+connect 1 10 0
+accept 0 2 1
+ep 1 2 0x80002001
+shutdown 1 2
+epwait 0
+bg epwait 1000
+close 1
+join
+.
+#361
+sock 3 2 1 0
+shutdown 3 0
+listen 3 0
+accept 3 1 1
+.
+#362
+sock 1 2 2 1
+sock 2 2 2 1
+connect 1 10 2
+name 1 0
+connect 1 8 0
+name 1 0
+send 2 0 30 0 10 1 0
+send 2 3 30 0 10 1 0
+name 1 0
+.
+#363
+sock 1 2 2 1
+sock 2 2 2 1
+bind 2 0 0
+bind 1 0 1
+connect 1 10 2
+name 1 0
+connect 1 8 0
+name 1 0
+send 2 3 30 0 10 1 0
+.
+#364
+sock 1 2 2 1
+sock 2 2 2 1
+bind 2 0 0
+connect 1 10 2
+name 1 0
+connect 1 8 0
+name 1 0
+send 2 3 30 0 10 1 0
+send 2 0 30 0 10 1 0
+.
+#365
+sock 2 2 2 1
+send 2 0 30 0 -1 0 0
+name 2 0
+connect 2 8 1
+name 2 0
+send 2 0 30 0 10 2 0
+send 2 3 30 0 10 2 0
+.
+#366
+sock 0 1 1 1
+bind 0 6 0
+listen 0 0
+sock 1 1 1 1
+connect 1 10 0
+send 1 0 0 1 10 0 0
+send 1 1 0 1 10 0 0
+.
+#367
+pair 0 1 5 1
+send 0 0 1 0 -1 0 0
+send 0 1 0 0 -1 0 0
+fill 0 1000
+bg send 0 0 100 0
+drain 1 -1
+join
+.
+#368
+sock 3 2 1 1
+shutdown 3 2
+sock 2 2 1 1
+listen 3 5
+connect 2 10 3
+poll 2 8199 0
+accept 3 4 1
+send 4 0 10 16384 -1 0 0
+recv 2 0 100 64 0
+send 2 0 10 16384 -1 0 0
+recv 4 0 100 64 0
+poll 2 8199 0
+.
+#369
+sock 3 2 1 1
+shutdown 3 1
+sock 2 2 1 1
+listen 3 5
+connect 2 10 3
+accept 3 4 1
+recv 2 0 100 64 0
+send 2 0 10 16384 -1 0 0
+recv 4 0 100 64 0
+send 4 0 10 16384 -1 0 0
+.
+#370
+sock 3 2 1 1
+shutdown 3 0
+sock 2 2 1 1
+listen 3 5
+connect 2 10 3
+accept 3 4 1
+send 4 0 10 16384 -1 0 0
+recv 2 0 100 64 0
+send 2 0 10 16384 -1 0 0
+recv 4 0 100 64 0
+.

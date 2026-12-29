@@ -1,0 +1,21 @@
+fx(&x, FUTEX_WAIT, 4, 0, 0, 0) = -1 EAGAIN
+fx(&x, FUTEX_WAIT, 5, &t, 0, 0) = -1 ETIMEDOUT
+now_ms() - s >= 19: yes
+fx(&x, FUTEX_WAKE, 10, 0, 0, 0) = 0
+fx((int *)((char *)&x + 1), FUTEX_WAIT, 5, &t, 0, 0) = -1 EINVAL
+fx((int *)16, FUTEX_WAIT, 5, &t, 0, 0) = -1 EFAULT
+fx(&x, 99, 0, 0, 0, 0) = -1 ENOSYS
+fx(&x, FUTEX_WAIT, 5, &t, 0, 0) = -1 EINVAL
+fx(&x, FUTEX_WAIT_BITSET, 5, &abs, 0, -1) = -1 ETIMEDOUT
+fx(&x, FUTEX_WAIT_BITSET, 5, &abs, 0, 0) = -1 EINVAL
+fx(&w1, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0) = 1
+woke = 1
+fx(&w1, FUTEX_CMP_REQUEUE_PRIVATE, 1, (void *)1L, &w2, 7) = -1 EAGAIN
+fx(&w1, FUTEX_CMP_REQUEUE_PRIVATE, 1, (void *)1L, &w2, 0) = 2
+woke = 2
+fx(&w2, FUTEX_WAKE_PRIVATE, 99, 0, 0, 0) = 1
+woke = 3
+fx(&w1, FUTEX_WAKE_PRIVATE, 99, 0, 0, 0) = 1
+woke = 4
+waiter process: exit 21
+[exit 0]

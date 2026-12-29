@@ -1,0 +1,8 @@
+[package]
+name = "memmodel"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+snowglob-flake = { path = "../../crates/flake" }

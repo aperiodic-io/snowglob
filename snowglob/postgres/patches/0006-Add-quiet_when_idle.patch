@@ -1,0 +1,349 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] Add quiet_when_idle
+
+---
+ src/backend/postmaster/autovacuum.c           | 97 +++++++++++++++++++
+ src/backend/postmaster/bgwriter.c             |  3 +-
+ src/backend/postmaster/postmaster.c           | 10 +-
+ src/backend/postmaster/walwriter.c            |  4 +-
+ src/backend/storage/ipc/procarray.c           | 25 +++++
+ src/backend/utils/init/globals.c              |  2 +
+ src/backend/utils/init/postinit.c             |  3 +
+ src/backend/utils/misc/guc_tables.c           |  9 ++
+ src/backend/utils/misc/postgresql.conf.sample |  1 +
+ src/include/miscadmin.h                       |  1 +
+ src/include/postmaster/autovacuum.h           |  1 +
+ src/include/storage/procarray.h               |  1 +
+ 12 files changed, 153 insertions(+), 4 deletions(-)
+
+diff --git a/src/backend/postmaster/autovacuum.c b/src/backend/postmaster/autovacuum.c
+index e55d25b..31c8d35 100644
+--- a/src/backend/postmaster/autovacuum.c
++++ b/src/backend/postmaster/autovacuum.c
+@@ -94,6 +94,7 @@
+ #include "storage/lmgr.h"
+ #include "storage/pmsignal.h"
+ #include "storage/proc.h"
++#include "storage/procarray.h"
+ #include "storage/procsignal.h"
+ #include "storage/smgr.h"
+ #include "tcop/tcopprot.h"
+@@ -289,6 +290,7 @@ typedef struct
+ {
+ 	sig_atomic_t av_signal[AutoVacNumSignals];
+ 	pid_t		av_launcherpid;
++	sig_atomic_t av_resting;	/* launcher sleeps until a client connects */
+ 	dlist_head	av_freeWorkers;
+ 	dlist_head	av_runningWorkers;
+ 	WorkerInfo	av_startingWorker;
+@@ -314,6 +316,7 @@ int			AutovacuumLauncherPid = 0;
+ static Oid	do_start_worker(void);
+ static void HandleAutoVacLauncherInterrupts(void);
+ static void AutoVacLauncherShutdown(void) pg_attribute_noreturn();
++static bool launcher_rest(void);
+ static void launcher_determine_sleep(bool canlaunch, bool recursing,
+ 									 struct timeval *nap);
+ static void launch_worker(TimestampTz now);
+@@ -568,6 +571,9 @@ AutoVacLauncherMain(char *startup_data, size_t startup_data_len)
+ 		TimestampTz current_time = 0;
+ 		bool		can_launch;
+ 
++		if (quiet_when_idle && launcher_rest())
++			continue;
++
+ 		/*
+ 		 * This loop is a bit different from the normal use of WaitLatch,
+ 		 * because we'd like to sleep before the first launch of a child
+@@ -781,6 +787,96 @@ AutoVacLauncherShutdown(void)
+ 	proc_exit(0);				/* done */
+ }
+ 
++/*
++ * With quiet_when_idle, sleep without a timeout when no client is connected
++ * and a whole naptime has passed without any new WAL.  In that time workers
++ * have looked at every database and found nothing to do, so further ones would
++ * not either.
++ *
++ * The first client to connect wakes us, see AutoVacWakeLauncher.  Then we give
++ * it a naptime before starting workers again.
++ *
++ * Returns true if the caller should start its loop over.
++ */
++static bool
++launcher_rest(void)
++{
++	static XLogRecPtr last_lsn = InvalidXLogRecPtr;
++	static TimestampTz last_change = 0;
++	static TimestampTz pause_until = 0;
++	TimestampTz now = GetCurrentTimestamp();
++	XLogRecPtr	lsn = GetLastImportantRecPtr();
++	long		timeout = -1;
++	bool		busy;
++
++	if (pause_until > now)
++		timeout = TimestampDifferenceMilliseconds(now, pause_until);
++	else
++	{
++		if (lsn != last_lsn)
++		{
++			last_lsn = lsn;
++			last_change = now;
++		}
++		if (!TimestampDifferenceExceeds(last_change, now, autovacuum_naptime * 1000))
++			return false;
++
++		LWLockAcquire(AutovacuumLock, LW_SHARED);
++		busy = AutoVacuumShmem->av_startingWorker != NULL ||
++			!dlist_is_empty(&AutoVacuumShmem->av_runningWorkers) ||
++			AutoVacuumShmem->av_signal[AutoVacForkFailed];
++		LWLockRelease(AutovacuumLock);
++		if (busy)
++			return false;
++
++		/*
++		 * Announce the rest before looking for clients.  A new backend first
++		 * enters the ProcArray, then looks at av_resting.
++		 */
++		AutoVacuumShmem->av_resting = true;
++		pg_memory_barrier();
++		if (HaveClientBackends())
++		{
++			AutoVacuumShmem->av_resting = false;
++			last_change = now;
++			return false;
++		}
++	}
++
++	(void) WaitLatch(MyLatch,
++					 WL_LATCH_SET | WL_EXIT_ON_PM_DEATH | (timeout >= 0 ? WL_TIMEOUT : 0),
++					 timeout, WAIT_EVENT_AUTOVACUUM_MAIN);
++	ResetLatch(MyLatch);
++
++	/* AutoVacWakeLauncher clears av_resting */
++	if (timeout < 0 && !AutoVacuumShmem->av_resting)
++	{
++		now = GetCurrentTimestamp();
++		pause_until = TimestampTzPlusSeconds(now, autovacuum_naptime);
++		last_change = pause_until;
++	}
++	AutoVacuumShmem->av_resting = false;
++
++	HandleAutoVacLauncherInterrupts();
++	return true;
++}
++
++/*
++ * Called by a backend that has a client, once it is in the ProcArray.
++ */
++void
++AutoVacWakeLauncher(void)
++{
++	pid_t		launcher;
++
++	if (!AutoVacuumShmem->av_resting)
++		return;
++	AutoVacuumShmem->av_resting = false;
++	launcher = AutoVacuumShmem->av_launcherpid;
++	if (launcher != 0)
++		kill(launcher, SIGUSR2);
++}
++
+ /*
+  * Determine the time to sleep, based on the database list.
+  *
+@@ -3336,6 +3432,7 @@ AutoVacuumShmemInit(void)
+ 		Assert(!found);
+ 
+ 		AutoVacuumShmem->av_launcherpid = 0;
++		AutoVacuumShmem->av_resting = false;
+ 		dlist_init(&AutoVacuumShmem->av_freeWorkers);
+ 		dlist_init(&AutoVacuumShmem->av_runningWorkers);
+ 		AutoVacuumShmem->av_startingWorker = NULL;
+diff --git a/src/backend/postmaster/bgwriter.c b/src/backend/postmaster/bgwriter.c
+index 0f75548..6295bb7 100644
+--- a/src/backend/postmaster/bgwriter.c
++++ b/src/backend/postmaster/bgwriter.c
+@@ -330,7 +330,8 @@ BackgroundWriterMain(char *startup_data, size_t startup_data_len)
+ 			StrategyNotifyBgWriter(MyProcNumber);
+ 			/* Sleep ... */
+ 			(void) WaitLatch(MyLatch,
+-							 WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH,
++							 WL_LATCH_SET | WL_EXIT_ON_PM_DEATH |
++							 (quiet_when_idle ? 0 : WL_TIMEOUT),
+ 							 BgWriterDelay * HIBERNATE_FACTOR,
+ 							 WAIT_EVENT_BGWRITER_HIBERNATE);
+ 			/* Reset the notification request in case we timed out */
+diff --git a/src/backend/postmaster/postmaster.c b/src/backend/postmaster/postmaster.c
+index 990fd3e..ab52170 100644
+--- a/src/backend/postmaster/postmaster.c
++++ b/src/backend/postmaster/postmaster.c
+@@ -1579,6 +1579,8 @@ DetermineSleepTime(void)
+ 
+ 			return Max(seconds * 1000, 0);
+ 		}
++		else if (quiet_when_idle && Shutdown == NoShutdown && pmState == PM_RUN)
++			return -1;			/* the once-a-minute checks can wait */
+ 		else
+ 			return 60 * 1000;
+ 	}
+@@ -3980,8 +3982,12 @@ SpareSleepTime(int ms)
+ #ifndef EXEC_BACKEND
+ 	if (spare_backends > 0 && !spare_start_failed && Shutdown == NoShutdown && pmState == PM_RUN &&
+ 		CountSpareBackends() < spare_backends)
+-		return Min(ms, (int) TimestampDifferenceMilliseconds(GetCurrentTimestamp(),
+-															 next_spare_start));
++	{
++		int			spare_ms = TimestampDifferenceMilliseconds(GetCurrentTimestamp(),
++															   next_spare_start);
++
++		return ms < 0 ? spare_ms : Min(ms, spare_ms);
++	}
+ #endif
+ 	return ms;
+ }
+diff --git a/src/backend/postmaster/walwriter.c b/src/backend/postmaster/walwriter.c
+index 6e7918a..251de58 100644
+--- a/src/backend/postmaster/walwriter.c
++++ b/src/backend/postmaster/walwriter.c
+@@ -266,7 +266,9 @@ WalWriterMain(char *startup_data, size_t startup_data_len)
+ 			cur_timeout = WalWriterDelay * HIBERNATE_FACTOR;
+ 
+ 		(void) WaitLatch(MyLatch,
+-						 WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH,
++						 WL_LATCH_SET | WL_EXIT_ON_PM_DEATH |
++						 (quiet_when_idle && hibernating && left_till_hibernate == 0 ?
++						  0 : WL_TIMEOUT),
+ 						 cur_timeout,
+ 						 WAIT_EVENT_WAL_WRITER_MAIN);
+ 	}
+diff --git a/src/backend/storage/ipc/procarray.c b/src/backend/storage/ipc/procarray.c
+index 8bffcab..d0895be 100644
+--- a/src/backend/storage/ipc/procarray.c
++++ b/src/backend/storage/ipc/procarray.c
+@@ -3625,6 +3625,31 @@ CountDBBackends(Oid databaseid)
+ 	return count;
+ }
+ 
++/*
++ * HaveClientBackends --- is there any backend that serves a client?
++ */
++bool
++HaveClientBackends(void)
++{
++	ProcArrayStruct *arrayP = procArray;
++	bool		result = false;
++
++	LWLockAcquire(ProcArrayLock, LW_SHARED);
++
++	for (int index = 0; index < arrayP->numProcs && !result; index++)
++	{
++		PGPROC	   *proc = &allProcs[arrayP->pgprocnos[index]];
++
++		if (proc->pid != 0 && proc != MyProc && !proc->isBackgroundWorker &&
++			!(proc->statusFlags & (PROC_IS_AUTOVACUUM | PROC_IS_SPARE_BACKEND)))
++			result = true;
++	}
++
++	LWLockRelease(ProcArrayLock);
++
++	return result;
++}
++
+ /*
+  * CountDBConnections --- counts database backends (only regular backends)
+  */
+diff --git a/src/backend/utils/init/globals.c b/src/backend/utils/init/globals.c
+index cc61937..dc0ac6e 100644
+--- a/src/backend/utils/init/globals.c
++++ b/src/backend/utils/init/globals.c
+@@ -137,6 +137,8 @@ int			max_parallel_maintenance_workers = 2;
+  * register background workers.
+  */
+ int			NBuffers = 16384;
++bool		quiet_when_idle = false;
++
+ int			MaxConnections = 100;
+ int			max_worker_processes = 8;
+ int			max_parallel_workers = 8;
+diff --git a/src/backend/utils/init/postinit.c b/src/backend/utils/init/postinit.c
+index 89b3319..878be99 100644
+--- a/src/backend/utils/init/postinit.c
++++ b/src/backend/utils/init/postinit.c
+@@ -965,6 +965,9 @@ InitPostgres(const char *in_dbname, Oid dboid,
+ 	}
+ #endif
+ 
++	if (AmRegularBackendProcess())
++		AutoVacWakeLauncher();
++
+ 	/*
+ 	 * Start a new transaction here before first access to db, and get a
+ 	 * snapshot.  We don't have a use for the snapshot itself, but we're
+diff --git a/src/backend/utils/misc/guc_tables.c b/src/backend/utils/misc/guc_tables.c
+index b25a997..c549f9c 100644
+--- a/src/backend/utils/misc/guc_tables.c
++++ b/src/backend/utils/misc/guc_tables.c
+@@ -1417,6 +1417,15 @@ struct config_bool ConfigureNamesBool[] =
+ 		true,
+ 		NULL, NULL, NULL
+ 	},
++	{
++		{"quiet_when_idle", PGC_SIGHUP, RESOURCES_BGWRITER,
++			gettext_noop("Stops the timers of background processes while there is nothing to do."),
++			gettext_noop("They are woken by activity instead of looking for it.")
++		},
++		&quiet_when_idle,
++		false,
++		NULL, NULL, NULL
++	},
+ 	{
+ 		{"track_counts", PGC_SUSET, STATS_CUMULATIVE,
+ 			gettext_noop("Collects statistics on database activity."),
+diff --git a/src/backend/utils/misc/postgresql.conf.sample b/src/backend/utils/misc/postgresql.conf.sample
+index 6991bec..11e1b71 100644
+--- a/src/backend/utils/misc/postgresql.conf.sample
++++ b/src/backend/utils/misc/postgresql.conf.sample
+@@ -200,6 +200,7 @@
+ 
+ # - Background Writer -
+ 
++#quiet_when_idle = off			# no periodic wakeups in an idle server
+ #bgwriter_delay = 200ms			# 10-10000ms between rounds
+ #bgwriter_lru_maxpages = 100		# max buffers written/round, 0 disables
+ #bgwriter_lru_multiplier = 2.0		# 0-10.0 multiplier on buffers scanned/round
+diff --git a/src/include/miscadmin.h b/src/include/miscadmin.h
+index 176daf9..5a6bfc8 100644
+--- a/src/include/miscadmin.h
++++ b/src/include/miscadmin.h
+@@ -175,6 +175,7 @@ extern PGDLLIMPORT int data_directory_mode;
+ 
+ extern PGDLLIMPORT int NBuffers;
+ extern PGDLLIMPORT int MaxBackends;
++extern PGDLLIMPORT bool quiet_when_idle;
+ extern PGDLLIMPORT int MaxConnections;
+ extern PGDLLIMPORT int max_worker_processes;
+ extern PGDLLIMPORT int max_parallel_workers;
+diff --git a/src/include/postmaster/autovacuum.h b/src/include/postmaster/autovacuum.h
+index cae1e8b..ec31195 100644
+--- a/src/include/postmaster/autovacuum.h
++++ b/src/include/postmaster/autovacuum.h
+@@ -49,6 +49,7 @@ extern PGDLLIMPORT int Log_autovacuum_min_duration;
+ 
+ /* Status inquiry functions */
+ extern bool AutoVacuumingActive(void);
++extern void AutoVacWakeLauncher(void);
+ 
+ /* called from postmaster at server startup */
+ extern void autovac_init(void);
+diff --git a/src/include/storage/procarray.h b/src/include/storage/procarray.h
+index 8ca6050..cb3f025 100644
+--- a/src/include/storage/procarray.h
++++ b/src/include/storage/procarray.h
+@@ -84,6 +84,7 @@ extern pid_t SignalVirtualTransaction(VirtualTransactionId vxid, ProcSignalReaso
+ extern bool MinimumActiveBackends(int min);
+ extern int	CountDBBackends(Oid databaseid);
+ extern int	CountDBConnections(Oid databaseid);
++extern bool HaveClientBackends(void);
+ extern void CancelDBBackends(Oid databaseid, ProcSignalReason sigmode, bool conflictPending);
+ extern int	CountUserBackends(Oid roleid);
+ extern bool CountOtherDBBackends(Oid databaseId,

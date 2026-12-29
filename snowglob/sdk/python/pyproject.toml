@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snowglob-sdk"
+version = "0.1.0"
+description = "Client for snowglob: Linux machines you can branch, undo and fork like values"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+dependencies = []
+classifiers = ["Private :: Do Not Upload", "Typing :: Typed"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+[tool.setuptools.package-data]
+snowglob = ["py.typed"]
+
+[tool.mypy]
+strict = true
+files = ["src"]

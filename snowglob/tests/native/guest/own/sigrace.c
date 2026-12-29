@@ -1,0 +1,20 @@
+// timeout: 60
+// signals between threads on different CPUs: none lost, none twice, none while blocked, sigwait and signalfd take each once
+#include "own.h"
+#include <sys/signalfd.h>
+static _Atomic int stop,in,wrong,cnt[4],go_;static __thread int blocked;static __thread int me=-1;
+static void h(int s,siginfo_t*i,void*c){if(blocked)wrong++;if(me>=0)cnt[me]++;}
+static void*w(void*a){me=(long)a;sigset_t s;sigemptyset(&s);sigaddset(&s,SIGUSR1);in++;while(!stop){pthread_sigmask(SIG_BLOCK,&s,0);blocked=1;for(volatile int i=0;i<50;i++);blocked=0;asm volatile("":::"memory");pthread_sigmask(SIG_UNBLOCK,&s,0);}return 0;}
+static _Atomic long sum,num;static void*wt(void*a){sigset_t s;sigemptyset(&s);sigaddset(&s,SIGRTMIN);siginfo_t i;for(;;){int r=sigwaitinfo(&s,&i);if(r!=SIGRTMIN)continue;if(i.si_value.sival_int<0)return 0;sum+=i.si_value.sival_int;num++;}}
+static volatile sig_atomic_t got;static void g(int s){got=1;}
+static _Atomic int eintr;static void*bl(void*a){int*p=a;char c;in=gettid();int r=read(p[0],&c,1);eintr=r==-1&&errno==EINTR;return 0;}
+static __thread volatile long tl;static void hh(int s,siginfo_t*i,void*c){tl++;}
+static _Atomic int hd;static void*tk(void*a){in++;while(!stop)sched_yield();hd+=tl;return 0;}
+int main(){on(SIGUSR1,h,0);
+ {pthread_t t[3];for(long i=0;i<3;i++)t[i]=go(w,(void*)i);while(in<3);long sent[3]={0};double lim=now()+3;for(int k=0;k<20000&&now()<lim;k++){int i=k%3;int b=cnt[i];if(pthread_kill(t[i],SIGUSR1))break;sent[i]++;double e=now()+2;while(cnt[i]==b&&now()<e);if(cnt[i]==b){CHECK(0,"signal %d to thread %d never came",k,i);break;}}ms(5);stop=1;for(int i=0;i<3;i++)pthread_join(t[i],0);CHECK(!wrong,"%d arrived while blocked",wrong);CHECK(cnt[0]==sent[0]&&cnt[1]==sent[1]&&cnt[2]==sent[2],"each exactly once: %d of %ld",cnt[0]+cnt[1]+cnt[2],sent[0]+sent[1]+sent[2]);}
+ {sigset_t s;sigemptyset(&s);sigaddset(&s,SIGRTMIN);pthread_sigmask(SIG_BLOCK,&s,0);pthread_t t[3];for(int i=0;i<3;i++)t[i]=go(wt,0);long x=0;for(int i=1;i<=20000;i++){while(sigqueue(getpid(),SIGRTMIN,(union sigval){i})&&errno==EAGAIN)sched_yield();x+=i;}for(int i=0;i<3;i++)while(sigqueue(getpid(),SIGRTMIN,(union sigval){-1})&&errno==EAGAIN)sched_yield();for(int i=0;i<3;i++)pthread_join(t[i],0);CHECK(sum==x&&num==20000,"sigwaitinfo in 3 threads took %ld of 20000",num);
+  int f=signalfd(-1,&s,0);pid_t p=fork();if(!p){for(int i=1;i<=5000;i++)while(sigqueue(getppid(),SIGRTMIN,(union sigval){i})&&errno==EAGAIN)sched_yield();_exit(0);}long y=0;int last=0,ord=0;for(int i=0;i<5000;i++){struct signalfd_siginfo q;read(f,&q,sizeof q);y+=q.ssi_int;ord+=q.ssi_int!=last+1;last=q.ssi_int;}reap(p);CHECK(y==5000l*5001/2&&!ord,"signalfd: in order, %d gaps",ord);}
+ {struct sigaction a={.sa_handler=g};sigaction(SIGUSR2,&a,0);sigset_t b,o;sigemptyset(&b);sigaddset(&b,SIGUSR2);sigprocmask(SIG_BLOCK,&b,&o);int bad=0;pid_t me_=getpid();for(int i=0;i<2000;i++){got=0;pid_t p=0;if(i%100==0){p=fork();if(!p){kill(me_,SIGUSR2);_exit(0);}}else kill(me_,SIGUSR2);alarm(5);sigsuspend(&o);if(!got)bad++;if(p)reap(p);}alarm(0);sigprocmask(SIG_SETMASK,&o,0);CHECK(!bad,"sigsuspend: %d",bad);}
+ {int p[2];pipe(p);int bad=0;for(int i=0;i<500;i++){in=0;eintr=0;pthread_t t=go(bl,p);while(!in);if(i%2)ms(.05);double e=now()+3;struct timespec q;(void)q;pthread_kill(t,SIGUSR1);void*r;struct timespec z;clock_gettime(CLOCK_REALTIME,&z);z.tv_nsec+=20000000;if(z.tv_nsec>=1000000000)z.tv_nsec-=1000000000,z.tv_sec++;while(pthread_timedjoin_np(t,&r,&z)){pthread_kill(t,SIGUSR1);clock_gettime(CLOCK_REALTIME,&z);z.tv_nsec+=20000000;if(z.tv_nsec>=1000000000)z.tv_nsec-=1000000000,z.tv_sec++;if(now()>e){bad++;write(p[1],"x",1);pthread_join(t,&r);break;}}bad+=!eintr;}CHECK(!bad,"a blocked read ends with EINTR: %d of 500 wrong",bad);}
+ {stop=0;in=0;on(SIGUSR2,hh,SA_RESTART);pthread_t t[8];for(int i=0;i<8;i++)t[i]=go(tk,0);while(in<8);for(int k=0;k<500;k++)for(int i=0;i<8;i++)pthread_kill(t[i],SIGUSR2);ms(20);stop=1;for(int i=0;i<8;i++)pthread_join(t[i],0);CHECK(hd>8&&hd<=4000,"thread local data in handlers: %d",hd);}
+ DONE();}

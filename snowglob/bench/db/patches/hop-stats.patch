@@ -1,0 +1,73 @@
+--- a/crates/jit/src/engine.rs
++++ b/crates/jit/src/engine.rs
+@@ -350,11 +350,13 @@
+     let space = host.interp_space;
+     let w = &mut *host.worker;
+     let start = cpu.icount;
++    let start_pc = cpu.regs.pc;
+     let deadline = cpu.deadline;
+     cpu.deadline = deadline.min(start.saturating_add(w.hop));
+     let r = catch_unwind(AssertUnwindSafe(|| w.interp.run(cpu, &mut Pinned(ctx), space)));
+     cpu.deadline = deadline;
+     w.did.hops += 1;
++    hopstat::note(start_pc, cpu.icount.wrapping_sub(start));
+     w.did.hop_insns += cpu.icount.wrapping_sub(start);
+     w.hop = (w.hop * 2).max(16).min(w.shared.config().max_hop);
+     match r {
+@@ -379,7 +381,7 @@
+     let enter: extern "C" fn(*mut Cpu, *mut Ctx, u64, u64) -> u64 =
+         std::mem::transmute((*(*ctx).host.worker).shared.stubs().enter);
+     loop {
+-        let found = if interpret { None } else { lookup(cpu, ctx) };
++        let found = if interpret { None } else { hopstat::why(5); lookup(cpu, ctx) };
+         interpret = false;
+         let r = match found {
+             // Most misses are just conflicts in the jump cache.
+@@ -458,6 +460,7 @@
+         // Every failure ends in the interpreter, which decides what really happens.
+         (*ctx).status = 1;
+         if va >= VA_LIMIT || va & size.wrapping_sub(1) != 0 || again > MAX_REFILL {
++            hopstat::why(if va >= VA_LIMIT { 1 } else if va & size.wrapping_sub(1) != 0 { 2 } else { 3 });
+             return;
+         }
+         let acc = if write { Access::Write } else { Access::Read };
+@@ -466,7 +469,7 @@
+                 (*cpu).fill_tlb(va, p);
+                 (*ctx).status = 0;
+             }
+-            Ok(_) => {}
++            Ok(_) => hopstat::why(4),
+             // The interpreter will hit it again, and unwind from there.
+             Err(_) => {}
+         }
+@@ -530,3 +533,30 @@
+         let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{:x}-{at:x}.bin", r.pc)), code);
+     }
+ }
++
++/// Counts what the interpreter runs, by start address and reason, into the file $MOTE_HOPS.
++mod hopstat {
++    use std::cell::RefCell;
++    use std::collections::HashMap;
++    use std::sync::Mutex;
++    static ALL: Mutex<Option<HashMap<(u64, u8), (u64, u64)>>> = Mutex::new(None);
++    thread_local!(static T: RefCell<(u8, u64, HashMap<(u64, u8), (u64, u64)>)> = RefCell::default());
++    pub fn why(r: u8) { T.with(|t| t.borrow_mut().0 = r) }
++    pub fn note(pc: u64, insns: u64) {
++        T.with(|t| {
++            let mut t = t.borrow_mut();
++            let r = t.0; t.0 = 0;
++            let e = t.2.entry((pc, r)).or_default(); e.0 += 1; e.1 += insns; t.1 += 1;
++            if t.1 % 20000 == 0 {
++                let mut g = ALL.lock().unwrap();
++                let a = g.get_or_insert_with(HashMap::new);
++                for (k, v) in t.2.drain() { let e = a.entry(k).or_default(); e.0 += v.0; e.1 += v.1; }
++                if let Some(f) = std::env::var_os("MOTE_HOPS") {
++                    let mut o = String::new();
++                    for (k, v) in a.iter() { o += &format!("{:x} {} {} {}\n", k.0, k.1, v.0, v.1); }
++                    let _ = std::fs::write(f, o);
++                }
++            }
++        })
++    }
++}

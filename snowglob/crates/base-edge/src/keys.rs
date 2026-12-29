@@ -1,0 +1,315 @@
+//! The keys of one tenant and what they may do: which key a secret is, and whether a request of it may go now. Keys are 192 random
+//! bits; only their SHA-256 is kept. Nothing here reads or writes a file: the key file is the server's (auth.rs), which gives
+//! what it read to `Keys::load` and writes what `Keys::dump` says.
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use crate::json::J;
+use crate::obj;
+use crate::util::{ct_eq, hex, lock, sha256, unix_ns};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub rps: f64,
+    pub burst: f64,
+    pub in_flight: usize,
+    pub max_keys: usize,
+}
+
+pub struct Key {
+    pub id: String,
+    pub hash: [u8; 32],
+    pub prefix: String,
+    pub label: String,
+    pub tenant: String,
+    pub active: AtomicBool,
+    pub admin: bool,
+    /// Demo keys expire and only reach `demo-` sessions.
+    pub expires_unix: Option<u64>,
+    pub created_unix: u64,
+    pub requests: AtomicU64,
+    pub limits: Limits,
+    /// Revoked here. The file may not say so yet, or never if it can't be written.
+    ended: AtomicBool,
+    /// It has been in the key file. If it isn't there any more, somebody took it out.
+    stored: AtomicBool,
+    flying: AtomicUsize,
+    bucket: Mutex<(f64, Instant)>,
+}
+impl Key {
+    /// On whose account its machines are. Strangers get any number of keys for the demo, so all of them are one party when memory and
+    /// disk are shared out.
+    pub fn owner(&self) -> &str {
+        match self.expires_unix {
+            Some(_) => "demo",
+            None => &self.id,
+        }
+    }
+    /// Good for nothing from now on, in this process.
+    pub fn end(&self) {
+        self.ended.store(true, Relaxed);
+        self.active.store(false, Relaxed);
+    }
+}
+/// Counts one request against the key's in-flight limit until dropped.
+pub struct Pass(Arc<Key>);
+impl Drop for Pass {
+    fn drop(&mut self) {
+        self.0.flying.fetch_sub(1, Relaxed);
+    }
+}
+pub fn now_s() -> u64 {
+    unix_ns() / 1_000_000_000
+}
+/// Bytes for a new key's secret and id, from the system's source (getrandom, below aws-lc). Keys are made seldom: no pool is needed.
+fn random<const N: usize>() -> [u8; N] {
+    let mut b = [0; N];
+    aws_lc_rs::rand::fill(&mut b).expect("no randomness");
+    b
+}
+
+/// What a tenant, a session or a template may be called (api.rs).
+pub use crate::api::valid_name;
+
+/// Looks at the key file that were asked for and done. One serves all who asked before it began.
+#[derive(Default)]
+struct Looks {
+    watched: bool,
+    asked: u64,
+    done: u64,
+    waiting: usize,
+}
+/// So many wait for a look at a time. Others hear at once that their key is unknown; a new one is known at the latest with the next regular look.
+const WAITING: usize = 4;
+
+/// Whose key this may be by its own words, and whether it can't be anybody else's. A new key names its tenant (`mote_TENANT_...`), so that the
+/// front of a server with several finds it in one file. It proves nothing: only the hash in that file does. Keys of a server with one tenant
+/// and those made before December 2026 have no name in them.
+pub fn tenants_in(secret: &str) -> (Vec<&str>, bool) {
+    let name = |p: &str| {
+        let (t, random) = secret.strip_prefix(p)?.rsplit_once('_')?;
+        (random.len() == 48 && random.bytes().all(|c| c.is_ascii_hexdigit()) && valid_name(t)).then_some(t)
+    };
+    // `admin` in it can also be the name of a tenant, or the beginning of one.
+    let mut all: Vec<&str> = ["mote_", "mote_admin_"].into_iter().filter_map(name).collect();
+    let sure = !all.is_empty() && all != ["admin"];
+    if !sure {
+        all.push("local");
+    }
+    (all, sure)
+}
+
+/// The keys of one tenant. Keys of other tenants are never loaded, so they cannot match here.
+pub struct Keys {
+    tenant: String,
+    pub limits: Limits,
+    keys: RwLock<Vec<Arc<Key>>>,
+    looks: Mutex<Looks>,
+    turn: Condvar,
+    pub denied: AtomicU64,
+}
+impl Keys {
+    pub fn new(tenant: &str, limits: Limits) -> Keys {
+        Keys {
+            tenant: tenant.into(),
+            limits,
+            keys: RwLock::default(),
+            looks: Mutex::default(),
+            turn: Condvar::new(),
+            denied: AtomicU64::new(0),
+        }
+    }
+    pub fn tenant(&self) -> &str {
+        &self.tenant
+    }
+    /// Replace the key set. Counters of keys that stay are kept.
+    pub fn load(&self, json: &[u8]) -> std::io::Result<()> {
+        let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "key file is damaged");
+        let j = J::parse(json).map_err(|_| bad())?;
+        let old = self.all();
+        let mut v = Vec::new();
+        for k in j.get("keys").arr() {
+            let s = |n: &str| k.get(n).str().map(String::from).ok_or_else(bad);
+            let (id, tenant) = (s("id")?, s("tenant")?);
+            if tenant != self.tenant {
+                continue;
+            }
+            if let Some(o) = old.iter().find(|o| o.id == id) {
+                o.active.store(k.get("active").bool() && !o.ended.load(Relaxed), Relaxed);
+                v.push(o.clone());
+                continue;
+            }
+            let h = s("sha256")?;
+            let hash: Option<Vec<u8>> = (0..32).map(|i| u8::from_str_radix(h.get(i * 2..i * 2 + 2)?, 16).ok()).collect();
+            v.push(Arc::new(Key {
+                id,
+                tenant,
+                hash: hash.and_then(|h| h.try_into().ok()).ok_or_else(bad)?,
+                prefix: s("prefix")?,
+                label: s("label")?,
+                active: AtomicBool::new(k.get("active").bool()),
+                admin: k.get("admin").bool(),
+                expires_unix: None,
+                created_unix: k.get("created").u64().unwrap_or(0),
+                requests: AtomicU64::new(k.get("requests").u64().unwrap_or(0)),
+                limits: self.limits,
+                ended: AtomicBool::new(false),
+                stored: AtomicBool::new(true),
+                flying: AtomicUsize::new(0),
+                bucket: Mutex::new((self.limits.burst, Instant::now())),
+            }));
+        }
+        v.extend(old.into_iter().filter(|k| k.expires_unix.is_some()));
+        *self.keys.write().unwrap_or_else(|e| e.into_inner()) = v;
+        Ok(())
+    }
+    pub fn all(&self) -> Vec<Arc<Key>> {
+        self.keys.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// New key, in memory; the secret is returned once and never stored. `make` stores it too, `save` whatever was added.
+    pub fn add(&self, label: &str, admin: bool, ttl: Option<(Duration, Limits)>) -> (String, Arc<Key>) {
+        let limits = ttl.map_or(self.limits, |t| t.1);
+        let whose = if self.tenant == "local" { String::new() } else { format!("{}_", self.tenant) };
+        let secret = format!("{}_{whose}{}", if admin { "mote_admin" } else { "mote" }, hex(&random::<24>()));
+        let k = Arc::new(Key {
+            id: format!("key_{}", hex(&random::<6>())),
+            hash: sha256(secret.as_bytes()),
+            prefix: secret[..secret.len() - 40].into(),
+            label: label.into(),
+            tenant: self.tenant.clone(),
+            active: AtomicBool::new(true),
+            admin,
+            expires_unix: ttl.map(|t| now_s().saturating_add(t.0.as_secs())),
+            created_unix: now_s(),
+            requests: AtomicU64::new(0),
+            limits,
+            ended: AtomicBool::new(false),
+            stored: AtomicBool::new(false),
+            flying: AtomicUsize::new(0),
+            bucket: Mutex::new((limits.burst, Instant::now())),
+        });
+        let mut g = self.keys.write().unwrap_or_else(|e| e.into_inner());
+        g.retain(|k| k.expires_unix.is_none_or(|e| e > now_s()));
+        g.push(k.clone());
+        (secret, k)
+    }
+    pub fn dump(&self) -> String {
+        let keys = self
+            .all()
+            .iter()
+            .filter(|k| k.expires_unix.is_none())
+            .map(|k| {
+                obj! {
+                    "id" => k.id.as_str(), "sha256" => hex(&k.hash), "prefix" => k.prefix.as_str(),
+                    "label" => k.label.as_str(), "tenant" => k.tenant.as_str(), "admin" => k.admin,
+                    "active" => k.active.load(Relaxed), "requests" => k.requests.load(Relaxed), "created" => k.created_unix,
+                }
+            })
+            .collect::<Vec<_>>();
+        obj! {"keys" => keys}.to_string()
+    }
+    /// Keep the keys of `new` that `add` made and that the file did not have: it has just been read, and they are to be written.
+    pub fn keep_unstored(&self, new: Vec<Arc<Key>>) {
+        let mut g = self.keys.write().unwrap_or_else(|e| e.into_inner());
+        for k in new {
+            if k.expires_unix.is_none() && !k.stored.load(Relaxed) && g.iter().all(|o| o.id != k.id) {
+                g.push(k);
+            }
+        }
+    }
+    /// The key of this id is not there after all: the file could not be written.
+    pub fn forget(&self, id: &str) {
+        self.keys.write().unwrap_or_else(|e| e.into_inner()).retain(|o| o.id != id);
+    }
+    /// All keys are in the file now.
+    pub fn stored(&self) {
+        self.all().iter().for_each(|k| k.stored.store(true, Relaxed));
+    }
+    /// The key of this secret. One that we don't know may have been made by `snowglob keys` a moment ago.
+    pub fn lookup(&self, secret: &str) -> Option<Arc<Key>> {
+        self.known(secret).or_else(|| {
+            self.look();
+            self.known(secret)
+        })
+    }
+    /// Have the file looked at. Threads that talk to clients may not open files, so `watch` does it.
+    fn look(&self) {
+        let mut g = lock(&self.looks);
+        // Whoever guesses keys may not hold up the threads that serve others.
+        if g.watched && g.waiting < WAITING {
+            (g.asked, g.waiting) = (g.asked + 1, g.waiting + 1);
+            let n = g.asked;
+            self.turn.notify_all();
+            let (mut g, _) = self.turn.wait_timeout_while(g, Duration::from_secs(1), |g| g.done < n).unwrap_or_else(|e| e.into_inner());
+            g.waiting -= 1;
+        }
+    }
+    /// From now on wait for `watch`. To be said before the first client is let in: one that comes before the thread runs would
+    /// otherwise be told that its key is wrong.
+    pub fn will_watch(&self) {
+        lock(&self.looks).watched = true;
+    }
+    /// For the thread that looks at the file: wait until somebody asks, and say up to which question.
+    pub fn asked(&self) -> u64 {
+        let g = lock(&self.looks);
+        self.turn.wait_while(g, |g| g.asked == g.done).unwrap_or_else(|e| e.into_inner()).asked
+    }
+    /// The file has been looked at for all questions up to `n`.
+    pub fn answered(&self, n: u64) {
+        lock(&self.looks).done = n;
+        self.turn.notify_all();
+    }
+    fn known(&self, secret: &str) -> Option<Arc<Key>> {
+        let h = sha256(secret.as_bytes());
+        let g = self.keys.read().unwrap_or_else(|e| e.into_inner());
+        // Compare against every key so that timing does not depend on which one matches.
+        let mut hit = None;
+        for k in g.iter() {
+            if ct_eq(&k.hash, &h) {
+                hit = Some(k);
+            }
+        }
+        hit.filter(|k| k.active.load(Relaxed) && k.expires_unix.is_none_or(|e| e > now_s())).cloned()
+    }
+    /// Charge one request; `Err` is the number of seconds to wait.
+    pub fn admit(&self, key: &Arc<Key>) -> Result<Pass, f64> {
+        let l = &key.limits;
+        {
+            let mut b = lock(&key.bucket);
+            let now = Instant::now();
+            b.0 = (b.0 + (now - b.1).as_secs_f64() * l.rps).min(l.burst);
+            b.1 = now;
+            if b.0 < 1.0 {
+                self.denied.fetch_add(1, Relaxed);
+                return Err((1.0 - b.0) / l.rps);
+            }
+            b.0 -= 1.0;
+        }
+        if key.flying.fetch_add(1, Relaxed) >= l.in_flight {
+            key.flying.fetch_sub(1, Relaxed);
+            self.denied.fetch_add(1, Relaxed);
+            return Err(1.0);
+        }
+        key.requests.fetch_add(1, Relaxed);
+        Ok(Pass(key.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A new key's secret is 192 bits nobody else gets, and whose it is shows in it; its id is new, too.
+    #[test]
+    fn new_keys_are_unguessable_and_say_whose() {
+        let k = Keys::new("acme", Limits { rps: 1.0, burst: 1.0, in_flight: 1, max_keys: 0 });
+        let (mut secrets, mut ids) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        for _ in 0..200 {
+            let (s, key) = k.add("t", false, None);
+            let random = s.strip_prefix("mote_acme_").expect("whose it is");
+            assert!(random.len() == 48 && random.bytes().all(|c| c.is_ascii_hexdigit()), "{s}");
+            assert_eq!(tenants_in(&s).0, ["acme"]);
+            assert!(secrets.insert(s) && ids.insert(key.id.clone()));
+        }
+    }
+}

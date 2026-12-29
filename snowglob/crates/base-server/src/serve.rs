@@ -1,0 +1,370 @@
+//! Puts the pieces together: listeners, first-run keys, signals and orderly shutdown.
+use std::io::{self, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::api::{serve_socket, Api};
+use crate::auth::{Auth, Limits};
+use crate::hub::{Cfg, Hub};
+use crate::sched::MakeSlot;
+use crate::tmpl::BuildRequest;
+use crate::util::lock;
+use crate::vm::Vm;
+
+pub struct Options {
+    /// For a worker, where its front listens.
+    pub listen: SocketAddr,
+    pub socket: Option<PathBuf>,
+    pub limits: Limits,
+    pub sandbox: bool,
+    pub max_conns: usize,
+    /// Set in worker processes: the tenant, and connections come from descriptor 3.
+    pub worker: Option<String>,
+    /// The operator's rules for connections to the outside, a file, or a directory with one for each tenant that has some.
+    /// And who the broker is, if we are root.
+    pub network: Option<(PathBuf, Option<(u32, u32)>)>,
+}
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            listen: SocketAddr::from(([127, 0, 0, 1], 8787)),
+            socket: None,
+            limits: Limits { rps: 2000.0, burst: 4000.0, in_flight: 64, max_keys: 20 },
+            sandbox: true,
+            max_conns: 1024,
+            worker: None,
+            network: None,
+        }
+    }
+}
+
+/// How many descriptors this process may have open.
+pub fn files() -> usize {
+    // SAFETY: a plain struct, and a call that fills it.
+    unsafe {
+        let mut r: libc::rlimit = std::mem::zeroed();
+        libc::getrlimit(libc::RLIMIT_NOFILE, &mut r);
+        usize::try_from(r.rlim_cur).unwrap_or(usize::MAX)
+    }
+}
+/// Block termination signals in this thread and all it starts, and allow many descriptors.
+pub fn prepare() {
+    // SAFETY: plain libc calls on local data.
+    unsafe {
+        let s = signals();
+        libc::pthread_sigmask(libc::SIG_BLOCK, &s, std::ptr::null_mut());
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) == 0 {
+            r.rlim_cur = r.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &r);
+        }
+    }
+    snowglob_flurry::host::FILES.store(files() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+fn signals() -> libc::sigset_t {
+    // SAFETY: the set is initialised by sigemptyset.
+    unsafe {
+        let mut s = std::mem::zeroed();
+        libc::sigemptyset(&mut s);
+        libc::sigaddset(&mut s, libc::SIGINT);
+        libc::sigaddset(&mut s, libc::SIGTERM);
+        s
+    }
+}
+/// True if a termination signal arrived within `t`.
+pub fn terminated(t: Duration) -> bool {
+    let ts = libc::timespec { tv_sec: t.as_secs() as _, tv_nsec: t.subsec_nanos() as _ };
+    // SAFETY: valid pointers for the duration of the call.
+    unsafe { libc::sigtimedwait(&signals(), std::ptr::null_mut(), &ts) > 0 }
+}
+pub fn confine(cfg: &Cfg, extra: &[PathBuf]) -> io::Result<()> {
+    let mut w: Vec<&std::path::Path> = extra.iter().map(|p| &**p).collect();
+    if let Some(d) = &cfg.data {
+        std::fs::create_dir_all(d)?;
+        w.push(d);
+    }
+    restrict(crate::sandbox::Role::Server, &w, &[], &[], cfg.landlock_optional)
+}
+/// `more` may be read, and `run` started.
+pub fn restrict(
+    role: crate::sandbox::Role,
+    writable: &[&std::path::Path],
+    more: &[&std::path::Path],
+    run: &[&std::path::Path],
+    lax: bool,
+) -> io::Result<()> {
+    // The native engine's workers lock themselves and tell our kernel the Landlock level they reached; it refuses a
+    // worker that reached none unless the operator accepted that here, the same choice this function enforces for the
+    // server process. Set before any worker starts, so "no Landlock" is refused by default.
+    snowglob_flurry::host::ALLOW_NO_LANDLOCK.store(lax, std::sync::atomic::Ordering::Relaxed);
+    // State that is made the first time it is asked for, with calls that the threads which run guests or read clients won't have
+    // (`sandbox::guest_thread`): made now, for the whole process.
+    crate::util::spin_budget();
+    crate::api::hostname();
+    let ca = std::env::var_os("SSL_CERT_FILE").map(PathBuf::from);
+    // Read while every file still may be: a helper that fetches an image gets them from us (`pull::fetch`).
+    snowglob_mold::operator_roots();
+    let mut r: Vec<&std::path::Path> = crate::sandbox::host_files(role);
+    r.extend(ca.as_deref());
+    r.extend(more);
+    // Before the walls go up, shut any descriptor inherited across our start that is a regular file outside our data
+    // directory. Landlock governs only opens made after it, and our allowlist keeps ftruncate/pwrite/fallocate for our own
+    // files, so such an inherited descriptor would otherwise stay writable under both walls. A writable regular file on
+    // 0/1/2 (an operator's `snowglob serve > log`) is reopened append-only, not closed.
+    match crate::sandbox::shut_strays(writable) {
+        Ok(s) if s.closed > 0 || !s.appended.is_empty() || !s.left.is_empty() => eprintln!(
+            "snowglob: before locking, closed {} inherited file descriptor(s) outside the data directory; reopened append-only {:?}; left {:?}",
+            s.closed, s.appended, s.left
+        ),
+        Ok(_) => {}
+        // Non-fatal: the walls below still go up; we just could not tidy first.
+        Err(e) => eprintln!("snowglob: could not check inherited descriptors before locking ({e}); going on"),
+    }
+    // Asked before the walls go up, after which the call is not allowed: the same version that the rules below are made for.
+    let v = snowglob_dome::walls::version();
+    if !crate::sandbox::process_and(role, writable, &r, run)? {
+        const WHY: &str = "this kernel has no Landlock, so a bug could expose every file of this user, other tenants' included";
+        if !lax {
+            return Err(io::Error::other(format!("{WHY}; pass --allow-no-landlock to accept that")));
+        }
+        if role != crate::sandbox::Role::Starter {
+            eprintln!("snowglob: {WHY}");
+        }
+    } else if matches!(role, crate::sandbox::Role::Server | crate::sandbox::Role::Front) {
+        // Only these two have their filter and have given up their capabilities by now; the starters get theirs in pull.rs and front.rs.
+        // What the rules that were made handle, all of them together: not what the host's version could (review 3 of 6c0e5b46).
+        let h = snowglob_dome::walls::handled_words(snowglob_dome::walls::handled());
+        let who = if role == crate::sandbox::Role::Front { "the front" } else { "the server" };
+        eprintln!(
+            "snowglob: {who} confined: a filter of system calls, no capabilities, and Landlock version {v} of the host. Its rules: {h}"
+        );
+    }
+    writable.iter().try_for_each(|d| may_write(d))
+}
+/// Root's right to write anywhere is gone by now. Better a word about it than `Permission denied` from the first file.
+fn may_write(d: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    let name = std::ffi::CString::new(d.as_os_str().as_bytes())?;
+    // SAFETY: a valid string. What is not there will be reported by whoever needs it.
+    if unsafe { libc::access(name.as_ptr(), libc::W_OK | libc::X_OK) } == 0 {
+        return Ok(());
+    }
+    let Ok(m) = std::fs::metadata(d) else { return Ok(()) };
+    let (d, u, g) = (d.display(), m.uid(), m.gid());
+    // SAFETY: a plain call.
+    let how = match unsafe { libc::geteuid() } {
+        0 => format!("snowglob gives up the rights of root before a guest runs. Start it as that user, with this before the same command: setpriv --reuid {u} --regid {g} --clear-groups"),
+        me => format!("snowglob runs as user {me}, who may not write there"),
+    };
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{d} belongs to user {u}, and {how}")))
+}
+
+pub fn listen(at: SocketAddr) -> io::Result<TcpListener> {
+    TcpListener::bind(at).map_err(|e| io::Error::new(e.kind(), format!("cannot listen on {at}: {e}. Choose another address with --listen")))
+}
+/// What the broker of this server needs, if it may have one.
+fn network(cfg: &Cfg, o: &Options, port: u16) -> io::Result<Option<crate::outbound::Setup>> {
+    let Some((rules, user)) = &o.network else { return Ok(None) };
+    let data = cfg.data.as_deref().ok_or_else(|| io::Error::other("--network needs a data directory"))?;
+    let tenant = o.worker.as_deref().unwrap_or("local");
+    let mut rules = std::path::absolute(rules)?;
+    if rules.is_dir() {
+        rules.push(format!("{tenant}.json"));
+        if !rules.exists() {
+            return Ok(None);
+        }
+    }
+    // SAFETY: a plain query.
+    if unsafe { libc::geteuid() } == 0 && user.is_none() {
+        let why = "the broker of the outbound network does not run as root; give it a user of its own: --network-user UID[:GID]";
+        return Err(io::Error::other(why));
+    }
+    // Not below the directory of the tenant, whose server may write everything there.
+    let state = match &o.worker {
+        Some(t) => data.parent().and_then(|p| p.parent()).unwrap_or(data).join("network").join(t),
+        None => {
+            let mut d = std::path::absolute(data)?.into_os_string();
+            d.push(".network");
+            d.into()
+        }
+    };
+    if let Some(p) = state.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    Ok(Some(crate::outbound::Setup { rules, state, user: *user, port, lax: cfg.landlock_optional || !o.sandbox }))
+}
+
+/// A Unix socket that is made before it listens.
+struct Unix(std::os::fd::OwnedFd, libc::sockaddr_un, PathBuf);
+impl Unix {
+    fn new(p: &std::path::Path) -> io::Result<Unix> {
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: zeroes are a valid address, and the descriptor is new.
+        unsafe {
+            let mut a: libc::sockaddr_un = std::mem::zeroed();
+            a.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            let b = p.as_os_str().as_bytes();
+            if b.is_empty() || b.contains(&0) || b.len() >= a.sun_path.len() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a path for a socket", p.display())));
+            }
+            a.sun_path.iter_mut().zip(b).for_each(|(to, b)| *to = *b as libc::c_char);
+            let s = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+            if s < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let s: std::os::fd::OwnedFd = std::os::fd::FromRawFd::from_raw_fd(s);
+            // Whoever may open it needs no key. bind() gives the file the rights of the socket, less the umask; there is no chmod later.
+            if libc::fchmod(s.as_raw_fd(), 0o600) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Unix(s, a, p.into()))
+        }
+    }
+    /// Takes the place of a socket that is left, and of nothing else.
+    fn listen(self) -> io::Result<std::os::unix::net::UnixListener> {
+        use std::os::unix::fs::FileTypeExt;
+        if std::fs::symlink_metadata(&self.2).is_ok_and(|m| m.file_type().is_socket()) {
+            let _ = std::fs::remove_file(&self.2);
+        }
+        let n = std::mem::size_of::<libc::sockaddr_un>() as u32;
+        // SAFETY: a valid address of this length.
+        if unsafe { libc::bind(self.0.as_raw_fd(), (&raw const self.1).cast(), n) != 0 || libc::listen(self.0.as_raw_fd(), 128) != 0 } {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(self.0.into())
+    }
+}
+
+/// Run the API server until a termination signal.
+pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: impl FnOnce(&Arc<Hub>)) -> io::Result<()> {
+    prepare();
+    snowglob_glint::hook();
+    // SAFETY: the front passes the link as descriptor 3, and nothing has touched it yet.
+    let link = o.worker.is_some().then(|| unsafe { std::os::unix::net::UnixStream::from_raw_fd(3) });
+    if let Some(l) = &link {
+        // SAFETY: a plain call on a descriptor we own. No program that we start may hold it.
+        unsafe { libc::fcntl(l.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        let mut tag = [0; crate::front::TAG];
+        io::Read::read_exact(&mut &*l, &mut tag)?;
+        cfg.tag = String::from_utf8_lossy(&tag).into_owned();
+    }
+    let l = if link.is_none() { Some(listen(o.listen)?) } else { None };
+    let at = l.as_ref().map_or(Ok(o.listen), |l| l.local_addr())?;
+    if let Some(s) = network(&cfg, &o, at.port())? {
+        let out = crate::outbound::Outbound::new(&s)?;
+        for a in out.opened() {
+            println!("the rules open {a} on this host to machines that ask for it");
+        }
+        cfg.outbound = Some(out);
+        println!("outbound network by {}; log and counters in {}", s.rules.display(), s.state.display());
+    }
+    // Behind the walls there are no new Unix sockets. It gets its name below, when there is something to answer.
+    let named = o.socket.as_ref().map(|p| Unix::new(p)).transpose()?;
+    if o.sandbox {
+        let dir = o.socket.as_ref().and_then(|p| p.parent()).map(PathBuf::from);
+        confine(&cfg, &dir.into_iter().collect::<Vec<_>>())?;
+    }
+    let auth = Auth::open(cfg.data.as_deref(), o.worker.as_deref().unwrap_or("local"), o.limits)?;
+    let first = auth.all().is_empty().then(|| {
+        let a = auth.add("admin", true, None).0;
+        let k = auth.add("first run", false, None).0;
+        (a, k)
+    });
+    // Otherwise nothing has changed, and a full disk must not keep the server from starting.
+    if first.is_some() {
+        auth.save()?;
+    }
+    let hub = Hub::open(cfg, auth, make, kind)?;
+    let rec = lock(&hub.recovered).clone();
+    if rec.sessions > 0 {
+        println!("recovered {} sessions in {:.1} ms ({} log records, {} failed)", rec.sessions, rec.ms, rec.records, rec.failed.len());
+    }
+    seed(&hub);
+    if let Ok(t) = hub.template("default") {
+        // The same words as after a build, for whoever waits for them. The image, since `--image` doesn't change this one.
+        println!("template default is ready, kept from {}", t.image.as_deref().unwrap_or("an earlier start"));
+    } else {
+        let image = hub.cfg.default_image.clone();
+        println!("building the default template from {image}");
+        let r = BuildRequest {
+            name: "default".into(),
+            image,
+            size_mib: hub.cfg.largest_image(),
+            auth: None,
+            samples: vec![],
+            size: Default::default(),
+        };
+        hub.build(r).map_err(io::Error::other)?;
+    }
+    let api = Api::new(hub.clone())?;
+    if let Some(u) = named {
+        let l = u.listen()?;
+        let (a, clients) = (api.clone(), (files() / 16).clamp(1, 128));
+        std::thread::Builder::new().name("socket-accept".into()).spawn(move || serve_socket(a, l, clients))?;
+    }
+    if let Some(l) = &l {
+        println!(
+            "engine: {}",
+            if cfg!(feature = "native") { "native, for linux/amd64 images" } else { "software, for linux/riscv64 images" }
+        );
+        println!("listening on http://{}", l.local_addr()?);
+    }
+    match first {
+        Some((a, k)) => println!("admin token (console sign-in): {a}\nAPI key: {k}\nThese are shown once."),
+        None if l.is_some() => println!("keys as before; 'snowglob keys add LABEL' makes a new one"),
+        None => {}
+    }
+    io::stdout().flush()?;
+    let (a, g, quit) = (api.clone(), api.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let q = quit.clone();
+    // Confined processes may take three quarters. Connections must leave some for logs, files and links.
+    let conns = o.max_conns.min(files() / 16).max(1);
+    let waiting = files() / 8;
+    println!(
+        "open files: {}; at most {} confined processes, {conns} requests at once and {waiting} waiting connections",
+        files(),
+        snowglob_flurry::host::places()
+    );
+    // Before the first client is let in.
+    let h = hub.clone();
+    hub.auth.will_watch();
+    std::thread::Builder::new().name("keys".into()).spawn(move || h.auth.watch())?;
+    let pool = crate::http::serve(conns, waiting, q, move |r, n| g.who(r, n).map(drop), move |r, c| a.handle(r, c))?;
+    let orphan = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gone = orphan.clone();
+    std::thread::Builder::new().name("accept".into()).spawn(move || match (l, link) {
+        (Some(l), _) => pool.accept(l),
+        (_, Some(link)) => {
+            while let Some(s) = crate::front::recv_fd(&link) {
+                pool.enter(s);
+            }
+            gone.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        _ => {}
+    })?;
+    let mut tick = Instant::now();
+    while !orphan.load(std::sync::atomic::Ordering::Relaxed) && !terminated(Duration::from_secs(1)) {
+        let _ = hub.auth.reload();
+        hub.expire();
+        snowglob_glint::tick();
+        if tick.elapsed() > Duration::from_secs(60) {
+            tick = Instant::now();
+            let _ = hub.auth.save();
+            crate::util::give_back();
+        }
+    }
+    if o.worker.is_none() {
+        println!("shutting down");
+    }
+    quit.store(true, std::sync::atomic::Ordering::Relaxed);
+    hub.shutdown();
+    snowglob_glint::flush();
+    if let Some(p) = &o.socket {
+        let _ = std::fs::remove_file(p);
+    }
+    Ok(())
+}
