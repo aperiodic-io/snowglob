@@ -214,8 +214,9 @@ pub fn taken(p: i32) {
         b.all.get_mut(&p).unwrap().pages.insert(i, new);
     }
 }
-/// Our kernel compared page `page` of `p`, which it believes is at `frame`, by number with the frame that is there now, and kept it, while nobody
-/// ran there: if the process does have that frame mapped there, it counts as mapped from now on. It may have been given back meanwhile and come to the same place again, which is right: a program finds its page
+/// Our kernel compared page `page` of `p` by number and kept it, while nobody ran there. `frame` is where our kernel believes the page is, from
+/// its own page map or the file's, never the frame that the process has mapped: if the process does have that frame mapped there, it counts as
+/// mapped from now on. Given the mapped frame, a page kept wrongly, whose frame is another file's or machine's now, would hide (a). It may have been given back meanwhile and come to the same place again, which is right: a program finds its page
 /// there. Until 29 December 2026 the book took that for (a), in about 1 of 75 runs of `pk returns`, at the page that `guest/back.c` shares.
 pub fn kept(p: i32, page: u64, frame: u32) {
     if !on() {

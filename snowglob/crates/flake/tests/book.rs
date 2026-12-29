@@ -59,7 +59,8 @@ fn what_the_book_notices() {
     leave(1);
     run(1, &[[11, 5 << 12, 4096, 0, 0, 0, 0, 0]]);
     drop(h);
-    // Our kernel believes the page is at another frame: that one it kept, not this.
+    // The frame mapped there was given back and taken by somebody else, and our kernel believes the page is at another frame: that one it
+    // kept, not this, and (a) holds. As if `catch_up` kept a page wrongly.
     let f = Frame::zeroed();
     let at = f.index();
     run(1, &[map(5, &f, false)]);

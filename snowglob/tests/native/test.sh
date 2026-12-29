@@ -60,6 +60,8 @@ book) # A second record of who maps what (verify/book/README.md), which believes
     LIMIT=150 b 0 "the book finds nothing wrong: machines that are copied and go back" $PK again $R 4 60 reads steps=60000 $SEED
     b 0 "the book finds nothing wrong: unmapping in many threads" $PK run $R 4 -- evil unmap
     b 2 "control, a frame is free before other CPUs have lost it" env PK_NOLIMBO=1 $PK run $R 4 -- evil unmap
+    b 0 "the book finds nothing wrong: a page of a file is punched, and its frame is another file's" $PK run $R 2 -- punch 2000 file
+    b 2 "control, a page of a file that moved is kept, and its frame is another file's" env PK_KEEPSTALE=1 $PK run $R 2 -- punch 2000 file
     for n in 1 4; do b 2 "control, a fork leaves the right to write, $n CPUs" env PK_NOCOW=1 $PK run $R $n -- reads 2 $SEED; done
     b 0 "the book finds nothing wrong: prepared processes have the pages of who takes them" $PK returns $R 4 8
     b 2 "control, what changed since a process was prepared is not looked for" env PK_UNCHANGED=1 $PK returns $R 4 6

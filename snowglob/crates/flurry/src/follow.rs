@@ -134,6 +134,10 @@ impl Mm {
 }
 
 /// Does the mapping give these rights?
+fn keep_stale() -> bool {
+    static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *KEEP.get_or_init(|| crate::slots::fault("PK_KEEPSTALE"))
+}
 fn allows(v: &Vma, write: bool, run: bool) -> bool {
     (!write || v.prot & WR != 0) && (!run || v.prot & X != 0)
 }
@@ -169,13 +173,18 @@ pub(crate) fn catch_up(mm: &mut Mm, fs: &Fs, cpu: &mut Cpu) {
         }
         let v = mm.vmas().get(mm.vmas().partition_point(|v| v.end <= p << 12)).filter(|v| v.start <= p << 12);
         let right = |(f, w, x)| v.is_some_and(|v| allows(v, w, x)) && mm.pages.still(p, f, w);
-        if cpu.shadow.entry(p).is_some_and(|e| !right(e)) {
+        // The control of the book's `kept` (verify/book): PK_KEEPSTALE=1 keeps every page that was told, right or not, and so below for pages
+        // of files that moved.
+        if cpu.shadow.entry(p).is_some_and(|e| !right(e)) && !keep_stale() {
             cpu.shadow.unmap(p, p + 1);
         }
-        // Kept by number: for the book, that frame counts as mapped from now on.
+        // Kept, for the book: the frame our kernel holds there counts as mapped from now on, if it is the one that was mapped. That frame
+        // is read here, not taken from `right`, so a page kept wrongly stays a page the book looks at.
         #[cfg(feature = "hostile")]
-        if let Some(e) = cpu.shadow.entry(p) {
-            snowglob_flake::book::kept(cpu.shadow.pid(), p, e.0);
+        if cpu.shadow.entry(p).is_some() {
+            if let Some(f) = mm.pages.get(p) {
+                snowglob_flake::book::kept(cpu.shadow.pid(), p, f.index());
+            }
         }
     }
     let new = fs.moved_since(was.at);
@@ -207,12 +216,15 @@ pub(crate) fn catch_up(mm: &mut Mm, fs: &Fs, cpu: &mut Cpu) {
                 let there = fs.map_of(ino).and_then(|m| m.get(page)).is_some_and(|g| g.index() == f);
                 there && allows(v, w, x) && (!w || v.shared() && fs.page_alone(ino, page))
             };
-            if cpu.shadow.entry(at >> 12).is_some_and(|e| !right(e)) {
+            if cpu.shadow.entry(at >> 12).is_some_and(|e| !right(e)) && !keep_stale() {
                 cpu.shadow.unmap(at >> 12, (at >> 12) + 1);
             }
+            // As above: the frame of the file that our kernel holds there, read apart from `right`.
             #[cfg(feature = "hostile")]
-            if let Some(e) = cpu.shadow.entry(at >> 12) {
-                snowglob_flake::book::kept(cpu.shadow.pid(), at >> 12, e.0);
+            if cpu.shadow.entry(at >> 12).is_some() {
+                if let Some(f) = fs.map_of(ino).and_then(|m| m.get(page)) {
+                    snowglob_flake::book::kept(cpu.shadow.pid(), at >> 12, f.index());
+                }
             }
         }
     }
