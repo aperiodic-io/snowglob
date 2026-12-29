@@ -85,7 +85,9 @@ impl Api {
                 // version of `snowglob bench --save` wrote with it.
                 let none = obj! {"measured_at" => J::Null, "host" => J::Null, "method" => J::Null, "rows" => Vec::<J>::new()};
                 let mut j = j.unwrap_or(none);
-                if let J::Obj(o) = &mut j {
+                // The control of a test (PK_CONSOLE=host): a saved comparison is served as it is, as before.
+                let kept = snowglob_flake::switch("PK_CONSOLE").is_ok_and(|v| v == "host");
+                if let (J::Obj(o), false) = (&mut j, kept) {
                     o.retain(|(k, _)| k != "host");
                     o.push(("host".into(), J::Null));
                 }
