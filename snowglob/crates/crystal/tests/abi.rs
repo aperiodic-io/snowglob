@@ -383,6 +383,28 @@ fn the_calls_agents_make_most() {
 fn the_calls_tools_make() {
     against_linux("toolcalls")
 }
+/// Process and descriptor edges of supervisors and runners: pidfd, close_range, execveat of a memfd, NOFILE, half-closed
+/// sockets, ppoll and select.
+#[test]
+fn the_calls_supervisors_make() {
+    against_linux("proccalls")
+}
+/// The control of the test above: with a memfd's own descriptor counted as a writer (PK_MEMFDWRITER=1), as before, it can't run.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_memfd_that_cannot_run_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_MEMFDWRITER", "1");
+        }
+        let out = c.args(["--exact", "the_calls_supervisors_make"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("execveat of a memfd: exec ETXTBSY"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
 /// At the limit of queued signals one that is only thrown away is accepted, as Linux, which drops it before it counts.
 #[test]
 fn an_ignored_signal_at_the_limit_is_accepted() {

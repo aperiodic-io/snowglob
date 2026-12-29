@@ -396,6 +396,9 @@ pub struct Opener {
 }
 codec!(struct Opener { uid, gid, caps, ns });
 pub const NO_MOUNT: u32 = u32::MAX;
+/// In `File::flags`, never shown: the file that `memfd_create` made, and its copies. As on Linux, it doesn't count as a writer when
+/// the memfd is run (the program a runtime wrote into it); one opened again through /proc does.
+pub const MEMFD_OWN: u32 = 1 << 30;
 
 /// Open file description.
 #[derive(Clone)]
