@@ -402,7 +402,8 @@ curl .../v1/sessions -d '{"session_id":"a","network":{"allow":[{"preset":"pypi"}
   only means "start another", and takes no path, name or argument from it. It starts five at once and then one every 10 s, since each has fresh limits per second. Log, counters and CA are in `DATA.network`, or `ROOT/network/TENANT`, outside
   what the server of a tenant may write. A broker holds a lock on that directory, so that a new one does not count beside an old one.
 * **Order.** The server marks a machine as stored whenever it dials, sends or closes, and hands these to the broker after that state is durable. Whatever moment the server dies at, no machine has forgotten a request that
-  somebody outside has seen (`a_crash_forgets_no_request`). With `--durability off` nothing is promised and nothing waits.
+  somebody outside has seen (`a_crash_forgets_no_request`). With `--durability off` nothing is promised and nothing waits. With `--durability acked`
+  nothing waits either: after a crash a machine may have forgotten a request that somebody outside has seen.
   Each connection has a line of its own, so one machine's wait for the disk holds up nobody else, and a reset waits for nothing. If a state turns out not to fit on the disk, what hangs on it isn't said and the connection is reset,
   also if the machine has closed it since (`packaging/outside.py`).
 * **Stored with the session**: what it asked for, as text. The operator's file is read again at every start, of the server or of a broker alone, so a rule taken away there holds for old sessions too; they then have no network.

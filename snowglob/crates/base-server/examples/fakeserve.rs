@@ -1,4 +1,4 @@
-//! The API server around the scripted guest, for tests: `fakeserve DATA PORT delta|tree|off|multi`.
+//! The API server around the scripted guest, for tests: `fakeserve DATA PORT delta|acked|tree|off|multi`.
 use snowglob_base_server::hub::{Cfg, Durability, Store};
 use snowglob_base_server::serve::{serve, Options};
 use snowglob_base_server::tmpl::Template;
@@ -16,7 +16,7 @@ fn main() -> std::io::Result<()> {
     snowglob_base_server::vm::prepare();
     let durability = match a.get(3).map(String::as_str) {
         _ if worker.is_some() => Durability::Delta,
-        Some("delta" | "tree") => Durability::Delta,
+        Some("delta" | "acked" | "tree") => Durability::Delta,
         Some("off") => Durability::Off,
         o => panic!("no such mode: {o:?}"),
     };
@@ -28,6 +28,7 @@ fn main() -> std::io::Result<()> {
         key_stored_mib: num("--key-stored-mib"),
         data: Some(data.into()),
         durability,
+        acked: a[3] == "acked",
         store: if a[3] == "tree" { Store::Tree } else { Store::Files },
         store_mib: Some(std::env::var("STORE_MIB").map_or(64, |n| n.parse().unwrap())),
         lost_max: std::env::var("SNOWGLOB_FAKE_LOST").map_or(100_000, |n| n.parse().unwrap()),

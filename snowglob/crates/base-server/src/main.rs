@@ -37,7 +37,7 @@ snowglob: small Linux machines that start and copy in milliseconds
   snowglob bench [--image IMAGE] [--save] [--data DIR]
   snowglob check                                 what works on this host, what is slower and what is missing
 
-Common: --slots N   --durability delta|off   --expose IP
+Common: --slots N   --durability delta|acked|off   --expose IP
         --store files|tree (where sessions are kept)   --store-mib N (size of a new tree, a quarter of what is free)
         --memory-mib N (per machine, 512)   --tenant-mib N (all together, 8192; with --multi for each tenant, at most half of the host's)
         --pause-mib N (the most that machines may take on the disk which stand still for want of memory; as much as is free, but for 1 GiB)
@@ -229,7 +229,7 @@ fn main() {
     }
     let how = a.opt("--durability");
     cfg.durability = match how.as_deref() {
-        None | Some("delta") => Durability::Delta,
+        None | Some("delta" | "acked") => Durability::Delta,
         Some("off") => Durability::Off,
         Some("replay") => die(&format!(
             "--durability replay is gone since December 2026: programs run natively, with the real clock and real parallelism, and nothing \
@@ -237,6 +237,7 @@ fn main() {
         )),
         Some(o) => die(&format!("unknown durability {o}")),
     };
+    cfg.acked = how.as_deref() == Some("acked");
     cfg.store = match a.opt("--store").as_deref() {
         None | Some("files") => Store::Files,
         Some("tree") => Store::Tree,

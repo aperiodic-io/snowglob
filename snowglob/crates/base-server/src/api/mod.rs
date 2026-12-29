@@ -380,7 +380,16 @@ fn last_used_first<T>(v: &mut [T], used: impl Fn(&T) -> &AtomicU64) {
     // Looked at once each: a machine that runs changes it at any moment.
     v.sort_by_cached_key(|c| std::cmp::Reverse(used(c).load(Relaxed)));
 }
-fn session_json(c: &Arc<Cell>) -> J {
+/// What a crash may take back of the session, by the name of `--durability` (docs/HTTP_API.md, "What a crash can take back"):
+/// `off` for one that isn't stored, ephemeral ones included.
+fn durability(hub: &Hub, c: &Cell) -> &'static str {
+    match () {
+        _ if !c.durable => "off",
+        _ if hub.cfg.acked => "acked",
+        _ => "delta",
+    }
+}
+fn session_json(c: &Arc<Cell>, durability: &'static str) -> J {
     let now = unix_ns();
     // One look, since a second one in the same expression would wait for the first for ever.
     let (crashes, rest) = {
@@ -390,7 +399,7 @@ fn session_json(c: &Arc<Cell>) -> J {
     let ram = c.ram_kib.load(Relaxed);
     let cwd = c.core.try_lock().map(|g| g.s.cwd.clone()).unwrap_or_else(|_| c.template.cwd.clone());
     obj! {
-        "session_id" => c.name.as_str(), "template" => c.template.name.as_str(), "cwd" => cwd, "mode" => c.mode(),
+        "session_id" => c.name.as_str(), "template" => c.template.name.as_str(), "cwd" => cwd, "mode" => c.mode(), "durability" => durability,
         "age_s" => now.saturating_sub(c.created_ns) / 1_000_000_000,
         "idle_secs" => now.saturating_sub(c.used_ns.load(Relaxed)) / 1_000_000_000, "expires_after_s" => expires(c),
         "snapshot_ram_kib" => ram, "ram_delta_kib" => ram,

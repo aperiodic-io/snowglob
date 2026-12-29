@@ -55,7 +55,7 @@ be read"`); machines of smaller images go on.
 ```
 Result   {exit_code, output, summon_us, exec_us, vanish_us, wal_sync_us, summon_ns, exec_ns, vanish_ns,
           wal_sync_ns, activation_epoch, disk_delta_kib, ram_delta_kib, transition, mode_label, icount}
-Session  {session_id, template, cwd, mode, age_s, idle_secs, snapshot_ram_kib, ram_delta_kib, disk_delta_kib}
+Session  {session_id, template, cwd, mode, durability, age_s, idle_secs, snapshot_ram_kib, ram_delta_kib, disk_delta_kib}
 Status   {mode, cwd, env_vars, checkpoints, branches:[name], disk_delta_kib, ram_delta_kib, fs_disk,
           services_count, vms_alive}
 Service  {port, tap_port, bind_addr, label, ram_kib, disk_kib, wake_count, last_wake_us, last_sleep_us,
@@ -128,7 +128,14 @@ of the server or a loss of power.** Not everything that somebody saw is acknowle
 | `--durability` | answers of a service that did not `fsync` before | the same after an `fsync`, `fdatasync` or `sync` |
 |---|---|---|
 | `delta` (default), also `--store tree` | a crash can take back the last **30 s**, and the last **300 s** of a machine that has used less than 10 ms of CPU since it was stored | kept: the answer is sent only when that state is stored |
+| `acked` | as with `delta` | usually the last **1 s**, more while the store is busy, but never more than without the `fsync`: the answer is sent at once, before that state is stored |
 | `off` | everything since the server started | everything since the server started |
+
+`acked` is for services that are rebuilt or retried after a crash anyway, a web app, a cache, a test's database: a commit of a
+database that syncs before it answers, Postgres with its defaults, took 0.06 ms instead of 2.2 ms with `delta` (native 0.11 to 0.35 ms;
+on one host with 4 CPUs, 29 December 2026, `bench/syncs.py` in the repository). What the API answers waits for the store as with `delta`, an `exec` or `rpc`, the end of a stream and a read of a file included. Streamed output before that
+end goes out at once, and so does what a machine sends to a server outside: after a crash that server may have heard from a machine
+that has forgotten it said so. A session says which durability it runs with in `durability` (`GET /v1/sessions/:id`); one that isn't stored, an ephemeral one too, says `off`.
 
 So a service that says "saved" without `fsync` can forget it, up to five minutes back: Redis with `appendfsync everysec`, SQLite with
 `synchronous=OFF`, a program that only writes files. Postgres with its defaults syncs before it answers. The whole machine goes back to one

@@ -66,6 +66,9 @@ pub struct Cfg {
     pub landlock_optional: bool,
     pub data: Option<PathBuf>,
     pub durability: Durability,
+    /// `--durability acked`: stored as with `Delta`, but what a program sends (to its clients, a stream, a server outside) goes out
+    /// before it is stored, also after a guest's `fsync`. Only what the API acknowledges waits for the store.
+    pub acked: bool,
     pub store: Store,
     /// Size of a new `Store::Tree`. It cannot grow later.
     pub store_mib: Option<u64>,
@@ -137,6 +140,7 @@ impl Default for Cfg {
             landlock_optional: false,
             data: None,
             durability: Durability::Delta,
+            acked: false,
             store: Store::Files,
             store_mib: None,
             lost_max: 100_000,
