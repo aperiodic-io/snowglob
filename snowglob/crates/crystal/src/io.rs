@@ -1501,7 +1501,7 @@ impl K<'_> {
                             | FileKind::Signal(_)
                             | FileKind::Pidfd(_)
                     );
-                Ok((f.flags | if named && f.flags & O_PATH == 0 { 0o100000 } else { 0 }) as u64)
+                Ok((f.flags & !crate::state::MEMFD_OWN | if named && f.flags & O_PATH == 0 { 0o100000 } else { 0 }) as u64)
             }
             4 => {
                 const SET: u32 = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME | O_ASYNC;

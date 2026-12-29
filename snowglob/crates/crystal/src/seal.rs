@@ -47,7 +47,7 @@ impl K<'_> {
         let root = snowglob_fs::Cred::root();
         let _ = self.fsw().chmod(i, mode, &root).and_then(|_| self.fsw().chown(i, Some(c.uid), Some(c.gid), &root));
         self.m.keep_name(i, 0, &[b"memfd:", &name[..]].concat());
-        let r = self.new_fd(FileKind::Reg, O_RDWR, i, flags & 1 != 0)?;
+        let r = self.new_fd(FileKind::Reg, O_RDWR | crate::state::MEMFD_OWN, i, flags & 1 != 0)?;
         let m = &mut *self.m;
         if m.seals.len() >= 64 && m.seals.len().is_power_of_two() {
             let fs = &m.fs;

@@ -16,6 +16,13 @@ d87413a. With rustc 1.100.1 it finds 20 places, new lints of that version (`clip
 `tests/power.rs` among them. Reproduce, from `snowglob/`, with the pinned toolchain:
 `cargo clippy --release -p snowglob-storage --features tape --lib --tests -- -D warnings`.
 
+## A memfd made before a store can't run while its own descriptor is open (29 December 2026, open)
+
+A program written into a memfd runs with `execveat` while the descriptor of `memfd_create` is still open, as on Linux. The mark that
+allows it isn't stored, so that versions with the same `data` line still read each other's machines ([RELEASE.md](RELEASE.md)). After a
+store, also when a session goes on in another server, a memfd made before it counts that descriptor as a writer, and its run gets
+`ETXTBSY` as before; one made after runs. Test: `abi::a_memfd_made_before_a_store`.
+
 ## A score raised without the right can't be lowered back (29 December 2026, sec3 after 4dbdf7a4, open)
 
 A process that raises its own `oom_score_adj` (say from 0 to 500) and then lowers it again (to 0) is refused with `EACCES`, where Linux

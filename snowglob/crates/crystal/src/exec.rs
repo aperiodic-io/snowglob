@@ -192,7 +192,12 @@ impl Machine {
             if st.mode & 0o111 == 0 || self.mnt_flags(m) & MS_NOEXEC != 0 {
                 return Err(Errno::EACCES);
             }
-            let writer = |f: &File| f.ino == ino && f.kind == FileKind::Reg && f.flags & 3 != 0;
+            let mut own = MEMFD_OWN;
+            // The control of a test (PK_MEMFDWRITER=1): a memfd's own descriptor counts as a writer, as it did before.
+            if snowglob_flurry::mem::switch("PK_MEMFDWRITER").is_ok() {
+                own = 0;
+            }
+            let writer = |f: &File| f.ino == ino && f.kind == FileKind::Reg && f.flags & 3 != 0 && f.flags & own == 0;
             if self.files.iter().any(|(_, f)| writer(f)) {
                 return Err(Errno::ETXTBSY);
             }
