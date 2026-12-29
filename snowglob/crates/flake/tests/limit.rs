@@ -30,29 +30,39 @@ fn no_memory_for_lost_pages() {
             st.st_blocks as usize * 512 / PAGE_SIZE
         }
     };
-    // Linux 7.0 keeps the first 2048 pages that a process writes and gives back, whichever way (MADV_REMOVE, MADV_DONTNEED first,
-    // fallocate's PUNCH_HOLE), and none after: in its memfd of its own and in a second one (GitHub's ubuntu-latest, 29 December 2026).
-    // Paid here, before anything is counted. A page that is lost keeps its memory each time, and 5000 would still show below.
+    // Linux 7.0 keeps 2048 pages of those that a process writes and gives back, whichever way (MADV_REMOVE, MADV_DONTNEED first,
+    // fallocate's PUNCH_HOLE), once: they come to the file when the kernel likes, in one part or in several, and their sum is 2048;
+    // then none more, and a second memfd of the process keeps none (GitHub's ubuntu-latest, 29 December 2026; 6.18 keeps none). Most
+    // are paid here, before anything is counted, and the rest is allowed below once. A page that is lost keeps its memory each time:
+    // 5000 of them would still show.
+    let first = held();
     cold::set_most(usize::MAX);
     let half: Arc<dyn cold::Source> = Arc::new(Half);
     let warm = Frame::cold(&half, &(0..5000).collect::<Vec<_>>());
     assert!(warm.iter().all(|f| f.read().is_err()));
     drop(warm);
     cold::set_most(0);
+    let mut once = 2048usize.saturating_sub(held().saturating_sub(first));
+    let mut judge = |more: usize, what: &str| {
+        assert!(
+            more < 100 + once,
+            "{more} pages of memory for 5000 {what} (of the host's own once, {once} were left), and {} are counted",
+            snowglob_flake::resident()
+        );
+        once = once.saturating_sub(more);
+    };
     let from: Arc<dyn cold::Source> = Arc::new(From(AtomicU32::new(0)));
     let v = Frame::cold(&from, &(0..5000).collect::<Vec<_>>());
     let start = held();
     assert!(v.iter().all(|f| f.read().is_err()));
-    let more = held().saturating_sub(start);
-    assert!(more < 100, "{more} pages of memory for 5000 that were not read, and {} are counted", snowglob_flake::resident());
+    judge(held().saturating_sub(start), "that were not read");
     // The same without a limit.
     cold::set_most(usize::MAX);
     let from: Arc<dyn cold::Source> = Arc::new(Half);
     let v = Frame::cold(&from, &(0..5000).collect::<Vec<_>>());
     let start = held();
     assert!(v.iter().all(|f| f.read().is_err()));
-    let more = held().saturating_sub(start);
-    assert!(more < 100, "{more} pages of memory for 5000 whose reading failed");
+    judge(held().saturating_sub(start), "whose reading failed");
 }
 /// The control of the test below: with a page that isn't read written all the same (PK_FULLWRITES=1), as point 2 of the second
 /// outside review found it, the host's memory grows and the test notices. It only starts the test again: the limit is the process's.
