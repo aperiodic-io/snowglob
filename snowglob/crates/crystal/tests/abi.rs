@@ -1512,3 +1512,16 @@ fn maps_are_shown_to_who_may_look() {
 fn upstream_suites_differences_are_gone() {
     against_linux("abi_upstream")
 }
+/// No atime moves when a file is read (a choice: it saves a write for each read), and the mounts say so, the ones a guest makes too, as
+/// noatime: in mountinfo and in statfs. They said relatime, which promised what wasn't done (tests/upstream: open-posix mmap_13-1).
+#[test]
+fn the_mounts_say_that_no_atime_moves() {
+    let Some(bin) = build("noatime") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let status = vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    let want =
+        "/: noatime\n/: f_flags atime bits 0x400\nmount: 0\n/mnt/a: noatime\n/mnt/a: f_flags atime bits 0x400\nmount strictatime: 0\n\
+                /mnt/b: noatime\n/mnt/b: f_flags atime bits 0x400\natime moved by read: no\n";
+    assert_eq!((status, out.as_str()), (0, want));
+}

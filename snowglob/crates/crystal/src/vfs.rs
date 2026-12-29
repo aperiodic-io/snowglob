@@ -1469,7 +1469,8 @@ impl K<'_> {
         let free = blocks.saturating_sub(u.bytes / 4096);
         let files = lim.inodes.min(1 << 32);
         let mut b = [0u8; 120];
-        let flags = 0x20 | self.m.mnt_flags(l.m) as u64 & 15;
+        // ST_RDONLY, NOSUID, NODEV and NOEXEC are MS_'s bits, ST_NOATIME (1024) and ST_NODIRATIME (2048) too.
+        let flags = 0x20 | self.m.mnt_flags(l.m) as u64 & (15 | 0xc00);
         for (i, v) in [magic, 4096, blocks, free, free, files, files.saturating_sub(u.inodes), 1, 255, 4096, flags].iter().enumerate() {
             b[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
         }
