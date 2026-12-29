@@ -133,3 +133,10 @@ what the reference refused) went with those engines, which were removed in Decem
 - A threat model, a map of the attack surface, and a written review of each `unsafe` block.
 - Coverage-guided fuzzing of the file system, image unpacking, ELF loading, system calls, HTTP and the log's decoding.
 - `--multi` with real images under the hostile tests.
+- Points of the first outside review that the code and its tests don't decide, and that no test compares with Linux
+  (`SECURITY_REVIEW.md` §5): shifts by 32 and more given in the X register of a filter program, and strict mode with amd64's
+  numbers only (K4); `boot_id` in copies (K8); mounts on `/proc/1`, a read-only remount with writable mappings left, `dev`
+  after 2^32 mounts, `TIOCGPTPEER` with a private devpts (K9).
+- Tests in the suite for what agreed with Linux when it was run by hand on 29 December 2026 (`SECURITY_REVIEW.md` §5): closing
+  an unlinked open file under a watch on its directory (K5); `mlockall(0)`, `utimes` with bad microseconds, `ioprio`, `futex`
+  wake 0 (K8); set-id bits after refused calls (K9); `arch_prctl` with a bad address (N5).
