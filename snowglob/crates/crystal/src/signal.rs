@@ -98,7 +98,7 @@ impl Machine {
     pub(crate) fn no_more_queued(&self, pid: Pid) -> bool {
         let Some(of) = self.procs.get(pid) else { return false };
         let mut limit = of.rlimits.get(11).map_or(u64::MAX, |r| r.0);
-        // The control of a test (PK_SIGPENDING=1), with the check in `sys_tgkill`: the limit is kept and not applied.
+        // The control of a test (PK_SIGPENDING=1): the limit is kept and not applied.
         if snowglob_flurry::mem::switch("PK_SIGPENDING").is_ok() {
             limit = u64::MAX;
         }
@@ -820,7 +820,7 @@ impl K<'_> {
         if tgid > 0 && self.rp(tgid as u32) != Ok(pid) {
             return Err(Errno::ESRCH);
         }
-        let t = self.m.procs.get(pid).ok_or(Errno::ESRCH)?;
+        self.m.procs.get(pid).ok_or(Errno::ESRCH)?;
         let (me, mine) = (self.proc(), self.creds());
         let their = &self.m.tasks.get(tid).ok_or(Errno::ESRCH)?.creds;
         // Threads of one process signal each other whoever each of them is by now.
@@ -831,18 +831,7 @@ impl K<'_> {
             return Err(Errno::EPERM);
         }
         let s = info.unwrap_or(SigInfo { sig, code: SI_TKILL, pid: me.pid, uid: mine.ruid(), val: 0 });
-        // RLIMIT_SIGPENDING, for those that queue; counted by process, not by user.
-        if sig >= 32 {
-            let mut max = t.rlimits.get(11).map_or(u64::MAX, |r| r.0);
-            // The control of a test (PK_SIGPENDING=1), with the check in `no_more_queued`: the limit is kept and not applied.
-            if snowglob_flurry::mem::switch("PK_SIGPENDING").is_ok() {
-                max = u64::MAX;
-            }
-            let n = t.pending.queued() + t.threads.iter().filter_map(|t| self.m.tasks.get(*t)).map(|t| t.pending.queued()).sum::<usize>();
-            if n as u64 >= max {
-                return Err(Errno::EAGAIN);
-            }
-        }
+        // RLIMIT_SIGPENDING is `send_sig`'s, by user, after a signal that is only thrown away has gone, as Linux (review 3).
         if sig != 0 && !self.m.send_sig(pid, Some(tid), s) {
             return Err(Errno::EAGAIN);
         }
