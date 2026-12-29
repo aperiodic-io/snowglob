@@ -706,8 +706,15 @@ impl K<'_> {
             if f & (ATIMES | MS_STRICTATIME) == 0 {
                 keep = keep & !ATIMES | m.flags & ATIMES;
             }
+            // The kind of access times that is asked, as Linux reads it, though ours stays noatime: relatime unless noatime is asked,
+            // neither with strictatime, nodiratime besides; as it was if nothing is asked.
+            let asked = match f & (ATIMES | MS_STRICTATIME) {
+                0 => m.flags & ATIMES,
+                _ if f & MS_STRICTATIME != 0 => f & MS_NODIRATIME,
+                _ => (if f & MS_NOATIME != 0 { MS_NOATIME } else { MS_RELATIME }) | f & MS_NODIRATIME,
+            };
             let lost = m.locked & KEPT & !keep;
-            if lost != 0 || m.locked & MS_STRICTATIME != 0 && keep & ATIMES != m.flags & ATIMES {
+            if lost != 0 || m.locked & MS_STRICTATIME != 0 && asked != m.flags & ATIMES {
                 return Err(Errno::EPERM);
             }
             // Someone has it open for writing.

@@ -1522,7 +1522,9 @@ fn the_mounts_say_that_no_atime_moves() {
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     let want =
         "/: noatime\n/: f_flags atime bits 0x400\nmount: 0\n/mnt/a: noatime\n/mnt/a: f_flags atime bits 0x400\nmount strictatime: 0\n\
-                /mnt/b: noatime\n/mnt/b: f_flags atime bits 0x400\natime moved by read: no\n";
+                /mnt/b: noatime\n/mnt/b: f_flags atime bits 0x400\natime moved by read: no\n\
+                locked remount relatime: Operation not permitted\nlocked remount strictatime: Operation not permitted\n\
+                locked remount noatime: 0\nlocked remount none: 0\n";
     assert_eq!((status, out.as_str()), (0, want));
 }
 /// SO_SNDBUF says what is given, not what was asked: a stream takes at least half of it before EAGAIN (Linux doubles a size that is set,

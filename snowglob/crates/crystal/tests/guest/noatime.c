@@ -7,7 +7,9 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sched.h>
 #include <sys/statfs.h>
+#include <sys/wait.h>
 #include <unistd.h>
 static void options(const char *point) {
     FILE *f = fopen("/proc/self/mountinfo", "r");
@@ -45,5 +47,19 @@ int main(void) {
     pread(fd, &c, 1, 0);
     fstat(fd, &b);
     printf("atime moved by read: %s\n", b.st_atime != a.st_atime ? "yes" : "no");
+    fflush(stdout);
+    // In a namespace of its own a copy of a mount is locked, its kind of access times too, as on Linux: asking for another is EPERM,
+    // asking for the same or for none is not.
+    if (fork() == 0) {
+        if (unshare(CLONE_NEWUSER | CLONE_NEWNS)) return printf("unshare: %s\n", strerror(errno)), 1;
+        const struct { const char *name; unsigned long f; } asks[] = {
+            {"relatime", MS_RELATIME}, {"strictatime", MS_STRICTATIME}, {"noatime", MS_NOATIME}, {"none", 0}};
+        for (unsigned i = 0; i < sizeof asks / sizeof *asks; i++) {
+            int r = mount(NULL, "/mnt/a", NULL, MS_REMOUNT | MS_BIND | asks[i].f, NULL);
+            printf("locked remount %s: %s\n", asks[i].name, r ? strerror(errno) : "0");
+        }
+        return 0;
+    }
+    wait(NULL);
     return 0;
 }
