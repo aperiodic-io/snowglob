@@ -74,11 +74,12 @@ note "image built and saved in $(since "$t") s"
 # The same crates for the host, so that neither side fetches anything while it is timed.
 cargo fetch --locked
 
-# The server: no durability, as a CI run throws its machines away; the memory and disk that a build of the workspace needs.
+# The server: no durability, as a CI run throws its machines away; the memory and disk that a build of the workspace needs. The console
+# only for its stats, on this host's loopback: why a copy waits.
 mkdir -m 700 "$W/data"
 "$ENGINE" image load "$W/image.tar" --name dogfood --data "$W/data"
 rm -f "$W/image.tar"
-"$ENGINE" serve --data "$W/data" --durability off --listen "127.0.0.1:$PORT" --image local:dogfood:latest --cpus "$(nproc)" \
+"$ENGINE" serve --data "$W/data" --durability off --console --listen "127.0.0.1:$PORT" --image local:dogfood:latest --cpus "$(nproc)" \
     --memory-mib "${DOGFOOD_MEMORY_MIB:-10240}" --tenant-mib "${DOGFOOD_TENANT_MIB:-13312}" --disk-mib "${DOGFOOD_DISK_MIB:-12288}" \
     --image-mib 4096 > "$W/serve.log" 2>&1 &
 SERVER=$!
@@ -163,6 +164,21 @@ if [ "$SIDES" != bare ] && [ $fails = 0 ]; then
     done < "$W/shards"
     $PY shards "$URL" - dogfood "$@" > "$W/guest-shards.log" 2>&1 || true
     guest_all=$(since "$t")
+    # What the server saw while the shards ran: who waited in line for memory, who went to the disk, what was left.
+    if grep -q "^dogfood: stats" "$W/guest-shards.log"; then
+        echo "::group::the server while the shards ran, every 2 s"
+        grep "^dogfood: stats" "$W/guest-shards.log" || true
+        echo "::endgroup::"
+        awk '/^dogfood: stats [0-9]/ {
+                for (i = 1; i <= NF; i++) {
+                    if ($i == "line") l = $(i + 1) + 0; if ($i == "disk") d = $(i + 1) + 0; if ($i == "left") f = $(i + 1) + 0
+                }
+                if (l > ml) ml = l; if (d > md) md = d; if (n == 0 || f < mf) mf = f; n++
+            }
+            END { if (n) printf "dogfood: while the shards ran: at most %d in line for memory, %d sent to the disk, at least %d MiB left\n", ml, md, mf }' \
+            "$W/guest-shards.log" | tee -a "$W/stats-summary"
+        summary "| the server while the shards ran | | $(sed 's/^dogfood: while the shards ran: //' "$W/stats-summary") |"
+    fi
     i=0
     while IFS= read -r s; do
         i=$((i + 1))
