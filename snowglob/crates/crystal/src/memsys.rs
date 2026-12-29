@@ -104,6 +104,9 @@ impl K<'_> {
                 return Err(Errno::EBADF);
             }
             Some(f)
+        } else if flags & MAP_HUGETLB != 0 && !matches!((flags >> 26) & 0x3f, 0 | 21 | 30) {
+            // As Linux: a size of huge pages that amd64 has none of (2 MiB, 1 GiB or the default) is refused before anything else.
+            return Err(Errno::EINVAL);
         } else {
             None
         };

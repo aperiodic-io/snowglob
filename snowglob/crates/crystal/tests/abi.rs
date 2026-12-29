@@ -1506,8 +1506,8 @@ fn maps_are_shown_to_who_may_look() {
     let status = vm.exec(Spawn { uid: 1000, gid: 1000, ..spawn(&["/t"]) });
     assert_eq!((status, String::from_utf8_lossy(&vm.out).as_ref()), (0, "before: 1\nopened anew: 0\nafter: 0\n"));
 }
-/// What upstream suites found different from Linux (tests/upstream), reduced: the count of getdents64 above an int, and getdents64 on
-/// O_PATH.
+/// What upstream suites found different from Linux (tests/upstream), reduced: the errno of mmap when every bit is set, the count of
+/// getdents64 above an int, and getdents64 on O_PATH.
 #[test]
 fn upstream_suites_differences_are_gone() {
     against_linux("abi_upstream")
