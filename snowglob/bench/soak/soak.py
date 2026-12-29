@@ -12,7 +12,8 @@ Controls, each must be found: --plant wrong     changes a file of a machine behi
                               --plant answer    takes acknowledged state back after a crash (with --kill)
                               leak.patch        a server that leaks 256 KiB with every 20th command
 
-OUT: samples.jsonl (every --every seconds), failures.jsonl, server.log, summary.json. `report` is printed at the end.
+OUT: samples.jsonl (every --every seconds), failures.jsonl, go-test.jsonl (the whole output of each Go round that did not
+end as wanted, the known flake of TestVersion6 included: load.py), server.log, summary.json. `report` is printed at the end.
 The exit code is 0 only if nothing was wrong, lost, left over or growing. Starts the server with an empty environment."""
 import argparse, collections, json, os, random, signal, statistics, subprocess, sys, threading, time, traceback
 
