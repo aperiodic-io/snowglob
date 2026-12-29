@@ -366,6 +366,11 @@ fn out_of_memory_ends_the_one_linux_chooses() {
         assert_eq!((status, String::from_utf8_lossy(&vm.out).into_owned()), (0, want.to_string()));
     }
 }
+/// `/proc/PID/oom_score` is what Linux computes from the memory a process holds and its score; it read 0.
+#[test]
+fn the_score_of_a_process_is_shown() {
+    against_linux("oomscore")
+}
 /// The control of the test above: with nobody chosen (PK_OOMSELF=1), the process that needs the page goes, as before.
 #[test]
 #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]

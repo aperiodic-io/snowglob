@@ -16,6 +16,13 @@ d87413a. With rustc 1.100.1 it finds 20 places, new lints of that version (`clip
 `tests/power.rs` among them. Reproduce, from `snowglob/`, with the pinned toolchain:
 `cargo clippy --release -p snowglob-storage --features tape --lib --tests -- -D warnings`.
 
+## A score raised without the right can't be lowered back (29 December 2026, sec3 after 4dbdf7a4, open)
+
+A process that raises its own `oom_score_adj` (say from 0 to 500) and then lowers it again (to 0) is refused with `EACCES`, where Linux
+allows it down to the floor last set by a process with `CAP_SYS_RESOURCE` (`oom_score_adj_min` in `fs/proc/base.c`, 0 when nobody set
+one). Ours compares with the current score instead. Storing the floor changes the layout of stored machines, so it waits for a change
+that changes it anyway. To reproduce: write 500 and then 0 to `/proc/self/oom_score_adj` as a user without the right; Linux takes both.
+
 ## `a_program_that_cuts_its_memory_to_pieces_lives` can miss its 40 s limit on a slow host (29 December 2026, main 5c33b720, open)
 
 The guest of `crates/base-server/tests/mapped.rs` maps 22 areas of 24 MiB and unmaps every other page until it is refused, about 67,000 calls, against a fixed limit of 40 s (`mapped.rs:138`). On a 4-CPU host running as root it took 36 to 40 s and failed in some runs on every commit tried, back to before the watchdog change 2bce97c2; on another 4-CPU host without root it takes about 7 s. A failing run ends at 40.3 s with the guest silent (`...; 40.0 s; ""`). Why the first host is five times slower is not found yet. To reproduce: `cargo test --release -p snowglob-base-server --test mapped a_program_that_cuts_its_memory_to_pieces_lives`, three times.

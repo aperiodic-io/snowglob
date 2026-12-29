@@ -126,7 +126,8 @@ licences() {
 # The landing process stays in the private repository: in the published tree its test is said to be missing, not passed.
 queue() {
     python3 -I scripts/affected.py --self-test && python3 -I scripts/commit-msg-test.py || return
-    if [ -f scripts/queue-test.py ]; then python3 -I scripts/queue-test.py; else echo "NOT RUN: scripts/queue-test.py: all: not in this tree"; fi
+    if [ -f scripts/queue-test.py ]; then python3 -I scripts/queue-test.py; else echo "NOT RUN: scripts/queue-test.py: all: not in this tree"; fi || return
+    if [ -f scripts/land-test.py ]; then python3 -I scripts/land-test.py; else echo "NOT RUN: scripts/land-test.py: all: not in this tree"; fi
 }
 advisories() {
     cargo deny --version > /dev/null 2>&1 || { echo "cargo-deny is not installed: cargo install --locked cargo-deny"; return $SKIPPED; }
