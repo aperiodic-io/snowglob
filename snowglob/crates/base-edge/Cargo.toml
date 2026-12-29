@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 description = "What a client talks to: HTTP, the door, keys, the front of tenants, and requests checked once into types that can't be wrong"
 
+[features]
+# For tests only: the switches of `snowglob_flake::switch`, such as PK_FOREIGNKEY=1.
+hostile = ["snowglob-flake/hostile"]
+
 [dependencies]
 # For foreign (the one door for what a confined process writes) and guest_thread; it brings snowglob-flake, without features, for its switches.
 snowglob-dome.workspace = true
