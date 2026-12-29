@@ -369,7 +369,7 @@ Sizes seen there, through a proxy: a small npm install read 0.35 MB over 3 conne
 
 ## Hooks in the server (step 3, not begun)
 
-Waits until the architecture (`lab/architecture.md`) is settled. All code goes into a new file, `crates/base-server/src/outbound.rs`; existing files get only this:
+Waits until the architecture is settled. All code goes into a new file, `crates/base-server/src/outbound.rs`; existing files get only this:
 
 1. `Cargo.toml`: the dependency on `snowglob-net`.
 2. `main.rs`: the subcommand `net-broker`, which calls `snowglob_net::process::main`; the options `--network PATH` (the operator's file, or a directory with `TENANT.json`), `--network-state DIR`,

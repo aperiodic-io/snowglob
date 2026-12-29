@@ -127,9 +127,9 @@ Not counted as wrong, by the rule above: 1,793 and 1,766 disks were compared wit
 | a page damaged after a quiet second | 6,362: 0 | 6,384: 0 | 5,951: 0 | 5,969: 0 |
 | the oldest thing missing, ms before the loss of power | 4 | 5 | 6 | 16 |
 
-  Before, the search came from c6e9ebb5 onto ed996829 unchanged; the server's code is that of main. One run per side couldn't tell whether `files` now loses more; five rounds in turn, seeds 13 and 14 each, on the same machine with nothing else running, say it doesn't. Wrong with a cut and a damaged page, seeds 13 and 14 together, round 1 to 5: before 20, 23, 25, 32, 21 (121 of 86,280 disks); now 22, 31, 22, 15, 24 (114 of 84,920). The oldest thing missing was at most 31 ms old before and 36 ms now, within D2.1's half second; with only a cut, or only damage, 0 on both sides. Logs and commands: arch/storage/results/2026-12-28. All that was missing had been acknowledged at most 16 ms before the loss of power, together with damage of the newest pages: the case D2.1 of [the contract](lab/storage-contract.md), which can't be noticed. The counts vary from run to run, because what is cut are recordings of a server that runs in real time: a review had 91 wrong at seed 13 alone on 65afb40c, the oldest 9 ms, where this run had 67 and 8. The test asserts that none is wrong, so with damage (`SNOWGLOB_SEARCH` set) it fails, on both stores and both sides; in the suite it runs without damage and passes.
+  Before, the search came from c6e9ebb5 onto ed996829 unchanged; the server's code is that of main. One run per side couldn't tell whether `files` now loses more; five rounds in turn, seeds 13 and 14 each, on the same machine with nothing else running, say it doesn't. Wrong with a cut and a damaged page, seeds 13 and 14 together, round 1 to 5: before 20, 23, 25, 32, 21 (121 of 86,280 disks); now 22, 31, 22, 15, 24 (114 of 84,920). The oldest thing missing was at most 31 ms old before and 36 ms now, within D2.1's half second; with only a cut, or only damage, 0 on both sides. All that was missing had been acknowledged at most 16 ms before the loss of power, together with damage of the newest pages: the case D2.1 of [the contract](STORAGE_CONTRACT.md), which can't be noticed. The counts vary from run to run, because what is cut are recordings of a server that runs in real time: a review had 91 wrong at seed 13 alone on 65afb40c, the oldest 9 ms, where this run had 67 and 8. The test asserts that none is wrong, so with damage (`SNOWGLOB_SEARCH` set) it fails, on both stores and both sides; in the suite it runs without damage and passes.
 
-The proposal that would replace all this: [store-chain.md](lab/store-chain.md).
+A proposal that would replace all this, a log that is the only witness, is modelled in [verify/chain](../verify/chain/README.md).
 
 ## Tests
 
@@ -141,7 +141,7 @@ The proposal that would replace all this: [store-chain.md](lab/store-chain.md).
 * The server's `each_call_to_the_disk_fails_tree`: one or more calls fail, or one read is outdated (`SNOWGLOB_DISK_CASE="Stale N 1"`).
 * arch/hosts/damage: eleven kinds of damage to the directory of a stopped server, for both formats.
 
-Measurements are in [arch-state.md](lab/arch-state.md). What the notes cost, 26 December 2026, `examples/commits.rs`, 15 alternating rounds of 3 s, medians, one virtual
+What the notes cost, 26 December 2026, `examples/commits.rs`, 15 alternating rounds of 3 s, medians, one virtual
 machine: one writer 9,497 commits/s with them and 9,658 without, p50 93 and 91 µs, p99 277 and 279; eight writers 14,892 and 15,765, p50 463 and 434, p99 1,434 and 1,364; one
 that rests 5 ms after each commit p50 410 and 405, p99 975 and 989. The 5% with eight writers buy that nothing acknowledged is missed without a word.
 

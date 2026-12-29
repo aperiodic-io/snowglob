@@ -2,7 +2,7 @@
 
 What an AI agent does in a sandbox, without the model: look around, edit files, run Python, pytest, git and Postgres, delete
 the wrong thing, rewind, try three fixes in parallel, keep one. The same 22 commands and three branches on every backend; every output is
-compared with a reference run (`expected.json`). Results: [architecture notes](../../docs/lab/architecture.md), raw data in `results/`.
+compared with a reference run (`expected.json`). Results: [RESULTS.md](RESULTS.md), raw data in `results/`.
 
 ```sh
 ./setup.sh                                          # root, x86-64 Ubuntu 24.04; builds snowglob, fetches the rest into .cache/
@@ -65,7 +65,7 @@ it needs to know beforehand which step is risky. snowglob's `undo` does not.
 
 ## The set `real`: Django
 
-The sessions of [agent-workload.md](../../docs/lab/agent-workload.md) on Django 6.1.4 (BSD-3-Clause, from its PyPI source archive, pinned by SHA-256). It is the
+The sessions of [WORKLOAD.md](WORKLOAD.md) on Django 6.1.4 (BSD-3-Clause, from its PyPI source archive, pinned by SHA-256). It is the
 yardstick for architectures; the 22-command session above is older and smaller.
 
 ```sh

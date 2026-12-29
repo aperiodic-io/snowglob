@@ -1,6 +1,6 @@
 # When does a forked Postgres beat the usual test isolation?
 
-*A report from before the engines for RISC-V programs were taken out of snowglob in December 2026 ([removal.md](../../docs/lab/removal.md)). Its figures for snowglob, and programs it names that ran on them, belong to commit f9de542c and earlier.*
+*A report from before the engines for RISC-V programs were taken out of snowglob in December 2026. Its figures for snowglob, and programs it names that ran on them, belong to commit f9de542c and earlier.*
 
 ## Preliminary comparison
 

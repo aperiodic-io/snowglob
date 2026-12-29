@@ -18,7 +18,7 @@
 static void put(const char*p,const void*d,size_t n){int f=open(p,O_CREAT|O_TRUNC|O_WRONLY,0644);if(write(f,d,n)!=(ssize_t)n)_exit(9);close(f);}
 
 // Whatever a program writes into the pages it shares with our kernel, its descriptors stay where the calls put them; and any position in a
-// large directory that it asks for has an end. A word there once was the position (see docs/lab/shortcuts.md).
+// large directory that it asks for has an end. A word there once was the position.
 static int forge(void){
   static unsigned char b[65536];int bad=0,n=0;long x;
   put("/tmp/f",b,sizeof b);mkdir("/tmp/big",0755);

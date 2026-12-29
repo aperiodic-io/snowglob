@@ -2,7 +2,7 @@
 
 For everyone who changes this repository, a person or a coding assistant. All of the code is in [snowglob/](snowglob).
 snowglob runs whole Linux programs in small machines that can be copied in milliseconds, on hosts without KVM and without root. It is for the sandboxes of AI agents and for tests that branch from a prepared state. snowglob runs on amd64 Linux only.
-How it works and why: [recommendation.md](snowglob/docs/lab/recommendation.md); every result and decision: [architecture.md](snowglob/docs/lab/architecture.md).
+How it works and why: [DESIGN.md](snowglob/docs/DESIGN.md).
 
 Write the test first, prove what guards a wall where a proof is possible, attack it all the same, measure what claims to be fast, and keep changes small.
 
@@ -47,7 +47,7 @@ What a user or operator can observe gets a test on the real path, in the same pu
 * **Write code that can be proven:** decisions as pure functions without input and output, one owner per state with private fields, one door for each kind of change, foreign values checked in one place and turned into a type that can't be wrong. If going around the door doesn't compile, that's better than a test.
 * A proof replaces neither a test nor an attack.
 
-What is proven and what remains: [verification-work.md](snowglob/docs/lab/verification-work.md) ([reasons and tools](snowglob/docs/lab/verification-plan.md)).
+What is proven, and how to run it: [verify/README.md](snowglob/verify/README.md).
 
 ## Security
 
@@ -99,7 +99,7 @@ Paths below are relative to `snowglob/`.
 | `crates/flurry/CONTRACT.md`, `SURFACE.md` | what Linux may use of the engine. A new public item of `flurry` needs a row there that says why any use of it is safe (`scripts/surface.py`) |
 | `crates/glint` | the one door for lines of the log that a guest or client can cause: use `say!`, not `eprintln!` |
 | `sdk`, `python`, `mcp`, `console` | what users call |
-| `docs/` | reference; `docs/lab` holds reports, which are corrected openly rather than rewritten |
+| `docs/` | reference |
 
 ## Pull requests
 
@@ -123,7 +123,7 @@ Every commit follows the Angular convention:
 ```
 
 * **type**, one of: `feat` (a new feature), `fix` (a bug fix), `docs` (documents only), `style` (formatting, no change of meaning), `refactor` (neither a fix nor a feature; a commit that only moves code is `refactor`), `perf` (faster or smaller), `test` (tests added or corrected), `build` (build, toolchain, packaging, dependencies), `ci` (CI and the queue's checks), `chore` (anything else that doesn't touch the product, such as clearances), `revert`, `merge` (a join, as the queue writes it: `merge(queue): join <hash>: <subject>`).
-* **scope**: the crate or area the change is in, as named in the layout: `flake`, `flurry`, `fs`, `crystal`, `net`, `dome`, `pk`, `base-server`, `storage`, `mold`, `scene`, `glint`, `seal`, `base-edge`, `base-sched`, `sdk`, `python`, `mcp`, `console`, `queue`, `verify`, `tests`, `docs`, and `agents` (this file) and `clearances` (`docs/lab/clearances.txt`). Leave it out only when the change has no single home.
+* **scope**: the crate or area the change is in, as named in the layout: `flake`, `flurry`, `fs`, `crystal`, `net`, `dome`, `pk`, `base-server`, `storage`, `mold`, `scene`, `glint`, `seal`, `base-edge`, `base-sched`, `sdk`, `python`, `mcp`, `console`, `queue`, `verify`, `tests`, `docs`, and `agents` (this file) and `clearances`. Leave it out only when the change has no single home.
 * **subject**: imperative, lower case, no full stop (`fix(crystal): refuse MADV_DONTFORK with EINVAL`). Its length isn't limited.
 * **body**: what changed and why, and which test failed first (see "Test first").
 * **footer**: `BREAKING CHANGE: ` and what a user or operator must do, for a change that breaks the API, the stored format or a flag; `Fixes #N` or `Refs #N` for issues; trailers such as `Co-Authored-By:` last.

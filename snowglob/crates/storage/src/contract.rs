@@ -1,4 +1,4 @@
-//! What every engine of storage promises, in the shape of Rust. The rules (A1 and so on) are in docs/lab/storage-contract.md, and they
+//! What every engine of storage promises, in the shape of Rust. The rules (A1 and so on) are in docs/STORAGE_CONTRACT.md, and they
 //! count; this file only gives them their shape. Both engines have it: the log of `--store files` (`wal::Wal`) and the writing threads of
 //! `--store tree` (`staged::Staged`).
 //!

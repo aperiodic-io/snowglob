@@ -4,7 +4,7 @@ The parts of snowglob (to be published as snowglob) have names, as gVisor's do (
 globe, a small world under glass that nothing gets out of.
 
 The crates carry these names since 28 December 2026 (`snowglob-crystal` in `crates/crystal`, `snowglob_crystal::` in code). Reports and results from
-before (`docs/lab`, `arch/`, `bench/`) say the old ones, which stand in brackets below; `scripts/rename/crates.py` made the change, and brings
+before (`arch/`, `bench/`) say the old ones, which stand in brackets below; `scripts/rename/crates.py` made the change, and brings
 a branch from before over.
 
 | Name | The part | Crates and files today | Why the name |

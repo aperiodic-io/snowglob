@@ -154,7 +154,7 @@ A sample of public threads, not a count. GitHub's API was not available, so issu
 1. **Isolation someone else has checked.** An independent review, a threat model, a disclosure address. *Open.*
 2. **Outbound network that works, off by default,** with an allowlist by domain and secrets added outside the machine. Vercel, Cloudflare, Sprites and Freestyle document this. *Open:
    planned; credential injection is not on the roadmap.*
-3. **The tools agents use:** `git`, `pip`, `npm`/Node, `pytest`, compilers, a browser. Any OCI image for amd64. *Done as far as tried: [arch-popular-images.md](lab/arch-popular-images.md).*
+3. **The tools agents use:** `git`, `pip`, `npm`/Node, `pytest`, compilers, a browser. Any OCI image for amd64. *Done as far as tried.*
 4. **State that never gets lost:** fork, pause and undo that survive a server crash and show the same processes before and after.
 5. **Hard limits and clean interrupts** for memory, processes, disk, output and time. *Open.*
 6. **Fresh identity in every fork:** new random seed (exists by default), and a documented way to rotate or withhold secrets.

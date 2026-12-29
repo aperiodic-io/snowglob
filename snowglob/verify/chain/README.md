@@ -1,6 +1,6 @@
 # A model of the proposed log of the store
 
-[chain.rs](chain.rs) belongs to [store-chain.md](../../docs/lab/store-chain.md), which says what it covers and what not. Nothing in the product is like it yet.
+[chain.rs](chain.rs) models a proposed log for the store, in which the log is the only witness. Nothing in the product is like it yet.
 
     rustc -O --edition 2021 -o /tmp/chain chain.rs && /tmp/chain
 

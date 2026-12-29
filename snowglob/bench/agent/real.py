@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Representative agent sessions on Django; see docs/lab/agent-workload.md and PROTOCOL.md.
+"""Representative agent sessions on Django; see WORKLOAD.md and PROTOCOL.md.
 
   real.py expect [--quick]                      record the outputs of the native run
   real.py run BACKEND... [--quick] [-s fix,app] [--rounds N] [--out DIR]    BACKEND: native bwrap gvisor snowglob snowglob-nolog, or ./my_adapter

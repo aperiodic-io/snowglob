@@ -1759,7 +1759,7 @@ pub(crate) fn oom_score(adj: i32, pages: u64, total: u64) -> u64 {
         s.max(0) as u64
     })
 }
-/// Memory that counts itself (docs/lab/simplify.md, 2a): a collection whose size a guest decides is charged by the type that
+/// Memory that counts itself: a collection whose size a guest decides is charged by the type that
 /// holds it (`Weighed`, `WeighedMap`), or it stands here with what bounds it. A new plain one does not pass, whether it is a
 /// field of the machine or of a struct that the machine holds.
 ///

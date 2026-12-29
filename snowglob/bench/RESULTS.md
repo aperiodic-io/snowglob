@@ -1,6 +1,6 @@
 # Results
 
-*A report from before the engines for RISC-V programs were taken out of snowglob in December 2026 ([removal.md](../docs/lab/removal.md)). Its figures for snowglob, and programs it names that ran on them, belong to commit f9de542c and earlier.*
+*A report from before the engines for RISC-V programs were taken out of snowglob in December 2026. Its figures for snowglob, and programs it names that ran on them, belong to commit f9de542c and earlier.*
 
 Competitors to snowglob on one VM without KVM. Snowglob itself is **not** in these tables: its engine is not finished.
 Method and caveats: [README.md](README.md). Tables are generated from the JSON in `results/`; only the text under "Reading" is

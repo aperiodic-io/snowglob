@@ -1,6 +1,6 @@
 # Which popular images run on riscv64
 
-*Kept as a report. The engines for RISC-V programs (JIT and interpreter), exact replay and ARM hosts were taken out in December 2026: snowglob runs `linux/amd64` images now, and which of those work is in [arch-popular-images.md](lab/arch-popular-images.md).*
+*Kept as a report. The engines for RISC-V programs (JIT and interpreter), exact replay and ARM hosts were taken out in December 2026: snowglob runs `linux/amd64` images now.*
 
 Checked in December 2026 on Docker Hub: the 60 most pulled official images, plus images and tools that developers and agents use often.
 "Available" means that the registry has a `linux/riscv64` manifest. ISA levels come from the attributes of every ELF file in the image and,

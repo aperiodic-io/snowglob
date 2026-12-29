@@ -1,6 +1,6 @@
 # snowglob: prior art, numbers, and an honest novelty check
 
-*Read this as a report of its day. The engines for RISC-V programs (JIT and interpreter), exact replay and ARM hosts were taken out in December 2026 ([removal.md](lab/removal.md)); where it compares snowglob with others, it compares that older snowglob.*
+*Read this as a report of its day. The engines for RISC-V programs (JIT and interpreter), exact replay and ARM hosts were taken out in December 2026; where it compares snowglob with others, it compares that older snowglob.*
 
 Compiled 2026-12-24 from primary sources (papers, project READMEs, vendor pages, live endpoints).
 

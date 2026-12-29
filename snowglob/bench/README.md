@@ -2,7 +2,7 @@
 
 Runs competitors to snowglob on one machine without KVM, checks every output, and writes the results as JSON and Markdown.
 Snowglob's own engine isn't measured here; its adapter would be one more, and the one there was (`bench/embed`) went with the engines for RISC-V programs in
-December 2026 ([removal.md](../docs/lab/removal.md)). Results: [RESULTS.md](RESULTS.md).
+December 2026. Results: [RESULTS.md](RESULTS.md).
 
 ## Run it
 

@@ -1,4 +1,4 @@
-//! A model of the proposal in docs/lab/store-chain.md: the log is the only witness. It tries every order of steps for small sizes: writes that
+//! A model of a proposed log for the store: the log is the only witness. It tries every order of steps for small sizes: writes that
 //! arrive or not, a kill or a loss of power at any moment, also while the store starts, and one damaged block. No code of the store is in here.
 //!
 //!     rustc -O --edition 2021 chain.rs && ./chain            nothing may be found, then each planted fault must be

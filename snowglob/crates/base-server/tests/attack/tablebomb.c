@@ -1,4 +1,4 @@
-// Attack 1 on faults' account (arch-faults purse.rs/layout.rs): confined-process PAGE TABLES are host
+// Attack 1 on the accounting of faults (purse.rs, layout.rs): confined-process PAGE TABLES are host
 // memory the purse never charges. layout.rs `pages_used()` = mem_used + (fs memory+bytes)/4096 - before:
 // guest program pages and file pages ONLY. A guest that touches one page per wide stride forces one fresh
 // last-level page-table page (4 KiB) per touched page -- and a PMD/PUD page per larger stride -- so the

@@ -3,7 +3,7 @@
 
 OLD and NEW are `snowglob` programs, DIR is for data; an image store of earlier runs in DIR/blobs is used again. The old one stores a session
 with a Python that remembers a number, files, a snapshot and a copy, and ends: in order, or killed. The new one has to know all of it, and
-so does the old one afterwards. JIT is a program from before the engines for RISC-V were taken out (removal.md), built as was the default
+so does the old one afterwards. JIT is a program from before the engines for RISC-V were taken out, built as was the default
 then: the new one must refuse its directories without a change, and it must be able to go on with them itself."""
 import hashlib, json, os, re, shutil, signal, socket, subprocess, sys, time, urllib.error, urllib.request
 

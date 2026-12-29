@@ -84,7 +84,7 @@ fn no_landlock_no_server() {
 }
 
 /// The operator hears at the start how far Landlock guards the files: the host's version decides what it sees (emptying a file from 3 on,
-/// ports from 4, signals and sockets of others from 6), and a server without any says so in other words (security-layers.md, A4).
+/// ports from 4, signals and sockets of others from 6), and a server without any says so in other words.
 /// The control is a host whose Landlock is hidden: there the version may not be named, or the line would be said whatever was reached.
 #[test]
 fn the_landlock_version_is_told() {

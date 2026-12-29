@@ -2,7 +2,7 @@
 //!
 //! Each question is asked in a child process of its own, since most answers cannot be taken back (a filter, file rules)
 //! and some end the process. A version number proves nothing: distributions add features to old kernels, and
-//! containers take them away from new ones. What each feature is for: docs/lab/host-kernels.md.
+//! containers take them away from new ones.
 use std::fmt;
 use std::io;
 

@@ -1,4 +1,4 @@
-"""The sessions of docs/lab/agent-workload.md, on Django. Nothing here calls a model; the commands are fixed.
+"""The sessions of WORKLOAD.md, on Django. Nothing here calls a model; the commands are fixed.
 
 A session is a function that gets `s` and calls:
   s.x(cls, command)          run it; cls: read edit git search list python test pip sql http

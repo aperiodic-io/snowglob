@@ -2,7 +2,7 @@
 //! The fields are private and every change is a function from the old value to a new one, so the rules are all here and a
 //! proof that no change gains a right Linux would not give has one place to look. What a change does to anything else of
 //! the process (dumpable, the signal at the parent's death) is the caller's, decided from the old value and the new one.
-//! The plan for moving this from `Proc` to the thread is `docs/lab/arch-conformance-creds.md`.
+//! It is planned to move this from `Proc` to the thread.
 use crate::caps::Caps;
 use crate::codec;
 use snowglob_fs::{cap, Cred, Errno, IdMap};

@@ -1,4 +1,4 @@
-//! A3 of docs/lab/storage-contract.md: whoever tells anybody outside of a change has waited for it first. A process that hands changes
+//! A3 of docs/STORAGE_CONTRACT.md: whoever tells anybody outside of a change has waited for it first. A process that hands changes
 //! to `Staged` and says "told N" only after `commit` returned true is killed at a random moment, again and again. Each start must find
 //! every machine at a state that it was told of or later.
 //!

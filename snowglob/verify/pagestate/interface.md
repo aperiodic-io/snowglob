@@ -14,7 +14,7 @@
 
 ## The proposal
 
-Step 2d of `docs/lab/simplify.md` (on the main branch), from [plan 4.1](../../docs/lab/verification-plan.md). One side (native) writes the code, the other (host kernels) the specification; the other approves and plants faults. Changed on 25 December after the other side's specification (`specification.md` in this folder, a755059d), which goes first where the two differ. The code starts when 2b (shortcuts that expire by themselves) is on the main branch, as both change the same files.
+Changed on 25 December after the specification (a755059d), which goes first where the two differ.
 
 **Done when:** nothing outside of `pagestate.rs` can change the frame behind a private page, or take the right to write, without whoever remembers the old place being told. Going around it doesn't compile.
 
