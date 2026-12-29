@@ -366,7 +366,8 @@ impl K<'_> {
     /// namespace. A root of a user namespace of its own does not keep them, as Linux's capable() asks
     /// for the capability over the whole machine here, not only in the namespace.
     pub fn drop_suid(&mut self, ino: Ino) {
-        if self.cred().has_all(cap::FSETID) {
+        // The control of `set_id_bits_after_calls` (abi.rs): PK_SETIDKEPT=1 leaves them.
+        if self.cred().has_all(cap::FSETID) || snowglob_flurry::mem::switch("PK_SETIDKEPT").is_ok() {
             return;
         }
         let Ok(st) = self.m.fs.stat(ino) else { return };
