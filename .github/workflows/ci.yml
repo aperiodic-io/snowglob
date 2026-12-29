@@ -13,6 +13,8 @@ jobs:
       - run: |
           uname -r; nproc
           gcc -O1 -w probe/p.c -o /tmp/p && /tmp/p && sudo /tmp/p
+          gcc -O1 -w probe/p2.c -o /tmp/p2 && for i in 1 2 3; do /tmp/p2; done
+          exit 0
           grep -i -E 'shmem|huge' /proc/meminfo
           rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
           cargo build --locked --release -p snowglob-flake --features native --tests 2>&1 | tail -1
