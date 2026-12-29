@@ -372,6 +372,11 @@ fn out_of_memory_ends_the_one_linux_chooses() {
 fn what_is_answered_yes_happens() {
     against_linux("promises")
 }
+/// At the limit of queued signals one that is only thrown away is accepted, as Linux, which drops it before it counts.
+#[test]
+fn an_ignored_signal_at_the_limit_is_accepted() {
+    against_linux("sigignored")
+}
 /// The control of the test above: each switch takes one effect away, which the test must notice on its own line.
 #[test]
 #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
