@@ -20,7 +20,6 @@ projects, where hardware virtualization is faster. Sleeping databases remain a f
 | A | git, pip, pytest, node | kernel, runtimes | each runs its own smoke test |
 | A | outbound network behind an explicit allowlist, off by default | kernel, server | `pip install` and `git clone` work, everything else is refused |
 | A | secrets that stay outside the machine, added to allowed requests on the host | net | a guest can use a key but never read it |
-| A | endpoint compatible with E2B's client library (to be decided) | open | its own examples run unchanged |
 | B | plugins for pytest, Vitest/Jest and any command | testkit | each test gets its own `DATABASE_URL` |
 | A B | benchmarks: `crates/crystal/examples/fork.rs`, agent loop with rewind, against containers | integration | one command reproduces them on a quiet machine |
 
