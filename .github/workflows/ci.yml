@@ -160,3 +160,34 @@ jobs:
           sudo -E env PATH="$PATH" HOME="$HOME" sh -c 'ulimit -c 0; exec packaging/try.sh' || rc=$?
           if [ $rc = 77 ]; then echo "try.sh: NOT RUN here (Docker or root does not work on this runner)"; exit 0; fi
           exit $rc
+
+  # snowglob's own build and tests in a snowglob machine, as proof of what it is for: CI that branches from a prepared state.
+  # scripts/dogfood.sh builds the workspace once in a machine, copies the machine once per shard and runs the shards at
+  # the same time, and does the same on the bare runner, so that the two can be compared. The machine's engine is snowglob
+  # of main, never of the pull request: a change that breaks snowglob can't break its own run. Reports, doesn't gate, until
+  # it is seen as stable as `test` over several runs.
+  dogfood:
+    needs: lint
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false, ref: main, path: engine }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m; df -h . /tmp
+          echo "engine: main at $(git -C ../engine rev-parse HEAD)"
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: engine/snowglob, key: dogfood-engine, save-if: "${{ github.event_name != 'pull_request' }}" }
+      - name: The engine, from main
+        working-directory: engine/snowglob
+        run: cargo build --locked --release -p snowglob-base-server --bin snowglob
+      - name: Build and tests, bare and in a machine
+        run: |
+          ulimit -c 0
+          timeout -k 20 50m sh scripts/dogfood.sh ../engine/snowglob/target/release/snowglob
