@@ -78,6 +78,7 @@ model) command -v java > /dev/null && [ -d "${SNOWGLOB_VERIFY_TOOLS:-$HOME/.cach
     h "control, freed frames are used again at once" python3 -I ../../verify/pages/trace.py "$F"
     rm -f "$F";;
 evil) t 0 "prepared processes go with their plan" $PK plans
+    for m in file other; do t 0 "a page of a file is punched while its process sleeps, and its frame is somebody else's: $m" $PK run $R 2 -- punch 2000 $m; done
     t 0 "no confined process outlives ours" $PK orphans 100
     t 0 "free memory goes back to the host" $PK grow $R
     t 0 "nothing made from an unreadable page comes out" $PK unread $R
@@ -155,6 +156,7 @@ control) t 2 "control, freed frames back to the host at once" env PK_TRIM=1 PK_N
     t 2 "control, the clock read as our vDSO once did: counter first, then the time that belongs to it" $PK rest $R clock old
     h "control, free memory is kept" env PK_NOTRIM=1 $PK grow $R
     t 2 "control, freed frames used at once" env PK_NOLIMBO=1 $PK run $R 4 -- evil unmap
+    t 2 "control, a page of a file that moved is kept, and its frame is another file's" env PK_KEEPSTALE=1 $PK run $R 2 -- punch 2000 file
     t 2 "control, the host callback without unmaps" env PK_NODONE=1 $PK hostdrop $R 4
     t 2 "control, read(2) sees files as they were at open" env PK_OLDFILE=1 $PK hostdrop $R 4 hostread
     t 2 "control, used processes for anybody" env PK_DIRTY=1 $PK heir $R 4
