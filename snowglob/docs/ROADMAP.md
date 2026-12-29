@@ -43,8 +43,8 @@ This tree: kernel, server (real machines behind the API, fork, streaming fix).
 Done and merged: fs, oci, lab, console, research, mmu, postgres, pgfast, store, sdk, compat, runtimes.
 
 ## Milestones
-The first list and its numbers belonged to the engines for RISC-V programs, which are gone since December 2026 ([removal.md](lab/removal.md)).
-Python, stock Postgres, Node and the usual package managers run natively; what was checked is in [architecture.md](lab/architecture.md).
+The first list and its numbers belonged to the engines for RISC-V programs, which are gone since December 2026.
+Python, stock Postgres, Node and the usual package managers run natively.
 Open: the budgets in PERF.md measured again on a quiet machine, and the release gate below green.
 
 ## After the focus items, in order

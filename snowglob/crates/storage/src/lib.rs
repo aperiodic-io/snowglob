@@ -1,4 +1,4 @@
-//! What snowglob stores, and how. [`contract`]: what every engine promises (docs/lab/storage-contract.md). The two engines: [`wal`] and
+//! What snowglob stores, and how. [`contract`]: what every engine promises (docs/STORAGE_CONTRACT.md). The two engines: [`wal`] and
 //! [`image`], the log and the files of machines of `--store files`; [`tree`] with [`staged`], machines as references to stored pages,
 //! `--store tree`. [`model`] (a feature): a disk that loses power, for tests.
 //!

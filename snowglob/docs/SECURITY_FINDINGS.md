@@ -1,8 +1,8 @@
 # Security findings: what is open, and what was closed
 
 **This is not a security sign-off.** It lists every fault we know of that touches security, isolation, durability or the fair
-sharing of a server, with what it can reach and what is planned. Two outside reviews ([outside-review.md](lab/outside-review.md),
-[outside-review-2.md](lab/outside-review-2.md)) and our own attacks found them. To report a new one, see the repository's
+sharing of a server, with what it can reach and what is planned. Two outside reviews and our own attacks found
+them. To report a new one, see the repository's
 `SECURITY.md`.
 
 The rules each entry refers to are those of [AGENTS.md](../../AGENTS.md):
@@ -126,7 +126,7 @@ root, and says "not run" otherwise); `Dial::run` or the helper's resolver keepin
 | Memory with cheap copies, `PageMap` and `Frame` | 2, 6 | — | `fuzz/memmodel`: 71 million random operations against a model, 4 threads (passed; random with fixed seeds, no sanitizers) |
 
 The fixes for the engines of RISC-V programs and the JIT (a clone could run code another clone wrote; a fast verifier accepted
-what the reference refused) went with those engines, which were removed in December 2026 ([removal.md](lab/removal.md)).
+what the reference refused) went with those engines, which were removed in December 2026.
 
 ## Not done
 

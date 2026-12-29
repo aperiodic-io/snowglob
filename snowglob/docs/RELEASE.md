@@ -6,8 +6,8 @@ Everything here runs on our own machines and stays there: no script uploads anyt
 `cargo build --release -p snowglob-base-server` builds the program `snowglob` as `target/release/snowglob`. With `--target x86_64-unknown-linux-musl` (needs
 `musl-tools`) it is static and runs on hosts with an older C library than the build machine's. snowglob is for amd64 only ([PORTING.md](PORTING.md)).
 
-Installing is in [INSTALL.md](INSTALL.md), running it in [OPERATING.md](OPERATING.md). Which kernels and
-distributions were tried: [host-kernels.md](lab/host-kernels.md); other targets: [PORTING.md](PORTING.md).
+Installing is in [INSTALL.md](INSTALL.md), running it in [OPERATING.md](OPERATING.md). Hosts and
+other targets: [PORTING.md](PORTING.md).
 
 ## Versions
 `snowglob version` prints the engine version, `snowglob-PACKAGE/native-FINGERPRINT` with a hash over the sources of the mem, cpu, fs and kernel crates,

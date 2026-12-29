@@ -539,7 +539,7 @@ pub mod pull {
 
     /// Who the starter and its helpers are when the server is root: the user and the group that the kernel calls overflow, which
     /// own nothing. Root without capabilities still owns root's files, and the helper may read in `/etc` (a review of pull request
-    /// 101, A). Another service of the host that runs as this user can reach what the helper writes; see docs/lab/image-helper.md.
+    /// 101, A). Another service of the host that runs as this user can reach what the helper writes.
     pub const NOBODY: u32 = 65534;
 
     /// Make the directories a helper writes in its own as well as the server's. A server that is not root and its helpers are one

@@ -1,6 +1,6 @@
 # Serverless Postgres on snowglob
 
-*A report from before the engines for RISC-V programs were taken out of snowglob in December 2026 ([removal.md](../docs/lab/removal.md)). Its figures for snowglob, and programs it names that ran on them, belong to commit f9de542c and earlier.*
+*A report from before the engines for RISC-V programs were taken out of snowglob in December 2026. Its figures for snowglob, and programs it names that ran on them, belong to commit f9de542c and earlier.*
 
 Measurements and preparation for running `postgres:17-alpine` (linux/riscv64) asleep as data. **Measured on snowglob: `forks.md`.**
 All other numbers here come from qemu-user and native PostgreSQL on a development machine.

@@ -25,6 +25,6 @@ Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions are under
 | use it over HTTP | [snowglob/docs/HTTP_API.md](snowglob/docs/HTTP_API.md) |
 | keep a server running | [snowglob/docs/OPERATING.md](snowglob/docs/OPERATING.md) |
 | know what it can't do | [snowglob/docs/LIMITS.md](snowglob/docs/LIMITS.md) |
-| know how it works and why | [snowglob/docs/lab/recommendation.md](snowglob/docs/lab/recommendation.md) |
+| know how it works and why | [snowglob/docs/DESIGN.md](snowglob/docs/DESIGN.md) |
 | change it | [AGENTS.md](AGENTS.md) |
 | report a security issue | [SECURITY.md](SECURITY.md) |

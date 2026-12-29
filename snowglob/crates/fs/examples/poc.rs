@@ -1,4 +1,4 @@
-//! Data-structure bake-off behind docs/lab/fs.md. `cargo run --release -p snowglob-fs --example poc`
+//! Data-structure bake-off for the file system. `cargo run --release -p snowglob-fs --example poc`
 #![allow(dead_code)]
 use std::hint::black_box as bb;
 use std::sync::Arc;

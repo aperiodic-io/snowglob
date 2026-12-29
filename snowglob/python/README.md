@@ -1,6 +1,6 @@
 # Fast Python commands for agents
 
-*A report from before the engines for RISC-V programs were taken out of snowglob in December 2026 ([removal.md](../docs/lab/removal.md)). Its figures for snowglob, and programs it names that ran on them, belong to commit f9de542c and earlier.*
+*A report from before the engines for RISC-V programs were taken out of snowglob in December 2026. Its figures for snowglob, and programs it names that ran on them, belong to commit f9de542c and earlier.*
 
 An agent runs `python -m pytest -q` again and again, and each time a new interpreter imports pytest. This directory measures where that time
 goes and has a prototype that removes most of it: an interpreter that has done its imports is **frozen** in the template, and `python`

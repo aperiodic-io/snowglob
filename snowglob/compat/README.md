@@ -1,8 +1,8 @@
 # Linux compatibility suite
 
-**mote can't run this suite any more.** Its programs and expected results are for riscv64, and the engines for them were taken out in December 2026
-([removal.md](../docs/lab/removal.md)). It still runs on qemu-user and on a riscv64 kernel. Our kernel is compared with Linux by `crates/crystal/tests/abi.rs`
-and the suites of [arch-conformance.md](../docs/lab/arch-conformance.md), with amd64 programs.
+**mote can't run this suite any more.** Its programs and expected results are for riscv64, and the engines for them were taken out in December 2026.
+It still runs on qemu-user and on a riscv64 kernel. Our kernel is compared with Linux by `crates/crystal/tests/abi.rs`
+and by conformance suites with amd64 programs.
 
 Tests with committed expected results for programs that mote must run unmodified. The kernel is not
 needed to work on them: everything here also runs on qemu-user, and the expected results were taken

@@ -1,6 +1,6 @@
 # What popular software needs from mote
 
-*A report from before the engines for RISC-V programs were taken out of mote in December 2026 ([removal.md](../docs/lab/removal.md)). Its figures for mote, and programs it names that ran on them, belong to commit f9de542c and earlier.*
+*A report from before the engines for RISC-V programs were taken out of mote in December 2026. Its figures for mote, and programs it names that ran on them, belong to commit f9de542c and earlier.*
 
 Real programs from stock riscv64 images, run on qemu-user as the reference and on mote itself, with every system call recorded.
 

@@ -4,8 +4,8 @@
 rules are in `scripts/perf-gate.py --help`. From outside, with a release server and an open loop: `scripts/outside.py http pg storm`, and
 `density --machines N` or `soak --hours H` for memory.
 
-**The files of numbers in this folder were measured with the engines for RISC-V programs**, which are gone since December 2026
-([removal.md](../lab/removal.md)), and with a gate of their own. They say nothing about snowglob today. Every file names its commit, processor,
+**The files of numbers in this folder were measured with the engines for RISC-V programs**, which are gone since December 2026,
+and with a gate of their own. They say nothing about snowglob today. Every file names its commit, processor,
 load and stolen CPU time. Numbers without these do not belong here.
 
 ## Reading `outside.py`

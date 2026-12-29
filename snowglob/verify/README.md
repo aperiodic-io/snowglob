@@ -1,6 +1,6 @@
 # Formal verification
 
-What is proven about snowglob, piece by piece, and how to run it. The plan: [verification-work.md](../docs/lab/verification-work.md).
+What is proven about snowglob, piece by piece, and how to run it.
 A piece says for which file, which sizes and under which [assumptions](ASSUMPTIONS.md) it holds. Nobody can say from this that snowglob as a whole is verified.
 
 | Folder | What it shows | Tool | Step of `check.sh` |

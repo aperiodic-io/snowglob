@@ -2,7 +2,7 @@
 //!
 //! A change is handed over with the pages that are new since the last time, and gets its place at once. A few threads write what
 //! has come together, in one go and with one wait for the disk. If a machine is ahead of them, only its newest state is written.
-//! Nobody waits for the disk but whoever calls `commit`: A3 of docs/lab/storage-contract.md.
+//! Nobody waits for the disk but whoever calls `commit`: A3 of docs/STORAGE_CONTRACT.md.
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};

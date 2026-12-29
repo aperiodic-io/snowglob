@@ -1,6 +1,6 @@
 # Foreign values: what a confined process or a helper hands our kernel
 
-Item 1 of the [list](../../docs/lab/verification-work.md). A confined process runs guest code, so every word that it can write is chosen by an attacker, also while we read. This page says what is proven about those words, for what sizes, and what is not.
+A confined process runs guest code, so every word that it can write is chosen by an attacker, also while we read. This page says what is proven about those words, for what sizes, and what is not.
 
 **Statement.** For all values of the words and bytes named below, the code named below does not panic, does not read or write outside of the pages of that lane, and gives the value, index, length or position that the table states. This is proven with Kani 0.69.0 for the functions as they are shipped, with the feature `native`, for amd64. It is not a proof about the rest of the kernel.
 

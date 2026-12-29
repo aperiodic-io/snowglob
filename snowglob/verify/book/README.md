@@ -40,5 +40,4 @@ For the third there was no test: `pk rest ... snap` says "10 of 10 copies unchan
 
 **Cost:** a lock and a few lookups for each page mapped. `reads` does a third to a fifth of the steps in the same time (two runs).
 
-The statements (a) and (b) and the first version are from the review (a branch since removed, `results/gate/book-simple`), written at seven places of `Shadow`. It left two points open, a control by a real mistake at the copy of a machine, and private pages within one machine; (c) and (b) as it stands here are the answers.
-Runs: see [arch-native.md](../../docs/lab/arch-native.md).
+The statements (a) and (b) and the first version are from a review, written at seven places of `Shadow`. It left two points open, a control by a real mistake at the copy of a machine, and private pages within one machine; (c) and (b) as it stands here are the answers.

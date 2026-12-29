@@ -1,6 +1,6 @@
 # Forks of a seeded Postgres, on snowglob
 
-*A report from before the engines for RISC-V programs were taken out of snowglob in December 2026 ([removal.md](../docs/lab/removal.md)). Its figures for snowglob, and programs it names that ran on them, belong to commit f9de542c and earlier.*
+*A report from before the engines for RISC-V programs were taken out of snowglob in December 2026. Its figures for snowglob, and programs it names that ran on them, belong to commit f9de542c and earlier.*
 
 Boot and seed the image once, seal it, fork it, and reach every fork by a **new** connection. All numbers are from snowglob (`bench/`),
 on a shared 4-core cloud machine: host CPU time of the thread that runs the fork. The client's own work (SCRAM's 4,096

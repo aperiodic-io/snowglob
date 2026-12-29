@@ -19,7 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TABLE = "snowglob/scripts/affected.txt"
-# The real images are run before a landing for changes to these only (docs/lab/faster-checks.md, step 2); for every other change at night.
+# The real images are run before a landing for changes to these only; for every other change at night.
 IMAGES = {"base-server", "mold", "flurry", "crystal"}
 ALONE = ("tests", "examples", "benches")  # compiled into no other crate
 # What rustc reads besides the crate's own files, and what a build script names with `..` or a test with CARGO_MANIFEST_DIR.

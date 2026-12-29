@@ -1103,7 +1103,7 @@ pub fn env_with_home(img: &snowglob_mold::Image, user: &str) -> Vec<(String, Str
 }
 type Module = (&'static str, &'static str, &'static str, &'static [u8]);
 /// The name of a program that is known to hand out the same random numbers in every copy, from its path and the environment it was
-/// started with. docs/lab/rare-failures.md has the tests.
+/// started with.
 pub(crate) fn repeats(exe: &[u8], env: &[u8]) -> Option<&'static str> {
     // The first one counts, as for the program. The guest can still fake it, and deceives itself.
     let without = |name: &[u8], load: &[u8]| {

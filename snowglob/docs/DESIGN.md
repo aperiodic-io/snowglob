@@ -12,8 +12,8 @@ immutable value: registers, a page map, a filesystem and process tables, all cop
   of the host's; the host process itself sits under seccomp.
 * **No exact repetition.** Programs see the real clock and run in parallel. What is stored is states, not inputs.
 
-How it works, with reasons and numbers: [recommendation.md](lab/recommendation.md). Until December 2026 snowglob ran RISC-V programs through an
-interpreter and a compiler of its own and could repeat a run exactly; what went with them and why: [removal.md](lab/removal.md).
+Until December 2026 snowglob ran RISC-V programs through an
+interpreter and a compiler of its own and could repeat a run exactly; those went in December 2026.
 
 Headline workload: **serverless Postgres** (`postgres:17-alpine`, unmodified), asleep as a value,
 woken by a TCP connection. Second: the Burst HTTP API (python/sh sandboxes for agents).

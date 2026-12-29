@@ -1,4 +1,4 @@
-// Attack 2 on faults' account (arch-faults purse.rs send()/smp.rs send_away): the purse `work()` thread
+// Attack 2 on the accounting of faults (purse.rs send(), smp.rs send_away): the purse `work()` thread
 // pauses/fetches ONE job at a time, and send_away() spins `while !self.rest() { sleep 200us }`. rest()
 // returns true only when every CPU is "away" and the confined processes were retired. A job that is slow
 // to reach rest after freeze -- many threads, each mapping and touching memory -- lengthens the single

@@ -4,7 +4,7 @@
 
 ## What is known
 
-Sources: [AgentCgroup](https://arxiv.org/html/2602.09345) (Claude Code on 144 SWE-rebench tasks, the only one that measures inside the sandbox),
+Sources: [AgentCgroup](https://arxiv.org/html/2602.09345) (a coding agent on 144 SWE-rebench tasks, the only one that measures inside the sandbox),
 [TraceLab](https://arxiv.org/html/2606.30560v1) (4,265 real sessions of 43 developers), [FreeInference](https://arxiv.org/html/2612.11778v1) (12,002 real sessions),
 [SWE-chat](https://arxiv.org/html/2604.20779v1) (6,000 real sessions), [Crab](https://arxiv.org/html/2604.28138v1) and [DeltaBox](https://arxiv.org/html/2605.22781)
 (checkpoints for agents). Items marked * come from automatically summarised parts of a paper: check before quoting them.
@@ -30,7 +30,7 @@ sessions, whatever its forks cost. Cheap forks decide only searches, training an
 What the sources do not give: shares of shell commands by category *and* count, times by category beyond means, and how often people
 (as opposed to search algorithms) rewind. Those parts of the mix below are our choice.
 
-## The benchmark: `mote/bench/agent`, set `real`
+## The benchmark: `snowglob/bench/agent`, set `real`
 
 One real project, not a toy: **Django** from its source archive on PyPI (its tests need no network, and run on SQLite or Postgres),
 in a git repository with history, plus a small data set. Commands are fixed; no model is called. All outputs are compared with a native run.

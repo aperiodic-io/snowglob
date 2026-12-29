@@ -26,7 +26,7 @@ with Snowglob() as snowglob, snowglob.machine() as m:
 | use it over HTTP | [docs/HTTP_API.md](docs/HTTP_API.md) |
 | keep a server running: updates, backups, a full disk | [docs/OPERATING.md](docs/OPERATING.md) |
 | build and release it | [docs/RELEASE.md](docs/RELEASE.md) |
-| know how it works and why | [docs/lab/recommendation.md](docs/lab/recommendation.md); the names of its parts: [docs/NAMES.md](docs/NAMES.md) |
+| know how it works and why | [docs/DESIGN.md](docs/DESIGN.md); the names of its parts: [docs/NAMES.md](docs/NAMES.md) |
 | change it | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 
 **State:** before the first private beta, for teams that run their own code. There is no public download yet; build it with

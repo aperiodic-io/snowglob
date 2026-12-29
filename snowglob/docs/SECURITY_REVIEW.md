@@ -2,15 +2,15 @@
 
 For a reviewer who has not seen snowglob before. It says what the system is now, what it must protect, what each boundary
 rests on, and where we think it is weak. It replaces the earlier brief, which described the RISC-V engines, the compiler and
-its verifier — all removed in December 2026 ([removal.md](lab/removal.md)).
+its verifier — all removed in December 2026.
 
-**How this was written.** By reading the code and the architecture reports ([recommendation.md](lab/recommendation.md),
-[arch-isolation.md](lab/arch-isolation.md)) of the main branch at 9469a79c, 25 December 2026. No exploit was run *for this page*;
+**How this was written.** By reading the code and the architecture reports of the main
+branch at 9469a79c, 25 December 2026. No exploit was run *for this page*;
 every claim is *by reading* unless it says otherwise, and "covered" means a test exists, not that it passed. The one exception
 is the process wall (§3.1), whose tests were run for this brief. Paths are relative to `snowglob/`. Symbols drift; search for them.
 
-**Status.** No full review has been done. An independent review of 25 December is being worked off point by point in
-[lab/outside-review.md](lab/outside-review.md); §5 summarises its open points. `ROADMAP.md` forbids strangers' code until a review
+**Status.** No full review has been done. An independent review of 25 December is being worked off point by point;
+§5 summarises its open points. `ROADMAP.md` forbids strangers' code until a review
 is done and its findings fixed. Our present advice is to run only trusted code on the native build; §1 fact 1 and §5 say on what
 that advice rests, and that it is advice, not a proven limit.
 
@@ -50,9 +50,9 @@ HTTP client -> [front] -> broker (one per tenant): snowglob's kernel, safe Rust
 1. **The native engine's isolation rests entirely on the host kernel — by design.** A guest runs its own machine code beside
    snowglob's kernel and reaches the host directly through `mmap`, `futex`, `rt_sigreturn` and page faults. Both walls — the
    process boundary with its seccomp filter, and Landlock — are enforced by the host kernel, so **one fault in the host kernel
-   defeats both** ([arch-isolation.md](lab/arch-isolation.md), "What is left to attack"). Native code has never had a wall of
+   defeats both**. Native code has never had a wall of
    snowglob's own in front of it: an instruction-rewriter that would strip every host-calling instruction was tried and stays out,
-   because its rewriter changed results silently ([recommendation.md](lab/recommendation.md)). The RISC-V software engine was a
+   because its rewriter changed results silently. The RISC-V software engine was a
    *separate execution path for another instruction set*, not a wall around native code; it and exact replay were removed in
    December 2026 — their removal did not take away any wall that native guests had. **Present advice: run only trusted code on
    the native build.** This is advice, not a proven limit, and it rests on two causes kept apart in §5: one **by design** — the
@@ -112,7 +112,7 @@ acknowledged work; availability.
 
 - All frames live in one memfd; a copy of a machine shares them copy-on-write until one side writes (`mem/`). A machine is a
   small record plus the pages unlike its template. Sealed templates are shared **within a tenant only** — a cache line a
-  neighbour touched is measurable, so templates are never shared across tenants ([arch-isolation.md] E11).
+  neighbour touched is measurable, so templates are never shared across tenants.
 - Random seeds and clocks: forks of a template sealed after a program seeded its own generator repeat its randomness by
   design for `exact` forks; this is a documented property, not a bug, but worth a reviewer's eye.
 
@@ -147,7 +147,7 @@ acknowledged work; availability.
 
 - What was acknowledged must survive a crash of the machine, the server and the host in the modes that promise it (AGENTS.md
   rule 3). The server's log/image path and the newer `store` carry this; the store was cut at every point between writes over
-  230,000 simulated disks with nothing acknowledged lost (real disks untested, [recommendation.md]).
+  230,000 simulated disks with nothing acknowledged lost (real disks untested).
 - Damaged or foreign stored bytes are refused and left alone, costing at most one session, not the server (outside review
   M1/K1). Checksums detect damage, not tampering; nothing on disk is encrypted or authenticated.
 
@@ -169,13 +169,13 @@ Nothing here has run under Miri, a sanitizer or a race checker.
 ## 5. Known weaknesses and open findings
 
 Two kinds of thing are kept apart here (per fact 1). **By design** bounds what the native build is *for*; it does not close.
-**Open** findings are faults to fix; the still-open points of the independent review of 25 December are authoritative and dated
-([lab/outside-review.md](lab/outside-review.md)), where "A" is reachable by a stranger or customer, or loses acknowledged work.
+**Open** findings are faults to fix; the still-open points of the independent review of 25 December are authoritative and dated,
+where "A" is reachable by a stranger or customer, or loses acknowledged work.
 
 **By design (not faults; do not expect these to close):**
 
 - **The host kernel is the whole trust base of the process wall** (fact 1). Native guests touch `mmap`, `futex`, `rt_sigreturn`
-  and page faults directly; a bug there defeats both walls. [arch-isolation.md](lab/arch-isolation.md) notes gVisor makes the
+  and page faults directly; a bug there defeats both walls. gVisor makes the
   same choice; the owner (N6) accepts it, and it is the first of the two reasons the present advice is "trusted code only".
 - **Timing between co-tenants** (N9). A guest reads the host clock and cycle counter and shares caches on a core with
   co-tenants; the per-tenant process is the unit, and no cover beyond it is claimed.
@@ -183,7 +183,7 @@ Two kinds of thing are kept apart here (per fact 1). **By design** bounds what t
 **Open now (faults; the severity-A ones gate exposure: until they are closed, do not give strangers `--multi` or `--demo`).**
 This is the second reason for the "trusted code only" advice, and unlike the first it is meant to go away.
 
-- **Server (owner "server").** S1 to S11 are repaired and cleared, on main since 1c3ddfb0 (outside-review.md): `--socket` for its
+- **Server (owner "server").** S1 to S11 are repaired and cleared, on main since 1c3ddfb0: `--socket` for its
   owner and with limits (S8); ports, links out of `/work` (the guest's own files: no path leads to the host's) and build and pull
   within the tenant's limit (S9); `--proxy` and `Secure` cookies (S10); `key.admin` for making and revoking keys (S6). For S11 the
   server and the front use what the host's Landlock has, and say at the start which version that is and what their rules

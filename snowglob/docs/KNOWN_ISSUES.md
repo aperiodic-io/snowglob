@@ -147,7 +147,7 @@ Next: the same on d69efc8, and between it and c4f9cabc by halves.
 `SNOWGLOB_SEARCH=40` with `disk::search::power_fails_at_any_moment_delta` (and `_delta_pages_kept`) fails: in the cases "cut and one thing damaged"
 12 of 8457 are wrong in `delta` (the run with pages kept was stopped before its end). Each is a change that was told and is missing, or a deleted session that is back,
 without a refusal, with the damage in the newest pages of the log; the first of what is missing was told 0 to 30 ms before the cut. The contract's D2.1
-([storage-contract.md](lab/storage-contract.md)) says that damage with a crash can't be noticed before a witness is durable, which the engine writes at most
+([STORAGE_CONTRACT.md](STORAGE_CONTRACT.md)) says that damage with a crash can't be noticed before a witness is durable, which the engine writes at most
 half a second after a change was told. So these are D2.1's cases, and the search expects D1 of them. With only a cut, and with only damage, 0 are wrong.
 As many with three faults planted in files.rs, which don't touch this: 6 to 11 in `delta`, 11 to 18 with pages kept. On main itself not run with 40 rounds; without `SNOWGLOB_SEARCH` (a few rounds) the test passes. "0 ms old" is the search's own measure (from the first told change of what is missing to the cut); nobody has
 yet checked in a recording that no witness was durable. Reproduce: from crates/base-server, `SNOWGLOB_SEARCH=40 SNOWGLOB_SEARCH_SEED=1` and the test by its exact name,
@@ -168,7 +168,7 @@ to 300 s of a quiet one (less than 10 ms of CPU time). Reproduce: not written do
 
 ## Damaged files in the data directory are often not noticed (25 December 2026, commit 65f517c6)
 
-(`replay`, a third way to store, is gone since: [removal.md](lab/removal.md).) Files of a stopped server were damaged on purpose, 20 times for each kind. Bad end: it starts without acknowledged work and doesn't say so, or with a
+(`replay`, a third way to store, is gone since.) Files of a stopped server were damaged on purpose, 20 times for each kind. Bad end: it starts without acknowledged work and doesn't say so, or with a
 deleted session back, or refuses but leaves new files behind. After 60 honest crashes, killed again during the start, everything was right.
 
 | Kind of damage | `delta` (default) | store `tree` | `replay` |
@@ -208,14 +208,14 @@ Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` 
 ## Tests with time limits of their own can fail with many jobs at once (26 December 2026, commit not recorded)
 
 Memory for 20 jobs on 4 CPUs is not CPU time for 20. A project whose tests allow a program 10 s to start had one test fail in 6 of 20 jobs, none in Docker: with 20 at once a start costs 1.5 times as much processor time here.
-With 8 at once none failed. snowglob can't know such limits: start no more jobs at once than they allow, about 2 for each CPU. [ci-memory.md](lab/ci-memory.md#what-holds-on-26-december-2026)
+With 8 at once none failed. snowglob can't know such limits: start no more jobs at once than they allow, about 2 for each CPU.
 
 ## Steps of `check.sh full` that fail on main as well (27 December 2026, 2df64cb0, open)
 
 Found by the full run on 3bb25e84 and read on main; neither is in `check.sh full`, and neither concerns a guest.
 
-* `advisories`: `packaging/advisories.sh` checks `Cargo.toml` and `scripts/replay/Cargo.toml`; the second went with `replay`
-  ([removal.md](lab/removal.md)), so `cargo deny` stops with "--manifest-path must point to a Cargo.toml file" after the first says ok.
+* `advisories`: `packaging/advisories.sh` checks `Cargo.toml` and `scripts/replay/Cargo.toml`; the second went with `replay`,
+  so `cargo deny` stops with "--manifest-path must point to a Cargo.toml file" after the first says ok.
   Reproduce: `scripts/check.sh full --only advisories` (needs cargo-deny).
 * `noise-planted`: the fault "content cut short without a word" of `scripts/noise.py` looks in `mold/src/tar.rs` for
   `if n == 0 { return Err(bad("archive is truncated")); } self.left`, which is no longer there (`tar.rs` names the text `TRUNCATED` now), and
@@ -267,7 +267,7 @@ acknowledged records or a copy was gone, at 3 of 261 places in one sweep and 3 o
 states are read, since a loss of power may have cut them off. If one answer was the old one, the last batch was taken for such an interrupted write and left out
 without a word, and what was stored next was written over it. Now `SUPER` and `END` say which contents were there, and bad news is read twice ([STORE.md](STORE.md)).
 Repeat with `SNOWGLOB_DISK_CASE="Stale N 1"` for N from 1 to 480 and the test `each_call_to_the_disk_fails_tree`.
-This and other faults that lost acknowledged data after a crash or with a damaged block are repaired; the search for more goes on ([simplify.md](lab/simplify.md), 1b). Until it has ended,
+This and other faults that lost acknowledged data after a crash or with a damaged block are repaired; the search for more goes on. Until it has ended,
 **don't choose `--store tree` for data that matters**. The default, `files`, was looked through for the same faults and doesn't have them. (It had another one, found on 26 December and repaired with b9cd85f7: see "Store `files`" above.)
 
 ## A program with several threads can get memory that is still in use (24 to 26 December 2026; repaired with ff783107)
@@ -286,7 +286,7 @@ With the repair 10 of 10 runs pass and no neighbour lost anything; the server's 
 ## PostgreSQL may write a little slower than before the big step (26 December 2026, against 344f0815)
 
 Two measurements said 5 % (0.949 and 0.952 of the speed of 344f0815, 15 and 25 rounds). **Correction:** two later ones, with twins of the same build beside it, don't confirm that: 0.999 (0.972 to 1.025), and for the four
-builds since then together 0.985 (0.959 to 1.000). A twin of the old build itself came out at 1.026 and at 0.971. So the loss is somewhere between nothing and 4 %, and no part of the step stands out ([one-kernel.md](lab/one-kernel.md)).
+builds since then together 0.985 (0.959 to 1.000). A twin of the old build itself came out at 1.026 and at 0.971. So the loss is somewhere between nothing and 4 %, and no part of the step stands out.
 
 ## `memory.py`: in 20 s no attacker is told why (the check was wrong, repaired); in 90 s a neighbour waited up to 7.5 s (repaired with 38ac5f7d)
 
@@ -383,12 +383,12 @@ machine and its disk aren't touched by this.
 * A thread made with `CLONE_VFORK` as well does not make its maker wait.
 * `TCP_CORK` does not hold data back, and there is no `TIME_WAIT`: a port is free at once.
 
-Reproduce: not written down. What else gVisor's tests find is in [gvisor-differences.md](lab/gvisor-differences.md).
+Reproduce: not written down.
 
 ## Pausing the server kills busy programs (25 December 2026, commit 2890a88)
 
 Native engine: stopping snowglob's processes and letting them go on (`docker pause`, Ctrl-Z and `fg`, `SIGSTOP`) ended every program that was busy, and in
-rare cases a call was done twice. Repaired: [arch-parallel.md](lab/arch-parallel.md#the-host-stops-us-and-lets-us-go-on). What is left: whoever stops only
+rare cases a call was done twice. Repaired. What is left: whoever stops only
 the confined child processes for longer than about 300 ms, while the server itself runs on, ends their programs with 137. Versions before
 train 3b of 25 December 2026 have the fault; don't pause them while programs run.
 
@@ -411,8 +411,7 @@ With `--multi` each customer has a server and a data directory of its own: load 
 A record with one byte changed (0 to 1) was accepted, and what followed didn't end. Seen once in about 60,000 damaged records, with the native engine, on
 the state before 5d1c0e0 (`SEED=1798187626876481665 FUZZ=160`; the seed alone doesn't repeat it, since the machine is a little different each time). Cause not
 proven. Suspected: process 1 got a parent that didn't exist, its next child got that number, and following the parents went round in a circle. That is
-refused now, and a circle would end the process with a message. Since the parents are looked at it was not seen in 290,000 records. The checks:
-[arch-parallel.md](lab/arch-parallel.md#damaged-stored-machines).
+refused now, and a circle would end the process with a message. Since the parents are looked at it was not seen in 290,000 records.
 
 ## At the memory limit a small process can go instead of the big one (25 December 2026, commit not recorded)
 
@@ -438,7 +437,7 @@ could not find `examples/fakeserve` and the other programs they start. With the 
 
 | Where | What | Seen |
 |---|---|---|
-| fork, `crates/base-server` | A fork after a command takes about 510 ms with a 1.6 GB Debian image (33,000 files), 19 ms with Alpine. Branching into two took 88 to 130 ms on an older server, now 440 to 570. Not investigated. [arch-state](lab/architecture.md) measured that storing a machine writes every page, which may be the cause | commit 24d0464 |
+| fork, `crates/base-server` | A fork after a command takes about 510 ms with a 1.6 GB Debian image (33,000 files), 19 ms with Alpine. Branching into two took 88 to 130 ms on an older server, now 440 to 570. Not investigated. Storing a machine was measured to write every page, which may be the cause | commit 24d0464 |
 | `crates/base-server` | After a restart, deleted sessions are reported as "failed: its template is missing", more each time. No live session was lost, also not after `kill -9` | commit 24d0464 |
 | `crates/crystal` | `linkat` of an `O_TMPFILE` file through `/proc/self/fd` fails, which apk 3 needs | runtime study |
 | `crates/crystal` | `python3 -m http.server` aborts in `getaddrinfo` (V4MAPPED); unapplied patch in `runtimes/kernel-fixes.patch` | runtime study |
@@ -447,4 +446,4 @@ answer. The same test passed in the next whole run (on 3b4eb6f), and three times
 (`stub::tests`, crates/dome/src/stub.rs). The cause was the test: its child puts a socket on
 
 `python/kernel.patch` (keeping a started Python as an image inside the machine) is not applied on purpose: it changes the format of saved state, and the
-architecture is not settled ([lab/architecture.md](lab/architecture.md)).
+architecture is not settled.

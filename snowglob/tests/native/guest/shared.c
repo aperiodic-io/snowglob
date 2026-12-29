@@ -3,7 +3,7 @@
 // write: nothing gets into the page of commands, by a store or by a call that is told its address. The control pages, where stores do go
 //   through, show that the attack works.
 // rights: a program opens a file, closes it and gives rights up in one of seven ways, or another process or program follows. The file isn't
-//   there before or afterwards. Contents of files once lay there for a while (K3 in docs/lab/outside-review-2.md). Control: PK_SPILL=1.
+//   there before or afterwards. Contents of files once lay there for a while. Control: PK_SPILL=1.
 // leave, seek: for `pk estate`; how often the file is there, for its owner and for a later machine.
 #define _GNU_SOURCE
 #include <fcntl.h>

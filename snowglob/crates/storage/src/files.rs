@@ -1,6 +1,6 @@
 //! The decisions of `--store files`, as pure functions: no input, no output, no locks. The state they decide on stays in the server
 //! (crates/base-server/src/keep.rs), which reads it under its locks, calls these, and does what they say. Moving the state itself here is in
-//! the list for after the modularization (docs/lab/storage-contract.md, "Later").
+//! the list for after the modularization (docs/STORAGE_CONTRACT.md, "Later").
 //!
 //! What they get comes from the server, not from a guest; it is checked all the same, as a value that crosses into this crate.
 

@@ -6,7 +6,7 @@ All on one shared cloud VM: 4 vCPUs (Intel Xeon 2.30 GHz), kernel 6.18, no KVM. 
 
 `snowglob/arch/base` at `e241bbe` on 4 CPUs, native processes on 4 CPUs and TimeTravelContainer (section E) on 4 CPUs. **Three rounds, all three alternating, medians,
 72 of 72 sessions with every output right.** Bars, for both sets: 1.5x on average, 2x in the worst session. Weights of `real` from
-[agent-workload.md](../../docs/lab/agent-workload.md); `tools` has no rewinds and equal weights.
+[WORKLOAD.md](WORKLOAD.md); `tools` has no rewinds and equal weights.
 
 | `real` | weighted mean | fix | long | data | app | search |
 |---|---|---|---|---|---|---|
@@ -89,7 +89,7 @@ CPU seconds per session, median, helper and programs together:
 * **What `grep` lacks is cheaper calls.** Five searches with GNU grep over Django's 4,598 files make up most of the session's distance. One of them takes 53,000 system calls
   (10,600 `fcntl`, 9,900 `close`, 9,900 `fstat`, 7,300 `openat`, 6,900 `read`, 5,300 `getdents64`) in 50 to 80 ms natively, and 175 to 220 ms more with us: some 4 us per call.
 
-**Gifts, checked independently of their author**: calls on an opened file answered inside the program's process (`docs/lab/arch-native.md`). `1bb740d`, three alternating rounds,
+**Gifts, checked independently of their author**: calls on an opened file answered inside the program's process. `1bb740d`, three alternating rounds,
 36 of 36 sessions right (data):
 
 | | mean | grep | web | go |
@@ -144,11 +144,11 @@ plus the patches of that branch. Medians of 3 rounds in ms:
 | whole session | 5,000 | 8,497 | 3,732 | 17,382 | 10,355 |
 
 Natively and in gVisor, going back means a new page and all steps again; gVisor's own checkpoint was not used here. Chromium's own sandbox was off everywhere. Ranges are
-wide (prototype, whole session: 4,485 to 6,136). Files and text: `snowglob/docs/lab/chromium.md`, section 3.
+wide (prototype, whole session: 4,485 to 6,136).
 
 ## D. The full set `real` on one CPU, and gVisor
 
-Time the agent waits for tools, against native processes; weights from [agent-workload.md](../../docs/lab/agent-workload.md). Every output was equal to the native
+Time the agent waits for tools, against native processes; weights from [WORKLOAD.md](WORKLOAD.md). Every output was equal to the native
 one in every run. Bars: at most 1.5x on average and 2x in the worst session.
 
 | backend | weighted mean | fix | long | data | app | search | rounds |
@@ -267,7 +267,7 @@ Thousands of calls, native against the common base `2b801bd`:
 
 * **Go makes no more calls than natively.** `GOMAXPROCS=1` and `asyncpreemptoff` change the native counts little. Under 1 s of the 57 is spent answering calls.
   The times in this table are not from alternating runs; for Go's times see section H, which corrects what this table suggests for one CPU.
-* tsc and Jest do make more, and the native session looked into both (`docs/lab/arch-native.md`). `futex`: wakes that find nobody, probably because a woken thread gets its
+* tsc and Jest do make more, and both were looked into. `futex`: wakes that find nobody, probably because a woken thread gets its
   turn later than on Linux; why EAGAIN is missing here is not fully explained. Removing a third of them gave no measurable time. `mremap`: musl walks the stack page by page until a call fails, and ours had 8 MB mapped at once, so
   4,100 calls fail with ENOMEM instead of 64 natively (an earlier text here said none natively, which was wrong). Fixed in `1bb740d`, not measured here.
 * The backends ran one after the other, not in alternation, so the times are only a rough guide. The four-CPU count ended early because of section F.
@@ -358,7 +358,7 @@ missed. The others: load, measured the same day beside native and `9f70f4b`, whi
 
 ## 1. The quick set, with snowglob and bubblewrap
 
-Time the agent waits for tools, against native processes; weights from [agent-workload.md](../../docs/lab/agent-workload.md). Three of its five sessions.
+Time the agent waits for tools, against native processes; weights from [WORKLOAD.md](WORKLOAD.md). Three of its five sessions.
 Every output was equal to the native one on every backend.
 
 | backend | weighted mean | worst | fix | app | search | light calls p50 / p99 ms | checkpoint / rewind ms | 4 branches ms | CPU s |
