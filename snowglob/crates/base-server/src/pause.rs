@@ -301,7 +301,7 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
                 stuck = None;
                 // Nobody works, and nobody can go: whoever is first in line has to try.
                 if let Some(&i) = lined.first().filter(|_| !all.iter().any(|s| s.busy || s.waits)) {
-                    cells[i].let_in(hub, 0, p.bound(hub, &cells[i].template.name));
+                    cells[i].let_in(hub, 0, cells[i].expects(hub).1);
                     cells[i].tick(&hub.sched);
                 }
                 p.nap(Duration::from_millis(5));
@@ -363,7 +363,7 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
         }
         match lined.first() {
             Some(&i) => {
-                let (kib, bound) = (p.usual(hub, &cells[i].template.name), p.bound(hub, &cells[i].template.name));
+                let (kib, bound) = cells[i].expects(hub);
                 let g = lock(&p.gate);
                 let first = p.ahead.load(Relaxed) == 0 && !all.iter().any(|s| s.busy);
                 if first || p.may_enter(hub, kib, bound, false) {

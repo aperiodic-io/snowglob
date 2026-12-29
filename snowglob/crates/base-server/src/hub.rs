@@ -722,6 +722,8 @@ impl Hub {
         let limits = limits.under(self.cfg.limits);
         let t = self.fork_point(parent, s, owner)?;
         let keep = self.keep().filter(|_| parent.durable);
+        // What the copies share with their parent from the start, as it was counted last.
+        let had = parent.count_again();
         let (mut cells, mut recs) = (vec![], vec![]);
         for name in names {
             let sid = u64::from_le_bytes(random()) >> 1;
@@ -738,6 +740,7 @@ impl Hub {
             let mut cell = Cell::new(sid, name, t.clone(), keep.is_some(), core, limits);
             let c = Arc::get_mut(&mut cell).unwrap();
             (c.access, c.number) = (access.clone(), number);
+            c.had_kib = AtomicU64::new(had);
             if c.durable {
                 c.share = Arc::new(self.share_of(owner, Some(&t), limits.stored_mib));
             }
