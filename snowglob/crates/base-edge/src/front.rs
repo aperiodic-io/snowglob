@@ -18,9 +18,13 @@ use std::time::{Duration, Instant};
 
 use crate::api::console::token as login_key;
 use crate::auth::{mark_of, shown, signs_in, Mark, Shown};
-use crate::http::{first, Request, BUSY};
+use crate::http::{crowded, inspect, First, Request, BUSY, PEEK, STRANGER_TIME};
 use crate::json::J;
 use crate::util::{ct_eq, hex, hmac, lock, sha256};
+
+const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+const LARGE: &[u8] = b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+const SLOW: &[u8] = b"HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 /// Where a tenant's data lives below the data directory of a server with several tenants. No
 /// tenant's directory contains another's, because each worker may access all of its own.
@@ -202,18 +206,65 @@ impl Tenants {
     /// Find the tenant of a connection, and `give` it to that tenant's process: `give(tenant, connection, start)` starts one if `start`
     /// and there is none, and otherwise says whether there was one.
     pub fn route(&self, mut s: TcpStream, give: impl Fn(&str, &TcpStream, bool) -> io::Result<bool>) {
-        let Some(head) = peek(&s) else { return };
-        let r = first(&head);
-        if r.as_ref().is_some_and(|(r, whole)| !whole && signs_in(r)) {
-            // We can't tell whose key it is, and no tenant's process may be asked about another's.
-            const LATE: &[u8] = b"HTTP/1.1 411 Length Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            let _ = s.write_all(LATE);
-            let _ = s.read(&mut [0; 4096]);
-            return;
-        }
+        // Bounded by the same deadline an unauthenticated body gets on a pool thread (`http::STRANGER_TIME`).
+        let deadline = Instant::now() + STRANGER_TIME;
+        let mut buf = vec![0; PEEK];
+        let mut continued = false;
+        let mut seen = 0;
+        let mut pause = Duration::from_millis(1);
+        let r = loop {
+            let n = match s.peek(&mut buf) {
+                Ok(0) => return,
+                Ok(n) => n,
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {
+                    if Instant::now() >= deadline {
+                        return refuse(&mut s, SLOW);
+                    }
+                    continue;
+                }
+                Err(_) => return,
+            };
+            match inspect(&buf[..n]) {
+                First::Ready(r) => break Some(r),
+                First::Malformed => break None,
+                First::TooLarge => return refuse(&mut s, LARGE),
+                First::Wait { expect } => {
+                    if crowded() {
+                        return refuse(&mut s, BUSY);
+                    }
+                    if expect && !continued {
+                        if s.write_all(CONTINUE).is_err() {
+                            return;
+                        }
+                        continued = true;
+                    }
+                    if n > seen {
+                        seen = n;
+                        pause = Duration::from_millis(1);
+                    }
+                    let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
+                        return refuse(&mut s, SLOW);
+                    };
+                    if peer_gone(&s, left.min(pause)) {
+                        // One last peek in case the body arrived together with the peer's FIN.
+                        let Ok(m) = s.peek(&mut buf) else { return };
+                        if m == 0 {
+                            return;
+                        }
+                        match inspect(&buf[..m]) {
+                            First::Ready(r) => break Some(r),
+                            First::Malformed => break None,
+                            First::TooLarge => return refuse(&mut s, LARGE),
+                            First::Wait { .. } => return,
+                        }
+                    }
+                    pause = (pause * 2).min(Duration::from_millis(20));
+                }
+            }
+        };
         // Without a usable credential there is still the site, and somebody has to say 400 or 401.
         let local = || ("local".to_string(), true);
-        let (mut tenant, start) = r.and_then(|(r, _)| self.tenant(&r)).unwrap_or_else(local);
+        let (mut tenant, start) = r.and_then(|r| self.tenant(&r)).unwrap_or_else(local);
         let mut given = give(&tenant, &s, start);
         if let Ok(false) = given {
             tenant = local().0;
@@ -221,8 +272,7 @@ impl Tenants {
         }
         if let Err(e) = given {
             say!(&tenant, "refused", "snowglob: tenant {tenant}: {e}");
-            let _ = s.write_all(BUSY);
-            let _ = s.read(&mut [0; 4096]);
+            refuse(&mut s, BUSY);
         }
     }
 }
@@ -232,17 +282,43 @@ fn named(cookie: &str) -> Option<(&str, &str)> {
     let (t, proof) = (cookie.split_once('~')?.0, cookie.rsplit_once('~')?.1);
     crate::api::valid_name(t).then_some((t, proof))
 }
-/// The first request as far as we need it, left unread in the socket. The door saw it already.
-fn peek(s: &TcpStream) -> Option<Vec<u8>> {
-    let mut b = vec![0; crate::http::PEEK];
-    let n = s.peek(&mut b).ok().filter(|&n| n > 0)?;
-    b.truncate(n);
-    Some(b)
+/// Write a final refusal and drain unread bytes briefly so the client reads the reply instead of a reset.
+fn refuse(s: &mut TcpStream, reply: &[u8]) {
+    let _ = s.write_all(reply);
+    let _ = s.shutdown(std::net::Shutdown::Write);
+    let mut tmp = [0u8; 4096];
+    if crowded() {
+        let _ = s.set_nonblocking(true);
+        let _ = s.read(&mut tmp);
+        return;
+    }
+    let _ = s.set_read_timeout(Some(Duration::from_millis(50)));
+    let end = Instant::now() + Duration::from_millis(200);
+    let mut left = 2 * PEEK;
+    while left > 0 && Instant::now() < end {
+        let want = left.min(tmp.len());
+        match s.read(&mut tmp[..want]) {
+            Ok(0) => break,
+            Ok(n) => left -= n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+}
+/// Wait up to `wait` for the peer to hang up without waking on unread peeked bytes.
+fn peer_gone(s: &TcpStream, wait: Duration) -> bool {
+    use std::os::fd::AsRawFd;
+    let timeout = (wait.as_millis().min(i32::MAX as u128) as i32).max(1);
+    let mut p = libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLRDHUP, revents: 0 };
+    // SAFETY: one valid pollfd entry referring to an open socket.
+    let r = unsafe { libc::poll(&mut p, 1, timeout) };
+    r > 0 && p.revents & (libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::first;
     /// `n` tenants with a key file each, below a directory of its own.
     fn tenants(name: &str, n: usize) -> PathBuf {
         let root = std::env::temp_dir().join(format!("snowglob-front-{name}-{}", std::process::id()));
@@ -402,5 +478,344 @@ mod tests {
         assert_eq!(f("POST /v1/sessions HTTP/1.1\r\nContent-Length: 20\r\n\r\n{\"x\":\"mote_admin_7\"}"), "none");
         assert_eq!(f("GET / HTTP/1.1\r\nauthorization: Bearer mote_1\r\n"), "nothing");
         assert_eq!(f("GET / HTTP/1.1\r\nCookie: a=b\r\nCookie: a=b\r\n\r\n"), "nothing");
+    }
+
+    const FREE: usize = 16 << 10;
+
+    fn key_of(i: usize) -> String {
+        format!("mote_{i:048x}")
+    }
+    fn login_body(i: usize) -> String {
+        format!("{{\"token\":\"{}\"}}", key_of(i))
+    }
+    fn chunked(b: &[u8]) -> Vec<u8> {
+        let mut out = format!("{:x}\r\n", b.len()).into_bytes();
+        out.extend_from_slice(b);
+        out.extend_from_slice(b"\r\n0\r\n\r\n");
+        out
+    }
+    fn padded_login_head(extra: &str, total: usize) -> String {
+        let prefix = format!("POST /api/console/login HTTP/1.1\r\nHost: x\r\n{extra}X-Pad: ");
+        let suffix = "\r\n\r\n";
+        let pad = "a".repeat(total - prefix.len() - suffix.len());
+        format!("{prefix}{pad}{suffix}")
+    }
+    fn read_head(s: &mut TcpStream) -> String {
+        let mut out = Vec::new();
+        let mut b = [0u8; 1];
+        while !out.ends_with(b"\r\n\r\n") {
+            match s.read(&mut b) {
+                Ok(0) => break,
+                Ok(1) => out.push(b[0]),
+                Ok(_) => unreachable!(),
+                Err(e) => panic!("reading head failed after {:?}: {e}", String::from_utf8_lossy(&out)),
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+    fn start_worker_pool() -> std::sync::Arc<crate::http::Pool> {
+        crate::http::serve(
+            16,
+            16,
+            std::sync::Arc::default(),
+            |r, _| {
+                if r.header("authorization") == Some(format!("Bearer {}", key_of(1)).as_str()) {
+                    Ok(())
+                } else {
+                    Err((401, "unauthorized".into()))
+                }
+            },
+            |r, c| {
+                c.close();
+                c.reply(200, "text/plain", &[], &r.body);
+            },
+        )
+        .unwrap()
+    }
+    fn route_with(
+        t: std::sync::Arc<Tenants>,
+        pool: Option<std::sync::Arc<crate::http::Pool>>,
+    ) -> (TcpStream, std::sync::Arc<Mutex<Vec<(String, bool)>>>, std::thread::JoinHandle<()>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        client.set_nodelay(true).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (server, _) = l.accept().unwrap();
+        server.set_nodelay(true).unwrap();
+        server.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        server.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+        let routed = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = routed.clone();
+        let h = std::thread::spawn(move || {
+            t.route(server, |tenant, s, start| {
+                lock(&seen).push((tenant.to_string(), start));
+                if let Some(p) = &pool {
+                    p.enter(snowglob_dome::foreign::Foreign::new(s.try_clone().unwrap()));
+                } else {
+                    let _ = s.shutdown(std::net::Shutdown::Write);
+                    let _ = s.set_nonblocking(true);
+                    let _ = s.try_clone().map(|mut c| c.read(&mut [0; 4096]));
+                }
+                Ok(true)
+            });
+        });
+        (client, routed, h)
+    }
+
+    /// A sign-in with `Expect: 100-continue` receives exactly one `100 Continue` from the front, never a second one from the worker,
+    /// including when the header fills the old 16 KiB read buffer or when the body is also chunked.
+    #[test]
+    fn sign_in_with_expect_100_continue_routes_and_sends_one_continue() {
+        let root = tenants("expect", 2);
+        let t = std::sync::Arc::new(Tenants::new(root.clone(), [7; 32]));
+        let pool = start_worker_pool();
+        let body = login_body(1);
+        let cases = [
+            (
+                "small",
+                format!(
+                    "POST /api/console/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                ),
+                body.as_bytes().to_vec(),
+            ),
+            (
+                "16kib head",
+                padded_login_head(&format!("Expect: 100-continue\r\nConnection: close\r\nContent-Length: {}\r\n", body.len()), 16 << 10),
+                body.as_bytes().to_vec(),
+            ),
+            (
+                "expect and chunked",
+                "POST /api/console/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    .to_string(),
+                chunked(body.as_bytes()),
+            ),
+        ];
+        for (name, head, payload) in cases {
+            let (mut c, routed, h) = route_with(t.clone(), Some(pool.clone()));
+            c.write_all(head.as_bytes()).unwrap();
+            let interim = read_head(&mut c);
+            assert!(interim.starts_with("HTTP/1.1 100 Continue\r\n\r\n"), "{name}: got {interim:?}");
+            c.write_all(&payload).unwrap();
+            let mut rest = String::new();
+            c.read_to_string(&mut rest).unwrap();
+            h.join().unwrap();
+            let full = interim + &rest;
+            assert_eq!(full.matches("100 Continue").count(), 1, "{name}: {full:?}");
+            assert!(rest.starts_with("HTTP/1.1 200 OK\r\n") && rest.ends_with(&body), "{name}: {rest:?}");
+            assert_eq!(*lock(&routed), vec![("t1".to_string(), true)], "{name}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Chunked sign-ins work whether sent in one write or split across several writes with pauses, and the door waits for incomplete ones.
+    #[test]
+    fn sign_in_chunked_in_one_write_and_split_with_pauses() {
+        let root = tenants("chunked", 2);
+        let t = std::sync::Arc::new(Tenants::new(root.clone(), [7; 32]));
+        let pool = start_worker_pool();
+        let body = login_body(1);
+        let head = "POST /api/console/login HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let payload = chunked(body.as_bytes());
+
+        // One write.
+        let (mut c, routed, h) = route_with(t.clone(), Some(pool.clone()));
+        let mut all = head.as_bytes().to_vec();
+        all.extend_from_slice(&payload);
+        c.write_all(&all).unwrap();
+        let mut resp = String::new();
+        c.read_to_string(&mut resp).unwrap();
+        h.join().unwrap();
+        assert_eq!(resp.matches("100 Continue").count(), 0, "one write: {resp:?}");
+        assert!(resp.starts_with("HTTP/1.1 200 OK\r\n") && resp.ends_with(&body), "one write: {resp:?}");
+        assert_eq!(*lock(&routed), vec![("t1".to_string(), true)]);
+
+        // Split over three writes with pauses.
+        let (mut c, routed, h) = route_with(t.clone(), Some(pool.clone()));
+        let p1 = payload.len() / 3;
+        let p2 = 2 * payload.len() / 3;
+        c.write_all(head.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        c.write_all(&payload[..p1]).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        c.write_all(&payload[p1..p2]).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        c.write_all(&payload[p2..]).unwrap();
+        let mut resp = String::new();
+        c.read_to_string(&mut resp).unwrap();
+        h.join().unwrap();
+        assert_eq!(resp.matches("100 Continue").count(), 0, "split: {resp:?}");
+        assert!(resp.starts_with("HTTP/1.1 200 OK\r\n") && resp.ends_with(&body), "split: {resp:?}");
+        assert_eq!(*lock(&routed), vec![("t1".to_string(), true)]);
+
+        // Door readiness checks via `http::whole`.
+        let mut seen = 0;
+        assert!(!crate::http::whole(format!("{head}10\r\n{{").as_bytes(), &mut seen), "incomplete chunked sign-in should wait at door");
+        seen = 0;
+        assert!(crate::http::whole(&all, &mut seen), "complete chunked sign-in should pass door");
+        seen = 0;
+        assert!(crate::http::whole(format!("{head}4001\r\n").as_bytes(), &mut seen), "chunk > FREE_BODY should pass door");
+        seen = 0;
+        let mut huge = head.as_bytes().to_vec();
+        huge.resize(crate::http::PEEK, b'a');
+        assert!(crate::http::whole(&huge, &mut seen), "chunked sign-in filling PEEK should pass door");
+        seen = 0;
+        assert!(
+            crate::http::whole(b"PUT /v1/sessions/a/files?path=x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n", &mut seen),
+            "non-sign-in chunked request stays unchanged"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A sign-in whose body cannot fit in `FREE_BODY` or `PEEK` gets `413 Content Too Large` (never `411` or `100 Continue`), and is not routed.
+    #[test]
+    fn sign_in_too_large_gets_413_without_100_continue() {
+        let root = tenants("large", 2);
+        let t = std::sync::Arc::new(Tenants::new(root.clone(), [7; 32]));
+        let many_small = b"1\r\na\r\n".repeat(6000);
+        let over_free = format!("4001\r\n{}\r\n0\r\n\r\n", "x".repeat(FREE + 1)).into_bytes();
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "content-length > FREE_BODY",
+                format!("POST /api/console/login HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n", FREE + 1).into_bytes(),
+            ),
+            (
+                "content-length > FREE_BODY with expect",
+                format!("POST /api/console/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n", FREE + 1)
+                    .into_bytes(),
+            ),
+            (
+                "content-length > MAX_BODY",
+                b"POST /api/console/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 999999999\r\n\r\n".to_vec(),
+            ),
+            (
+                "chunk > FREE_BODY",
+                [b"POST /api/console/login HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n".as_slice(), &over_free].concat(),
+            ),
+            (
+                "chunks past PEEK",
+                [b"POST /api/console/login HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n".as_slice(), &many_small].concat(),
+            ),
+        ];
+        for (name, req) in cases {
+            let (mut c, routed, h) = route_with(t.clone(), None);
+            let _ = c.write_all(&req);
+            let mut resp = String::new();
+            c.read_to_string(&mut resp).unwrap();
+            h.join().unwrap();
+            assert_eq!(resp.matches("100 Continue").count(), 0, "{name}: {resp:?}");
+            assert!(resp.starts_with("HTTP/1.1 413 "), "{name}: {resp:?}");
+            assert!(lock(&routed).is_empty(), "{name}: should not be routed");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A client that sends `Expect: 100-continue` and stalls, or drips chunks, is cut off with `408` at the stranger deadline.
+    #[test]
+    fn stalled_or_dripping_sign_in_ends_at_deadline_and_frees_thread() {
+        let root = tenants("deadline", 2);
+        let t = std::sync::Arc::new(Tenants::new(root.clone(), [7; 32]));
+
+        // Case A: Expect: 100-continue, then stall.
+        let (mut c, routed, h) = route_with(t.clone(), None);
+        let t0 = Instant::now();
+        c.write_all(b"POST /api/console/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 50\r\n\r\n").unwrap();
+        let interim = read_head(&mut c);
+        assert!(interim.starts_with("HTTP/1.1 100 Continue\r\n\r\n"), "expect stall: {interim:?}");
+        let mut rest = String::new();
+        c.read_to_string(&mut rest).unwrap();
+        h.join().unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(4), "expect stall took {:?}", t0.elapsed());
+        assert!(rest.starts_with("HTTP/1.1 408 "), "expect stall: {rest:?}");
+        assert!(lock(&routed).is_empty());
+
+        // Case B: Chunked drip every 250ms.
+        let (mut c, routed, h) = route_with(t.clone(), None);
+        let mut reader = c.try_clone().unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_w = stop.clone();
+        let t0 = Instant::now();
+        c.write_all(b"POST /api/console/login HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+        let writer = std::thread::spawn(move || {
+            while !stop_w.load(Relaxed) && t0.elapsed() < Duration::from_secs(10) {
+                if c.write_all(b"1\r\na\r\n").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+        let mut resp = String::new();
+        let _ = reader.read_to_string(&mut resp);
+        stop.store(true, Relaxed);
+        let _ = writer.join();
+        h.join().unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(4), "chunked drip took {:?}", t0.elapsed());
+        assert!(resp.starts_with("HTTP/1.1 408 "), "chunked drip: {resp:?}");
+        assert!(lock(&routed).is_empty());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Normal sign-ins and non-sign-in `Expect: 100-continue` requests keep working unchanged.
+    #[test]
+    fn normal_sign_in_and_non_sign_in_expect_are_unchanged() {
+        let root = tenants("unchanged", 2);
+        let t = std::sync::Arc::new(Tenants::new(root.clone(), [7; 32]));
+        let pool = start_worker_pool();
+        let body = login_body(1);
+
+        // Normal sign-in.
+        let (mut c, routed, h) = route_with(t.clone(), Some(pool.clone()));
+        let req =
+            format!("POST /api/console/login HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        c.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        c.read_to_string(&mut resp).unwrap();
+        h.join().unwrap();
+        assert_eq!(resp.matches("100 Continue").count(), 0, "{resp:?}");
+        assert!(resp.starts_with("HTTP/1.1 200 OK\r\n") && resp.ends_with(&body), "{resp:?}");
+        assert_eq!(*lock(&routed), vec![("t1".to_string(), true)]);
+
+        // Non-sign-in with Expect: front writes 0 bytes and hands off immediately.
+        let non_signin = format!(
+            "POST /v1/sessions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\nExpect: 100-continue\r\nConnection: close\r\nContent-Length: 2\r\n\r\n",
+            key_of(1)
+        );
+        let (mut c, routed, h) = route_with(t.clone(), None);
+        c.write_all(non_signin.as_bytes()).unwrap();
+        let mut front_bytes = String::new();
+        c.read_to_string(&mut front_bytes).unwrap();
+        h.join().unwrap();
+        assert!(front_bytes.is_empty(), "front should not write anything for non-sign-in: {front_bytes:?}");
+        assert_eq!(*lock(&routed), vec![("t1".to_string(), true)]);
+
+        // Non-sign-in with Expect through worker pool: worker sends exactly one 100 Continue.
+        let (mut c, routed, h) = route_with(t.clone(), Some(pool.clone()));
+        c.write_all(non_signin.as_bytes()).unwrap();
+        let interim = read_head(&mut c);
+        assert!(interim.starts_with("HTTP/1.1 100 Continue\r\n\r\n"), "{interim:?}");
+        c.write_all(b"{}").unwrap();
+        let mut rest = String::new();
+        c.read_to_string(&mut rest).unwrap();
+        h.join().unwrap();
+        let full = interim + &rest;
+        assert_eq!(full.matches("100 Continue").count(), 1, "{full:?}");
+        assert!(rest.starts_with("HTTP/1.1 200 OK\r\n") && rest.ends_with("{}"), "{rest:?}");
+        assert_eq!(*lock(&routed), vec![("t1".to_string(), true)]);
+
+        // Non-sign-in without key, Expect, large body -> routed to local, worker refuses with 401 and no 100 Continue.
+        let (mut c, routed, h) = route_with(t.clone(), Some(pool.clone()));
+        c.write_all(
+            b"PUT /v1/sessions/a/files?path=x HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nConnection: close\r\nContent-Length: 99999\r\n\r\n",
+        )
+        .unwrap();
+        let mut resp = String::new();
+        c.read_to_string(&mut resp).unwrap();
+        h.join().unwrap();
+        assert_eq!(resp.matches("100 Continue").count(), 0, "{resp:?}");
+        assert!(resp.starts_with("HTTP/1.1 401 "), "{resp:?}");
+        assert_eq!(*lock(&routed), vec![("local".to_string(), true)]);
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

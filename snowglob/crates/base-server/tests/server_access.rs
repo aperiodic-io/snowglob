@@ -554,9 +554,10 @@ fn front_and_server_read_a_request_the_same_way() {
             assert!(r.starts_with("HTTP/1.1 400 "), "a header twice: {x} and {y}: {r}");
         }
     }
-    // A sign-in that isn't there in whole can't be given to anybody.
-    let r = post("/api/console/login", "Transfer-Encoding: chunked\r\n", "10\r\n{");
-    assert!(r.starts_with("HTTP/1.1 411 "), "{r}");
+    // A sign-in whose body cannot fit in the front's peek can't be given to anybody.
+    let big = format!("{{\"token\":\"{ka}\",\"pad\":\"{}\"}}", "x".repeat(20_000));
+    let r = post("/api/console/login", &sized(&big), &big);
+    assert!(r.starts_with("HTTP/1.1 413 "), "{r}");
 }
 
 /// The control of the test above: with a header that comes twice taken (PK_TWICE=header), or the key searched for in the bytes
@@ -577,6 +578,132 @@ fn reading_a_request_two_ways_is_noticed() {
         assert_eq!(run(None, said), (true, false), "without the fault");
         assert_eq!(run(Some(f), said), (false, true), "with {f}");
     }
+}
+
+/// Under `--multi`, sign-ins sent with `Expect: 100-continue` or in chunks succeed through the real confined front and worker,
+/// oversized sign-ins get 413 without `100 Continue`, stalled ones time out at the stranger deadline, and non-sign-in `Expect` stays intact.
+#[test]
+fn sign_in_with_expect_and_chunks_under_multi() {
+    let s = Server::new("signin-expect", "multi");
+    let ka = tenant(&s, "acme");
+    let body = format!("{{\"token\":\"{ka}\"}}");
+    let me = |cookie: &str| get(s.port, "/api/console/me", &format!("Cookie: {cookie}\r\n"));
+    let cookie_of =
+        |r: &str| r.split("Set-Cookie: ").nth(1).unwrap_or_else(|| panic!("no cookie: {r}")).split(';').next().unwrap().to_string();
+    let connect = || {
+        let t = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        t.set_nodelay(true).unwrap();
+        t.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        t
+    };
+    let read_head = |t: &mut TcpStream| {
+        let mut out = Vec::new();
+        let mut b = [0u8; 1];
+        while !out.ends_with(b"\r\n\r\n") {
+            match t.read(&mut b) {
+                Ok(0) => break,
+                Ok(1) => out.push(b[0]),
+                Ok(_) => unreachable!(),
+                Err(e) => panic!("reading head failed after {:?}: {e}", String::from_utf8_lossy(&out)),
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    let chunked = format!("{:x}\r\n{body}\r\n0\r\n\r\n", body.len());
+
+    // Expect: 100-continue (small body, 16 KiB head, and combined with chunked).
+    let prefix = format!(
+        "POST /api/console/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nConnection: close\r\nContent-Length: {}\r\nX-Pad: ",
+        body.len()
+    );
+    let padded = format!("{prefix}{}\r\n\r\n", "a".repeat((16 << 10) - prefix.len() - 4));
+    for (name, head, payload) in [
+        (
+            "expect",
+            format!(
+                "POST /api/console/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            ),
+            body.as_str(),
+        ),
+        ("expect 16kib head", padded, body.as_str()),
+        (
+            "expect chunked",
+            "POST /api/console/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n"
+                .to_string(),
+            chunked.as_str(),
+        ),
+    ] {
+        let mut t = connect();
+        t.write_all(head.as_bytes()).unwrap();
+        let interim = read_head(&mut t);
+        assert!(interim.starts_with("HTTP/1.1 100 Continue\r\n\r\n"), "{name}: {interim:?}");
+        t.write_all(payload.as_bytes()).unwrap();
+        let mut rest = String::new();
+        t.read_to_string(&mut rest).unwrap();
+        let full = interim + &rest;
+        assert_eq!(full.matches("100 Continue").count(), 1, "{name}: {full:?}");
+        assert!(rest.starts_with("HTTP/1.1 200 OK\r\n"), "{name}: {rest:?}");
+        let c = cookie_of(&rest);
+        assert!(me(&c).contains("\"tenant_id\":\"acme\""), "{name}: {}", me(&c));
+    }
+
+    // Chunked split over three writes with pauses.
+    let mut t = connect();
+    let head = "POST /api/console/login HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let p1 = chunked.len() / 3;
+    let p2 = 2 * chunked.len() / 3;
+    t.write_all(head.as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(40));
+    t.write_all(&chunked.as_bytes()[..p1]).unwrap();
+    std::thread::sleep(Duration::from_millis(40));
+    t.write_all(&chunked.as_bytes()[p1..p2]).unwrap();
+    std::thread::sleep(Duration::from_millis(40));
+    t.write_all(&chunked.as_bytes()[p2..]).unwrap();
+    let mut r = String::new();
+    t.read_to_string(&mut r).unwrap();
+    assert_eq!(r.matches("100 Continue").count(), 0, "split chunked: {r:?}");
+    assert!(r.starts_with("HTTP/1.1 200 OK\r\n"), "split chunked: {r:?}");
+    let c = cookie_of(&r);
+    assert!(me(&c).contains("\"tenant_id\":\"acme\""), "split chunked: {}", me(&c));
+
+    // Oversized sign-in with Expect gets 413 without 100 Continue.
+    let r = raw(
+        s.port,
+        "POST /api/console/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nConnection: close\r\nContent-Length: 20000\r\n\r\n",
+    );
+    assert_eq!(r.matches("100 Continue").count(), 0, "oversized: {r:?}");
+    assert!(r.starts_with("HTTP/1.1 413 "), "oversized: {r:?}");
+
+    // Stalled Expect sign-in times out with 408 and leaves the server healthy.
+    let mut t = connect();
+    let t0 = Instant::now();
+    t.write_all(b"POST /api/console/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 50\r\n\r\n").unwrap();
+    let interim = read_head(&mut t);
+    assert!(interim.starts_with("HTTP/1.1 100 Continue\r\n\r\n"), "stall: {interim:?}");
+    let mut rest = String::new();
+    t.read_to_string(&mut rest).unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(5), "stall took {:?}", t0.elapsed());
+    assert!(rest.starts_with("HTTP/1.1 408 "), "stall: {rest:?}");
+    assert!(get(s.port, "/v1/sessions", &format!("Authorization: Bearer {ka}\r\n")).starts_with("HTTP/1.1 200 "));
+
+    // Non-sign-in with Expect still gets exactly one 100 Continue and succeeds.
+    let mut t = connect();
+    t.write_all(
+        format!(
+            "POST /v1/sessions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {ka}\r\nExpect: 100-continue\r\nConnection: close\r\nContent-Length: 2\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let interim = read_head(&mut t);
+    assert!(interim.starts_with("HTTP/1.1 100 Continue\r\n\r\n"), "non-sign-in: {interim:?}");
+    t.write_all(b"{}").unwrap();
+    let mut rest = String::new();
+    t.read_to_string(&mut rest).unwrap();
+    let full = interim + &rest;
+    assert_eq!(full.matches("100 Continue").count(), 1, "non-sign-in: {full:?}");
+    assert!(rest.starts_with("HTTP/1.1 200 OK\r\n"), "non-sign-in: {rest:?}");
 }
 
 /// A demo key is for anybody who asks. It opens what was made with it, whatever a name looks like, and nothing that a customer has.

@@ -17,7 +17,7 @@ const MAX_HEADERS: usize = 64;
 pub const MAX_BODY: usize = 8 << 20;
 /// Larger bodies are read only for clients that have shown a valid key, and count against `MAX_HELD`.
 /// So all clients without a key together use at most about 50 KiB for each allowed connection.
-const FREE_BODY: usize = 16 << 10;
+pub const FREE_BODY: usize = 16 << 10;
 /// Room for the larger bodies of all connections together.
 const MAX_HELD: usize = 256 << 20;
 static HELD: AtomicUsize = AtomicUsize::new(0);
@@ -26,11 +26,14 @@ const TICK: Duration = Duration::from_secs(1);
 pub const PEEK: usize = MAX_HEAD + FREE_BODY + 1024;
 /// More than half of the threads are at work: nobody without a key may keep one waiting.
 static CROWDED: AtomicBool = AtomicBool::new(false);
+pub(crate) fn crowded() -> bool {
+    CROWDED.load(Relaxed)
+}
 /// A request head must arrive completely within this time of its first byte.
 const HEAD_TIME: Duration = Duration::from_secs(10);
 const BODY_TIME: Duration = Duration::from_secs(60);
 /// The same for clients that have not shown a key.
-const STRANGER_TIME: Duration = Duration::from_secs(2);
+pub(crate) const STRANGER_TIME: Duration = Duration::from_secs(2);
 /// A client may take the reply this slowly.
 const WRITE_TIME: Duration = Duration::from_secs(20);
 
@@ -179,9 +182,6 @@ fn parse_head(buf: &[u8], seen: usize) -> Result<Option<Head>, Bad> {
     if chunked && len.is_some() {
         return Err(Bad(400, "both Content-Length and Transfer-Encoding"));
     }
-    if len.unwrap_or(0) > MAX_BODY {
-        return Err(Bad(413, "request body too large"));
-    }
     (req.keep, req.old) = (keep, version == "HTTP/1.0");
     let framing = if chunked { Framing::Chunked } else { Framing::Len(len.unwrap_or(0)) };
     Ok(Some(Head { req, framing, expect, len: end + 4 }))
@@ -198,6 +198,13 @@ pub fn whole(b: &[u8], seen: &mut usize) -> bool {
         Err(_) => true,
         Ok(Some(h)) => match h.framing {
             Framing::Len(n) if n <= FREE_BODY && !h.expect => b.len() >= h.len + n,
+            Framing::Chunked if !h.expect && crate::auth::signs_in(&h.req) => {
+                let mut body = Vec::new();
+                match Chunks::default().step(&b[h.len..], &mut body, FREE_BODY) {
+                    Ok((_, true)) | Err(_) => true,
+                    Ok((_, false)) => b.len() >= PEEK,
+                }
+            }
             _ => true,
         },
     }
@@ -206,12 +213,56 @@ pub fn whole(b: &[u8], seen: &mut usize) -> bool {
 /// The request that `b` begins with, for one who hands it on, and whether its whole body is there.
 pub fn first(b: &[u8]) -> Option<(Request, bool)> {
     let h = parse_head(b, 0).ok()??;
+    if matches!(h.framing, Framing::Len(n) if n > MAX_BODY) {
+        return None;
+    }
     let (mut req, rest) = (h.req, &b[h.len..]);
     let whole = match h.framing {
         Framing::Len(n) => rest.get(..n).map(|b| req.body = b.into()).is_some(),
-        Framing::Chunked => matches!(Chunks::default().step(rest, &mut req.body), Ok((_, true))),
+        Framing::Chunked => matches!(Chunks::default().step(rest, &mut req.body, MAX_BODY), Ok((_, true))),
     };
     Some((req, whole))
+}
+
+/// What a peeked buffer holds of the first request, for the front that chooses a tenant.
+pub(crate) enum First {
+    /// Complete enough to route (not a sign-in, or a sign-in whose whole body is in `Request::body`).
+    Ready(Request),
+    /// A sign-in whose body is not whole yet and still fits within `FREE_BODY` and `PEEK`.
+    /// `expect`: HTTP/1.1 `Expect: 100-continue` with no body bytes received yet.
+    Wait { expect: bool },
+    /// A sign-in whose body cannot fit (`Content-Length > FREE_BODY`, decoded chunks `> FREE_BODY`, or chunks past `PEEK`).
+    TooLarge,
+    /// Malformed head, malformed chunked body, or incomplete head: let the `local` worker reply.
+    Malformed,
+}
+
+pub(crate) fn inspect(b: &[u8]) -> First {
+    let Ok(Some(h)) = parse_head(b, 0) else {
+        return First::Malformed;
+    };
+    let (mut req, rest) = (h.req, &b[h.len..]);
+    if !crate::auth::signs_in(&req) {
+        return First::Ready(req);
+    }
+    match h.framing {
+        Framing::Len(n) if n > FREE_BODY => First::TooLarge,
+        Framing::Len(n) => {
+            if let Some(body) = rest.get(..n) {
+                req.body = body.into();
+                First::Ready(req)
+            } else {
+                First::Wait { expect: h.expect && !req.old && rest.is_empty() }
+            }
+        }
+        Framing::Chunked => match Chunks::default().step(rest, &mut req.body, FREE_BODY) {
+            Ok((_, true)) => First::Ready(req),
+            Ok((_, false)) if b.len() >= PEEK => First::TooLarge,
+            Ok((_, false)) => First::Wait { expect: h.expect && !req.old && rest.is_empty() },
+            Err(Bad(413, _)) => First::TooLarge,
+            Err(_) => First::Malformed,
+        },
+    }
 }
 
 /// Decodes a chunked body piece by piece, looking at every byte of data once.
@@ -231,7 +282,7 @@ enum Stage {
 }
 impl Chunks {
     /// Move what `b` has into `out`. Returns how much of `b` is done with, and if that was the end.
-    fn step(&mut self, b: &[u8], out: &mut Vec<u8>) -> Result<(usize, bool), Bad> {
+    fn step(&mut self, b: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<(usize, bool), Bad> {
         const BAD: Bad = Bad(400, "malformed chunked body");
         let mut at = 0;
         loop {
@@ -247,7 +298,7 @@ impl Chunks {
                         return Err(BAD);
                     }
                     self.left = usize::from_str_radix(size, 16).map_err(|_| BAD)?;
-                    if out.len() + self.left > MAX_BODY {
+                    if out.len().saturating_add(self.left) > limit {
                         return Err(Bad(413, "request body too large"));
                     }
                     at += e + 2;
@@ -346,7 +397,8 @@ impl<S: Read + Write> Conn<S> {
         }
     }
     fn fill(&mut self, deadline: Instant) -> Result<bool, Bad> {
-        let mut tmp = [0u8; 16 << 10];
+        // Larger than MAX_HEAD + 4 so a maximal head and the start of a buffered body arrive together, avoiding a second 100 Continue.
+        let mut tmp = [0u8; MAX_HEAD + 1024];
         loop {
             match self.s.read(&mut tmp) {
                 Ok(0) => return Ok(false),
@@ -391,6 +443,9 @@ impl<S: Read + Write> Conn<S> {
                 return Err(Bad(408, "request timed out"));
             }
         };
+        if matches!(h.framing, Framing::Len(n) if n > MAX_BODY) {
+            return Err(Bad(413, "request body too large"));
+        }
         self.buf.drain(..h.len);
         let mut req = h.req;
         let mut known = false;
@@ -409,7 +464,12 @@ impl<S: Read + Write> Conn<S> {
                 self.hold(n)?;
             }
         }
-        if h.expect && !req.old && self.buf.is_empty() && self.s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
+        if h.expect
+            && !req.old
+            && !matches!(h.framing, Framing::Len(0))
+            && self.buf.is_empty()
+            && self.s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err()
+        {
             return Ok(None);
         }
         let begun = Instant::now();
@@ -422,7 +482,7 @@ impl<S: Read + Write> Conn<S> {
                     req.body.len() == n
                 }
                 Framing::Chunked => {
-                    let (used, done) = chunks.step(&self.buf, &mut req.body)?;
+                    let (used, done) = chunks.step(&self.buf, &mut req.body, MAX_BODY)?;
                     self.buf.drain(..used);
                     if req.body.len() > FREE_BODY {
                         if !known {
@@ -969,5 +1029,22 @@ mod tests {
             }
             talk(&t, 1 + rnd() % 40);
         }
+    }
+
+    #[test]
+    fn expect_100_continue_not_sent_twice_with_full_head_or_empty_body() {
+        let prefix = "POST /api/console/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 5\r\nX-Pad: ";
+        let suffix = "\r\n\r\n";
+        let pad = "a".repeat((16 << 10) - prefix.len() - suffix.len());
+        let full_head = format!("{prefix}{pad}{suffix}hello");
+        assert_eq!(prefix.len() + pad.len() + suffix.len(), 16 << 10);
+        let o = talk(full_head.as_bytes(), usize::MAX);
+        assert!(!o.contains("100 Continue"), "spurious 100 Continue on 16 KiB head: {}", &o[..o.len().min(120)]);
+        assert!(o.starts_with("HTTP/1.1 200 OK\r\n") && o.ends_with("POST /api/console/login [5]"), "{o}");
+
+        let empty = b"POST /api/console/login HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 0\r\n\r\n";
+        let o = talk(empty, usize::MAX);
+        assert!(!o.contains("100 Continue"), "spurious 100 Continue on empty body: {o}");
+        assert!(o.starts_with("HTTP/1.1 200 OK\r\n") && o.ends_with("POST /api/console/login [0]"), "{o}");
     }
 }
