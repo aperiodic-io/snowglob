@@ -1,7 +1,7 @@
 #!/bin/sh
 # setup.sh: makes GitHub's ubuntu-latest the host the tests compare with. Our machine answers as a Linux with the kernel's own
 # defaults, and the tests of crystal compare it with the same program run by the host (CONTRIBUTING.md: Linux is the reference, in a
-# setup that is otherwise the same). Ubuntu sets four things otherwise, each seen on ubuntu-latest (26.04, Linux 7.0) on
+# setup that is otherwise the same). Ubuntu sets five things otherwise, each seen on ubuntu-latest (26.04, Linux 7.0) on
 # 29 December 2026; each line says which test it decides. Prints what it found and what it set. Needs sudo.
 set -e
 show() { echo "host: $1 was $2"; }
@@ -24,4 +24,8 @@ sudo chmod o+x "$HOME"
 # capabilities. Ubuntu's AppArmor takes them away from an unconfined program there (since 23.10); Linux's own default leaves them.
 a=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
 if [ -e $a ]; then show kernel.apparmor_restrict_unprivileged_userns "$(cat $a)"; sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0; fi
-echo "host: vm.max_map_count=$(sysctl -n vm.max_map_count) fs.suid_dumpable=$(sysctl -n fs.suid_dumpable), $HOME $(stat -c %a "$HOME")"
+# "walls, user/root" (spaces) binds /dev/null and remounts it with nodev, nosuid and relatime: Linux refuses that (EPERM) where the
+# host's /dev is noexec, a flag a new namespace may not drop; our machine's /dev, like the kernel's own devtmpfs, has no noexec.
+show "/dev" "$(findmnt -no OPTIONS /dev)"
+case ,$(findmnt -no OPTIONS /dev), in *,noexec,*) sudo mount -o remount,exec /dev;; esac
+echo "host: vm.max_map_count=$(sysctl -n vm.max_map_count) fs.suid_dumpable=$(sysctl -n fs.suid_dumpable), $HOME $(stat -c %a "$HOME"), /dev $(findmnt -no OPTIONS /dev)"

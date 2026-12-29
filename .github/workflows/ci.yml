@@ -181,12 +181,10 @@ jobs:
         with: { workspaces: snowglob, shared-key: hostile, save-if: "${{ github.ref == 'refs/heads/main' && matrix.group == 'evil' }}" }
       - run: cargo build --locked --release -p pk --features hostile
       - name: The containers
-        env: { PARTS: "${{ matrix.parts }}" }
         run: |
           sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
-          # xpy and xpg are only for the part programs.
-          c=xcc; case " $PARTS " in *" programs "*) c="xcc xpy xpg";; esac
-          for p in $c; do sudo sh packaging/public-ci/roots.sh $p; done
+          # All three, for every group: guest/setup.sh puts the test programs into each.
+          for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
           sudo sh tests/native/guest/setup.sh; date +%T
       - name: The quick set, ${{ matrix.parts }}
         env: { PARTS: "${{ matrix.parts }}" }
