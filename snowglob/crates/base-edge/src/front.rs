@@ -809,6 +809,8 @@ mod tests {
             b"PUT /v1/sessions/a/files?path=x HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nConnection: close\r\nContent-Length: 99999\r\n\r\n",
         )
         .unwrap();
+        // No body follows: saying so lets the worker close after its 401 instead of lingering for it, however busy the machine.
+        c.shutdown(std::net::Shutdown::Write).unwrap();
         let mut resp = String::new();
         c.read_to_string(&mut resp).unwrap();
         h.join().unwrap();
