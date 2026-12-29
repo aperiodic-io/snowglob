@@ -229,6 +229,10 @@ impl Tenants {
                 First::Malformed => break None,
                 First::TooLarge => return refuse(&mut s, LARGE),
                 First::Wait { expect } => {
+                    // The control of a test (PK_SIGNIN411=1): a sign-in not whole at the first look is refused, as before.
+                    if snowglob_flake::switch("PK_SIGNIN411").is_ok() {
+                        return refuse(&mut s, b"HTTP/1.1 411 Length Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
                     if crowded() {
                         return refuse(&mut s, BUSY);
                     }
