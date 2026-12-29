@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "note": "Pinned test-only sources for tests/upstream/run.py. Nothing here is a product dependency or is shipped.",
+  "suites": {
+    "gvisor-abi": {
+      "title": "gVisor syscall tests (selected)",
+      "license": "Apache-2.0",
+      "upstream": "https://github.com/google/gvisor",
+      "revision": "95c0d9dbb07a57e1ab3d3f2855c952e14d7193c4",
+      "deps": {
+        "abseil": {
+          "url": "https://github.com/abseil/abseil-cpp/archive/refs/tags/20260817.0.tar.gz",
+          "sha256": "f7e05179df39c45434cad433f5783840bb3788ef322976f9138bc6b72b3a107d"
+        },
+        "gtest": {
+          "url": "https://github.com/google/googletest/archive/refs/tags/v1.18.0.tar.gz",
+          "sha256": "6e3191c1455468b3fc35a417fb565c1c5071aee1b7e7f85e30cf48a98d37d8b5"
+        },
+        "benchmark": {
+          "url": "https://github.com/google/benchmark/archive/refs/tags/v1.10.0.tar.gz",
+          "sha256": "acc5c7c0fbed855c4aaa2d7c3c36fb82b0c15c28f4e151e3f679c2fc0aa404af"
+        }
+      }
+    },
+    "ltp-syscalls": {
+      "title": "Linux Test Project syscall subset",
+      "license": "GPL-2.0-only",
+      "upstream": "https://github.com/linux-test-project/ltp",
+      "revision": "f4654eeac26790a82ec40a636a62cd5d177961b7"
+    },
+    "musl-libc-test": {
+      "title": "musl libc-test functional and regression tests",
+      "license": "MIT",
+      "upstream": "https://github.com/kraj/libc-test",
+      "mirror_note": "mirror of musl's libc-test; upstream git.musl-libc.org refused at pinning time",
+      "revision": "b7ec467969a53756258778fa7d9b045f912d1c93"
+    },
+    "open-posix": {
+      "title": "Open POSIX testsuite (selected interfaces)",
+      "license": "GPL-2.0-only",
+      "upstream": "https://github.com/linux-test-project/ltp",
+      "revision": "f4654eeac26790a82ec40a636a62cd5d177961b7"
+    },
+    "pjdfstest": {
+      "title": "pjdfstest POSIX filesystem tests",
+      "license": "BSD-2-Clause",
+      "upstream": "https://github.com/pjd/pjdfstest",
+      "revision": "85a8aea9e685999ef0540392fd80535f873d7ff7"
+    },
+    "fsx-rs": {
+      "title": "fsx-rs filesystem exerciser",
+      "license": "APSL-2.0",
+      "upstream": "https://github.com/asomers/fsx-rs",
+      "revision": "c194b7d4f20aa3f36daab9b58a40504fd287d688"
+    },
+    "kselftest-pidfd": {
+      "title": "Linux kselftest pidfd subset",
+      "license": "GPL-2.0-only",
+      "upstream": "https://github.com/torvalds/linux",
+      "revision": "7d0a66e4bb9081d75c82ec4957c50034cb0ea449",
+      "tag": "v6.18"
+    },
+    "cpython": {
+      "title": "CPython regression tests (selected modules)",
+      "license": "PSF-2.0",
+      "upstream": "https://www.python.org/downloads/release/python-31216/",
+      "revision": "Python-3.12.16",
+      "tarball": {
+        "url": "https://www.python.org/ftp/python/3.12.16/Python-3.12.16.tgz",
+        "sha256": "710c3e75dac8b2f258d9cd0f76e5c4c2e9175fac9e249c98901552f7cf33b7dd"
+      }
+    },
+    "postgres-regress": {
+      "title": "PostgreSQL pg_regress regression schedule subset",
+      "license": "PostgreSQL",
+      "upstream": "https://www.postgresql.org/",
+      "revision": "17.12",
+      "tarball": {
+        "url": "https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2",
+        "sha256": "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55"
+      }
+    },
+    "sqlite": {
+      "title": "SQLite public TCL test harness subset",
+      "license": "Public Domain",
+      "upstream": "https://www.sqlite.org/",
+      "revision": "3.55.0",
+      "tarball": {
+        "url": "https://www.sqlite.org/2026/sqlite-src-3550000.zip",
+        "sha256": "253298b330bb5c78035db3334610b7aad3f03f92f6079a667ab22d58e3c91a8f"
+      }
+    }
+  }
+}

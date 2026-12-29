@@ -1,0 +1,91 @@
+name: upstream
+# Manual only. Pinned upstream suites in tests/upstream/ are fetched, built and run on the same
+# image natively and inside snowglob. This workflow is not triggered by pull requests, pushes or a
+# schedule: the suites are long, network-dependent and test-only. Reports go to the job artifacts;
+# use the gate input to make a native-pass -> snowglob-not-pass result fail the run.
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Upstream suite to run
+        required: true
+        default: gvisor-abi
+        type: choice
+        options:
+          - gvisor-abi
+          - open-posix
+          - postgres-regress
+          - kselftest-pidfd
+          - ltp-syscalls
+          - cpython
+          - pjdfstest
+          - sqlite
+          - musl-libc-test
+          - fsx-rs
+          - all
+      baseline:
+        description: Also run the native Docker baseline
+        required: true
+        default: true
+        type: boolean
+      gate:
+        description: Fail if a native-pass test does not pass on snowglob
+        required: true
+        default: false
+        type: boolean
+      case_filter:
+        description: Optional substring filter for case names
+        required: false
+        default: ""
+        type: string
+concurrency:
+  group: upstream-${{ github.ref }}-${{ inputs.suite }}
+  cancel-in-progress: false
+permissions: { contents: read }
+defaults: { run: { working-directory: snowglob } }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+jobs:
+  upstream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m; df -h . /tmp
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, save-if: "true" }
+      - name: Build snowglob
+        run: cargo build --locked --release -p snowglob-base-server --bin snowglob
+      - name: Run upstream suite
+        env:
+          SUITE: ${{ inputs.suite }}
+          BASELINE: ${{ inputs.baseline }}
+          GATE: ${{ inputs.gate }}
+          CASE_FILTER: ${{ inputs.case_filter }}
+        run: |
+          args=(--suite "$SUITE" --prune-cache)
+          if [ "$BASELINE" != "true" ]; then args+=(--no-baseline); fi
+          if [ "$GATE" = "true" ]; then args+=(--gate); fi
+          if [ -n "$CASE_FILTER" ]; then args+=(--case "$CASE_FILTER"); fi
+          SNOWGLOB_BIN="$PWD/target/release/snowglob" python3 -I tests/upstream/run.py "${args[@]}"
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-report-${{ inputs.suite }}
+          path: snowglob/target/upstream-reports
+          if-no-files-found: ignore
+      - name: Disk cleanup
+        if: always()
+        run: |
+          docker ps -aq --filter name=snowglob-upstream- | xargs -r docker rm -f
+          docker images --format '{{.Repository}}:{{.Tag}}' | grep '^snowglob-upstream-' | xargs -r docker rmi -f || true
+          docker builder prune -f >/dev/null 2>&1 || true
+          rm -rf target/upstream-work
+          df -h . /tmp
