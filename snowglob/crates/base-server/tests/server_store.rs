@@ -450,6 +450,28 @@ fn review3_a_missing_number_beside_a_log_is_refused() {
     assert!(!id.exists() && log_files(&s) == before, "it changed the directory: {text}");
     assert!(text.contains("wal-id"), "it doesn't say what is wrong: {text}");
 }
+/// The control of the two tests above: with a damaged number taken for none (PK_WALID=damaged), or a log without its number read as
+/// one that never had one (PK_WALID=missing), as before they were repaired, each test notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_log_that_loses_its_number_is_noticed() {
+    let run = |fault: Option<&str>, test: &str, said: &str| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if let Some(f) = fault {
+            c.env("PK_WALID", f);
+        }
+        let out = c.args(["--exact", test]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains(said))
+    };
+    for (f, test, said) in [
+        ("damaged", "a_damaged_number_of_the_log_is_refused_and_left_alone", "0 bytes: "),
+        ("missing", "review3_a_missing_number_beside_a_log_is_refused", "drew a new number over a log that had one"),
+    ] {
+        assert_eq!(run(None, test, said), (true, false), "{test} without the fault");
+        assert_eq!(run(Some(f), test, said), (false, true), "{test} with {f}");
+    }
+}
 /// The images of a machine in the log are read as this version lays them out, so a log that another layout wrote must not be read at
 /// all: after a crash and an upgrade they would become a machine that never was. The template alone can't tell, as here it is ours.
 #[test]

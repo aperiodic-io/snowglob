@@ -96,13 +96,17 @@ left out of `Guard::allows` (`no_range_opens_this_host`, `own_addresses_are_bloc
 (`a_public_address_of_this_host_is_not_reached`, which puts a public address on this host in a network namespace of its own, as
 root, and says "not run" otherwise); `Dial::run` or the helper's resolver keeping every address (six tests of dialling,
 `a_private_address_is_refused`); a name that can't be looked up let through (`names_that_only_the_proxy_can_look_up`).
+The number of a log (`wal-id`) refused when damaged, or missing beside a log that has one, has a control with two parts,
+`PK_WALID` in `crates/storage/src/wal.rs`: `damaged` takes a damaged number for none, so a new one is drawn, and `missing` reads a
+log without its number as one that never had one (both, as before the repairs). `a_damaged_number_of_the_log_is_refused_and_left_alone`
+notices the first, `review3_a_missing_number_beside_a_log_is_refused` the second; `a_log_that_loses_its_number_is_noticed` checks both.
 
 ## Closed
 
 | Fault | Rule | Closed by | Test |
 |---|---|---|---|
-| A damaged `wal-id` was replaced by a random new number, which turned hole detection off | 4 | refused and left alone, 28 December 2026 | `a_damaged_number_of_the_log_is_refused_and_left_alone` |
-| The same, when `wal-id` was missing beside a log that had one | 4 | refused when the log has marks or a witness, 28 December 2026 | `review3_a_missing_number_beside_a_log_is_refused` |
+| A damaged `wal-id` was replaced by a random new number, which turned hole detection off | 4 | refused and left alone, 28 December 2026 | `a_damaged_number_of_the_log_is_refused_and_left_alone`, with a control |
+| The same, when `wal-id` was missing beside a log that had one | 4 | refused when the log has marks or a witness, 28 December 2026 | `review3_a_missing_number_beside_a_log_is_refused`, with a control |
 | A save that failed at a stop cost every later machine its last state, including what its service had told clients | 3, 5 | each machine's save at a stop on its own, 28 December 2026 | `a_save_that_fails_at_the_stop_costs_nobody_else`, with a control |
 | The disk space set aside for a full disk was deleted when a segment couldn't be opened, renamed or recorded in its directory | 5 | given back when the segment fails at any step, 28 December 2026 | `a_segment_that_fails_gives_the_reserve_back` |
 | The watchdog could ring the interrupt of the turn before, whose descriptor may by then be another lane's of the same tenant | 1 | the bell read while the turn is held, 28 December 2026 | `the_watchdog_rings_the_bell_of_the_turn_it_holds`, with a control |

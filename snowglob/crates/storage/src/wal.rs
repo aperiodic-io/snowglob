@@ -80,6 +80,8 @@ fn read_id(dir: &Path) -> io::Result<Option<u64>> {
     match short(&dir.join(ID_NAME)) {
         Ok(b) => match <[u8; 8]>::try_from(b.as_slice()) {
             Ok(b) => Ok(Some(u64::from_le_bytes(b))),
+            // The control of a test (PK_WALID=damaged): one that is damaged is taken for none, and a new one drawn, as before.
+            Err(_) if snowglob_flake::switch("PK_WALID").is_ok_and(|v| v == "damaged") => Ok(None),
             Err(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
@@ -368,7 +370,10 @@ pub fn read(dir: &Path) -> io::Result<Found> {
         );
         io::Error::new(io::ErrorKind::InvalidData, m)
     };
-    if id.is_none() && short(&dir.join(END_NAME)).is_ok_and(|b| !b.is_empty()) {
+    // The control of a test (PK_WALID=missing, or damaged, which takes it for none): a log without its number is read as one that
+    // never had one, as before.
+    let lax = snowglob_flake::switch("PK_WALID").is_ok();
+    if id.is_none() && !lax && short(&dir.join(END_NAME)).is_ok_and(|b| !b.is_empty()) {
         return Err(missing());
     }
     let first = segs.keys().next().copied();
@@ -392,7 +397,7 @@ pub fn read(dir: &Path) -> io::Result<Found> {
         let (mut at, mut last) = (0, 0);
         while let Some(body) = unframe(&b[at..], l.end).filter(|_| l.end < next) {
             if body[0] == MARK {
-                if id.is_none() {
+                if id.is_none() && !lax {
                     return Err(missing());
                 }
                 last = at;

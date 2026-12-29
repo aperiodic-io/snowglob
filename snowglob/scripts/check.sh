@@ -196,7 +196,7 @@ controls() {
         a_copy_beside_a_turn_ends_the_machine a_store_that_waits_for_its_turn_loses_nothing_answered a_save_that_fails_at_the_stop_costs_nobody_else \
         log::without_the_door_many_crashes_fill_the_log without_the_check_a_key_makes_keys \
         without_the_record_a_crashed_session_is_noticed disk::without_the_deletion_a_fork_leaves_its_ports believing_the_name_in_a_cookie_is_noticed demo_keys_without_their_limits_are_noticed reading_a_request_two_ways_is_noticed a_front_that_does_not_wait_for_a_sign_in_is_noticed \
-        disk::each::a_loss_on_a_nearly_full_disk_is_found || rc=1
+        disk::each::a_loss_on_a_nearly_full_disk_is_found a_log_that_loses_its_number_is_noticed || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
         outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed || rc=1
     local real=crates/base-server/tests/real.rs tests
