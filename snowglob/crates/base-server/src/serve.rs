@@ -136,7 +136,7 @@ pub fn restrict(
         }
     } else if matches!(role, crate::sandbox::Role::Server | crate::sandbox::Role::Front) {
         // Only these two have their filter and have given up their capabilities by now; the starters get theirs in pull.rs and front.rs.
-        // What the rules that were made handle, all of them together: not what the host's version could (review 3 of 6c0e5b46).
+        // What the rules that were made handle, all of them together: not what the host's version could (a review of 6c0e5b46).
         let h = snowglob_dome::walls::handled_words(snowglob_dome::walls::handled());
         let who = if role == crate::sandbox::Role::Front { "the front" } else { "the server" };
         eprintln!(

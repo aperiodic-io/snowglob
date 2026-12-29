@@ -159,7 +159,7 @@ fn at_the_limit_of_mappings() {
     against_linux("maplimit")
 }
 /// Near the limit `mremap` refuses to move before anything moved, as Linux; it lost what it moved when the old place couldn't
-/// be unmapped after it (review 3, in the repair of the limit).
+/// be unmapped after it (found in the review of the repair of the limit).
 #[test]
 fn a_move_near_the_limit_of_mappings() {
     against_linux("mremaplimit")
@@ -518,12 +518,12 @@ fn caps_and_exec() {
     assert_eq!((got.lines().count(), st), (include_str!("guest/caps.txt").lines().count(), 0), "{got}");
 }
 
-/// What /proc/sys/fs/protected_hardlinks says is what is done (review 3): others' files can't be linked by a user, as with 1 on Linux.
+/// What /proc/sys/fs/protected_hardlinks says is what is done (a review): others' files can't be linked by a user, as with 1 on Linux.
 #[test]
 fn hardlinks() {
     against_linux("hardlinks")
 }
-/// RLIMIT_NICE is a promise: a process without CAP_SYS_NICE may lower its nice value as far as the limit says (review 3, 28 December:
+/// RLIMIT_NICE is a promise: a process without CAP_SYS_NICE may lower its nice value as far as the limit says (a review, 28 December:
 /// it was accepted and then ignored). Spelled out, by Linux's rule, since the host's root can't raise the limit to run it there.
 #[test]
 fn nice_limit() {
@@ -1286,7 +1286,7 @@ fn a_copy_learns_that_it_is_one_with_a_full_disk() {
     assert_ne!(read(&m), before, "the copy reads the number of what it was copied from");
 }
 /// Also after the machine was saved and read back (a template from disk, a restart), and on a disk whose inodes are full rather than
-/// its bytes; each way the number changes in a copy. Written by review 3, whose run with PK_NOTICEHOLE=1 fails in "read back, bytes full".
+/// its bytes; each way the number changes in a copy. Written by a review, whose run with PK_NOTICEHOLE=1 fails in "read back, bytes full".
 #[test]
 fn a_copy_learns_it_after_a_reload_and_with_inodes_full() {
     let read = |m: &Machine| {

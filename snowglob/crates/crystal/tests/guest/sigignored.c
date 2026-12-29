@@ -1,5 +1,5 @@
 // At RLIMIT_SIGPENDING a real-time signal that would only be thrown away (ignored, not blocked) is accepted, as on Linux, which drops
-// it before it counts; one that would be queued is refused (found by review 3: ours refused both).
+// it before it counts; one that would be queued is refused (found in review: ours refused both).
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>

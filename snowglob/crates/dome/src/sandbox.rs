@@ -538,7 +538,7 @@ pub mod pull {
     pub const COMMAND: &str = "pull-helper";
 
     /// Who the starter and its helpers are when the server is root: the user and the group that the kernel calls overflow, which
-    /// own nothing. Root without capabilities still owns root's files, and the helper may read in `/etc` (review 4 of pull request
+    /// own nothing. Root without capabilities still owns root's files, and the helper may read in `/etc` (a review of pull request
     /// 101, A). Another service of the host that runs as this user can reach what the helper writes; see docs/lab/image-helper.md.
     pub const NOBODY: u32 = 65534;
 
@@ -610,7 +610,7 @@ pub mod pull {
             dirs: [Some(unpack), blobs.as_deref(), images.as_deref()].map(|d| d.and_then(|d| held(d, true))),
             program: held(program, false).ok_or_else(|| io::Error::other(format!("cannot open {}", program.display())))?,
         };
-        // Its rights are what starting helpers needs and no more (issue 96, F13, for this starter; review 4 of pull request
+        // Its rights are what starting helpers needs and no more (issue 96, F13, for this starter; a review of pull request
         // 101, A): no capability, not root, and a filter.
         lose_root()?;
         no_capabilities()?;
@@ -777,7 +777,7 @@ pub mod pull {
     /// `EXECUTE` right anywhere, and no `execve` in the filter); no file of the server or of another
     /// tenant (only these paths); no listening (Landlock ABI 4); no signals to others (ABI 6); and the
     /// filter of a confined server, under which servers pulled images in their own process before:
-    /// threads but no other process, so that nothing of a helper outlives it (review 4 of pull request
+    /// threads but no other process, so that nothing of a helper outlives it (a review of pull request
     /// 101, A and B1).
     pub fn confine_helper(unpack: &Path, cache: Option<&Path>, images: Option<&Path>, limits: &Limits) -> io::Result<bool> {
         lose_root()?;

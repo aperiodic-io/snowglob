@@ -34,7 +34,7 @@ GOOD = [
     # A subject may be as long as it needs.
     "fix(crystal): " + "refuse a call " * 8,
     "docs(agents): adopt the Angular commit convention",
-    "chore(clearances): bundle 2 by review 3 against 21ebbfed",
+    "chore(clearances): bundle 2 by a review against 21ebbfed",
     "merge(queue): join fd2cbbb2: notice a path put together at run time",
     "refactor: move the books of a machine into one place",
     "feat(base-server): pause a session\n\nWhat and why.\n\nCo-Authored-By: Somebody <a@b>",
@@ -68,7 +68,7 @@ for m in GOOD:
     p = cm.problems(m)
     say(not p, f"good: {m.splitlines()[0] if m else '(empty)'!r}", "; ".join(p))
 
-# git's own subjects pass only when they are true (review 4, 28 December): a merge only with more than one parent, a revert only with
+# git's own subjects pass only when they are true (a review, 28 December): a merge only with more than one parent, a revert only with
 # git's line in the body, and fixup!, squash!, amend! only before they are folded away, never in a range that lands. A stored message keeps
 # its # lines: only the hook's file has git's comments in it.
 TRUE = [
@@ -150,7 +150,7 @@ with tempfile.TemporaryDirectory() as d:
     r = git("commit", "-q", "-m", "fix(crystal): refuse a call")
     say(r.returncode == 0, "the hook lets a good message through", f"{r.returncode} {r.stderr.strip()[:200]}")
     # A range: a bad message in a pinned branch from before the convention is let through, one made after it is not. Which commits are
-    # old is the pinned list's (commit-msg-before.txt), not the committer's clock, which anybody sets (review 4, 28 December): a commit
+    # old is the pinned list's (commit-msg-before.txt), not the committer's clock, which anybody sets (a review, 28 December): a commit
     # that says it is old but is reached by no pin is refused. The control is the same old commit with the list emptied: then it must
     # be refused, else the range would pass for another reason.
     base = git("rev-parse", "HEAD").stdout.strip()

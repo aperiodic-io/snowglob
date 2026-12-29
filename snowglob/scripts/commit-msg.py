@@ -19,7 +19,7 @@ SCOPES = ("flake flurry fs crystal net dome pk base-server storage mold scene gl
 FORMER = "mem engine linux walls server oci template say wire edge sched".split()
 # The convention holds from 714f9538 (28 December 2026, 10:27:10 UTC) on. The commits of branches that were in flight then are let
 # through as they are, so that they need no new history: those that a tip in this list reaches. The list, not the committer's clock, says
-# what is old, since anybody sets that clock (review 4, 28 December).
+# what is old, since anybody sets that clock (a review, 28 December).
 BEFORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "commit-msg-before.txt")
 FORM = re.compile(r"(?P<type>[a-z]+)(?:\((?P<scope>[a-z0-9-]+)\))?: (?P<subject>.*)")
 # What a rebase folds away (--autosquash), so that it never lands.

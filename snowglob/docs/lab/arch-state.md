@@ -540,7 +540,7 @@ With so few machines the slowest one is given instead of a p99. Most of it is qu
 
 ### Proposal: the store in the product
 
-Written against `crates/server` as it is on the main branch. Nothing is built. The engine session has read it against its code and agrees with the shape; its answers are below.
+Written against `crates/server` as it is on the main branch. Nothing is built. The engine authors have read it against its code and agrees with the shape; its answers are below.
 
 **What is there:** `wal.rs` (one log for all sessions), one checkpoint file per session (`hub.rs`, `write_checkpoint`), one file per template and per fork point (`tmpl.rs`, `fork_point`). In mode `delta` a mark puts the metadata and the changed pages into the log (`session.rs`, `log_image`); a checkpoint writes the machine anew; a fork of a durable session writes a template file and flushes it.
 
@@ -580,7 +580,7 @@ pub trait Keep: Send + Sync {
 4. Keys of pages stay the same for as long as the page is the same one; a key is not used again within a chain.
 5. A failed write is the store's business: it is done again with the same bytes, and `commit` waits. Today a failed flush ends the log for good (`wal.rs`, `failed`), which is safe but needs a restart.
 
-**Settled with the engine session** (from reading code on both sides, nothing tried):
+**Settled with the engine authors** (from reading code on both sides, nothing tried):
 * **(a) Pages as `(key, Frame)`:** yes, its pager collects them that way already. `None` means "this state no longer names the page"; the pager works that out from its old and new lists. It does **not** mean that the page may be deleted: a key belongs to contents, not to an address, and an undo can name an older page again without handing it over (a real fault on the main branch until 4e5478c). A page goes only when no `Kept` can name it.
 * **(b) Waiting:** a limit for each session (64 MB) and one for all together, or 1,000 sessions could hold 64 GB. Nobody waits while holding the lock of a machine or of a session, or status and kill would hang too. So `put` itself never waits: a call `room(sid)` before the locks are taken does, and a session can go over its limit by one mark. An error only after a long time without progress.
 * **(c) History as `Kept` handles:** yes. Undo to the most recent points stays without reading the disk, and frames that are held count towards the tenant's memory.
@@ -590,7 +590,7 @@ pub trait Keep: Send + Sync {
 
 **What it should also gain:** the parallel session measured on the main branch (52fa88a, mode `delta`) that an undo or checkout costs about 6 ms more for each 100 MB that a machine holds beyond its template: 1.5 ms with 1 MB, 7.8 ms with 100 MB. From reading, `log_image` encodes all of it each time. Here a mark is encoded against its `parent` and follows the change; that this removes the cost in the product is expected, not measured.
 
-**Order:** the engine session's security points and the borrowing function; then `Keep` over today's log and files, with no change for anybody; then the store behind it, switched on by an option; `kill`, `power`, `full.py` and `soak.py` against both; then the default. (Plan, nothing measured.)
+**Order:** the engine authors' security points and the borrowing function; then `Keep` over today's log and files, with no change for anybody; then the store behind it, switched on by an option; `kill`, `power`, `full.py` and `soak.py` against both; then the default. (Plan, nothing measured.)
 
 ## Tenth round: in the product's server
 

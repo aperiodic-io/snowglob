@@ -366,7 +366,7 @@ Measured on the final build: acceptance passes with the wall on and off; one rou
 **Open:**
 
 * **A Go build killed twice** in the agent's sessions. Two faults that kill innocent programs were fixed afterwards, and one of them (the watchdog) gives exactly this picture. But 30 Go builds between the first of the two fixes and the second, 18 of them in signal storms or under load, did not show the case either, so their being right says little. To settle it: some hundred Go sessions, with the message the watchdog prints in the instrumented build.
-* **The two generators that the coordinating session asked for were not written**: one aimed at overlapping instructions, one for code written while another processor runs it. `kit/jit.c` and `kit/stale.c` cover part of both.
+* **The two generators that the maintainers asked for were not written**: one aimed at overlapping instructions, one for code written while another processor runs it. `kit/jit.c` and `kit/stale.c` cover part of both.
 * **Cost over 5 alternating rounds** (pytest, Postgres, Go, npm, 1,000 short programs, memory per process) was not measured, nor how the extra cost of Node splits into rewriting, slow pages and dearer jumps.
 * **No independent attack yet.** Nobody but the author has tried to break it.
 * The base has moved on since bbf5d11; only the security fix 7ff46c4 was carried over.

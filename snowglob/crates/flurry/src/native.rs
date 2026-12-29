@@ -1519,7 +1519,7 @@ mod tests {
     }
 
     /// A machine whose plan has processes prepared for it (`arm`) takes one in `install`, without asking `Shadow::stub`. Below Landlock
-    /// level 1, without the operator's leave, none is prepared and none is taken, and the machine gets no process at all (review 3 of
+    /// level 1, without the operator's leave, none is prepared and none is taken, and the machine gets no process at all (a review of
     /// the join with the split, 27 December 2026: before, the check stood in `stub` alone). The control is level 1: one is prepared
     /// and taken, so that the test sees the way it guards.
     #[test]

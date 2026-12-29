@@ -10,7 +10,7 @@ Two parts, both without input or output where they decide:
   asks again 100 ms later (`STORE_AGAIN` in the server's session.rs); a ticket that nobody asked with for 1 s is dropped
   (`STORE_TICKET_FOR`), and one whose machine was stored before an answer is given back (`store_withdraw`). An ask compares only
   the oldest ticket of each key and drops stale tickets from a map ordered by time: with 10,000 waiting, 10,000 asks take about
-  4 ms (`many_that_wait_cost_little`); looking at all tickets each time took 430 ms, and held the lock beyond 4 CPUs (review 4).
+  4 ms (`many_that_wait_cost_little`); looking at all tickets each time took 430 ms, and held the lock beyond 4 CPUs (a review).
 * Why an order: a review found that turns without one let a machine of another key wait as long as all of the many of one key take
   (its model starve.py, kept with the review's results: median 18.9 s, at most
   172.6 s), and its synced state stay unstored beyond `SYNC_WITHIN` (1 s). `a_store_of_another_key_waits_for_one_store_at_most`

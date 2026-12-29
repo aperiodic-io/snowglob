@@ -476,7 +476,7 @@ mod tests {
         let again: Vec<_> = std::iter::from_fn(|| s.store_turn(1, &mut None)).take(10).collect();
         assert_eq!(again.len(), 3, "the tickets of those who stopped asking are dropped");
     }
-    /// Review 4's model (arch/review/results/gate/store-turn-38ac5f7d/starve.py), with the rule itself: 50 machines of one key each
+    /// A review's model (arch/review/results/gate/store-turn-38ac5f7d/starve.py), with the rule itself: 50 machines of one key each
     /// store for 3 s and want to again 30 s later, on 4 slots; each that waits asks again every 100 ms. A machine of another key wants
     /// one store. With `store_first` it waits for one store at most; the control, `may_store` alone, lets it wait half a minute.
     #[test]
@@ -537,7 +537,7 @@ mod tests {
         }
         u64::MAX
     }
-    /// Review 4: each ask looked at every ticket that waits, under one lock, and each waiting machine asks every 100 ms. With 10,000 of
+    /// A review: each ask looked at every ticket that waits, under one lock, and each waiting machine asks every 100 ms. With 10,000 of
     /// one key waiting that held the lock for 5 to 7 CPU-seconds a second. One round of asks by 10,000 waiting machines must take
     /// little: here at most 100 ms, where looking at all tickets each time takes seconds.
     #[test]

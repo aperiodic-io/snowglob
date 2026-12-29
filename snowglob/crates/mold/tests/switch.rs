@@ -1,6 +1,6 @@
 //! `SNOWGLOB_OCI_NOCHECK=1` takes away every check of what the image helper answers: it is the control of the tests in `helper_control.rs`.
 //! A program that is given to anybody must not listen to it, so it is read through the one door for such switches, `snowglob_flake::switch`,
-//! which is shut without the feature `hostile`. Outside review 4 of pull request 101, C1: the shipped server read it from its environment.
+//! which is shut without the feature `hostile`. Outside a review of pull request 101, C1: the shipped server read it from its environment.
 use snowglob_mold::remote::{self, Answer, Bounds, Reply};
 
 #[cfg(not(feature = "hostile"))]

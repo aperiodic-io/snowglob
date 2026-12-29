@@ -1,5 +1,5 @@
 // Near the limit of mappings `mremap` refuses to move as Linux does, before anything moved; it never loses what it was to move
-// (found by review 3 in the repair of the limit: the old place was unmapped only after the pages had gone, and that was refused).
+// (found in the review of the repair of the limit: the old place was unmapped only after the pages had gone, and that was refused).
 // One child for each number of mappings given back before the call.
 #define _GNU_SOURCE
 #include <errno.h>

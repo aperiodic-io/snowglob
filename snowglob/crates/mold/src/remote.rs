@@ -504,7 +504,7 @@ fn adopt_from(a: Answer, b: &Bounds, dir: &Path, file: File, check: bool) -> Res
     } else {
         // These pages are read later, when somebody looks at them, and the mark of a page is a sum
         // that anybody can compute: whoever still held the helper's file could change a page by then
-        // and keep its mark (review 4 of pull request 101, B2). So they are read from a copy that has
+        // and keep its mark (a review of pull request 101, B2). So they are read from a copy that has
         // no name and that only this process holds, made now; the marks still find a page that was
         // damaged before or while it was copied.
         let file = if check { private_copy(&file, dir, size).map_err(&blamed)? } else { file };

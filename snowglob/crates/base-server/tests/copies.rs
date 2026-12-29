@@ -125,7 +125,7 @@ fn a_kernel_that_writes_to_shared_pages_is_noticed() {
     assert!(l.contains("WRONG in round"), "the control found nothing: {l}");
     assert!(!l.contains("before any copy"), "not the copies' fault: {l}");
 }
-/// Review 4, 27 December 2026: the rule against copies held in the turn of Linux only, not in what else the engine asks it.
+/// A review, 27 December 2026: the rule against copies held in the turn of Linux only, not in what else the engine asks it.
 #[test]
 #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
 fn a_copy_beside_a_turn_ends_the_machine() {
