@@ -651,7 +651,11 @@ impl Fs {
         self.epoch += !moved.runs.is_empty() as u64;
         // Those pages alone: whoever maps the rest of the file keeps it. A hole punched into a few pages of a big shared mapping
         // took every page of it from every process that had it mapped, and each one asked for its pages again.
-        moved.runs.into_iter().for_each(|e| self.note_moved(ino, e));
+        // The control of `holes` (crystal's tests/abi.rs): PK_HOLEQUIET=1 leaves the last page of each run out, as if nobody had to hear of it.
+        static QUIET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let quiet = *QUIET.get_or_init(|| snowglob_flake::switch("PK_HOLEQUIET").is_ok());
+        let said = |e: u64| if quiet && e != u64::MAX { (e >= 1 << RUN_SHIFT).then(|| e - (1 << RUN_SHIFT)) } else { Some(e) };
+        moved.runs.into_iter().filter_map(said).for_each(|e| self.note_moved(ino, e));
         self.seen(r)
     }
 

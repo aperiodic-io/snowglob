@@ -158,14 +158,15 @@ fn pipe_partial() {
 fn holes_are_seen_through_every_mapping() {
     against_linux("holes")
 }
-/// The control of the test above: with the pages of a run left mapped (PK_HOLESTAY=1), the old contents show.
+/// The control of the test above: with the last page of each run of a hole left out of the note (PK_HOLEQUIET=1), whoever maps that
+/// page goes on reading what was there.
 #[test]
 #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
 fn a_hole_left_mapped_is_noticed() {
     let run = |fault: bool| {
         let mut c = std::process::Command::new(std::env::current_exe().unwrap());
         if fault {
-            c.env("PK_HOLESTAY", "1");
+            c.env("PK_HOLEQUIET", "1");
         }
         let out = c.args(["--exact", "holes_are_seen_through_every_mapping"]).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
