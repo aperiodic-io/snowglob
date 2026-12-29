@@ -224,8 +224,10 @@ fn control_told_before_it_waits_is_lost_by_a_kill() {
     if std::env::var_os("SNOWGLOB_STAGED_CHILD").is_some() {
         return;
     }
-    assert!(rounds("early", false, true, 40).is_some(), "telling first lost nothing: the test can't see a loss");
-    assert!(rounds("early-log", true, true, 40).is_some(), "telling first lost nothing in the log: the test can't see a loss");
+    // Up to 400 rounds, and ended by the first loss: the kill has to come between telling and storing, which in the log a busy host met
+    // in none of 40 rounds once (one of six runs on GitHub's ubuntu-latest, 29 December 2026). The test itself keeps its 40.
+    assert!(rounds("early", false, true, 400).is_some(), "telling first lost nothing: the test can't see a loss");
+    assert!(rounds("early-log", true, true, 400).is_some(), "telling first lost nothing in the log: the test can't see a loss");
 }
 
 /// A1 for both engines: the same child, recorded call by call by the crate's model of a disk, and the power cut at a random moment of what
