@@ -56,8 +56,7 @@ a run is not noticed; over an hour that is roughly 0.6 KiB per command.
    they are freed: 459 MiB after 32 such clients, with everything deleted. Now it is given back once a minute: 26 MiB. The call
    took 12 to 16 ms for 192 MiB. Test: `freed_memory_goes_back_to_the_host`.
 
-The fixes aren't on the main branch yet: nobody but their author has attacked them. They are [patches](../../bench/soak/fixes)
-for `git am` on `13b81c7`.
+The fixes were kept as patches for `git am` on `13b81c7`, outside this tree.
 
 ## Seen and left
 
