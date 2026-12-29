@@ -288,6 +288,8 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     if o.sandbox {
         let dir = o.socket.as_ref().and_then(|p| p.parent()).map(PathBuf::from);
         confine(&cfg, &dir.into_iter().collect::<Vec<_>>())?;
+    } else {
+        reap_children();
     }
     let auth = Auth::open(cfg.data.as_deref(), o.worker.as_deref().unwrap_or("local"), o.limits)?;
     let first = auth.all().is_empty().then(|| {
