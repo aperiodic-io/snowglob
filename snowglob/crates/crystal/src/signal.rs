@@ -831,7 +831,7 @@ impl K<'_> {
             return Err(Errno::EPERM);
         }
         let s = info.unwrap_or(SigInfo { sig, code: SI_TKILL, pid: me.pid, uid: mine.ruid(), val: 0 });
-        // RLIMIT_SIGPENDING is `send_sig`'s, by user, after a signal that is only thrown away has gone, as Linux (review 3).
+        // RLIMIT_SIGPENDING is `send_sig`'s, by user, after a signal that is only thrown away has gone, as Linux.
         if sig != 0 && !self.m.send_sig(pid, Some(tid), s) {
             return Err(Errno::EAGAIN);
         }

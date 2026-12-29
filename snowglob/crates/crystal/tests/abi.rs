@@ -159,7 +159,7 @@ fn at_the_limit_of_mappings() {
     against_linux("maplimit")
 }
 /// Near the limit `mremap` refuses to move before anything moved, as Linux; it lost what it moved when the old place couldn't
-/// be unmapped after it (review 3, in the repair of the limit).
+/// be unmapped after it (found in the review of the repair of the limit).
 #[test]
 fn a_move_near_the_limit_of_mappings() {
     against_linux("mremaplimit")

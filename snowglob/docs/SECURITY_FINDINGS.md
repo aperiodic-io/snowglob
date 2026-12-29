@@ -56,11 +56,11 @@ needn't be: the server refuses a sign-in with any other field.
 K6 of the first (`clone`) has four parts. A failed `CLONE_PIDFD` that left the child running has a control, `PK_CLONEPIDFD` in
 `crates/crystal/src/proc.rs`, and `a_clone_that_fails_leaves_nothing` (the program of `tests/native` that needs Docker, ported to
 `crates/crystal/tests/abi.rs`, against Linux) notices it. `new_pid` ends after one round of all numbers, and `alarm` is compared with
-Linux. A copy failed half way only where it lost its marked areas (`MADV_DONTFORK`) at the limit of mappings, found by
-review 3: our limit refused even an area that goes whole, and let a split pass it by two. Now the limit is Linux's (each split
+Linux. A copy failed half way only where it lost its marked areas (`MADV_DONTFORK`) at the limit of mappings, found in
+review: our limit refused even an area that goes whole, and let a split pass it by two. Now the limit is Linux's (each split
 refused at the limit, to unmap only a hole in the middle of one), and `at_the_limit_of_mappings` compares it with Linux, the
 copy and the memory and files after it included; its control is `PK_SPLITFULL`, the old refusal. No other way for a copy to
-fail there is known. That repair at first let `mremap` lose what it moved, near the limit, found by review 3: the old place was
+fail there is known. That repair at first let `mremap` lose what it moved, near the limit, found in review: the old place was
 unmapped after the pages had gone, and that was refused. A move is now refused before anything changes, with fewer than four to
 spare, as on Linux (`a_move_near_the_limit_of_mappings`, control `PK_MOVEFULL`).
 
