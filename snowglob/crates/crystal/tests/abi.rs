@@ -93,6 +93,24 @@ fn leftovers2() {
     ];
     against_linux_but("leftovers2", &new_old)
 }
+/// F_SETOWN_EX and F_GETOWN_EX, and so glibc's F_GETOWN, which asks with the latter. Found by running snowglob's tests in snowglob.
+#[test]
+#[ignore = "known issue: docs/KNOWN_ISSUES.md, F_SETOWN_EX and F_GETOWN_EX are refused"]
+fn the_owner_of_a_file_is_asked_and_set_with_ex() {
+    against_linux("ownex")
+}
+/// One thread of several takes cwd, root and umask of its own, or descriptors. Found by running snowglob's tests in snowglob.
+#[test]
+#[ignore = "known issue: docs/KNOWN_ISSUES.md, a thread of several can't unshare CLONE_FS or CLONE_FILES"]
+fn a_thread_unshares_what_is_its_own() {
+    against_linux("unshare_thread")
+}
+/// An address of its own on lo, in a network of its own. Found by running snowglob's tests in snowglob.
+#[test]
+#[ignore = "known issue: docs/KNOWN_ISSUES.md, no address can be added to a device"]
+fn an_address_of_its_own_on_lo() {
+    against_linux("ifaddr")
+}
 #[test]
 fn threadnice() {
     against_linux("threadnice")
