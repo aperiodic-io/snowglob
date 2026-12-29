@@ -13,6 +13,7 @@ known="$known|bwrap --unshare-all, [14] CPUs|the devices of a new network namesp
 known="$known|seals, MADV_DONTFORK, CLONE_FILES, [14] CPUs|socket options of (root|an ordinary user)" # Linux 7.3 answers differently from 6.18, which we follow
 known="$known|namespaces, mounts and chroot, [0-9]+ tests"  # the sum of the part that holds the four above; its other lines are judged one by one
 known="$known|random sequences"                             # bind and connect with a foreign family: another errno since Linux 7
+known="$known|control, a fork leaves the right to write, 1 CPUs" # guests built with glibc 2.43 end before the book looks (KNOWN_ISSUES.md)
 grep -qE '^(ALL AS EXPECTED|SOMETHING FAILED)' "$log" || { echo "test.sh came to no end"; exit 1; }
 passed=$(grep -c '^pass' "$log"); few=$(grep -c '^FEW' "$log"); bad=0; unjudged=''
 if [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = all ]; }; then
