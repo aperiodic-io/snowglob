@@ -2,19 +2,17 @@ name: ci
 # The public CI, prepared in the private repository and switched on only in snowglob (see
 # snowglob/packaging/public-ci/README.md). Runs for a pull request that is ready, from anybody, forks
 # included. Everything on GitHub's ubuntu-latest; the private runner's name stands nowhere.
-# Budget: at most 90 runner minutes for a whole run (15 + 30 + 20 + 15, judged from the private
-# runner's job times; the shared runners are slower, and the first runs in snowglob will show by how
-# much). Each job writes the image's version and uname -r into its log, so a change of results can be
-# told from a change of host.
+# All jobs start at once and none waits for another; a pull request's run should end in about 15 minutes. lint, test (both
+# halves), controls, hostile and newcomer gate: each is a required check. Each job writes the image's version and uname -r into its
+# log, so a change of results can be told from a change of host.
+# No filter of paths: test, controls, hostile and newcomer are required checks, and a check whose workflow a filter left out stays
+# pending and holds the pull request. What a change can't break is left out inside the jobs instead (packaging/public-ci/crates.sh).
+# A push to main runs everything and saves the cache that pull requests start from.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "snowglob/**"
-      - ".github/workflows/ci.yml"
-      - "!**.md"
-      - "!snowglob/docs/**"
-      - "!snowglob/bench/**"
+  push:
+    branches: [main]
   workflow_dispatch:
 concurrency:
   # A run started by hand has a group of its own, so that several runs of one commit (to find tests that fail
@@ -68,18 +66,23 @@ jobs:
           echo "kernel: $(uname -r)"; nproc; free -m
       - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --component rustfmt,clippy --no-self-update && rustup default "$(cat packaging/toolchain)"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with: { workspaces: snowglob, save-if: "${{ github.event_name != 'pull_request' }}" }
+        with: { workspaces: snowglob, shared-key: lint, save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2
         with: { tool: cargo-deny }
       - run: scripts/check.sh fast --only fmt,shell,links,places,sums,switches,licences,cheats,clippy
 
-  # All suites of the workspace, in release as shipped. Only after lint, so that a typo doesn't cost
-  # an hour. Reports, doesn't gate, until its tests are de-flaked on the shared runners.
+  # All suites of the workspace, in release as shipped, in two halves side by side (the server's take as long as all others), and the
+  # controls beside them. Only what the change can break, as scripts/affected.py says with its table read from main; everything for a
+  # push to main and a run by hand. A half that the change can't break says so and passes: these jobs are required checks, and a
+  # check that never runs would hold every pull request. Times on ubuntu-latest (4 CPUs) on 29 December 2026, from nothing: one job
+  # with all of it took more than 25 minutes and was cut off. The cache is saved on main, so a pull request starts from main's build.
   test:
-    needs: lint
-    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [server, others]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { persist-credentials: false }
@@ -87,27 +90,70 @@ jobs:
         run: |
           . /etc/os-release && echo "image: $PRETTY_NAME"
           echo "kernel: $(uname -r)"; nproc; free -m; df -h . /tmp
+          sh packaging/public-ci/setup.sh
       - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - name: What the change can break
+        id: crates
+        env:
+          BASE: "${{ github.event.pull_request.base.sha }}"
+          HEAD: "${{ github.event.pull_request.head.sha }}"
+          HALF: "${{ matrix.half }}"
+        run: sh packaging/public-ci/crates.sh "$HALF" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with: { workspaces: snowglob, cache-on-failure: true, save-if: "${{ github.event_name != 'pull_request' }}" }
+        if: steps.crates.outputs.crates != ''
+        with: { workspaces: snowglob, shared-key: tests, cache-on-failure: true, save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - name: The suites
+        if: steps.crates.outputs.crates != ''
+        env: { CRATES: "${{ steps.crates.outputs.crates }}" }
         run: |
           mkdir -p target/check; : > target/check/tests.log
           tail -n +1 -F target/check/tests.log 2> /dev/null & log=$!
           rc=0
-          sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never \
-              sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 25m scripts/check.sh full --only tests,controls,release --skip fair.rs,real.rs' || rc=$?
+          sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never CRATES="$CRATES" \
+              sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 20m scripts/check.sh full --only tests --crates "$CRATES" --skip fair.rs,real.rs' || rc=$?
+          sleep 1; kill $log 2> /dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" target "$HOME/.cargo" 2> /dev/null || true
+          echo "exit $rc"; exit $rc
+
+  # The controls, which need a build with the feature hostile in a directory of its own, and the program as it is delivered.
+  controls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m; df -h . /tmp
+          sh packaging/public-ci/setup.sh
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - name: What the change can break
+        id: crates
+        env:
+          BASE: "${{ github.event.pull_request.base.sha }}"
+          HEAD: "${{ github.event.pull_request.head.sha }}"
+        run: sh packaging/public-ci/crates.sh all >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: steps.crates.outputs.crates != ''
+        with: { workspaces: "snowglob -> target", shared-key: controls, cache-on-failure: true, save-if: "${{ github.ref == 'refs/heads/main' }}" }
+      - name: The controls and the release
+        if: steps.crates.outputs.crates != ''
+        env: { CRATES: "${{ steps.crates.outputs.crates }}" }
+        run: |
+          mkdir -p target/check; : > target/check/controls.log
+          tail -n +1 -F target/check/controls.log 2> /dev/null & log=$!
+          rc=0
+          sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never CRATES="$CRATES" \
+              sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 20m scripts/check.sh full --only controls,release --crates "$CRATES" --skip fair.rs,real.rs' || rc=$?
           sleep 1; kill $log 2> /dev/null || true
           sudo chown -R "$(id -u):$(id -g)" target "$HOME/.cargo" 2> /dev/null || true
           echo "exit $rc"; exit $rc
 
   # Programs that attack the kernel, the quick set (tests/native/test.sh "" quick), judged by
-  # tests/native/runner.sh. Reports, doesn't gate, until it is seen to judge the same on a shared
-  # runner as on the quiet machine. The containers come from packaging/public-ci/roots.sh, which uses
+  # tests/native/runner.sh, beside the suites. The containers come from packaging/public-ci/roots.sh, which uses
   # only Alpine's public package server; arch/faults/roots.sh stays private.
   hostile:
-    needs: lint
-    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -119,7 +165,7 @@ jobs:
           echo "kernel: $(uname -r)"; nproc; free -m; date +%T
       - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with: { workspaces: snowglob, save-if: "${{ github.event_name != 'pull_request' }}" }
+        with: { workspaces: snowglob, shared-key: hostile, save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - run: cargo build --locked --release -p pk --features hostile
       - name: The containers
         run: |
@@ -132,11 +178,9 @@ jobs:
           tests/native/runner.sh hostile.log
 
   # What a newcomer meets: the release built by its own script, then installed and used by try.sh.
-  # try.sh needs Docker and root; where they don't work on the runner it says so and stops (exit 77),
-  # which is reported as not run, not as a pass.
+  # try.sh needs Docker and root; where they don't work on the runner it says so and stops (exit 77). Both work on ubuntu-latest,
+  # so that is a fault of the runner: the job says NOT RUN and fails, since a required check that passes would count it as a pass.
   newcomer:
-    needs: lint
-    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -150,7 +194,7 @@ jobs:
       - run: rustup target add --toolchain "$(cat packaging/toolchain)" x86_64-unknown-linux-musl
       - run: sudo apt-get install -qq -y musl-tools > /dev/null
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with: { workspaces: snowglob, save-if: "${{ github.event_name != 'pull_request' }}" }
+        with: { workspaces: snowglob, shared-key: newcomer, save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - name: The release
         run: |
           ulimit -c 0
@@ -158,6 +202,6 @@ jobs:
       - name: The newcomer's path
         run: |
           rc=0
-          sudo -E env PATH="$PATH" HOME="$HOME" sh -c 'ulimit -c 0; exec packaging/try.sh' || rc=$?
-          if [ $rc = 77 ]; then echo "try.sh: NOT RUN here (Docker or root does not work on this runner)"; exit 0; fi
+          sudo env PATH="$PATH" HOME="$HOME" sh -c 'ulimit -c 0; exec packaging/try.sh' || rc=$?
+          if [ $rc = 77 ]; then echo "try.sh: NOT RUN here (Docker or root does not work on this runner)"; exit 1; fi
           exit $rc
