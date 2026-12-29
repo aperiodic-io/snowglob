@@ -9,10 +9,10 @@ Only on toolchains newer than the pinned one (packaging/toolchain, 1.97.0): with
 d87413a. With rustc 1.100.1 it finds 20 places, new lints of that version (`clippy::chunks_exact_to_as_chunks`, `deprecated` for
 `fetch_update`). Reproduce: `RUSTUP_TOOLCHAIN=$(cat packaging/toolchain) scripts/check.sh fast --only clippy`.
 
-## Clippy with the feature `tape` fails in `staged.rs` (29 December 2026, main aa16a7d6)
+## Clippy with the feature `tape` or `model` fails in `staged.rs` (29 December 2026, main aa16a7d6)
 
-`check.sh` runs clippy without `tape`, so nothing gates on it. With it, the store's own tests don't pass `-D warnings`:
-`crates/storage/src/staged.rs:395`, "struct `Free` is never constructed" (dead code under that feature). The test programs pass,
+`check.sh` runs clippy without these features, so nothing gates on it. With either, the store's own tests don't pass `-D warnings`:
+`crates/storage/src/staged.rs:400`, "struct `Free` is never constructed" (dead code under those features). The test programs pass,
 `tests/power.rs` among them. Reproduce, from `snowglob/`, with the pinned toolchain:
 `cargo clippy --release -p snowglob-storage --features tape --lib --tests -- -D warnings`.
 
@@ -43,20 +43,6 @@ mkdir -p /root/t/tmp && chmod 700 /root/t
 TMPDIR=/root/t/tmp cargo test -p snowglob-dome --lib the_image_helper_keeps_to_its_own   # fails
 cargo test -p snowglob-dome --lib the_image_helper_keeps_to_its_own                      # passes
 ```
-
-## The disk-fault test's recorder sometimes gives two new files the same inode (28 December 2026, main 454be381 and 48dd3615, open)
-
-`tests/disk/each.rs` ends a run with "the notes are wrong: KIND N C: wal-… has B bytes, by the notes 0". That is its self-check: it compares the
-files with what `crates/storage/tests/fail/disk.c` noted, so the run fails aloud and is never passed by mistake. But the places after it in that
-run don't run. Seen 6 times in about 50 runs of `MOTE_DISK_EACH=40` with pages kept, on a loaded machine with 4 CPUs (offsets 19, 27, 29, 25, 30
-and 18; each passed when run again). In the notes kept from offset 18, two files that two threads created microseconds apart, the log's
-new segment `new-wal` and a checkpoint `new-SID`, have the same inode, one that had just been freed. The segment really has it. The model
-keeps contents by inode, so the segment's preallocation and writes went to the checkpoint, and the segment kept 0 bytes. `open64` in `disk.c`
-takes the inode from `fstat` after the real open. A table entry whose inode isn't that of its descriptor, and a write on a descriptor of
-the directory whose opening wasn't seen, were never found in 17 runs with checks for both. Not checked yet: whether the descriptor of the
-second file was closed and given to the first before its `fstat`. A check of the path's inode against the descriptor's in `open64` would show
-that. Reproduce, from `snowglob/`, about 6 minutes a run, about 1 in 8 runs: `MOTE_DISK_EACH=40 cargo test --release -p snowglob-base-server
---test server_store -- --exact disk::each::each_call_to_the_disk_fails_delta_pages_kept` (build with `--bins --examples` first).
 
 ## Machines stored before their answer can still hold every slot (28 December 2026, store-turns, open)
 
