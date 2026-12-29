@@ -315,8 +315,11 @@ fn roll_of(l: &[(u64, &str, u64)]) -> Vec<u8> {
 
 impl Files {
     fn append(&self, cell: &Cell, body: &[u8]) -> u64 {
+        // Before the lock that a checkpoint waits for: who waits for its share holds up nobody else.
+        self.wal.my_turn(cell.sid);
         let _g = self.order.read().unwrap_or_else(|e| e.into_inner());
         let lsn = self.wal.place((), body);
+        self.wal.placed(cell.sid, lsn, body.len() as u64);
         cell.last_lsn.store(lsn, Relaxed);
         lsn
     }
@@ -324,6 +327,8 @@ impl Files {
     fn log_image(&self, cell: &Cell, core: &Core) -> u64 {
         let mut ck = lock(&cell.ck);
         let base = cell.template.vm();
+        // Before the lock that a checkpoint waits for: who waits for its share holds up nobody else.
+        self.wal.my_turn(cell.sid);
         let _g = self.order.read().unwrap_or_else(|e| e.into_inner());
         // The state before is needed for a checkpoint if this one does not fit. Without one there is no way but to take it.
         let must = ck.last.is_empty();
@@ -351,6 +356,7 @@ impl Files {
                 e.u(cell.sid).u(0);
                 e.0.extend_from_slice(&r);
                 lsn = self.wal.place((), &e.0);
+                self.wal.placed(cell.sid, lsn, e.0.len() as u64);
                 last = r;
             }
             Ok(Ok((lsn, last)))
