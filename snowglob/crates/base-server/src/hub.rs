@@ -720,10 +720,11 @@ impl Hub {
         let number = self.number(owner);
         let _counted = count_on(number);
         let limits = limits.under(self.cfg.limits);
+        // What the copies share with their parent from the start, as it was counted before the copy was taken: afterwards none of it is
+        // the parent's own, and whether a count was due then decided whether each copy waited for all of it again.
+        let had = s.had_kib;
         let t = self.fork_point(parent, s, owner)?;
         let keep = self.keep().filter(|_| parent.durable);
-        // What the copies share with their parent from the start, as it was counted last.
-        let had = parent.count_again();
         let (mut cells, mut recs) = (vec![], vec![]);
         for name in names {
             let sid = u64::from_le_bytes(random()) >> 1;

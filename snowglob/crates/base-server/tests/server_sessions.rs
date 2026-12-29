@@ -671,3 +671,33 @@ fn copies_of_a_large_machine_begin_at_once() {
         assert!(waited < 1_500_000, "{n} waited {} ms for memory that it shares with its parent", waited / 1000);
     }
 }
+
+/// The same with four copies of a machine that has rested a moment: what the copies share was counted after the parent had handed its pages
+/// to them, so nothing of it was the parent's own any more, and three of the four waited for the one before (seen in the job dogfood).
+#[test]
+fn four_copies_of_a_machine_at_rest_begin_at_once() {
+    let all = (snowglob_base_server::room::SPARE + (100 << 10)).to_string();
+    let s = Server::new_with("four-copies", "off", |c| _ = c.env("FAKE_TENANT_KIB", &all));
+    let mut c = s.client();
+    assert_eq!(exec(&mut c, "big", "hold 61440; echo held").unwrap(), (0, "held\n".into()));
+    // Long enough that its count is taken again.
+    std::thread::sleep(Duration::from_millis(500));
+    let (st, j) = fork(&mut c, "big", r#"{"session_id":"big","count":4}"#);
+    assert_eq!(st, 200, "{j}");
+    // Each works for 2 s: one after another, the last would wait 6 s, within the 10 s that the client waits for an answer.
+    let (tx, rx) = std::sync::mpsc::channel();
+    for n in ["big-1", "big-2", "big-3", "big-4"] {
+        let (tx, mut c) = (tx.clone(), s.client());
+        std::thread::spawn(move || {
+            let (st, b) = c.call("POST", &format!("/v1/sessions/{n}/exec"), br#"{"command":"work 2000; echo done"}"#).unwrap();
+            tx.send((n, st, J::parse(&b).unwrap())).unwrap();
+        });
+    }
+    for _ in 0..4 {
+        let (n, st, j) = rx.recv_timeout(Duration::from_secs(60)).expect("a copy that took 60 s");
+        let r = j.get("result");
+        assert!(st == 200 && r.get("output").str() == Some("done\n"), "{n}: {st} {j}");
+        let waited = r.get("summon_us").u64().unwrap();
+        assert!(waited < 1_500_000, "{n} waited {} ms for memory that it shares with its parent", waited / 1000);
+    }
+}

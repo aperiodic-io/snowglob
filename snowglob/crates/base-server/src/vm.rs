@@ -742,8 +742,10 @@ pub mod fake {
             let kib = self.files.values().map(|f| f.len() as u64).sum::<u64>() / 1024;
             Usage { procs: self.procs.len(), ram_kib: 4 + self.held.len() as u64 * 4, disk_kib: kib, files: self.files.len() as u64 }
         }
+        /// As a real machine's: what another one has as well is nobody's own, the parent's after a copy included.
         fn own_kib(&self) -> u64 {
-            4 + (self.held.len() - self.shared) as u64 * 4
+            let alone = if std::sync::Arc::strong_count(&self.held) > 1 { 0 } else { self.held.len() - self.shared };
+            4 + alone as u64 * 4
         }
         fn seal(&mut self) {}
         fn encode(&self, _: Option<&dyn Vm>, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
