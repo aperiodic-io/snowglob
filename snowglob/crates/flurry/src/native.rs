@@ -36,6 +36,8 @@ use weigh::{Account, Queue, Weight};
 
 pub const FS: usize = 4;
 pub const GS: usize = 3;
+/// Where `Regs::x` keeps rax: after a stop for a call, its number.
+pub(crate) const RAX: usize = 17;
 /// (index in `Regs::x`, offset in ucontext)
 const MAP: [(usize, usize); 17] = [
     (14, 40),
@@ -784,6 +786,11 @@ mod children;
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// `profile` sorts stops by the number of the call in rax: the index must be the one where a frame's rax goes.
+    #[test]
+    fn rax_is_where_the_frame_has_it() {
+        assert!(MAP.contains(&(RAX, 40 + 8 * libc::REG_RAX as usize)));
+    }
     /// The tests take processes from the same pool and give their places back, so they take turns.
     fn alone() -> std::sync::MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
