@@ -3,6 +3,64 @@
 Found by use and not fixed. Security problems are in [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) instead. Each entry says what happens, how to reproduce it, and on which commit;
 where no second reproduction is recorded, start by reproducing. Remove an entry when its fix is pushed.
 
+## `F_SETOWN_EX` and `F_GETOWN_EX` are refused, and with them glibc's `F_GETOWN` (29 December 2026, main 0bf8889, open)
+
+Found by running snowglob's tests in snowglob (`scripts/dogfood.sh`): `fcntl` 15 and 16 give `EINVAL`, where Linux sets and tells the owner of
+a file. glibc answers `fcntl(fd, F_GETOWN)` with `F_GETOWN_EX`, so every program built with glibc that asks who owns a file gets -1 and
+`EINVAL`, whatever `F_SETOWN` set; the raw call works. Doing it right needs the kind of owner in the stored file: Linux tells a thread
+(`F_OWNER_TID`, also what a file that nobody set says) from a process and from a group, and a 0 that was set from one never set. That
+changes the layout of stored machines, so it waits for a change that changes it anyway, as the floor of `oom_score_adj` below. Reproduce, from
+`snowglob/`: `cargo test --release -p snowglob-crystal --test abi -- --ignored --exact the_owner_of_a_file_is_asked_and_set_with_ex`
+(`crates/crystal/tests/guest/ownex.c`, compared with Linux; it fails until this is repaired).
+
+## A thread of several can't unshare `CLONE_FS` or `CLONE_FILES` (29 December 2026, main 0bf8889, open)
+
+Found by running snowglob's tests in snowglob: `matches_host_tmpfs` (`crates/fs/tests/host.rs`) gives a thread of its test program a
+working directory and root of its own with `unshare(CLONE_FS)`. Ours refuses any `unshare` in a process with more than one thread with
+`EINVAL`; Linux refuses only what a thread can't have alone (`CLONE_NEWUSER`, `CLONE_VM`, `CLONE_SIGHAND`, `CLONE_THREAD`). Working
+directory, root and umask, and the table of descriptors, are kept per process here; a repair gives a thread its own. Reproduce:
+`cargo test --release -p snowglob-crystal --test abi -- --ignored --exact a_thread_unshares_what_is_its_own` (`tests/guest/unshare_thread.c`).
+
+## No address can be added to a device, not even in a network of its own (29 December 2026, main 0bf8889, open)
+
+Found by running snowglob's tests in snowglob: `a_public_address_of_this_host_is_not_reached` (`crates/mold/src/http.rs`) puts 8.7.6.5 on
+`lo:0` in a network namespace of its own, as `ip addr add ... label lo:0` or `ifconfig lo:0` do. Here `SIOCSIFADDR` gives `ENODEV` for the
+label and `EPERM` for a device itself, and binding to such an address `EADDRNOTAVAIL`: a machine's devices are lo with 127.0.0.1 and eth0
+with its own address, fixed. Linux lets the owner of the network add addresses and labels. A repair is a part of the network model of
+its own, not small. Reproduce: `cargo test --release -p snowglob-crystal --test abi -- --ignored --exact an_address_of_its_own_on_lo`
+(`tests/guest/ifaddr.c`).
+
+## snowglob doesn't run inside its own machine (29 December 2026, main 0bf8889, open)
+
+So the CI job `dogfood` runs only tests that start no machine and confine no process. `snowglob check` in a machine says what is missing,
+and each is needed:
+
+* seccomp filters (`SECCOMP_SET_MODE_FILTER`): refused, so neither a worker nor the server can give up system calls;
+* their notifications (`SECCOMP_FILTER_FLAG_NEW_LISTENER`, `EINVAL`): how system calls of a guest come to our kernel;
+* a confined process that stops at a system call and hands its registers over, which rests on the two above;
+* a signal for each write to a pipe (`F_SETSIG`; accepted, but no signal comes, see below): how a guest is stopped when its time is up;
+* Landlock: "not implemented" (`--allow-no-landlock` would go without it).
+
+Also refused for want of them: the walls of `crates/dome` (its unit tests), the broker of `crates/net` (`tests/broker.rs`), and every test that
+starts a machine (`crates/base-server`, `crystal` but its unit tests, `scene`, `pk`, `flurry`). Reproduce: in a machine with snowglob's
+build, `target/debug/snowglob check`.
+
+## Copies of a large machine start one after another (29 December 2026, main 0bf8889, open)
+
+Four copies of a machine that had built the workspace (8.3 GB of files in memory, all shared with the copies) ran one command each: they
+ran one after the other, each waiting in `summon` for those before it (144, 214 and 349 s), on a host that had the room for all of them.
+The first command of a new session waits until there is as much memory as the largest of its template's last sessions took
+(`Pause::usual`, `crates/base-server/src/pause.rs`), and that was the build, 8 GB of pages that a copy only shares. Reproduce: a session
+of any template writes a few GB, `fork` with `count` 4, then one command in each copy at the same time; `summon_us` of the results grows
+with each. `scripts/dogfood.sh` keeps the copies smaller (less debug information) meanwhile.
+
+## `commits_at_the_same_time_share_flushes` fails on tmpfs (29 December 2026, main 0bf8889, open)
+
+`crates/storage/tests/tree.rs` asks that 800 commits of 16 threads need fewer than 400 flushes. Where a flush costs nothing nobody waits
+for another, and it fails: in 2 of 3 runs on Linux with `TMPDIR` on `/dev/shm` (405 and 421 flushes), and in a snowglob machine, whose
+`fsync` returns at once: what it asks for is stored within a second, and not waited for (478). On a disk it passes. Reproduce:
+`TMPDIR=/dev/shm/x cargo test -p snowglob-storage --test tree commits_at_the_same_time_share_flushes`, a few times.
+
 ## `check.sh fast` fails at clippy on toolchains newer than the pinned one (27 December 2026, fc97ac4)
 
 Only on toolchains newer than the pinned one (packaging/toolchain, 1.97.0): with 1.97.0 the step `clippy` passes on fc97ac4 and on

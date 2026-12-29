@@ -987,6 +987,15 @@ fn again(a: &[String]) {
     std::process::exit((bad != 0) as i32);
 }
 /// What the book of mappings has seen: a run in which nothing happened shows nothing.
+/// IM_CALLS=1 (a build with `hostile`): each kind of call, the most time in our kernel first, as `scripts/dogfood.py` reads it.
+fn calls_by_time() {
+    let c = snowglob_crystal::CALLS.lock().unwrap();
+    let mut v: Vec<_> = c.iter().collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.1 .1));
+    for ((name, errno), (n, ns)) in v {
+        eprintln!("call {name:?} errno {errno} count {n} ns {ns}");
+    }
+}
 fn book() {
     #[cfg(feature = "hostile")]
     if snowglob_flake::book::on() {
@@ -1400,6 +1409,7 @@ fn main() {
     book();
     eprintln!("longest under the lock, ms: {}", l.iter().map(|x| format!("{}={:.1}", x.1, x.0 as f64 / 1e3)).collect::<Vec<_>>().join(" "));
     eprintln!("calls: {}", c.iter().map(|x| format!("{}={}", x.1, x.0)).collect::<Vec<_>>().join(" "));
+    calls_by_time();
     if env("PK_PROF", 0) > 0 {
         prof::dump();
     }
