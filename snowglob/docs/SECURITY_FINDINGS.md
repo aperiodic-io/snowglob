@@ -99,8 +99,10 @@ left out of `Guard::allows` (`no_range_opens_this_host`, `own_addresses_are_bloc
 (`a_public_address_of_this_host_is_not_reached`, which puts a public address on this host in a network namespace of its own, as
 root, and says "not run" otherwise); `Dial::run` or the helper's resolver keeping every address (six tests of dialling,
 `a_private_address_is_refused`); a name that can't be looked up let through (`names_that_only_the_proxy_can_look_up`).
-One session's share of the log's buffer has a control, `PK_ONEBUFFER` in `crates/storage/src/wal.rs`: one buffer for all again.
-`a_flood_holds_up_no_other_writer` notices it, and `a_flood_that_holds_up_others_is_noticed` checks that it does.
+A key's share of the log's buffer has two controls. `PK_ONEBUFFER` in `crates/storage/src/wal.rs` makes one buffer for all again:
+`a_flood_holds_up_no_other_writer` notices it, and `a_flood_that_holds_up_others_is_noticed` checks that it does. `PK_SHAREOFSESSION` in
+`crates/base-server/src/keep.rs` gives each session a share again: `many_sessions_of_one_key_hold_up_another_key_no_more_than_one` notices
+it, and `a_share_for_each_session_is_noticed` checks that it does.
 The number of a log (`wal-id`) refused when damaged, or missing beside a log that has one, has a control with two parts,
 `PK_WALID` in `crates/storage/src/wal.rs`: `damaged` takes a damaged number for none, so a new one is drawn, and `missing` reads a
 log without its number as one that never had one (both, as before the repairs). `a_damaged_number_of_the_log_is_refused_and_left_alone`
@@ -134,7 +136,7 @@ Capabilities that a program dropped and that stayed in force have a control, `PK
 
 | Fault | Rule | Closed by | Test |
 |---|---|---|---|
-| One write-ahead log buffer served the whole server: a session that wrote faster than the disk delayed every session's acknowledged writes, up to two batches of the buffer (64 MiB each), 1.2–1.4 s on a disk of 100 MB/s | 5 | a share for each session, 8 MiB of its records not yet durable, past which it waits for its own; others then wait for that, one image it began and the batch being written (80–106 ms there), 29 December 2026 | `a_flood_holds_up_no_other_writer` in `crates/storage/src/wal.rs`, with a control |
+| One write-ahead log buffer served the whole server: a key whose sessions wrote faster than the disk delayed every other key's acknowledged writes, up to two batches of the buffer (64 MiB each), 1.2–1.4 s on a disk of 100 MB/s | 5 | a share for each key, 8 MiB of its records not yet durable, past which it waits for its own; its sessions take turns, so a share per session (review 3: ten sessions of one key, 1.37 s) is not what bounds it. Another key then waits for one key's share, one record or image it began and the batch being written: 180–210 ms there with ten sessions of a key. Each flooding key has a share of its own, and keys are made by the operator; 29 December 2026 | `a_flood_holds_up_no_other_writer` in `crates/storage/src/wal.rs`, `many_sessions_of_one_key_hold_up_another_key_no_more_than_one` in `crates/base-server/src/keep.rs`, with controls |
 | A damaged `wal-id` was replaced by a random new number, which turned hole detection off | 4 | refused and left alone, 28 December 2026 | `a_damaged_number_of_the_log_is_refused_and_left_alone`, with a control |
 | The same, when `wal-id` was missing beside a log that had one | 4 | refused when the log has marks or a witness, 28 December 2026 | `review3_a_missing_number_beside_a_log_is_refused`, with a control |
 | A save that failed at a stop cost every later machine its last state, including what its service had told clients | 3, 5 | each machine's save at a stop on its own, 28 December 2026 | `a_save_that_fails_at_the_stop_costs_nobody_else`, with a control |
