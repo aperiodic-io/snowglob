@@ -169,7 +169,7 @@ controls() {
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         smp::tests::without_the_catch_a_crashed_machine_ends_the_timers || rc=1
     ! has dome || cargo test "${how[@]}" -p snowglob-dome --features hostile --lib "${r[@]}" --exact \
-        walls::tests::a_lock_that_stops_at_version_3_is_noticed || rc=1
+        walls::tests::a_lock_that_stops_at_version_3_is_noticed walls::tests::a_line_that_claims_walls_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --test limit "${r[@]}" --exact writing_what_was_not_read_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --lib "${r[@]}" --exact \
         slab::bits::tests::with_the_low_cells_given_out_it_is_noticed || rc=1
