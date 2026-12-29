@@ -1639,7 +1639,7 @@ impl Core {
             Msg::Read { path, max, reply } => {
                 cell.used_ns.store(unix_ns(), Relaxed);
                 let f = if self.s.vm.leads_out(&path) { Err(libc::EXDEV) } else { self.s.vm.read_file(&path, max) };
-                self.show(hub, cell);
+                self.show(hub, cell, true);
                 reply.send((f, self.gate))
             }
             Msg::Delete(r) => {
@@ -2138,11 +2138,12 @@ impl Core {
 
     // ---- events ----
 
-    /// Something of the machine will be seen outside once `gate` is durable: what the guest has synced must survive then. Not with
-    /// `--durability acked`, where what a program sends doesn't wait (`sent`); what it synced is stored soon all the same (`settle`).
-    fn show(&mut self, hub: &Hub, cell: &Cell) {
+    /// Something of the machine will be seen outside once `gate` is durable: what the guest has synced must survive then. `api`: an
+    /// answer of the API, which waits in every mode. Not for what a program sends with `--durability acked`, which doesn't wait
+    /// (`sent`); what it synced is stored soon all the same (`settle`).
+    fn show(&mut self, hub: &Hub, cell: &Cell, api: bool) {
         // What was not stored for lack of room may fit by now.
-        if self.sync_seen.is_some() && !hub.cfg.acked || hub.keep().is_some_and(|k| self.gate > 0 && k.lost(self.gate)) {
+        if self.sync_seen.is_some() && (api || !hub.cfg.acked) || hub.keep().is_some_and(|k| self.gate > 0 && k.lost(self.gate)) {
             self.mark(hub, cell);
         }
     }
@@ -2201,7 +2202,7 @@ impl Core {
             _ => false,
         };
         if evs.iter().any(visible) {
-            self.show(hub, cell);
+            self.show(hub, cell, false);
         }
         // Before a server hears of anything, all that led to it has to be stored, or a crash would bring back a machine that has
         // forgotten what it asked for. Connections belong to what is stored: a recovered machine learns that they are over.

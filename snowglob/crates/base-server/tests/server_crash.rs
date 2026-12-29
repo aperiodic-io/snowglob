@@ -207,6 +207,41 @@ fn acked_shows_what_was_synced_before_it_is_stored() {
         assert_eq!(String::from_utf8_lossy(&b), kept, "{mode}: what the stream showed after the sync");
     }
 }
+/// What the API answers waits for the store in `acked` as with `delta` (HTTP_API.md). A read of a file that the guest wrote and
+/// synced is such an answer: after it, a crash may not take the write back. Found by review: `acked` read "x", then "no such file".
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "needs the feature hostile: check.sh, step controls")]
+fn acked_reads_only_what_is_stored() {
+    for mode in ["delta", "acked"] {
+        let mut s = Server::new(&format!("read-{mode}"), mode);
+        s.crash();
+        s.child = Server::start_with(&s.dir, s.port, mode, |c| {
+            c.env("SNOWGLOB_STORE_HELD", "1");
+        });
+        exec(&mut s.client(), "a", "echo made").unwrap();
+        let body = "{\"command\":\"append /work/f x; echo stored; sleep 600000\"}";
+        let q = format!(
+            "POST /v1/sessions/a/exec/stream HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}",
+            s.key,
+            body.len()
+        );
+        let mut sock = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        sock.write_all(q.as_bytes()).unwrap();
+        let (mut seen, mut b) = (vec![], [0; 4096]);
+        while !seen.windows(6).any(|w| w == b"stored") {
+            let n = sock.read(&mut b).unwrap();
+            assert!(n > 0, "{mode}: the stream ended: {}", String::from_utf8_lossy(&seen));
+            seen.extend_from_slice(&b[..n]);
+        }
+        let (_, read) = s.client().call("GET", "/v1/sessions/a/files?path=/work/f", b"").unwrap();
+        let read = String::from_utf8_lossy(&read).into_owned();
+        s.crash();
+        s.restart();
+        let (_, b) = s.client().call("GET", "/v1/sessions/a/files?path=/work/f", b"").unwrap();
+        assert_eq!(String::from_utf8_lossy(&b), read, "{mode}: the API read it before the crash, and the crash took it back");
+    }
+}
 /// Linux writes out by itself what nobody synced, after about half a minute (here: 2 s). A machine that is busy all the time and
 /// one that rests with a command still open must not wait for the end of anything.
 #[test]

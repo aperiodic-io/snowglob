@@ -133,7 +133,7 @@ of the server or a loss of power.** Not everything that somebody saw is acknowle
 
 `acked` is for services that are rebuilt or retried after a crash anyway, a web app, a cache, a test's database: a commit of a
 database that syncs before it answers, Postgres with its defaults, took 0.06 ms instead of 2.2 ms with `delta` (native 0.11 to 0.35 ms;
-on one host with 4 CPUs, 29 December 2026, `bench/syncs.py` in the repository). What the API answers waits for the store as with `delta`, an `exec` or `rpc` and the end of a stream included. Streamed output before that
+on one host with 4 CPUs, 29 December 2026, `bench/syncs.py` in the repository). What the API answers waits for the store as with `delta`, an `exec` or `rpc`, the end of a stream and a read of a file included. Streamed output before that
 end goes out at once, and so does what a machine sends to a server outside: after a crash that server may have heard from a machine
 that has forgotten it said so. A session says which durability it runs with in `durability` (`GET /v1/sessions/:id`); one that isn't stored, an ephemeral one too, says `off`.
 
