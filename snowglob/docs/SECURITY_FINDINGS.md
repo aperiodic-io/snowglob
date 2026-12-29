@@ -88,7 +88,7 @@ watch from 1 again after the greatest is a pure function whose test names the ed
 I3 of the first (addresses not refused) is decided in two places: the network for the guests (`Guard::allows` in
 `crates/net/src/addr.rs`, used by `Dial::run`) and the image helper's own list (`may_reach` in `crates/mold/src/http.rs`, used by
 its resolver and by `check_for_proxy`). The decisions are pure and their tests name each address, so the faults were planted once
-instead of keeping a switch, on 29 December 2026 by us and by review 3, and each is found: 168.63.129.16 out of `NEVER`
+instead of keeping a switch, on 29 December 2026 by us and by a review, and each is found: 168.63.129.16 out of `NEVER`
 (`edges_of_every_range`, `metadata_cannot_be_permitted`) or out of the helper's list (`address_classes`); the host's own addresses
 left out of `Guard::allows` (`no_range_opens_this_host`, `own_addresses_are_blocked`) or of `may_reach`
 (`a_public_address_of_this_host_is_not_reached`, which puts a public address on this host in a network namespace of its own, as

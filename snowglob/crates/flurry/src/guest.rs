@@ -537,7 +537,7 @@ mod tests {
         let (mut c, mut cpu, id) = machine(|mm| mm.pages = copy);
         K(&mut c, &mut cpu, id).get_n(VA).unwrap()
     }
-    /// Review 3, 27 December 2026: a piece or a word that was asked for reading could be written to, and the copy had that (rule 2; with the
+    /// A review, 27 December 2026: a piece or a word that was asked for reading could be written to, and the copy had that (rule 2; with the
     /// pages of a template, rule 1). Now no door for reading gives anything to write with (closed.rs), and those for writing leave the
     /// copy alone. The control does in here what Linux could do before.
     #[test]
@@ -551,7 +551,7 @@ mod tests {
     }
 
     /// What a copy shares stays the copy's: a write of our kernel into a page that it has read before, so that the page is remembered for
-    /// reading, makes the page its own first. Review 4 found that no other test here saw `fill_tlb` give the right to write to everybody.
+    /// reading, makes the page its own first. A review found that no other test here saw `fill_tlb` give the right to write to everybody.
     #[test]
     fn a_write_after_a_read_leaves_the_copy_alone() {
         let (mut a, mut cpu, id) = machine(|mm| mm.pages.place(VA >> 12, Frame::from_slice(&[b'A'; 4096])));

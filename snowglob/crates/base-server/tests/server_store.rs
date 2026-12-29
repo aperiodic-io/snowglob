@@ -9,7 +9,7 @@ mod share;
 
 /// A checkpoint that the decoder chokes on costs that session, not the server.
 /// The tests start the scripted server, so it must be there and built from this code: `cargo test --test server_store` builds no
-/// examples, and since cargo 1.100 a test's program no longer lies two folders below them (review 4, 28 December 2026).
+/// examples, and since cargo 1.100 a test's program no longer lies two folders below them (a review, 28 December 2026).
 #[test]
 fn the_scripted_server_is_found() {
     let bin = Server::binary();
@@ -430,7 +430,7 @@ fn a_damaged_number_of_the_log_is_refused_and_left_alone() {
         }
     }
 }
-/// Found by review 3: a `wal-id` that is missing while the log has marks, here without `wal-end` as well. A crash can't cause that (`open_after` writes the number
+/// Found by a review: a `wal-id` that is missing while the log has marks, here without `wal-end` as well. A crash can't cause that (`open_after` writes the number
 /// before the first segment), only damage can, and a new number would turn off hole detection as one of the wrong length did. The
 /// control: there is a log.
 #[test]

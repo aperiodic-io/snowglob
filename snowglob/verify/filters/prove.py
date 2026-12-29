@@ -316,12 +316,12 @@ def plant(got):
         ("server", "code from files", lambda f: put(f[0], call(f[0], at["mmap"]) + 2, (0x05, 0, 0, 3))),
         ("image-starter", "the architecture forgotten", lambda f: put(f[0], 1, (0x05, 0, 0, 1))),
         ("image-starter", "one call more", lambda f: more(f[0], at["ptrace"])),
-        # The next two are of a reviewer (review 3 of f9f3c543), planted without the author's knowledge.
+        # The next two are of a reviewer (a review of f9f3c543), planted without the author's knowledge.
         ("image-starter", "every call it doesn't name is allowed", lambda f: put(f[0], max(i for i in range(len(f[0])) if f[0][i][0] == RET and f[0][i][3] == RESULTS["kill"]), (RET, 0, 0, RESULTS["allow"]))),
         ("image-starter", "clone3 refused with another errno", lambda f: put(f[0], next(i for i in range(len(f[0])) if f[0][i][0] == RET and f[0][i][3] == 0x50000 | errno.ENOSYS), (RET, 0, 0, 0x50000 | errno.EPERM))),
         # Without its own filter it would have only the starter's, which allows new processes and any signal.
         ("image-helper", "its own filter missing", lambda f: f.pop(0)),
-        # Of the reviewer, too (review 3 of c32eea30).
+        # Of the reviewer, too (a review of c32eea30).
         ("image-helper", "its own filter lets through what it would kill", lambda f: [put(f[0], i, (RET, 0, 0, RESULTS["allow"])) for i in range(len(f[0])) if f[0][i][0] == RET and f[0][i][3] == RESULTS["kill"]]),
         ("image-helper", "one call more", lambda f: [more(x, at["ptrace"]) for x in f]),
         ("front", "a connection to somebody", lambda f: more(f[0], at["connect"])),

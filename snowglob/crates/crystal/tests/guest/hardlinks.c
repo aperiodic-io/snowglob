@@ -1,4 +1,4 @@
-// fs.protected_hardlinks: what /proc/sys says, and what is done. Review 3, 28 December: our kernel refuses hard links to others' files
+// fs.protected_hardlinks: what /proc/sys says, and what is done. A review, 28 December: our kernel refuses hard links to others' files
 // (fs/src/ns.rs) but /proc/sys/fs/protected_hardlinks said 0. Linux's default, and this host's, is 1.
 #define _GNU_SOURCE
 #include <errno.h>

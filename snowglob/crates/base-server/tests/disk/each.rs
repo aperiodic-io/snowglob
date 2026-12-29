@@ -452,7 +452,7 @@ fn each_call_to_the_disk_fails_tree() {
 
 /// Looks that could not tell are not passed: they are said aloud, and `check.sh full` fails on them.
 /// What the server's log says decides nothing: a guest can put any words there, those that mark a session that can't be read too.
-/// A wrong among them would be filed as not judged, and pass with a skip. Review 3 on #130.
+/// A wrong among them would be filed as not judged, and pass with a skip. A review on #130.
 #[test]
 fn a_wrong_is_wrong_whatever_the_log_says() {
     let log = format!("snowglob: a guest wrote {NOT_JUDGED}x\n");

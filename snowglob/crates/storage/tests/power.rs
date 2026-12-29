@@ -891,7 +891,7 @@ fn a_start_writes_super_again_before_it_writes_over_the_log_before() {
 /// A start that keeps its log settles it: the last batch again, then SUPER, then proofs up to the third batch. A third batch says that SUPER
 /// has named this log, and from then on it counts even if SUPER loses that. A proof before SUPER is durable would make a log count that
 /// SUPER may never have named, over one that an older place in SUPER still knows of. The control: the two turned around in `settle`
-/// (tree.rs), which review 3 tried on 27 December 2026 and which no other test noticed.
+/// (tree.rs), which a review tried on 27 December 2026 and which no other test noticed.
 #[test]
 fn a_start_names_its_log_in_super_before_it_proves_it() {
     let d = std::env::temp_dir().join(format!("snowglob-power-proof-{}", std::process::id()));

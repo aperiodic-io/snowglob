@@ -1,6 +1,6 @@
 # Fetching and unpacking an image in a process of its own
 
-The design of pull request 101, moved here from the root of the branch. Where review 4 of it found the text wrong, the old text
+The design of pull request 101, moved here from the root of the branch. Where a review of it found the text wrong, the old text
 stays and a correction follows it, marked as such; the measurements and what was not tested are in
 the report.
 
@@ -17,7 +17,7 @@ server does with what comes back: nothing of it counts before it has been checke
                                                  └─ self-confined: Landlock v6, no exec,
                                                     no signals, no listening, no other files
 
-> **Corrected after review 4 (26 December 2026).** The helper reads the request before its walls, because the request names their paths, under the starter's rules.
+> **Corrected after a review (26 December 2026).** The helper reads the request before its walls, because the request names their paths, under the starter's rules.
 > Then it gives up root and every capability (user 65534 where the server is root), and puts up Landlock and the filter of a
 > confined server, in a process group of its own, ending with the starter (PDEATHSIG). The starter is not "Landlock only":
 > see below.
@@ -40,7 +40,7 @@ before it confines itself it forks one more process whose only task is to start 
 confined the way the existing starter is: Landlock file rules only, no seccomp allowlist, because a
 filter cannot be loosened and what it starts installs its own.
 
-> **Corrected after review 4 (26 December 2026).** Confined that way, the starter of a root server and every helper it started kept every capability of root
+> **Corrected after a review (26 December 2026).** Confined that way, the starter of a root server and every helper it started kept every capability of root
 > (`CapEff 0x1fffeffffff`, `sethostname` worked: finding A). Now it has a role of its own, `Role::Helpers`: at its start it
 > gives up the bounding set, every group and root (user and group 65534, which own nothing); it has no capability; its file
 > rules are its program, the three places of a pull and the host's files, `/proc` whole because a rule for `/proc/self` would
@@ -61,7 +61,7 @@ nothing else; this one carries not even that.
 **Why Landlock alone confines the helper (point 2).** The helper confines itself at start, before it
 reads one byte from the socket, with `mote_net::walls::Lock` — the same mechanism as the broker:
 
-> **Corrected after review 4 (26 December 2026).** It reads the request first, as said above: the paths of its walls are in it.
+> **Corrected after a review (26 December 2026).** It reads the request first, as said above: the paths of its walls are in it.
 
 
 * `files`: `READ|WRITE_FILE|MAKE_FILE` on the directory of the page file, `READ|WRITE|MAKE|REMOVE|
@@ -79,7 +79,7 @@ No seccomp list is invented for it. A wrong allowlist here either breaks TLS (a 
 looks like a registry fault) or allows a call nobody thought about; the four promises above are
 exactly Landlock's rights, and Landlock is the wall the broker's own modules are proven against.
 
-> **Corrected after review 4 (26 December 2026).** Landlock does not stop a process from starting another one, which keeps its rights and outlives it: a helper
+> **Corrected after a review (26 December 2026).** Landlock does not stop a process from starting another one, which keeps its rights and outlives it: a helper
 > taken over by its archive forked, the child outlived the server's kill, wrote in `unpack/` where the next page file
 > appears, and reached 127.0.0.1 (finding B1). The helper now installs, after Landlock, the filter of a confined server, under
 > which servers pulled images in their own process before this work, TLS included: threads but no other process (`clone`
@@ -116,7 +116,7 @@ whoever looks at them, so the peak is `max(helper, server)` instead of `helper +
 exits (and its memory goes) before the server builds a single frame. It is also the only one of the
 three that gives point 6 for free, while (a) and (c) have to earn it back by tuning.
 
-The page file is **named** (`<data>/unpack/<nonce>`, 32 hex digits, `O_CREAT|O_EXCL`, mode 0600) (corrected after review 4: 0604
+The page file is **named** (`<data>/unpack/<nonce>`, 32 hex digits, `O_CREAT|O_EXCL`, mode 0600) (corrected after a review: 0604
 now, in a directory that only the server and the helper may enter; where the server is root the helper is another user, and
 the server reads the file as one of the others) and the helper
 returns that name, because a name is what lets the server read the pages *after* the helper is gone
@@ -130,7 +130,7 @@ checksum) and unlinks the file: the result is then exactly what the server makes
 frames. Above it the pages stay on the disk and are read as they are looked at, as templates already
 are.
 
-> **Corrected after review 4 (26 December 2026).** Each page read later was held only to its mark, a sum that anybody can compute and invert: whoever still held
+> **Corrected after a review (26 December 2026).** Each page read later was held only to its mark, a sum that anybody can compute and invert: whoever still held
 > the file changed a page after `adopt` and kept its mark, and the machine read contents the helper never wrote (finding B2).
 > Above `IN_MEMORY` the server now copies the page file, when it takes the image, into a file without a name (`O_TMPFILE`) that
 > only its own process holds, and reads the pages from there; the marks still find a page damaged before or while it was
@@ -148,7 +148,7 @@ then:
 |---|---|
 | the file name | equals the 32 hex digits of the nonce the server made |
 | the file | opened `O_NOFOLLOW|O_NONBLOCK` (a FIFO cannot hold the server), regular, owned by the user of the directory, size ≤ `max_unpacked_bytes + 4 KiB` |
-| the owner, corrected after review 4 | the user of the directory, or 65534 for a server that is root (`Bounds::owner`) |
+| the owner, corrected after a review | the user of the directory, or 65534 for a server that is root (`Bounds::owner`) |
 | sizes | `pages ≤ max_unpacked_bytes/4096`; `at + 4096 ≤ size`; each checksum verified on read |
 | numbers | every page number `Fs::decode` asks for is `< pages`; counts are bounded and paid for |
 | kinds, paths, links | `Fs::decode_pages(None, …)` — the full consistency check: one tree, entries match their targets, link counts exact |
@@ -171,7 +171,7 @@ Two smaller differences, stated rather than hidden: the check that there is room
 the first byte of an image is written is not in the helper, so a full disk is reported when the write
 fails (`the disk is full: …`, the message users know for that case) instead of before it starts; and
 the page file is removed as soon as it has been read, so a pull needs room for one copy of the
-contents and not for two. (Corrected after review 4: not above `IN_MEMORY` any more, where the private copy needs room
+contents and not for two. (Corrected after a review: not above `IN_MEMORY` any more, where the private copy needs room
 for a second one while it is made.)
 
 As a backstop the starter sets `RLIMIT_CPU` on the helper (the pull timeout plus a minute), and the
@@ -203,7 +203,7 @@ back to pulling in its own process, and a starter that dies or stops answering m
 a message that says so (`the process that starts image helpers is gone`). A pull that had to wait for
 another one does not spend its deadline waiting: the time is counted from when the helper starts.
 
-> **Corrected after review 4 (26 December 2026).** The other way round now. The timeout of the link bounded each read and not the answer: a helper that sent a
+> **Corrected after a review (26 December 2026).** The other way round now. The timeout of the link bounded each read and not the answer: a helper that sent a
 > byte a second held a pull of 2 s for 60 s, and with it the lock that every pull of the server waits for (finding B3). Now
 > one deadline, counted from the call, bounds the wait for the starter (taken with `try_lock` until then), the request and
 > the whole answer: every read and write of the link may take only what is left of it. Nobody waits behind a slow helper
@@ -225,6 +225,6 @@ costs one pass; the alternatives (a stream of records, a copy into the server's 
 pass and keep the memory. I chose memory: it is the thing the server has less of, and an image is
 pulled once and looked at many times.
 
-> **Corrected after review 4 (26 December 2026).** Above 1 GiB the private copy of finding B2 adds one more pass over the contents: 17 % slower than before (4.81 s
+> **Corrected after a review (26 December 2026).** Above 1 GiB the private copy of finding B2 adds one more pass over the contents: 17 % slower than before (4.81 s
 > against 4.11 s at p50 for `python:3.12`), now slower than the server's own process for such an image; figures in the report.
 

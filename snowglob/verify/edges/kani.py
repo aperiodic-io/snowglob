@@ -166,7 +166,7 @@ def crate_closure(root, crate):
 
 
 # What rustc reads besides the crate's own folder: a file named by include!, include_str!, include_bytes! or #[path], relative to the
-# file that names it (review 4: two crates include their specifications from verify/, and a changed one got the old "ok" back).
+# file that names it (a review: two crates include their specifications from verify/, and a changed one got the old "ok" back).
 INCLUDED = re.compile(r'\binclude(?:_str|_bytes)?!\s*\(\s*"([^"]+)"|#\[\s*path\s*=\s*"([^"]+)"')
 # What a build script reads: what it names for cargo, and any path it builds from `..`.
 BUILT = re.compile(r'rerun-if-changed=([^"{}\s]+)|"(/?\.\./[^"]+)"')

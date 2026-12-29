@@ -1,6 +1,6 @@
 # One kernel: how the common base moves onto mote/crates
 
-Status: **merged on 25 December 2026** (9fde091, on the main branch as 13b81c7); steps 1 to 3 done, `arch/base` is frozen. This page is the plan as it was. Approved by the coordinating session and agreed with the engine session; both sets of changes are in the text.
+Status: **merged on 25 December 2026** (9fde091, on the main branch as 13b81c7); steps 1 to 3 done, `arch/base` is frozen. This page is the plan as it was. Approved by the maintainers and agreed with the engine authors; both sets of changes are in the text.
 
 **Today the same kernel exists twice:** `mote/crates` (server, JIT, and an older base behind the feature `native`) and `mote/arch/base` (crates of ae06422 with `kernel.patch`, `src/`, `stub/`).
 Changed lines against ae06422, additions and removals:
@@ -36,14 +36,14 @@ Whatever still waits for a review (namespaces, writes without a stop, 2 MB areas
 
 * To the JIT: `alias_ok` always true, and no `ToExec`/`ToWrite` notes; its code cache relies on the opposite. Exact replay: nothing that reads a host clock or counts CPUs may run without the feature.
 * To the base: nothing of the server. A machine stays a value; `pk` must go on working without it.
-* Stored machines: the name of the layout is the engine session's hash in the server's header, over the stored fields, their types and the functions that write (`crates/server/layout.rs`). An old store is refused by name and not touched; `MAGIC` in `codec.rs` is only a second check.
+* Stored machines: the name of the layout is the engine authors' hash in the server's header, over the stored fields, their types and the functions that write (`crates/server/layout.rs`). An old store is refused by name and not touched; `MAGIC` in `codec.rs` is only a second check.
 
 ## Known to be hard
 
 * Files that the engine split differently: `follow.rs`, `ahead.rs`, `pool.rs`, `layout.rs`, `slots_native.rs`, `run.rs`. The proposal: the crates' division stays, the base's content goes into it.
 * Gifts, seccomp, inotify and namespaces add state that `native` alone must not change for the JIT: they are kernel features for both, answers in advance only for `native`.
-* `smp.rs` differs most (host threads for all machines, resting, gathered output). There the base's file replaces the crates' one, and the engine session's calls to it are adapted, not the other way round. The server must still be able to take a machine out as a value at any moment and put it back, stop it within milliseconds from another thread, and have no threads per machine at rest.
-* The engine session's side wins in `slots_native.rs` (`relief`, `give_back`, `take`), in the number of places from the limit of open files, and in `Stub::none()`: a process that is refused ends alone.
+* `smp.rs` differs most (host threads for all machines, resting, gathered output). There the base's file replaces the crates' one, and the engine authors' calls to it are adapted, not the other way round. The server must still be able to take a machine out as a value at any moment and put it back, stop it within milliseconds from another thread, and have no threads per machine at rest.
+* The engine authors' side wins in `slots_native.rs` (`relief`, `give_back`, `take`), in the number of places from the limit of open files, and in `Stub::none()`: a process that is refused ends alone.
 
 ## The JIT after step 2
 

@@ -187,7 +187,7 @@ This is the second reason for the "trusted code only" advice, and unlike the fir
   owner and with limits (S8); ports, links out of `/work` (the guest's own files: no path leads to the host's) and build and pull
   within the tenant's limit (S9); `--proxy` and `Secure` cookies (S10); `key.admin` for making and revoking keys (S6). For S11 the
   server and the front use what the host's Landlock has, and say at the start which version that is and what their rules
-  handle (07c387aa; the first version, 6c0e5b46, claimed ports for the server, whose rules leave them alone: review 3). Checked against the code on
+  handle (07c387aa; the first version, 6c0e5b46, claimed ports for the server, whose rules leave them alone: a review). Checked against the code on
   28 December, 43aeb77a; when this list was written on 25 December, they were still on branches.
 - **Filters (owner "host kernels").** F1, F2, F3 and F5 are repaired and cleared, on main since 1c3ddfb0: the server's own
   `prctl`, `prlimit64`, `clone` and `socket` by argument, and no `connect` for the front (F2); the parent of the confined processes

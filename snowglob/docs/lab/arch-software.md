@@ -2,7 +2,7 @@
 
 *A report from before the engines for RISC-V programs were taken out of mote in December 2026 ([removal.md](removal.md)). Its figures for mote, and programs it names that ran on them, belong to commit f9de542c and earlier.*
 
-Scope, as reduced by the coordinating session: not tuning today's engine, only testing whether the estimated floor of 8x native is real.
+Scope, as reduced by the maintainers: not tuning today's engine, only testing whether the estimated floor of 8x native is real.
 
 **Answer.** The floor comes from the software TLB, not from RISC-V and not from translation as such.
 

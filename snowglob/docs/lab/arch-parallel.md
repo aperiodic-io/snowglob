@@ -317,7 +317,7 @@ No call costs a neighbour more than plain computing does. The lock belongs to on
 
 ## Used processes are not handed on
 
-A confined process that had lost its address space went to a list from which **any machine** took it. But the stack of our handler lies in pages that the guest can write. What the last guest left there, the next one ran with. Found by the engine session.
+A confined process that had lost its address space went to a list from which **any machine** took it. But the stack of our handler lies in pages that the guest can write. What the last guest left there, the next one ran with. Found by the engine authors.
 
 * **Proof (`pk heir`):** a guest overwrites the control pages of its processes and ends. Then all 60 of 60 ordinary processes of the next machine died, in every round, on 1 and 4 CPUs. This shows damage. That a careful attacker could steer the stranger's process, and so read its memory, is argued, not tried.
 * **Fix:** a used process goes only to the same machine and to somebody with exactly the same user and group ids, groups, capabilities and `no_new_privs`. If the rights of its guest ever changed, it is killed. 0 broken; `PK_DIRTY=1` is the old way and the control.
@@ -355,7 +355,7 @@ The price, `pk back`, 100 times on 4 CPUs, median of the time from the order to 
 
 ## More processes than the host gives
 
-Our kernel had 2,048 places for confined processes and ended when they were full, and with it **every machine**. One machine can use 256, so 8 guests were enough (calculated; shown with 40 places and one guest). If the host refused a process, their common parent ended, with the same result (from the engine session; here read from the code).
+Our kernel had 2,048 places for confined processes and ended when they were full, and with it **every machine**. One machine can use 256, so 8 guests were enough (calculated; shown with 40 places and one guest). If the host refused a process, their common parent ended, with the same result (from the engine authors; here read from the code).
 
 * **A confined process is only a cache.** Our kernel can take one away from any address space that is not running and build it again. So a machine that needs one when there are few gives up two of its own, those not used for longest.
 * "Few" is: none left, or three quarters taken and this machine has its share (all places divided by the machines). If the host refuses one, the number at that moment is the limit for a second.
@@ -393,7 +393,7 @@ The security session read the rule for used processes again and ran its tests on
 
 There are two copies of our kernel: that of the common base (commit ae06422 with a patch) and `mote/crates`. A fix that is carried over by hand can be forgotten. `arch/one` builds the checks of the base directly on the product's crates, without a patch.
 
-**Measured**, on the engine session's branch (22a2ac2), one run of `test.sh`: 73 of 80 checks pass, 7 fail. Of the 6 controls among them 5 are found through their planted fault. The sixth, old translations after a fork, says nothing yet: the product has this fault by itself, with or without the switch.
+**Measured**, on the engine authors' branch (22a2ac2), one run of `test.sh`: 73 of 80 checks pass, 7 fail. Of the 6 controls among them 5 are found through their planted fault. The sixth, old translations after a fork, says nothing yet: the product has this fault by itself, with or without the switch.
 
 | fails | cause | shown by |
 |---|---|---|
@@ -451,7 +451,7 @@ A mistake of my own on the way: the first layer did not pass on the time a machi
 
 ### The switch
 
-1. The engine session puts the missing fixes into `mote/crates`. `arch/one/test.sh` shows when that is done.
+1. The engine authors put the missing fixes into `mote/crates`. `arch/one/test.sh` shows when that is done.
 2. When memory and gifts are on the main line, `arch/one` runs against it. New patches are from then on ordinary commits to `mote/crates`.
 3. Prepared processes for a return go in as a commit of their own, with their test and their three controls.
 4. Then `arch/base` loses `kernel.patch`, `src` and its own `pk`. The guests in `guest/` and the reports stay. Sessions that build on `Smp` (Postgres, faults, sameisa) have to move to `Cpus::run` before that.
@@ -488,11 +488,11 @@ The review saw glibc's `pthread_create.c:851: assertion failed: stopped_start` i
 
 ## A confined process that lost its parent while starting
 
-Found and closed by the engine session (1313aa9): if the parent dies before the new process asks to be ended with it, no signal comes, and it uses a whole CPU for ever. The base had the same code. `arch/one/train/orphans.patch` brings the line to the train, with a test, `pk orphans`. **Measured**: without the line 2 processes stayed in each of 3 runs of 100 rounds; with it 0 in 6 runs.
+Found and closed by the engine authors (1313aa9): if the parent dies before the new process asks to be ended with it, no signal comes, and it uses a whole CPU for ever. The base had the same code. `arch/one/train/orphans.patch` brings the line to the train, with a test, `pk orphans`. **Measured**: without the line 2 processes stayed in each of 3 runs of 100 rounds; with it 0 in 6 runs.
 
 ## The product again, and faults from real programs
 
-`arch/one` on the engine session's branch at 4e5478c. **Measured**: 101 checks, 96 pass, 5 fail. The old contents after a fork are gone (eb4df55), so all 10 controls now fail for the reason they were made for. My mistake: two runs overlapped for a part of the time, so some checks ran twice; both times gave the same verdict.
+`arch/one` on the engine authors' branch at 4e5478c. **Measured**: 101 checks, 96 pass, 5 fail. The old contents after a fork are gone (eb4df55), so all 10 controls now fail for the reason they were made for. My mistake: two runs overlapped for a part of the time, so some checks ran twice; both times gave the same verdict.
 
 | fails | state |
 |---|---|
@@ -644,7 +644,7 @@ It is built anew on the joined kernel: [The limit on mappings](#the-limit-on-map
 * Controls: with the count switched off, 80 to 150 processes take 1,000, 2,099 and 2,247 MB instead of 197, 218 and 282.
 * My first form of this check passed by luck: the guest had only just started its 300 processes when the time was up. With fewer processes all of them are there after 3 to 10 s, and the test can see that nothing grows any more.
 * The list of replaced file pages has an end in main since b21c3c4 (found by the review session at the same time); that version is used, not mine.
-* Open, in all engines: the records of the guest's own mappings. *Calculated* 2.4 GB with 1,024 processes. Handed to the engine session.
+* Open, in all engines: the records of the guest's own mappings. *Calculated* 2.4 GB with 1,024 processes. Handed to the engine authors.
 * The base (the train) should have the first as well: it counts per process only. That is from reading; not tried there.
 
 **Pipes: 600 MB, now 187.** Found by the faults session (603 to 606 MB there); I had put them into the last row and looked no further, as they had an end. A pipe may be made 1 MB large, and up to 511 of them were, whatever memory the machine has; the limits knew of 31 MB. Linux gives all pipes of an ordinary user together 64 MB (`pipe-user-pages-soft`, 16,384 pages; this host is set to 49,152) and then answers EPERM. We do the same now, for root in the machine too. *Measured*, `pk hoard` with 256 MB and 300 processes, one run each: 600 MB before, 187 now, about 95 of them the processes themselves. Python with 600 pipes: 192 become large natively here, 511 did in the machine, 64 do now. This bounds only how far pipes may be enlarged. What lies in them, and in sockets and message queues, is counted by the images session (548ceac on its branch), which found the same on its own: that is the owner of the count, and both fit together (`git merge-tree`; not built together yet).

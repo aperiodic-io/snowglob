@@ -215,7 +215,7 @@ builds since then together 0.985 (0.959 to 1.000). A twin of the old build itsel
 
 ## `memory.py`: in 20 s no attacker is told why (the check was wrong, repaired); in 90 s a neighbour waited up to 7.5 s (repaired with 38ac5f7d)
 
-**28 December 2026, later (walls session):** the check "and was told why" asked that some attacker hear "memory", but the server
+**28 December 2026, later (by us):** the check "and was told why" asked that some attacker hear "memory", but the server
 promises less and keeps that: a machine that grows waits, and gets its memory once others are done; only whoever is refused or
 ended hears the reason. Over 140 s (`packaging/memory.py`, 40 s and then 70 s for the last answers) all attackers' commands that
 answered wrote their 96 MiB ("full"), none was refused. The check now asks what is promised: whoever was refused or ended was told

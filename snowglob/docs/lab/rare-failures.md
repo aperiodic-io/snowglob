@@ -211,7 +211,7 @@ The stop in order came later: these figures are without it. In main's tree 37 of
 3. **A read error at the start counted as damage.** The session was put aside, and a new, empty one answered under its name. In the tree the log would have been cut
    there for good (found by reading). Now such an error refuses the start and changes nothing.
 
-4. **A deletion was told before it was stored.** The server engine session saw `a_full_disk_tree` fail once with "a deleted session is back" and guessed
+4. **A deletion was told before it was stored.** The server the engine authors saw `a_full_disk_tree` fail once with "a deleted session is back" and guessed
    the cause. After a 507 the server forgot the name at once, so the next `DELETE`, a read or the list said that the session is gone, with the
    deletion not on the disk; a crash brought it back. Not rare at all: `a_deletion_is_told_when_it_is_stored_*` failed first in all three modes, each time.
    A second `DELETE` during the first got the same early 404. Now "there is none" waits for the disk like any other answer. By reading only: a late second
@@ -323,7 +323,7 @@ this one did not come up.
 
 The fix (#136, 51613407): `write_checkpoint` refuses a state older than the session's last record while the pager has no numbers for the newest state. The log keeps all until a state at least as new is stored, and
 the next image after a failure is logged in full. `a_failed_checkpoint_does_not_lose_the_newest_state` failed first, with its planted fault (the disk refuses the checkpoint's file once); it also asks an image whose
-encoder panics, the other way to such a pager (33a85bee). Review 3 cleared it and planted two faults of its own, which the test found. The disk suite does not find the fault reliably: review 3's runs of the two cases
+encoder panics, the other way to such a pager (33a85bee). A review cleared it and planted two faults of its own, which the test found. The disk suite does not find the fault reliably: a review's runs of the two cases
 passed with and without the fix.
 
 ## Open

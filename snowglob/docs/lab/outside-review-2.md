@@ -2,7 +2,7 @@
 
 An independent review read the main branch at 0da6699a, without building or running anything. Its text stands unchanged below, except that links into the reviewer's own
 folders were taken out. This is the list by which its points are worked off, by the rules of [the first one](outside-review.md): a point is closed only by a commit with a test that failed
-first, or by a reason with evidence why it's no fault. "Read" means that the coordinating session found the description right in the code; that isn't a test.
+first, or by a reason with evidence why it's no fault. "Read" means that the maintainers found the description right in the code; that isn't a test.
 Points without a line here are the reviewer's statements and still have to be checked.
 
 **Order:** the small repairs marked "first" form a batch of their own, on train 4's hash and before install. Train 4 itself isn't opened for them again: it is with the review.
@@ -18,7 +18,7 @@ Points without a line here are the reviewer's statements and still have to be ch
 | 5 | A fork that couldn't be stored leaves its ports open | Read, right: ports are bound before the commit, and `forget()` doesn't release them **Repaired:** copies that could not be stored are deleted like any other session | install, **first** |
 | 6 | A session that crashed without history can come back after a restart | Read, right: `deleted` is set without a record in the log, and `erase()` then writes none. Breaks rule 3 **Repaired:** a crash without history now ends like a deletion, with its record, its ports, connections and outbound network. With `tree` only the ports were left open | install, **first** |
 | 7 | Store `tree` on a full disk: endless repetition while everybody waits for the lock | Read: the lock is held, and the second part isn't checked against the size of the log. Only with the optional store `tree` | state (paused) |
-| 8 | A guest can bring the program for outbound network into an endless loop | Read, right, with the source of rustls 0.23.49: after "close" `read_tls` returns 0 and takes nothing, and `guest_sent` goes on asking. **One guest stops outbound network for its whole tenant.** Outbound network is off by default. **Repaired** (on main by 28 December, read by the walls session): `feed()` in `crates/net/src/filter.rs` stops as soon as a round takes nothing, and the Kani proof `feeding_ends` shows that it asks at most once for each byte | host kernels, **first** |
+| 8 | A guest can bring the program for outbound network into an endless loop | Read, right, with the source of rustls 0.23.49: after "close" `read_tls` returns 0 and takes nothing, and `guest_sent` goes on asking. **One guest stops outbound network for its whole tenant.** Outbound network is off by default. **Repaired** (on main by 28 December, read by us): `feed()` in `crates/net/src/filter.rs` stops as soon as a round takes nothing, and the Kani proof `feeding_ends` shows that it asks at most once for each byte | host kernels, **first** |
 | 9 | A copy with a full disk keeps the old number in `/dev/sysgenid` | Read, right: the error is thrown away. Breaks rule 2 for programs that rely on it | conformance, **first** |
 | 10 | Our own marks in the address of a timeout are accepted from any call | Read, right; hits only the caller. Checks of the values are in train 4, the marks aren't | conformance |
 | 11 | `mremap` can make a machine that can't be stored | Read, right: no check of the offset | conformance, **first** |
@@ -203,7 +203,7 @@ Rechecked on main 48dd3615 against the code; each line names the commit that clo
 * **48037f0, `wal-id`:** a number of the wrong length was replaced by a new random one, so a damaged file was overwritten and holes went
   unnoticed from then on. Now it is refused at start and left as it is (`read_id` in `crates/storage/src/wal.rs`).
   `a_damaged_number_of_the_log_is_refused_and_left_alone` (server_store.rs, fakeserve) failed first: with 0 bytes the server started.
-  A missing `wal-id` beside a log with marks or a second witness is refused the same way (`read`; found by review 3, its test
+  A missing `wal-id` beside a log with marks or a second witness is refused the same way (`read`; found by a review, its test
   `review3_a_missing_number_beside_a_log_is_refused`). The reserve that a segment took is set aside again when the segment can't be
   made (`new_segment`; `a_segment_that_fails_gives_the_reserve_back` failed first: it was gone). `append` above 64 MiB waits for the
   log, as it should: nothing may be acknowledged that isn't stored, and a stop ends the wait (`ending`).
@@ -220,7 +220,7 @@ Rechecked on main 48dd3615 against the code; each line names the commit that clo
   before, whose number may be another lane's by then (one process is one tenant, so at most a lane of the same tenant). Now it is
   read while the turn is held (`kick` in `crates/flurry/src/watchdog.rs`). `the_watchdog_rings_the_bell_of_the_turn_it_holds`
   (native.rs): no stale ring in 8 runs; its control, the bell read before as until now, rings stale ones.
-* **Decided without a change** (28 December, walls session): the `Origin` of S3 compares no scheme without `--public-url`, but the
+* **Decided without a change** (28 December): the `Origin` of S3 compares no scheme without `--public-url`, but the
   cookie is `SameSite=Strict`, which browsers apply across schemes; the 411 for logins that come in chunks or with
   `100-continue` is a refusal, not a wrong answer; `builder.rs` of I3 is used by examples only, not by the product.
 * **S5, the tenant field:** the front counted every good key in a tenant's file for that tenant, also one that names another, which

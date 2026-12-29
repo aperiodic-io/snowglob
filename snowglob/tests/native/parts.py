@@ -141,7 +141,7 @@ def self_test(root):
         assert got == want, f"select_parts({paths}) = {got}, want {want}"
 
     # pk is what test.sh runs: a file of any crate it is built from can break what the parts attack, so none of them may run no part
-    # (review 4: snowglob-mold, which pk links, was `none`).
+    # (a review: snowglob-mold, which pk links, was `none`).
     # pk's own subcommands are the table's to name one by one: bench and prof are none, as test.sh starts neither.
     for f in (f for f in pk_sources(root) if not f.startswith("snowglob/crates/pk/")):
         got = select_parts(rules, [f])

@@ -2,7 +2,7 @@
 
 An independent review read the main branch at 46e2063 (native engine merged, second train in). This is the list by which its points are worked off.
 A point is closed only by a commit with a test that failed first, or by a reason with evidence why it's no fault. The owner writes the state here, in its
-own lines; the first or second review looks at what touches a wall. "Read" means: the coordinating session found the reviewer's description
+own lines; the first or second review looks at what touches a wall. "Read" means: the maintainers found the reviewer's description
 right in the code of train 3 (bfa9611a). That isn't a test. Everything else is the reviewer's statement and still has to be checked.
 
 Order: **A** first (reachable by a stranger or a customer, or loses what was acknowledged), then **B**, then **C**.
