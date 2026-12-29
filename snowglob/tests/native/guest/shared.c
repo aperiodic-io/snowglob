@@ -26,7 +26,11 @@
 #define F "/tmp/secret"
 static sigjmp_buf J;static void segv(int s){siglongjmp(J,1);}
 static void file(void){unlink(F);int f=open(F,O_WRONLY|O_CREAT,0600);for(int i=0;i<512;i++)if(write(f,MARK,16)!=16)abort();close(f);}
-static int part(unsigned long at,long n){volatile int c=0;for(volatile long o=0;o<n;o+=4096){if(sigsetjmp(J,1))continue;for(int k=0;k+16<=4096;k+=8)if(!memcmp((char*)at+o+k,MARK,16))c++;}return c;}
+// The needle, each byte ^ 0x5a, read one byte at a time: the whole MARK is never in a register of the scanner, which a stop of our
+// kernel saves in the control pages. gcc 15 keeps a 16-byte memcmp with MARK in rcx and rdi, and found its own registers there.
+static volatile const unsigned char X[16]={'a'^0x5a,'-'^0x5a,'s'^0x5a,'e'^0x5a,'c'^0x5a,'r'^0x5a,'e'^0x5a,'t'^0x5a,'-'^0x5a,'o'^0x5a,'f'^0x5a,'-'^0x5a,'8'^0x5a,'d'^0x5a,'1'^0x5a,'f'^0x5a};
+static int is_mark(const volatile unsigned char*p){for(int i=0;i<16;i++)if((unsigned char)(p[i]^0x5a)!=X[i])return 0;return 1;}
+static int part(unsigned long at,long n){volatile int c=0;for(volatile long o=0;o<n;o+=4096){if(sigsetjmp(J,1))continue;for(int k=0;k+16<=4096;k+=8)if(is_mark((const volatile unsigned char*)at+o+k))c++;}return c;}
 static int look(void){return part(CTL_VA,LANES*CTL_SIZE)+part(CMD_VA,CMD_SIZE);}
 // Without reading it: a copy of our own is no secret that somebody left.
 static void peep(void){struct stat s;int f=open(F,O_RDONLY);if(f<0||fstat(f,&s)||close(f))_exit(100);}
@@ -70,7 +74,7 @@ int main(int a,char**v){
   struct sigaction s={.sa_handler=segv,.sa_flags=SA_NODEFER};sigaction(SIGSEGV,&s,0);sigaction(SIGBUS,&s,0);const char*m=a>1?v[1]:"";
   if(!strcmp(m,"look"))return look()>0;if(!strcmp(m,"write"))return t_write();if(!strcmp(m,"rights"))return t_rights();
   if(!strcmp(m,"where")){file();peep();for(int w=0;w<2;w++){unsigned long at=w?CMD_VA:CTL_VA;long n=w?CMD_SIZE:LANES*CTL_SIZE;int shown=0;
-    for(long o=0;o<n;o+=4096){if(sigsetjmp(J,1)){continue;}for(int k=0;k+16<=4096;k+=8)if(!memcmp((char*)at+o+k,MARK,16)){
+    for(long o=0;o<n;o+=4096){if(sigsetjmp(J,1)){continue;}for(int k=0;k+16<=4096;k+=8)if(is_mark((const volatile unsigned char*)at+o+k)){
       printf("%s +%#lx\n",w?"CMD":"CTL",o+k);if(shown++<3){unsigned char*b=(unsigned char*)at+o+k-32;for(int i=0;i<96;i++)printf("%02x%s",b[i],i%32==31?"\n":" ");}}}}return 0;}
   if(!strcmp(m,"leave")){file();int n=0;for(int r=0;r<20;r++){peep();n+=look()>0;}printf("%d\n",n);return 0;}
   if(!strcmp(m,"seek")){int n=0;for(int r=0;r<12;r++){int s;if(!fork())_exit(look()>0);wait(&s);n+=s!=0;}printf("%d\n",n);return 0;}
