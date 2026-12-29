@@ -16,6 +16,7 @@ keeps its own runners and its own `.github/workflows/` unchanged.
 |---|---|
 | `workflows/ci.yml` | A pull request that is ready, from anybody, forks included: `lint`, `test`, the quick `hostile`, the newcomer path (`release.sh --quick`, `try.sh`). At most 90 runner minutes. |
 | `workflows/night.yml` | Every night on the newest `main`: the proofs (Kani, Verus, TLC, `heart.py`), the real-image tests, `tests/native/test.sh ""` in full, `memory.py`, `perf-gate.sh` against the last night, gitleaks. Each part its own job, all under 6 hours. |
+| `workflows/upstream.yml` | Manual `workflow_dispatch` only: the 10 pinned upstream suites in `tests/upstream/`, native baseline + snowglob, reports as artifacts, disk cleanup. Never on pull requests, pushes or a schedule. |
 | `roots.sh` | The three test containers (xcc, xpy, xpg) from Alpine's public package server alone. The private `arch/faults/roots.sh` stays private; this is the public, self-contained copy. |
 | `check.py` | The static checks: YAML parses, every path a `run:` names exists in the tree, the private runner's name stands nowhere, every job on `ubuntu-latest` with a timeout under 6 hours. |
 | `check-test.py` | The test of `check.py`: each fault must be caught, each check has a control. |
