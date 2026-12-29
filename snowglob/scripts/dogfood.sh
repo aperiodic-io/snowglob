@@ -185,7 +185,8 @@ while IFS= read -r s; do
         [ -f "$f" ] || continue
         if ! grep -q "^dogfood: exit 0," "$f"; then
             echo "::group::shard $i, $side: what failed"
-            grep -E "^test .* FAILED$|^---- |panicked at|^error|test result: FAILED|^dogfood: " "$f" | head -100 || true
+            # The message of a panic is on the lines after it.
+            grep -E -A3 "^test .* FAILED$|panicked at|test result: FAILED|^dogfood: " "$f" | head -150 || true
             echo "::endgroup::"
             [ $side = guest ] && fails=$((fails + 1))
         fi
