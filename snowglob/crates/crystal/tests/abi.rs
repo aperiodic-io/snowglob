@@ -431,9 +431,19 @@ fn the_calls_tools_make() {
 }
 /// The edges of calls that build tools, package managers and test runners meet: locks, renameat2, FIFOs, pipe sizes,
 /// tee, the errno of path mistakes, O_APPEND, signals that reset or reap themselves, queued values, exec's signals.
+///
+/// A pipe past `pipe-max-size` is for whoever has CAP_SYS_RESOURCE, and for 1 GiB Linux then runs out of memory (ENOMEM). Our root has
+/// the right; a host's root may not (a container's often hasn't), and is refused with EPERM. Only there is Linux's line taken as ours.
 #[test]
 fn the_edges_tools_meet() {
-    against_linux("edgecalls")
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let eff = status.lines().find_map(|l| l.strip_prefix("CapEff:")).map(|v| u64::from_str_radix(v.trim(), 16).unwrap()).unwrap();
+    let pipes = |e: &str| {
+        format!("pipe sizes: size ok 65536; set 5000 ok 8192; set 1 ok 4096; size ok 4096; past the max {e} -1; of a file EBADF -1; holds 4096 EAGAIN; shrink below what it holds ok 4096; ")
+    };
+    let (without, with) = (pipes("EPERM"), pipes("ENOMEM"));
+    let mapped = [(without.as_str(), with.as_str())];
+    against_linux_but("edgecalls", if eff & 1 << 24 == 0 { &mapped } else { &[] })
 }
 /// Process and descriptor edges of supervisors and runners: pidfd, close_range, execveat of a memfd, NOFILE, half-closed
 /// sockets, ppoll and select.

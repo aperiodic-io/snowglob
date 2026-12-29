@@ -1542,11 +1542,16 @@ impl K<'_> {
                 const ALL: usize = 64 << 20;
                 let roomy = self.m.buf_cap() >= 65536;
                 let others = if cmd == 1031 { self.m.pipes.iter().filter(|q| q.0 != p).map(|q| q.1.cap).sum() } else { 0 };
+                // Linux's pipe_set_size: past `pipe-max-size` only with CAP_SYS_RESOURCE, past the pages of a user also with
+                // CAP_SYS_ADMIN; whoever has the right is refused only when the memory isn't there (ENOMEM, as for 1 GiB). We give
+                // nobody more, and tell a caller with the right that way.
+                let (resource, admin) = (self.capable_in(0, cap::SYS_RESOURCE), self.capable_in(0, cap::SYS_ADMIN));
                 let q = self.m.pipes.get_mut(p).ok_or(Errno::EBADF)?;
                 if cmd == 1031 {
                     let want = (arg as u32).max(4096).checked_next_power_of_two().ok_or(Errno::EINVAL)? as usize;
                     if want > q.cap && (want > 1 << 20 || !roomy || others + want > ALL) {
-                        return Err(Errno::EPERM);
+                        let right = if want > 1 << 20 { resource } else { resource || admin };
+                        return Err(if right { Errno::ENOMEM } else { Errno::EPERM });
                     }
                     if want < q.buf.len() {
                         return Err(Errno::EBUSY);
