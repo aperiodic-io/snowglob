@@ -1,39 +1,17 @@
 name: ci
-# A probe of the runner, on a branch that is never merged: how long each part of the quick hostile set takes.
+# A probe of the runner, on a branch that is never merged: what MADV_REMOVE leaves in a memfd, each way in a fresh file and process.
 on: { workflow_dispatch: }
 permissions: { contents: read }
 defaults: { run: { working-directory: snowglob } }
 jobs:
-  part:
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [where]
+  probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { persist-credentials: false }
-      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
-      - run: cargo build --locked --release -p pk --features hostile 2>&1 | tail -1
       - run: |
-          sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
-          for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
-          sudo sh tests/native/guest/setup.sh; date +%T
-      - if: matrix.part == 'where'
-        run: |
-          R=/proc/$(docker inspect -f '{{.State.Pid}}' xcc)/root
-          for i in 1 2; do sudo sh -c "ulimit -c 0; target/release/pk run $R 4 -- shared where" 2>&1 | head -40; done
-          sudo sh -c "ulimit -c 0; target/release/pk estate $R 4" 2>&1 | tail -2
-          sudo sh -c "ulimit -c 0; target/release/pk estate $R 1" 2>&1 | tail -2
-          sudo sh -c "ulimit -c 0; PK_SPILL=1 target/release/pk estate $R 4" 2>&1 | tail -1
-          sudo sh -c "ulimit -c 0; PK_NOWIPE=1 PK_SPILL=1 target/release/pk estate $R 4" 2>&1 | tail -1
-          for l in 0 100; do sudo sh -c "ulimit -c 0; PK_LAG=$l target/release/pk run $R 4 -- shared rights" 2>&1 | grep rights; done
-          sudo sh -c "ulimit -c 0; PK_SPILL=1 target/release/pk run $R 4 -- shared rights" 2>&1 | grep rights
-      - if: matrix.part != 'where'
-        env: { PART: "${{ matrix.part }}" }
-        run: |
-          t0=$(date +%s)
-          sudo env PATH="$PATH" PART="$PART" sh -c 'ulimit -c 0; exec timeout -k 20 50m tests/native/test.sh "" quick "$PART"' 2>&1 | tee hostile.log || true
-          echo "PART $PART took $(( $(date +%s) - t0 )) s"
-          tests/native/runner.sh hostile.log "$PART"; echo "runner: $?"
+          uname -r; nproc; cat /sys/kernel/mm/transparent_hugepage/shmem_enabled; findmnt -no OPTIONS /dev
+          gcc -O1 -Wall -o /tmp/p4 probe/p4.c
+          for i in 1 2; do /tmp/p4; done
+          sudo /tmp/p4
