@@ -276,6 +276,12 @@ impl Tenants {
         }
         if let Err(e) = given {
             say!(&tenant, "refused", "snowglob: tenant {tenant}: {e}");
+            // Too little memory for another tenant is no secret of anybody's, and the client should know why it waits.
+            if e.kind() == io::ErrorKind::OutOfMemory {
+                let body = crate::obj! {"ok" => false, "error" => e.to_string()}.to_string();
+                let head = format!("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                return refuse(&mut s, [head.as_bytes(), body.as_bytes()].concat().as_slice());
+            }
             refuse(&mut s, BUSY);
         }
     }
