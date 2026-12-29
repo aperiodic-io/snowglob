@@ -1181,7 +1181,7 @@ impl K<'_> {
                 self.m.socks.get(p).is_none_or(|q| q.held() < self.m.capacity(s, q) / 2)
             }
             Peer::Sock(p) if s.ty == DGRAM && self.m.queue_full(id, p) => false,
-            _ => s.family != UNIX || s.wmem * 4 <= self.m.unix_sndbuf(s),
+            _ => s.family != UNIX || s.wmem <= self.m.unix_sndbuf(s) / 4,
         };
         if room {
             // All but TCP call the same thing by a second name.
