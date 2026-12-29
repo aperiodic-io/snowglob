@@ -848,6 +848,24 @@ mod tests {
         m.apply(&Input::Advance(1 << 20));
         assert!(!m.0.is_shared(), "the time was taken for a copy");
     }
+    /// A client that closes or resets its connection changes no memory of the machine. If that counted as copying it, everything it may
+    /// write would be protected again for each client: a new connection to a Python service took 2.2 ms instead of 0.5, 51 faults each.
+    #[test]
+    fn a_client_that_goes_is_no_copy() {
+        use super::{Input, Vm};
+        for i in [Input::Close { conn: 7 }, Input::Reset { conn: 7 }] {
+            let m = Machine::new(
+                snowglob_fs::Fs::new(),
+                Config { hostname: "x".into(), mem_limit_frames: 1000, max_procs: 9, seed: [1; 32], wall_ns: 0 },
+            );
+            let mut m = super::Real(m);
+            let (mut s, stop) = (super::Slot::plain(), std::sync::atomic::AtomicBool::new(false));
+            m.run(&mut s, 1000, &stop);
+            assert!(!m.0.is_shared(), "a slice protects it");
+            m.apply(&i);
+            assert!(!m.0.is_shared(), "{i:?} was taken for a copy");
+        }
+    }
     struct Keep<'a>(&'a mut crate::image::Pages);
     impl snowglob_fs::PageSink for Keep<'_> {
         fn page(&mut self, f: &snowglob_flake::Frame) -> u64 {
