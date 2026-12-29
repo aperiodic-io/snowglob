@@ -653,6 +653,22 @@ fn caps_and_exec() {
 fn hardlinks() {
     against_linux("hardlinks")
 }
+/// The control of the test above: with the file saying 0 (PK_HARDLINKS0=1), as before, the comparison with Linux notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_wrong_word_on_hardlinks_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_HARDLINKS0", "1");
+        }
+        let out = c.args(["--exact", "hardlinks"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("\"protected_hardlinks: 0\""))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
 /// RLIMIT_NICE is a promise: a process without CAP_SYS_NICE may lower its nice value as far as the limit says (a review, 28 December:
 /// it was accepted and then ignored). Spelled out, by Linux's rule, since the host's root can't raise the limit to run it there.
 #[test]
