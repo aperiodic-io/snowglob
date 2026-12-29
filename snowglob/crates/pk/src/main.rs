@@ -344,22 +344,51 @@ fn hostdrop(root: &str, n: usize, what: &str) {
 fn herd(root: &str, n: usize) {
     native::NCPU.store(n as u64, Relaxed);
     let (s, t) = smp(image(root), n);
+    // Judged by progress, not by the clock: on a busy host of 4 CPUs the 100 programs took 13 s, here 2 s. A herd that keeps the
+    // others out lets no step end at all (the control with PK_ROUNDS); one step of 20 s is caught as well.
+    static STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_secs(20));
-        println!("WRONG herd: no end after 20 s");
-        std::process::exit(1);
+        let mut last = 0;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            let now = STEPS.load(Relaxed);
+            if now == last {
+                println!("WRONG herd: no step ended in 20 s, {now} of 202 did");
+                std::process::exit(1);
+            }
+            last = now;
+        }
     });
+    let step = || STEPS.fetch_add(1, Relaxed);
     let sh = |c: &str| spec(&["sh", "-c", c].map(String::from), 0);
     let pid = s.with(|m, _| m.spawn(sh("mkfifo /tmp/ff; for i in 1 2 3 4; do echo x > /tmp/ff & done; wait"))).unwrap();
     s.drive_for(300_000_000, |_, _| false);
+    step();
     let mut worst = 0.0f64;
     for _ in 0..100 {
         let t = Instant::now();
         s.with(|_, _| ());
         worst = worst.max(t.elapsed().as_secs_f64() * 1e3);
+        step();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let (st, _, ms) = exec(&s, sh("i=0; while [ $i -lt 100 ]; do /bin/true; i=$((i+1)); done"), false);
+    // Each program that ends says so: a line of output is a step.
+    let (t0, pid2) =
+        (Instant::now(), s.with(|m, _| m.spawn(sh("i=0; while [ $i -lt 100 ]; do /bin/true; i=$((i+1)); echo; done"))).expect("spawn"));
+    let mut st = -1;
+    s.drive(|_, e| match e {
+        Event::Output { data, .. } => {
+            data.iter().filter(|b| **b == b'\n').for_each(|_| _ = step());
+            false
+        }
+        Event::Exit { pid: p, status, .. } if *p == pid2 => {
+            st = *status;
+            true
+        }
+        _ => false,
+    });
+    let ms = t0.elapsed().as_secs_f64() * 1e3;
+    step();
     let t0 = Instant::now();
     s.freeze();
     let stop = t0.elapsed().as_secs_f64() * 1e3;
