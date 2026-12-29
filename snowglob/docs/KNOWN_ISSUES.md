@@ -28,7 +28,7 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
   * **`statx` gives no mount id**, and its mask says so: `StatTest.StatxMntId*`.
   * **`fallocate` checks the room but doesn't reserve it**, so `st_blocks` counts only pages that were written:
     `StatSparseTest.TmpfsSparseBlocks`, `StatSparseTest.MemfdGrowSealedFallocateNoBlocks`.
-  * **A send buffer larger than snowglob's own** is told by `getsockopt` but not given, so writes that it would let through still wait:
+  * **A send buffer larger than snowglob's own** isn't given (and `getsockopt` says so), so writes that it would let through still wait:
     the 12 `StreamUnixSocketPairTest.IncreasedSocketSendBufUnblocksWrites` cases of `socket_unix_stream`.
   * **A private page copied before its file was cut** stays readable, where Linux sends `SIGBUS`: `MMapDeathTest.TruncateAfterCOWBreak`.
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
