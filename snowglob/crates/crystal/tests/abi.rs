@@ -151,6 +151,30 @@ fn pipes() {
 fn pipe_partial() {
     against_linux("pipe_partial")
 }
+/// Pages punched out of a shared file read as zeroes through every mapping of it, also in a child, while the rest of the file stays
+/// mapped. Our kernel names the pages of such a hole, as runs, since a hole that took the whole file from everybody who mapped it made
+/// a slab that gives cells back by MADV_REMOVE 88 times slower than on Linux.
+#[test]
+fn holes_are_seen_through_every_mapping() {
+    against_linux("holes")
+}
+/// The control of the test above: with the pages of a run left mapped (PK_HOLESTAY=1), the old contents show.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_hole_left_mapped_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_HOLESTAY", "1");
+        }
+        let out = c.args(["--exact", "holes_are_seen_through_every_mapping"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{fault}: {}", text.lines().find(|l| l.contains("panicked") || l.contains("test result")).unwrap_or(""));
+        out.status.success() && text.contains("1 passed")
+    };
+    assert!(run(false), "without the fault");
+    assert!(!run(true), "with it");
+}
 /// A descriptor on its way over a socket is one holder of the file: handed out twice, a close frees the file under a
 /// process that still has it, and the next open reads through that descriptor.
 #[test]

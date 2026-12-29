@@ -187,12 +187,28 @@ pub(crate) fn catch_up(mm: &mut Mm, fs: &Fs, cpu: &mut Cpu) {
         }
         return;
     }
-    for (ino, page) in new.into_iter().flatten() {
+    for (ino, e) in new.into_iter().flatten() {
+        let run = snowglob_fs::moved_pages(e);
         for v in mm.vmas().iter().filter(|v| v.ino == ino) {
-            if page == u64::MAX {
+            let Some(run) = run.clone() else {
                 cpu.shadow.unmap(v.start >> 12, v.end >> 12);
                 continue;
+            };
+            if run.end - run.start > 1 {
+                // The control of `holes` (crystal's tests/abi.rs): PK_HOLESTAY=1 leaves the pages of a run mapped.
+                static STAY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if *STAY.get_or_init(|| snowglob_flake::switch("PK_HOLESTAY").is_ok()) {
+                    continue;
+                }
+                // A run, mostly of pages that are gone: where this mapping has them, they are looked up again.
+                let first = v.off >> 12;
+                let (a, b) = (run.start.max(first), run.end.min(first + ((v.end - v.start) >> 12)));
+                if a < b {
+                    cpu.shadow.unmap((v.start >> 12) + a - first, (v.start >> 12) + b - first);
+                }
+                continue;
             }
+            let page = run.start;
             let at = (page << 12).wrapping_sub(v.off).wrapping_add(v.start);
             if at < v.start || at >= v.end || !v.shared() && mm.pages.get(at >> 12).is_some() {
                 continue;

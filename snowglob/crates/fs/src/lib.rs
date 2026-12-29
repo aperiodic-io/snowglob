@@ -220,7 +220,7 @@ impl Fs {
             self.moved.note([(ino, page)]);
         }
     }
-    /// Pages replaced or removed since position `at`; page `u64::MAX` is any page of the file.
+    /// Pages replaced or removed since position `at`, as runs of pages of a file: see `moved_pages`.
     /// `None` if that is no longer known: any page of any file.
     pub fn moved_since(&self, at: u64) -> Option<impl Iterator<Item = (Ino, u64)> + '_> {
         self.moved.since(at)
@@ -591,19 +591,25 @@ impl Fs {
         }
         let now = self.now;
         self.edit_pages(ino, |i, m| {
-            let mut moved;
+            let mut moved = Moves::default();
             if size == 0 {
-                moved = i.pages > 0;
+                if i.pages > 0 {
+                    moved.any();
+                }
                 *m = PageMap::new();
                 i.pages = 0;
             } else if size < i.size {
-                moved = clear_tail(m, size)?;
-                moved |= drop_pages(i, m, size.div_ceil(PAGE)..MAX_PAGES);
+                moved.edge(m, size, size.next_multiple_of(PAGE))?;
+                drop_pages(i, m, size.div_ceil(PAGE)..MAX_PAGES, &mut moved);
             } else {
-                moved = clear_tail(m, i.size)?;
+                moved.edge(m, i.size, i.size.next_multiple_of(PAGE))?;
             }
             i.size = size;
             (i.mtime, i.ctime) = (now, now);
+            // Past the end even a hole that was mapped, as zeroes, is wrong now: whoever maps the file looks again.
+            if !moved.runs.is_empty() {
+                moved.any();
+            }
             Ok(moved)
         })
     }
@@ -615,20 +621,20 @@ impl Fs {
             let end = off.saturating_add(len).min(MAX_SIZE);
             let off = off.min(end);
             let (first, last) = (off.div_ceil(PAGE), end / PAGE);
-            let mut moved = false;
+            let mut moved = Moves::default();
             if off / PAGE == last {
-                moved |= clear(m, off, end)?;
+                moved.edge(m, off, end)?;
             } else {
-                moved |= clear(m, off, first * PAGE)?;
-                moved |= clear(m, last * PAGE, end)?;
-                moved |= drop_pages(i, m, first..last);
+                moved.edge(m, off, first * PAGE)?;
+                moved.edge(m, last * PAGE, end)?;
+                drop_pages(i, m, first..last, &mut moved);
             }
             (i.mtime, i.ctime) = (now, now);
             Ok(moved)
         })
     }
-    /// Run `f`, which reports whether pages moved or vanished, and settle the accounts. After an error they may have moved.
-    fn edit_pages(&mut self, ino: Ino, f: impl FnOnce(&mut Stat, &mut PageMap) -> Result<bool, Unread>) -> Result<(), Errno> {
+    /// Run `f`, which reports which pages moved or vanished, and settle the accounts. After an error any may have moved.
+    fn edit_pages(&mut self, ino: Ino, f: impl FnOnce(&mut Stat, &mut PageMap) -> Result<Moves, Unread>) -> Result<(), Errno> {
         let i = self.node(ino)?;
         if i.file().is_none() {
             return Err(i.not_file());
@@ -636,15 +642,17 @@ impl Fs {
         let Some(i) = self.inode_mut(ino) else { return Err(Errno::ENOENT) };
         let Body::File(m) = &mut i.body else { return Err(Errno::EINVAL) };
         let was = i.stat.pages;
-        let r = f(&mut i.stat, m);
-        let moved = r.unwrap_or(true);
+        let (moved, r) = match f(&mut i.stat, m) {
+            Ok(m) => (m, Ok(())),
+            Err(e) => (Moves { runs: vec![u64::MAX] }, Err(e)),
+        };
         let freed = was - i.stat.pages;
         self.charge(ino, 0, freed);
-        self.epoch += moved as u64;
-        if moved {
-            self.note_moved(ino, u64::MAX);
-        }
-        self.seen(r.map(|_| ()))
+        self.epoch += !moved.runs.is_empty() as u64;
+        // Those pages alone: whoever maps the rest of the file keeps it. A hole punched into a few pages of a big shared mapping
+        // took every page of it from every process that had it mapped, and each one asked for its pages again.
+        moved.runs.into_iter().for_each(|e| self.note_moved(ino, e));
+        self.seen(r)
     }
 
     /// Contents of a regular file. Bytes after the end of file in the last page may be non-zero if
@@ -1053,16 +1061,59 @@ fn clear_tail(m: &mut PageMap, size: u64) -> Result<bool, Unread> {
     }
     clear(m, size, size.next_multiple_of(PAGE))
 }
-fn drop_pages(i: &mut Stat, m: &mut PageMap, r: std::ops::Range<u64>) -> bool {
+fn drop_pages(i: &mut Stat, m: &mut PageMap, r: std::ops::Range<u64>, moved: &mut Moves) {
     let mut n = 0;
     if i.pages > 0 {
-        m.for_each(r.clone(), |_, _| n += 1);
+        m.for_each(r.clone(), |p, _| {
+            n += 1;
+            moved.page(p);
+        });
     }
     if n > 0 {
         m.remove_range(r);
         i.pages = i.pages.saturating_sub(n);
     }
-    n > 0
+}
+/// The pages of a file that a change moved or took away, for `Fs::note_moved`: runs, see `moved_pages`. Past `Moves::MAX` runs, any
+/// page of the file.
+#[derive(Default)]
+struct Moves {
+    runs: Vec<u64>,
+}
+impl Moves {
+    /// A small part of what the list of moves keeps (`Moved::MAX`): one change doesn't push the others out of it.
+    const MAX: usize = 64;
+    fn page(&mut self, p: u64) {
+        let n = self.runs.len();
+        match self.runs.last_mut() {
+            Some(&mut u64::MAX) => {}
+            // The next page of the last run.
+            Some(e) if moved_pages(*e).is_some_and(|r| r.end == p && r.end - r.start < RUN_MAX) => *e += 1 << RUN_SHIFT,
+            _ if n < Moves::MAX => self.runs.push(p),
+            _ => self.any(),
+        }
+    }
+    fn any(&mut self) {
+        self.runs = vec![u64::MAX];
+    }
+    /// Zero bytes `[from, to)` within one page, which then moved if it was copied for it.
+    fn edge(&mut self, m: &mut PageMap, from: u64, to: u64) -> Result<(), Unread> {
+        if clear(m, from, to)? {
+            self.page(from / PAGE);
+        }
+        Ok(())
+    }
+}
+/// Where the length of a run begins in an entry of `Fs::moved_since`; below it, its first page.
+const RUN_SHIFT: u32 = MAX_PAGES.trailing_zeros();
+/// The longest run in one entry, well short of what would make `u64::MAX`.
+const RUN_MAX: u64 = 1 << (63 - RUN_SHIFT);
+/// The pages that an entry of `Fs::moved_since` names, or `None`: any page of the file. A page number alone is a run of one.
+pub fn moved_pages(e: u64) -> Option<std::ops::Range<u64>> {
+    (e != u64::MAX).then(|| {
+        let first = e & (MAX_PAGES - 1);
+        first..first + (e >> RUN_SHIFT) + 1
+    })
 }
 
 #[cfg(test)]
@@ -1113,5 +1164,39 @@ mod tests {
             kept.iter().flat_map(|k| k.full.iter().chain([&k.last]).map(|p| (Arc::as_ptr(p), p.capacity()))).collect();
         let bytes = own.iter().map(|p| p.1 * 16).sum::<usize>() + kept.iter().map(|k| k.full.capacity() * 8).sum::<usize>();
         assert!(bytes < 1 << 20, "{bytes} bytes for 64 states");
+    }
+    /// A hole in a few pages of a big file moves those pages alone, as runs; around it and in it the file still reads. As "any page", it took
+    /// a shared mapping of the whole file from every process, which asked for each page again: a slab that gives cells back by MADV_REMOVE
+    /// ran 88 times slower than on Linux.
+    #[test]
+    fn a_hole_moves_only_its_pages() {
+        let mut fs = Fs::new();
+        let f = fs.create(ROOT, b"f", 0o600, &Cred::root()).unwrap();
+        fs.write_at(f, 0, &vec![1; 2 << 20]).unwrap();
+        let moved = |fs: &mut Fs, edit: &mut dyn FnMut(&mut Fs)| {
+            let at = fs.moved_len();
+            edit(fs);
+            fs.moved_since(at).unwrap().map(|(i, e)| (i == f).then(|| moved_pages(e))).collect::<Vec<_>>()
+        };
+        let p = PAGE;
+        assert_eq!(moved(&mut fs, &mut |fs| fs.punch_hole(f, 3 * p, 2 * p).unwrap()), [Some(Some(3..5))], "whole pages");
+        assert_eq!(moved(&mut fs, &mut |fs| fs.punch_hole(f, 3 * p, 2 * p).unwrap()), [], "a hole again");
+        // Within a page: zeroed where it is, and nobody needs to hear of it.
+        assert_eq!(moved(&mut fs, &mut |fs| fs.punch_hole(f, 10 * p + 7, 9).unwrap()), [], "part of a page");
+        let mut b = [7; 16];
+        assert_eq!((fs.read_at(f, 10 * p, &mut b).unwrap(), b), (16, [1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        // Past the end even holes are gone.
+        assert_eq!(moved(&mut fs, &mut |fs| fs.truncate(f, 500 * p).unwrap()), [Some(None)], "the end");
+        assert_eq!(
+            moved(&mut fs, &mut |fs| fs.punch_hole(f, 2 * p, 300 * p).unwrap()),
+            [Some(Some(2..3)), Some(Some(5..302))],
+            "around a hole"
+        );
+        // Too many to name, as before.
+        let mut every_other = |fs: &mut Fs| (310..500).step_by(2).for_each(|i| fs.punch_hole(f, i * p, p).unwrap());
+        assert_eq!(moved(&mut fs, &mut every_other).len(), 95);
+        assert_eq!(moved(&mut fs, &mut |fs| fs.punch_hole(f, 300 * p, 200 * p).unwrap()), [Some(None)], "many runs");
+        assert_eq!((fs.read_at(f, 0, &mut b).unwrap(), b), (16, [1; 16]));
+        assert_eq!((fs.read_at(f, 3 * p, &mut b).unwrap(), b), (16, [0; 16]));
     }
 }
