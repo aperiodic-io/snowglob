@@ -40,8 +40,8 @@ fn below(p: i32) -> Vec<i32> {
     }
     out.split_off(1)
 }
-/// Stop them for `ms`. False: not possible here.
-fn stop(how: &str, p: i32, ms: u64) -> bool {
+/// Stop them for `ms`. False: not possible here. Err: `p` ended meanwhile and was waited for here, with that status.
+fn stop(how: &str, p: i32, ms: u64) -> Result<bool, i32> {
     let wait = || std::thread::sleep(Duration::from_millis(ms));
     // SAFETY: plain system calls on our child, which has not been waited for, and on those below it.
     let send = |to: &[i32], s| to.iter().for_each(|t| _ = unsafe { libc::kill(*t, s) });
@@ -52,29 +52,34 @@ fn stop(how: &str, p: i32, ms: u64) -> bool {
         "trace" => unsafe {
             // PTRACE_SEIZE, PTRACE_INTERRUPT, and let go. Only the first thread: a debugger takes one after the other as well.
             if libc::ptrace(0x4206, p, 0, 0) != 0 {
-                return false;
+                return Ok(false);
             }
             libc::ptrace(0x4207, p, 0, 0);
-            libc::waitpid(p, std::ptr::null_mut(), libc::__WALL);
+            // It may have ended just before: then this wait is its last, and nobody may wait for it again.
+            let mut st = 0;
+            libc::waitpid(p, &mut st, libc::__WALL);
+            if libc::WIFEXITED(st) || libc::WIFSIGNALED(st) {
+                return Err(st);
+            }
             wait();
             libc::ptrace(libc::PTRACE_DETACH, p, 0, 0);
-            return true;
+            return Ok(true);
         },
         _ => {
-            let Some((own, file, on, off)) = freezer(how) else { return false };
+            let Some((own, file, on, off)) = freezer(how) else { return Ok(false) };
             let w = |f: &str, what: &str| std::fs::write(format!("{own}/{f}"), what).is_ok();
             let ok = std::iter::once(p)
                 .chain(below(p))
                 .all(|t| w("cgroup.procs", &t.to_string()) || !std::path::Path::new(&format!("/proc/{t}")).exists());
             let ok = ok && w(file, on);
             wait();
-            return w(file, off) && ok;
+            return Ok(w(file, off) && ok);
         }
     };
     send(&them, libc::SIGSTOP);
     wait();
     send(&them, libc::SIGCONT);
-    true
+    Ok(true)
 }
 pub fn main(a: &[String]) {
     let (cpus, times): (&str, usize) = (&a[1], a[2].parse().unwrap());
@@ -107,15 +112,25 @@ pub fn main(a: &[String]) {
                 // Not at the same place each time.
                 std::thread::sleep(Duration::from_millis(i as u64 * 7 % 40));
                 let turns: Vec<u64> = if how == "long" { vec![1500] } else { [30, 2, 5].into_iter().chain([1; 40]).collect() };
+                let mut ended = false;
                 for ms in turns {
-                    if c.try_wait().unwrap().is_some() || !stop(how, c.id() as i32, ms) {
+                    if c.try_wait().unwrap().is_some() {
                         break;
                     }
-                    stops += 1;
+                    match stop(how, c.id() as i32, ms) {
+                        Ok(true) => stops += 1,
+                        Ok(false) => break,
+                        Err(_) => {
+                            ended = true;
+                            break;
+                        }
+                    }
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 said.read_to_string(&mut out).unwrap();
-                c.wait().unwrap();
+                if !ended {
+                    c.wait().unwrap();
+                }
                 if !out.contains(want) {
                     harmed.push(format!("it said only {out:?}"));
                 }
