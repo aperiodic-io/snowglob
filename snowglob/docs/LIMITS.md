@@ -65,6 +65,11 @@ By default a machine has 512 MiB of memory, 1 GiB of files beyond its image, and
 change that for the server, and all machines together have `--tenant-mib` (8 GiB), those of one key `--key-memory-mib` (no limit unless you set one). A file sent or fetched over the API has at most 1 MiB; use the network
 port of a program, or several files, for more. A command's output is cut at 8 MiB.
 
+**CPU time and age have no limit unless you set one.** `--cpu-seconds N` (or `limits.cpu_s` of a session) ends all of a session's
+processes once they have computed N seconds together, and refuses its commands after that; undo does not give the time back.
+`--max-lifetime S` (or `limits.max_lifetime_s`) deletes a session S seconds after it was made, however busy it is: a command still
+running ends with it. A request can lower the server's limits, not raise them. All the limits: [HTTP_API.md](HTTP_API.md#limits).
+
 ## Hosts
 
 * **Tried on real hardware (a cloud machine) with one kernel: Linux 6.18.** Under emulation it also passed on 5.14 (AlmaLinux 9), 5.15 and 6.8 (Ubuntu 22.04 and 24.04) and 6.12
