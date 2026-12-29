@@ -12,6 +12,5 @@ jobs:
         with: { persist-credentials: false }
       - run: |
           uname -r; nproc; cat /sys/kernel/mm/transparent_hugepage/shmem_enabled; findmnt -no OPTIONS /dev
-          gcc -O1 -Wall -o /tmp/p4 probe/p4.c
-          for i in 1 2; do /tmp/p4; done
-          sudo /tmp/p4
+          gcc -O1 -Wall -o /tmp/p5 probe/p5.c
+          for i in 1 2 3; do /tmp/p5; done
