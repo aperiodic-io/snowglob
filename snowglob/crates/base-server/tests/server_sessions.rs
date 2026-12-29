@@ -254,6 +254,52 @@ fn unused_sessions_expire() {
     }
 }
 
+/// A session's age has a limit that use does not reset, a request can lower the server's and not raise it, and a command still running
+/// when it is reached ends with the session.
+#[test]
+fn old_sessions_go_however_busy() {
+    // The server's limit, and the one a request asks for, far apart, so that one is reached long before the other on any host.
+    const SERVER: u64 = 20;
+    let s = Server::new_with("lifetime", "delta", |c| _ = c.args(["--max-lifetime", &SERVER.to_string()]));
+    let c = &mut s.client();
+    let t = std::time::Instant::now();
+    for (id, limits) in [("short", "{\"max_lifetime_s\":2}"), ("more", "{\"max_lifetime_s\":3000}"), ("plain", "{}")] {
+        let q = format!("{{\"session_id\":\"{id}\",\"limits\":{limits}}}");
+        let (st, b) = c.call("POST", "/v1/sessions", q.as_bytes()).unwrap();
+        assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    }
+    let limit = |c: &mut Client, id: &str| {
+        let (_, b) = c.call("GET", &format!("/v1/sessions/{id}/status"), b"").unwrap();
+        J::parse(&b).unwrap().get("status").get("limits").get("max_lifetime_s").u64()
+    };
+    assert_eq!([limit(c, "short"), limit(c, "more"), limit(c, "plain")], [Some(2), Some(SERVER), Some(SERVER)], "lowered, not raised");
+    let there = |c: &mut Client, id: &str| c.call("GET", &format!("/v1/sessions/{id}"), b"").unwrap().0 == 200;
+    // A command that would run for ten minutes, and a client that uses the session all the time (reads: a command would make it again).
+    let mut other = s.client();
+    let long = std::thread::spawn(move || {
+        let c = &mut other;
+        let q = b"{\"command\":\"sleep 600000\"}";
+        let r = c.call("POST", "/v1/sessions/short/exec", q);
+        (r.map(|(st, b)| (st, String::from_utf8_lossy(&b).into_owned())), std::time::Instant::now())
+    });
+    while there(c, "short") {
+        assert!(t.elapsed() < Duration::from_secs(SERVER - 5), "short is still there after {:?}", t.elapsed());
+        c.call("GET", "/v1/sessions/short/files?path=f", b"").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // The control: the others are still there, so it is the session's own limit that took it.
+    assert!(there(c, "more") && there(c, "plain"), "after {:?}", t.elapsed());
+    let (r, ended) = long.join().unwrap();
+    assert!(ended.elapsed() < Duration::from_secs(SERVER - 5) && ended.duration_since(t) < Duration::from_secs(SERVER - 5), "{r:?}");
+    assert!(!matches!(r, Ok((200, ref b)) if b.contains("\"exit_code\":0")), "the command went on: {r:?}");
+    while there(c, "more") || there(c, "plain") {
+        assert!(t.elapsed() < Duration::from_secs(SERVER + 30), "the server's limit did not hold");
+        c.call("GET", "/v1/sessions/plain/files?path=f", b"").unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(t.elapsed() >= Duration::from_secs(SERVER), "gone after {:?}, before the limit", t.elapsed());
+}
+
 /// Guests that never rest, as many as there are workers or more: timers of others still fire, and their
 /// own time limits hold.
 #[test]
