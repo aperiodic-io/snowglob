@@ -1519,7 +1519,11 @@ impl K<'_> {
                 }
             }
         }
-        let (soft, hard) = self.proc().rlimits.first().copied().unwrap_or((u64::MAX, u64::MAX));
+        let (mut soft, mut hard) = self.proc().rlimits.first().copied().unwrap_or((u64::MAX, u64::MAX));
+        // The control of a test (PK_CPULIMIT=1): RLIMIT_CPU is kept, but nobody is stopped by it.
+        if snowglob_flurry::mem::switch("PK_CPULIMIT").is_ok() {
+            (soft, hard) = (u64::MAX, u64::MAX);
+        }
         let secs = now / 1_000_000_000;
         // A limit of 0 means one second.
         let (soft, hard) = (soft.max(1), hard.max(1));

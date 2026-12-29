@@ -97,7 +97,11 @@ impl Machine {
     /// raise the limit, so all users together have one too.
     pub(crate) fn no_more_queued(&self, pid: Pid) -> bool {
         let Some(of) = self.procs.get(pid) else { return false };
-        let limit = of.rlimits.get(11).map_or(u64::MAX, |r| r.0);
+        let mut limit = of.rlimits.get(11).map_or(u64::MAX, |r| r.0);
+        // The control of a test (PK_SIGPENDING=1), with the check in `sys_tgkill`: the limit is kept and not applied.
+        if snowglob_flurry::mem::switch("PK_SIGPENDING").is_ok() {
+            limit = u64::MAX;
+        }
         let (mut user, mut all) = (0u64, 0u64);
         for (_, p) in self.procs.iter() {
             let n = p.timers.len()
@@ -829,7 +833,11 @@ impl K<'_> {
         let s = info.unwrap_or(SigInfo { sig, code: SI_TKILL, pid: me.pid, uid: mine.ruid(), val: 0 });
         // RLIMIT_SIGPENDING, for those that queue; counted by process, not by user.
         if sig >= 32 {
-            let max = t.rlimits.get(11).map_or(u64::MAX, |r| r.0);
+            let mut max = t.rlimits.get(11).map_or(u64::MAX, |r| r.0);
+            // The control of a test (PK_SIGPENDING=1), with the check in `no_more_queued`: the limit is kept and not applied.
+            if snowglob_flurry::mem::switch("PK_SIGPENDING").is_ok() {
+                max = u64::MAX;
+            }
             let n = t.pending.queued() + t.threads.iter().filter_map(|t| self.m.tasks.get(*t)).map(|t| t.pending.queued()).sum::<usize>();
             if n as u64 >= max {
                 return Err(Errno::EAGAIN);

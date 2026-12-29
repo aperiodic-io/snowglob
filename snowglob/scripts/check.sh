@@ -178,7 +178,8 @@ controls() {
         with_the_page_a_hole_a_copy_on_a_full_disk_is_noticed without_the_check_a_mapping_past_the_last_offset_is_noticed \
         with_dropped_events_counted_the_difference_is_noticed with_the_length_unchecked_a_short_control_message_is_noticed \
         with_a_failed_pidfd_taken_for_done_it_is_noticed with_nothing_unmapped_at_the_limit_it_is_noticed \
-        a_move_without_room_is_noticed ending_the_one_that_needs_the_page_is_noticed || rc=1
+        a_move_without_room_is_noticed ending_the_one_that_needs_the_page_is_noticed \
+        an_answer_without_its_effect_is_noticed || rc=1
     ! has storage || cargo test "${how[@]}" -p snowglob-storage --features hostile --lib "${r[@]}" --exact \
         image::tests::without_the_sum_changed_files_are_read staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --lib "${r[@]}" --exact \
