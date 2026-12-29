@@ -454,6 +454,8 @@ pub struct Snap {
     pub state: State,
     pub carried: Carried,
     pub lsn: u64,
+    /// What was its own when it was taken, in KiB: what each copy shares from the start. Counted before, as afterwards all of it is shared.
+    pub had_kib: u64,
 }
 pub type Forked = Result<Box<Snap>, (u16, String)>;
 pub type FileOut = Result<Vec<u8>, i32>;
@@ -1628,6 +1630,7 @@ impl Core {
                         None => return reply.send(Err((404, format!("no branch named '{b}'")))),
                     },
                 };
+                let had_kib = from.vm.own_kib() + from.vm.tables_kib();
                 let mut state = from.dup();
                 // The clients are the parent's.
                 for conn in std::mem::take(&mut state.conns).into_keys() {
@@ -1645,7 +1648,7 @@ impl Core {
                 let carried =
                     Carried { svcs, timers, who, epoch_off: self.epoch_off, names: state.names.clone(), untold: state.untold.clone() };
                 let lsn = self.mark(hub, cell);
-                reply.send(Ok(Box::new(Snap { state, carried, lsn })));
+                reply.send(Ok(Box::new(Snap { state, carried, lsn, had_kib })));
             }
             Msg::Read { path, max, reply } => {
                 cell.used_ns.store(unix_ns(), Relaxed);
