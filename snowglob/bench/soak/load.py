@@ -2,7 +2,7 @@
 
 A worker is a function of (w, rng, box): `box` makes a machine that is deleted after the round, whatever happens. What it does in
 one round takes seconds to a minute; then it is asked whether to go on."""
-import hashlib, json, random, socket, threading, time
+import hashlib, json, random, re, socket, threading, time
 
 from client import Box, Gone, Pg, Refused, Wrong, http_get
 
@@ -12,12 +12,63 @@ XML_FIX = "sed -i 's/ik.endswith(attr_prefix)/ik.startswith(attr_prefix)/' xmlto
 GO_BREAK = "sed -i 's/return Version(uuid\\[6\\] >> 4)/return Version(uuid[6] >> 5)/' uuid.go"
 GO_FIX = "sed -i 's/return Version(uuid\\[6\\] >> 5)/return Version(uuid[6] >> 4)/' uuid.go"
 GO_FAIL = "DCE New RandomUUID RandomUUID_Pooled UUID Version1 Version6 Version7 Version7_pooled"
+GO_TESTS = 42  # top-level tests and fuzz targets of the uuid project that run; TestClockSeqRace skips itself
+# google/uuid's own order check of NewV6 fails natively too, about 6 in 10,000 rounds: counted and reported, not a wrong answer.
+# How often it happens in the guest is ours to look at (a clock that goes back), so the soak reports the rate.
+GO_FLAKE = ("Version6", re.compile(r"\S+_test\.go:\d+: time reversed"))
 SUMS = "find . -type f ! -path './.git/*' ! -name '*.pyc' | sort | xargs sha256sum | sha256sum"
 FRESH = "orders 0 n 0 who - stock 100000 sold"
 
 
 def sha(b):
     return hashlib.sha256(b).hexdigest()
+
+
+def go_verdict(out, want_fail):
+    """`go test -v .` of the uuid project judged: (the failed tests, whether one was the known flake, what is wrong or None).
+    Right is exactly `want_fail` failing, or that and the known flake with its one line; every test reported, the end not cut."""
+    state, msgs, cur = {}, {}, None
+    for line in out.splitlines():
+        m = re.match(r"=== RUN   (\S+)$", line)
+        if m:
+            if "/" not in m[1]:
+                cur = m[1].removeprefix("Test")
+                msgs[cur] = []
+            continue
+        m = re.match(r"--- (PASS|FAIL|SKIP): (\S+) \(", line)
+        if m:
+            state[m[2].removeprefix("Test")], cur = m[1], None
+        elif cur and line.startswith("    "):
+            msgs[cur].append(line.strip())
+    failed = {n for n, s in state.items() if s == "FAIL"}
+    name, line = GO_FLAKE
+    flake = name in failed - want_fail and len(msgs.get(name, [])) == 1 and bool(line.fullmatch(msgs[name][0]))
+    other, missing = failed - want_fail - ({name} if flake else set()), want_fail - failed
+    ran = sum(s != "SKIP" for s in state.values())
+    end = out.rstrip().splitlines()[-2:]
+    wrong = []
+    if other or missing:
+        wrong.append(f"failed {sorted(failed)}, wanted {sorted(want_fail)}: " + "; ".join(f"{n}: {' | '.join(msgs.get(n, []))[:300]}" for n in sorted(other)))
+    if ran != GO_TESTS or {n for n, s in state.items() if s == "SKIP"} != {"ClockSeqRace"}:
+        wrong.append(f"{ran} tests ran, wanted {GO_TESTS}, skipped {sorted(n for n, s in state.items() if s == 'SKIP')}")
+    if not any(e.startswith(("FAIL\t" if failed else "ok  \t") + "github.com/google/uuid\t") for e in end):
+        wrong.append(f"the end is {end!r:.200}")
+    return failed, flake, "; ".join(wrong) or None
+
+
+def go_test(w, b, pre="", want_fail=frozenset(), timeout_ms=300_000):
+    """Run the uuid project's tests; keep the whole output of a round that went otherwise than all passed or `want_fail` failed."""
+    out = b.ex(f"{pre}go test -v . 2>&1; true", timeout_ms=timeout_ms)
+    failed, flake, wrong = go_verdict(out, want_fail)
+    w.stats["go test rounds"] += 1
+    if flake:
+        w.stats["go test: the known flake of TestVersion6"] += 1
+    if flake or wrong:
+        with w.m:
+            with open(w.a.out + "/go-test.jsonl", "a") as f:
+                f.write(json.dumps({"t": round(time.time() - w.t0, 1), "who": b.name, "failed": sorted(failed), "flake": flake, "wrong": wrong, "output": out}) + "\n")
+    if wrong:
+        raise Wrong(f"{b.name}: go test: {wrong}")
 
 
 # ---- machines that others are copied from ----
@@ -30,7 +81,8 @@ def prepare(w):
     w.sums["xml"] = b.ex("find . -name '__pycache__' | xargs rm -rf; " + SUMS)
     b = Box(w.c, "base-go", template="go")
     b.put("p.tgz", w.input("uuid.tar.gz"))
-    b.ex("tar xzf p.tgz && rm p.tgz && go vet . && go test .", lambda o: o.startswith("ok"), timeout_ms=400_000)
+    b.ex("tar xzf p.tgz && rm p.tgz && go vet .", timeout_ms=400_000)
+    go_test(w, b, timeout_ms=400_000)
     w.sums["go"] = b.ex(SUMS)
     b = Box(w.c, "base-app", template="pg")
     b.put("redis.tgz", w.input("redis.tar.gz"))
@@ -90,13 +142,14 @@ def agent_go(w, r, box):
     b = box(fork="base-go")[0]
     b.learn()
     b.ex(SUMS, w.sums["go"])
-    b.ex("go test -v . | grep -c '^--- PASS'", "42", timeout_ms=300_000)
+    go_test(w, b)
     b.ex(GO_BREAK)
     n = b.branch("broken")
-    b.ex("go build ./... && go test . 2>&1 | sed -n 's/^--- FAIL: Test\\([^ ]*\\) .*/\\1/p' | sort | xargs", GO_FAIL, timeout_ms=300_000)
+    go_test(w, b, "go build ./... && ", frozenset(GO_FAIL.split()))
     w.think(r)
     b.ex(GO_FIX)
-    b.ex("go vet . && go test . | cut -f1", lambda o: o.strip() == "ok", timeout_ms=300_000)
+    b.ex("go vet .", timeout_ms=300_000)
+    go_test(w, b)
     b.ex(SUMS, w.sums["go"])
     x = r.randrange(1 << 30)
     b.ex(f"mkdir -p /tmp/m && cd /tmp/m && printf 'package main\\nfunc main() {{ s := {x}; for i := 0; i < 1000; i++ {{ s += i }}; println(s) }}\\n' > m.go && go run m.go 2>&1", str(x + 499500), timeout_ms=300_000)
