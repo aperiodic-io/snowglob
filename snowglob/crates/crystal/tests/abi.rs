@@ -383,6 +383,12 @@ fn the_calls_agents_make_most() {
 fn the_calls_tools_make() {
     against_linux("toolcalls")
 }
+/// The edges of calls that build tools, package managers and test runners meet: locks, renameat2, FIFOs, pipe sizes,
+/// tee, the errno of path mistakes, O_APPEND, signals that reset or reap themselves, queued values, exec's signals.
+#[test]
+fn the_edges_tools_meet() {
+    against_linux("edgecalls")
+}
 /// Process and descriptor edges of supervisors and runners: pidfd, close_range, execveat of a memfd, NOFILE, half-closed
 /// sockets, ppoll and select.
 #[test]
