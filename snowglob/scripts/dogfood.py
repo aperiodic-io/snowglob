@@ -5,6 +5,9 @@
     dogfood.py fork   URL KEY SESSION COUNT                             COUNT copies of the same moment: SESSION-1 ...
     dogfood.py shards URL KEY SESSION SHARDS...                         SHARDS[i] runs in SESSION-(i+1), all at once
 
+While shards run, the server's own view is taken every 2 s from the console (`serve --console`) and the host's free memory from
+/proc/meminfo, one line `dogfood: stats ...` each: whoever waits for a copy to begin can then say why (memory line, the disk, CPU).
+
 The key comes from the environment as SNOWGLOB_API_KEY when KEY is `-`. Each command's wall time and the server's own figures
 (summon, exec) are printed as one line `dogfood: ...`, for the report. Standard library only: it runs on a bare runner.
 """
@@ -28,6 +31,40 @@ def call(url, key, method, path, body=None, timeout=60):
             return r.status, json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read() or b"{}")
+
+
+def stats(url, key, stop, out, every=2.0):
+    """The console's stats and the host's available memory, every EVERY s until STOP is set."""
+    req = urllib.request.Request(url + "/api/console/login", data=json.dumps({"token": key}).encode(), method="POST")
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            cookie = r.headers.get("Set-Cookie", "").split(";")[0]
+    except (urllib.error.URLError, OSError) as e:
+        out.write(f"dogfood: stats: no console ({e}); `serve --console` gives them\n")
+        return
+    t0 = time.monotonic()
+    while not stop.wait(every):
+        req = urllib.request.Request(url + "/api/console/stats")
+        req.add_header("Cookie", cookie)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                j = json.loads(r.read())
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            out.write(f"dogfood: stats: {e}\n")
+            continue
+        try:
+            with open("/proc/meminfo") as f:
+                avail = next(int(l.split()[1]) for l in f if l.startswith("MemAvailable:")) >> 10
+        except (OSError, StopIteration, ValueError):
+            avail = "?"
+        p, left = j.get("pause") or {}, j.get("memory_left_kib")
+        out.write(
+            f"dogfood: stats {time.monotonic() - t0:.0f} s: running {j.get('machines_running')}, in line {p.get('in_line')}, "
+            f"to the disk {p.get('sent')} ({(p.get('sent_kib') or 0) >> 10} MiB), back {p.get('back')}, ended {p.get('ended')}, "
+            f"left {'-' if left is None else left >> 10} MiB, frames {(j.get('live_frames_kib') or 0) >> 10} MiB, host available {avail} MiB\n"
+        )
+        out.flush()
 
 
 def run(url, key, session, command, timeout_s, prefix="", out=sys.stdout):
@@ -121,12 +158,17 @@ def main(argv):
         def one(i):
             codes[i], _, _ = run(url, key, f"{session}-{i + 1}", shards[i], 3000.0, prefix=f"[{i + 1}] ", out=Lines())
 
+        stop = threading.Event()
+        watch = threading.Thread(target=stats, args=(url, key, stop, Lines()), daemon=True)
+        watch.start()
         t0 = time.monotonic()
         ts = [threading.Thread(target=one, args=(i,)) for i in range(len(shards))]
         for t in ts:
             t.start()
         for t in ts:
             t.join()
+        stop.set()
+        watch.join(15)
         print(f"dogfood: {len(shards)} shards, wall {time.monotonic() - t0:.1f} s, exits {codes}")
         sys.exit(0 if all(c == 0 for c in codes) else 1)
     sys.exit(__doc__)
