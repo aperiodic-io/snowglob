@@ -13,7 +13,7 @@ SUM=b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53
 T=$(mktemp -d)/minirootfs.tar.gz
 trap 'rm -rf "$(dirname "$T")"' EXIT
 
-curl -sfL -o "$T" "https://dl-cdn.alpinelinux.org/alpine/v$V/releases/x86_64/alpine-minirootfs-$V-x86_64.tar.gz"
+curl -sfL -o "$T" "https://dl-cdn.alpinelinux.org/alpine/v${V%.*}/releases/x86_64/alpine-minirootfs-$V-x86_64.tar.gz"
 echo "$SUM  $T" | sha256sum -c --quiet
 docker image inspect alp:1 >/dev/null 2>&1 || docker import "$T" alp:1 >/dev/null
 
