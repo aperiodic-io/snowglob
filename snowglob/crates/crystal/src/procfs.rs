@@ -1081,6 +1081,10 @@ impl K<'_> {
                     .unwrap_or(u32::MAX)
             ),
             "oom_score_adj" => writeln!(s, "{}", p.oom_adj),
+            // Of all the memory there is: ours has no swap. Without memory (ended), 0 as on Linux.
+            "oom_score" => {
+                writeln!(s, "{}", self.m.held_pages(p).map_or(0, |h| crate::kern::oom_score(p.oom_adj, h, self.m.mem_limit as u64)))
+            }
             "coredump_filter" => writeln!(s, "{:08x}", p.core_filter),
             "io" => write!(
                 s,

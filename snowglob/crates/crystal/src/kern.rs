@@ -835,12 +835,15 @@ impl Machine {
             return None;
         }
         let live = self.procs.iter().filter(|(_, p)| p.exit.is_none());
-        let sizes = live.filter_map(|(i, p)| {
-            let m = self.mms.get(p.mm)?;
-            let (files, memory) = m.file_pages(&self.fs, m.vmas().iter());
-            Some((i, p.oom_adj, (m.present() as u64).saturating_add(files).saturating_add(memory).saturating_add(m.list_frames() as u64)))
-        });
+        let sizes = live.filter_map(|(i, p)| Some((i, p.oom_adj, self.held_pages(p)?)));
         oom_choice(sizes, self.mem_limit as u64)
+    }
+    /// What a process holds for the choice at the memory limit, as Linux counts it: resident pages and page tables (here the list of
+    /// mappings). None without memory of its own.
+    pub(crate) fn held_pages(&self, p: &Proc) -> Option<u64> {
+        let m = self.mms.get(p.mm)?;
+        let (files, memory) = m.file_pages(&self.fs, m.vmas().iter());
+        Some((m.present() as u64).saturating_add(files).saturating_add(memory).saturating_add(m.list_frames() as u64))
     }
     pub fn exit_group(&mut self, pid: Pid, status: i32) {
         let Some(p) = self.procs.get(pid) else { return };
@@ -1728,11 +1731,9 @@ impl K<'_> {
 /// Of processes with their scores and the pages they hold, the one Linux ends when `total` pages are used up: the most pages, a
 /// score counting as so many thousandths of `total`; never one at -1000. Of equal ones the last, as Linux, which goes on at a tie.
 pub(crate) fn oom_choice(procs: impl Iterator<Item = (Pid, i32, u64)>, total: u64) -> Option<Pid> {
-    let big = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-    let points = |adj: i32, pages: u64| big(pages).saturating_add(i64::from(adj.clamp(-1000, 1000)).saturating_mul(big(total / 1000)));
     let mut best: Option<(i64, Pid)> = None;
-    for (pid, adj, pages) in procs.filter(|p| p.1 > -1000) {
-        let p = points(adj, pages);
+    for (pid, adj, pages) in procs {
+        let Some(p) = oom_points(adj, pages, total) else { continue };
         if best.is_none_or(|(b, _)| p >= b) {
             best = Some((p, pid));
         }
@@ -1740,6 +1741,20 @@ pub(crate) fn oom_choice(procs: impl Iterator<Item = (Pid, i32, u64)>, total: u6
     best.map(|b| b.1)
 }
 
+/// Linux's `oom_badness`: the pages held, with the score as so many thousandths of `total`; None at -1000, never chosen.
+pub(crate) fn oom_points(adj: i32, pages: u64, total: u64) -> Option<i64> {
+    let big = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    (adj > -1000).then(|| big(pages).saturating_add(i64::from(adj.min(1000)).saturating_mul(big(total / 1000))))
+}
+/// `/proc/PID/oom_score`, as Linux 6.18 (`proc_oom_score`): the points in [0, 2000] of `total` pages, times two thirds; 0 at -1000.
+pub(crate) fn oom_score(adj: i32, pages: u64, total: u64) -> u64 {
+    let total = i64::try_from(total.max(1)).unwrap_or(i64::MAX);
+    oom_points(adj, pages, total as u64).map_or(0, |b| {
+        let per = b.saturating_mul(1000).checked_div(total).unwrap_or(0);
+        let s = 1000i64.saturating_add(per).saturating_mul(2).checked_div(3).unwrap_or(0);
+        s.max(0) as u64
+    })
+}
 /// Memory that counts itself (docs/lab/simplify.md, 2a): a collection whose size a guest decides is charged by the type that
 /// holds it (`Weighed`, `WeighedMap`), or it stands here with what bounds it. A new plain one does not pass, whether it is a
 /// field of the machine or of a struct that the machine holds.

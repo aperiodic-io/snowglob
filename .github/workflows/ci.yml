@@ -36,14 +36,24 @@ jobs:
       # The DCO: every commit of a pull request carries a Signed-off-by line, except a merge, which git
       # writes itself. A small step here, not an outside app. The checkout is shallow, so the step
       # fetches the base and the head it compares; in snowglob the repository is public and that needs
-      # no credentials.
+      # no credentials. The owner's decision of 29 December 2026: the maintainers' coding agents sign
+      # off nothing, since only a person can certify the DCO; their commits (author noreply@anthropic.com)
+      # are exempt, but only on a branch of this repository, which only maintainers can push to. A pull
+      # request from a fork gets no exemption, whatever its commits' author says.
       - name: DCO sign-off on every commit
         if: github.event_name == 'pull_request'
-        env: { BASE: "${{ github.event.pull_request.base.sha }}", HEAD: "${{ github.event.pull_request.head.sha }}" }
+        env:
+          BASE: "${{ github.event.pull_request.base.sha }}"
+          HEAD: "${{ github.event.pull_request.head.sha }}"
+          SAME_REPO: "${{ github.event.pull_request.head.repo.full_name == github.repository }}"
         run: |
           git fetch --no-tags origin "$BASE" "$HEAD"
           missing=0
           for commit in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            if [ "$SAME_REPO" = true ] && [ "$(git log -1 --format=%ae "$commit")" = noreply@anthropic.com ]; then
+              echo "commit $(git rev-parse --short "$commit"): a maintainer's coding agent on this repository's branch; no sign-off asked"
+              continue
+            fi
             if ! git log -1 --format=%B "$commit" | grep -q '^Signed-off-by:'; then
               echo "::error::commit $(git rev-parse --short "$commit") has no Signed-off-by: line (the DCO)"
               missing=1
