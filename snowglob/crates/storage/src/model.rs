@@ -310,6 +310,8 @@ impl Disk {
             at.insert(*ino, m.files.len());
             m.files.push(One { base: Some(base), size: (n, n), ..One::default() });
         }
+        // Creates whose open has not ended yet, by where their note begins: the inode is theirs only from then on.
+        let mut opening = BTreeMap::new();
         let mut dirs = BTreeMap::new();
         let mut look = |p: &Path| drop(dirs.insert(fs::metadata(p).unwrap().ino(), p.to_str().unwrap().to_string()));
         look(&self.dir);
@@ -361,7 +363,12 @@ impl Disk {
                 }
                 3 => {}
                 4 => {
-                    at.insert(ino, m.files.len());
+                    // Noted before the open. Until it ends, another thread may still make, use and delete a file with the same inode.
+                    if ok {
+                        opening.insert(now - 1, (ino, m.files.len()));
+                    } else {
+                        at.insert(ino, m.files.len());
+                    }
                     m.later.push((Name::New(text(0, len), m.files.len()), false));
                     m.files.push(One::default());
                 }
@@ -369,7 +376,11 @@ impl Disk {
                 6 if !failed => m.later.push((Name::Gone(text(0, len)), false)),
                 7 if !failed => m.files[at[&ino]].resize(len as u64),
                 5..=7 => {}
-                9 => {}
+                9 => {
+                    if let Some((ino, f)) = opening.remove(&pos) {
+                        at.insert(ino, f);
+                    }
+                }
                 _ => panic!("a note of kind {kind}"),
             }
         }
@@ -495,4 +506,62 @@ impl Model {
 pub fn copy(from: &Path, to: &Path) {
     let o = Command::new("cp").args(["-a", "--reflink=auto", "--sparse=always", "-T"]).arg(from).arg(to).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A note as tests/fail/disk.c writes it; returns where it begins.
+    fn note(b: &mut Vec<u8>, kind: u64, ino: u64, at: u64, len: u64, body: &[u8]) -> u64 {
+        let i = b.len() as u64;
+        let all = (40 + body.len() as u64 + 7) & !7;
+        // How it ended: 1, all went well.
+        for v in [kind | 1 << 32, ino, at, len, all] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(body);
+        b.resize((i + all) as usize, 0);
+        i
+    }
+    fn done(b: &mut Vec<u8>, i: u64) {
+        note(b, 9, 0, i, 0, &[]);
+    }
+    /// A file's create is noted before the open, and the open may come much later on a busy machine. Meanwhile another thread can make a file,
+    /// get the inode that was free, write, delete it, and free the inode again: then both creates name it. It belongs to the first one only from
+    /// the end of its open. Found in the notes of tests/disk/each.rs ("the notes are wrong", 28 December 2026): the log's new segment had 0 bytes
+    /// by the model, and its writes had gone to a checkpoint deleted before.
+    #[test]
+    fn an_inode_belongs_to_a_new_file_from_the_end_of_its_open() {
+        let dir = std::env::temp_dir().join(format!("snowglob-model-ino-{}", std::process::id()));
+        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
+        for d in [&dir, &base] {
+            let _ = fs::remove_dir_all(d);
+            fs::create_dir_all(d).unwrap();
+        }
+        let disk = Disk::new(Path::new("unused"), &dir, &base);
+        let (w, c) = (dir.join("w").to_str().unwrap().to_string(), dir.join("c").to_str().unwrap().to_string());
+        let mut b = vec![];
+        // A notes its create of w and waits before the open.
+        let a = note(&mut b, 4, 7, 0, w.len() as u64, w.as_bytes());
+        // B makes c, which gets inode 7, writes it and deletes it: 7 is free again.
+        let i = note(&mut b, 4, 7, 0, c.len() as u64, c.as_bytes());
+        done(&mut b, i);
+        let i = note(&mut b, 1, 7, 0, 3, b"bbb\0\0\0");
+        done(&mut b, i);
+        let i = note(&mut b, 6, 0, 0, c.len() as u64, c.as_bytes());
+        done(&mut b, i);
+        // A's open ends now, with inode 7, and A writes.
+        done(&mut b, a);
+        let i = note(&mut b, 1, 7, 0, 3, b"aaa\0\0\0");
+        done(&mut b, i);
+        disk.f.write_all_at(&b, PG).unwrap();
+        disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
+        disk.model().unwrap().after(Lost::Nothing, &after);
+        assert_eq!(fs::read(after.join("w")).unwrap(), b"aaa", "the write of w went to c");
+        assert!(!after.join("c").exists());
+        drop(disk);
+        for d in [&dir, &base, &after] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
 }
