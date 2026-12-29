@@ -308,7 +308,11 @@ impl K<'_> {
         if self.m.tasks.len().max(self.m.procs.len()) + self.m.gone.len() >= self.m.max_procs {
             return Err(Errno::EAGAIN);
         }
-        let (uid, max) = (self.creds().ruid(), self.proc().rlimits.get(6).map_or(u64::MAX, |r| r.0));
+        let (uid, mut max) = (self.creds().ruid(), self.proc().rlimits.get(6).map_or(u64::MAX, |r| r.0));
+        // The control of a test (PK_NPROC=1): the limit is answered and kept, but not applied.
+        if snowglob_flurry::mem::switch("PK_NPROC").is_ok() {
+            max = u64::MAX;
+        }
         // The machine's user 0 has no limit, with rights or without. Who is root only in a namespace of its own stays under its user's.
         if uid != 0 && !self.capable_in(0, cap::SYS_RESOURCE) && !self.capable_in(0, cap::SYS_ADMIN) && max < self.m.max_procs as u64 {
             // By each thread's own real id.

@@ -366,6 +366,37 @@ fn out_of_memory_ends_the_one_linux_chooses() {
         assert_eq!((status, String::from_utf8_lossy(&vm.out).into_owned()), (0, want.to_string()));
     }
 }
+/// Calls answered yes must have their effect, as on Linux: limits of processes, CPU time, locked memory and queued signals,
+/// MADV_DONTFORK, our own setgroups and uid_map, a socket filter. Before, only a prototype script compared them.
+#[test]
+fn what_is_answered_yes_happens() {
+    against_linux("promises")
+}
+/// The control of the test above: each switch takes one effect away, which the test must notice on its own line.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn an_answer_without_its_effect_is_noticed() {
+    let run = |fault: Option<&str>| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if let Some(f) = fault {
+            c.env(f, "1");
+        }
+        let out = c.args(["--exact", "what_is_answered_yes_happens"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text)
+    };
+    assert!(run(None).0, "without a fault");
+    for (fault, seen) in [
+        ("PK_NPROC", "RLIMIT_NPROC as a user: yes; fork: yes"),
+        ("PK_CPULIMIT", "RLIMIT_CPU 1 s: yes; still running"),
+        ("PK_MEMLOCK", "RLIMIT_MEMLOCK as a user: yes; mlock: yes"),
+        ("PK_SIGPENDING", "RLIMIT_SIGPENDING: yes; sigqueue: yes"),
+        ("PK_DONTFORK", "madvise DONTFORK: yes; child killed: 0"),
+    ] {
+        let (ok, text) = run(Some(fault));
+        assert!(!ok && text.contains(seen), "{fault}: {text}");
+    }
+}
 /// `/proc/PID/oom_score` is what Linux computes from the memory a process holds and its score; it read 0.
 #[test]
 fn the_score_of_a_process_is_shown() {

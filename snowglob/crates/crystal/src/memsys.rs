@@ -267,7 +267,11 @@ impl K<'_> {
     /// Memory never leaves for a disk here, so locking has nothing to do but to check.
     /// `make`: its pages now, not when they are first used.
     pub fn sys_mlock(&mut self, va: u64, len: u64, on: bool, make: bool) -> Res {
-        let max = self.proc().rlimits.get(8).map_or(u64::MAX, |r| r.0);
+        let mut max = self.proc().rlimits.get(8).map_or(u64::MAX, |r| r.0);
+        // The control of a test (PK_MEMLOCK=1): RLIMIT_MEMLOCK is kept, but locking ignores it.
+        if snowglob_flurry::mem::switch("PK_MEMLOCK").is_ok() {
+            max = u64::MAX;
+        }
         let free = !on || self.capable_in(0, cap::IPC_LOCK);
         if !free && max == 0 {
             return Err(Errno::EPERM);
@@ -612,6 +616,10 @@ impl K<'_> {
                 for (a, b) in v {
                     if advice == 11 && self.mm().find(a).is_some_and(|v| v.flags & VDSO != 0) {
                         return Err(Errno::EINVAL);
+                    }
+                    // The control of a test (PK_DONTFORK=1): the advice is answered yes and forgotten.
+                    if snowglob_flurry::mem::switch("PK_DONTFORK").is_ok() {
+                        continue;
                     }
                     self.mm().set_dontfork(a, b, advice == 10)?;
                 }
