@@ -176,10 +176,15 @@ mod tests {
                 break;
             }
             let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap_or_default();
+            let fd = std::fs::read_dir(format!("/proc/{pid}/fd")).map(|d| d.flatten().collect::<Vec<_>>()).unwrap_or_default();
+            // The program closes 0, 1 and 2, ours until then, first in its loop (stub.c): what it holds counts from there on. Until
+            // the time is up, which leaves them in `held`.
+            let streams = fd.iter().any(|e| e.file_name().to_str().is_some_and(|n| matches!(n, "0" | "1" | "2")));
             if exe.to_string_lossy().contains("memfd:stub") {
-                let fd = std::fs::read_dir(format!("/proc/{pid}/fd")).map(|d| d.flatten().collect::<Vec<_>>()).unwrap_or_default();
                 held = fd.iter().filter_map(|e| std::fs::read_link(e.path()).ok()).collect();
-                break;
+                if !streams {
+                    break;
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
