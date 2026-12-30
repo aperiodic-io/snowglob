@@ -58,6 +58,24 @@ fn the_server_and_front_reap_helpers_with_and_without_the_sandbox() {
 }
 
 /// Where the kernel has no Landlock, only an explicit choice starts the server.
+/// What the server and the front opened themselves before their walls stay theirs: the clean-up that goes before the walls closes
+/// only regular files that the process was started with. It closed the server's memory of its guests (`memfd:frames`) and the
+/// front's look at the host's memory (`/proc/meminfo`, the cgroup's files), and when the number was not taken again, Rust's close
+/// of its own descriptor ended the process with "IO Safety violation: owned file descriptor already closed".
+#[test]
+fn what_a_server_opened_itself_stays_open_behind_its_walls() {
+    let open = |s: &Server| -> Vec<String> {
+        let fds = std::fs::read_dir(format!("/proc/{}/fd", s.child.id())).unwrap();
+        fds.flatten().filter_map(|e| std::fs::read_link(e.path()).ok()).map(|l| l.display().to_string()).collect()
+    };
+    for (mode, own) in [("delta", "/memfd:frames"), ("multi", "/proc/meminfo")] {
+        let s = Server::new(&format!("own-fds-{mode}"), mode);
+        assert!(log_of(&s.dir).contains("confined"), "{mode}: {}", log_of(&s.dir));
+        let fds = open(&s);
+        assert!(fds.iter().any(|l| l.starts_with(own)), "{mode}: {own} is closed: {fds:?}\n{}", log_of(&s.dir));
+    }
+}
+
 #[test]
 fn no_landlock_no_server() {
     use std::os::unix::process::CommandExt;
