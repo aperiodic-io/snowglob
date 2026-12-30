@@ -261,6 +261,11 @@ pub fn run(
         _ => drop(theirs),
     }
     if let Some(lax) = sandbox {
+        // Resolve backtrace symbols before the walls go up: after them, opening /proc/self/exe is refused,
+        // and a panic would print no frames. The control of a test (SNOWGLOB_NO_PRIME=1) skips this.
+        if snowglob_flake::switch("SNOWGLOB_NO_PRIME").is_err() {
+            snowglob_glint::prime_backtrace();
+        }
         confine_front(&root, lax)?;
     } else {
         crate::serve::reap_children();
