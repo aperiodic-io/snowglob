@@ -342,10 +342,19 @@ fn odd_arguments() {
 fn set_id_bits_after_calls() {
     against_linux("setid_bits")
 }
-/// arch_prctl with bases that are no program's, and ARCH_GET_FS to an address that isn't mapped (N5).
+/// arch_prctl with bases that are no program's, and ARCH_GET_FS to an address that isn't mapped (N5). A host with five levels of page
+/// tables takes bases up to 1 << 56, so 1 << 47 and the last page below it too (a runner of CI, 30 December 2026); ours has four, as the
+/// machines it runs, and refuses them.
 #[test]
 fn arch_prctl_with_bad_addresses() {
-    against_linux("arch_prctl_bad")
+    let mut new_old = vec![];
+    for reg in ["gs", "fs"] {
+        for v in ["0x800000000000", "0x7ffffffff000"] {
+            new_old.push((format!("set {reg} {v}: 0 , base changed"), format!("set {reg} {v}: -1 EPERM, base kept")));
+        }
+    }
+    let new_old: Vec<(&str, &str)> = new_old.iter().map(|(n, o)| (n.as_str(), o.as_str())).collect();
+    against_linux_but("arch_prctl_bad", &new_old)
 }
 /// The controls of the four tests above, each with a fault of its own planted: the comparison with Linux notices it.
 #[test]
@@ -358,7 +367,7 @@ fn the_edges_that_linux_answers_are_noticed() {
         }
         let out = c.args(["--exact", test]).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-        out.status.success() && text.contains("1 passed")
+        (out.status.success() && text.contains("1 passed"), text)
     };
     for (test, fault) in [
         ("unlinked_close", "PK_NAMELESSQUIET"),
@@ -366,8 +375,11 @@ fn the_edges_that_linux_answers_are_noticed() {
         ("set_id_bits_after_calls", "PK_SETIDKEPT"),
         ("arch_prctl_with_bad_addresses", "PK_ANYBASE"),
     ] {
-        assert!(run(test, None), "{test} without the fault");
-        assert!(!run(test, Some(fault)), "{test} with {fault}");
+        // What the test said, so that a host that answers otherwise shows how.
+        let (passed, said) = run(test, None);
+        assert!(passed, "{test} without the fault: {said}");
+        let (passed, said) = run(test, Some(fault));
+        assert!(!passed, "{test} with {fault}: {said}");
     }
 }
 /// `writev` to an eventfd adds one number for each place, and refuses a number in two pieces.
