@@ -3007,3 +3007,46 @@ fn an_image_larger_than_4_gib() {
     s.sh("new-of-the-small-image", "ls -lR / > /dev/null");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Building a template frees frames that keep their memory: they were never given back, as that only begins at 64 MiB of them, and
+/// stayed the server's for good, 37 MiB of the 107 MiB of an idle server with python:3.12-alpine (30 December 2026), with each tenant's
+/// process of `--multi` paying them again. Afterwards an idle server holds its live frames and little more.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn an_idle_server_holds_its_live_frames_and_little_more() {
+    idle_frames(false);
+}
+/// The control of the test above: PK_NOTPLTRIM=1 keeps those frames, and it notices.
+#[test]
+#[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA: check.sh, step controls"]
+fn frames_kept_after_a_template_are_noticed() {
+    if !switches() {
+        return;
+    }
+    idle_frames(true);
+}
+fn idle_frames(kept: bool) {
+    let Some(dir) = data(if kept { "trim-kept" } else { "trim" }) else { return };
+    let (key, port) = (key(&dir), port());
+    let mut c = Command::new(SNOWGLOB);
+    if kept {
+        c.env("PK_NOTPLTRIM", "1");
+    }
+    let s = serve_by(c, &dir, port, &key, &["--console"]);
+    std::thread::sleep(Duration::from_secs(2));
+    let mut c = Client::new(&format!("127.0.0.1:{port}"), &key).unwrap();
+    let (st, b) = c.call("GET", "/api/console/stats", b"").unwrap();
+    let j = J::parse(&b).unwrap();
+    assert_eq!(st, 200, "{j}");
+    let live = j.get("live_frames_kib").u64().unwrap();
+    let status = std::fs::read_to_string(format!("/proc/{}/status", s.0.id())).unwrap();
+    let shared: u64 =
+        status.lines().find_map(|l| l.strip_prefix("RssShmem:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok()).unwrap();
+    let over = shared.saturating_sub(live);
+    eprintln!("an idle server: {} MiB of live frames, {} MiB of frames with memory", live >> 10, shared >> 10);
+    if kept {
+        assert!(over > 16 << 10, "the control: only {} MiB beyond the live frames", over >> 10);
+    } else {
+        assert!(over <= 8 << 10, "{} MiB of frames with memory beyond the {} MiB live ones", over >> 10, live >> 10);
+    }
+}
