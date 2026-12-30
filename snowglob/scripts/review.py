@@ -2,7 +2,8 @@
 """review.py: whether a pull request has the review it needs, for the CI check `review` (.github/workflows/review.yml).
 
 What needs review: product code of the crates in REVIEWED (snowglob/crates/<crate>/...) and the workspace's Cargo.toml and
-Cargo.lock, as not_product() tells it from the rest: the crate's own tests/, a .md file, a change whose lines are all blank or
+Cargo.lock, as not_product() tells it from the rest: the crate's own tests/, a .md file, a module of src/ that its parent
+declares `#[cfg(test)] mod x;` (x.rs or x/mod.rs; not `#[cfg(any(test, ...))]`, not one with `#[path]`), a change whose lines are all blank or
 comment (by the brace scanner in .rs, so `//` in a string is code; whole-line comments in .c and .h; in any other kind of file
 none), and in src/*.rs the lines of a `#[cfg(test)] mod tests { }` block, the lines that only bind a switch (`switch("PK_X")`),
 comments that name PK_, and a whole planted block that the change adds and that only fails (BODY). What can't be judged
@@ -17,8 +18,12 @@ pull request that holds the line, on its own, of full hashes, not in a quote or 
 
 It counts for the head it names, and for a later head when the key of merge-base(head, base)..head is the same: the patch-id
 (`git patch-id --stable`) of the net diff in the files of REVIEWED outside their tests/ and .md files, and the workspace's. So a
-rebase, a merge of main, a test under tests/ or a doc added later keeps it; a change in src, also in a `mod tests` block, needs
-a new line. An old head that can't be fetched is named, and a new line is needed.
+rebase, a merge of main, a test under tests/ or a doc added later keeps it. When the key differs, only the change since needs
+review: the two net diffs, of the cleared head against its base and of this head against main, are compared hunk by hunk, without
+line numbers, and if they hold the same hunks the clearance counts; else the run's log shows the hunks that one has and the other
+hasn't (the interdiff: what changed in src, also in a `mod tests` block, or the resolution of a conflict there), the status says
+whose clearance it is since, and a reviewer who has read that writes the line for the new head. An old head that can't be fetched
+is named, and a new line is needed.
 
 Only comments by a person (user.type User; a bot or an app clears nothing) who may write to the repository count (its
 permission admin, maintain or write, asked of the API for each login): anybody can comment here. A comment's author_association isn't asked: the workflow's token reads a member whose
@@ -32,6 +37,7 @@ membership is private as CONTRIBUTOR.
                                              nothing of the pull request
 """
 import json
+from collections import Counter
 import os
 import re
 import subprocess
@@ -247,11 +253,57 @@ def crate_of(path):
     return p[2] if len(p) >= 4 and p[:2] == ["snowglob", "crates"] and p[2] in REVIEWED else None
 
 
+def test_module(cwd, rev, path):
+    """Whether the file at `path` is a module that its parent declares `#[cfg(test)] mod x;` at rev: x.rs or x/mod.rs in the
+    crate's src/, compiled only for its tests. `#[cfg(any(test, ...))]`, a `#[path]` or a declaration inside a block don't count."""
+    p = path.split("/")
+    if len(p) < 5 or p[:2] != ["snowglob", "crates"] or p[3] != "src" or not path.endswith(".rs"):
+        return False
+    name, d = (p[-2], p[:-2]) if p[-1] == "mod.rs" else (p[-1][:-3], p[:-1])
+    if name in ("lib", "main", "mod") or len(d) < 4:
+        return False
+    # Who may declare it: d/mod.rs, d.rs, or for the top of src/ lib.rs and main.rs.
+    heads = ["/".join(d + ["mod.rs"])]
+    heads += ["/".join(d + ["lib.rs"]), "/".join(d + ["main.rs"])] if len(d) == 4 else ["/".join(d[:-1] + [d[-1] + ".rs"])]
+    decl = re.compile(rf"(?:pub(?:\([a-z]+\))? )?mod {re.escape(name)};\s*")
+    for h in heads:
+        lines = (blob(cwd, rev, h) or "").split("\n")
+        for i, line in enumerate(lines):
+            if not decl.fullmatch(line):
+                continue
+            attrs = []
+            for above in reversed(lines[:i]):
+                if not above.startswith("#["):
+                    break
+                attrs.append(above.strip())
+            if "#[cfg(test)]" in attrs and not any(a.startswith("#[path") for a in attrs):
+                return True
+    return False
+
+
+def test_decls(text, part):
+    """The spans of `#[cfg(test)] mod x;` (with other attributes, not #[path]) that the change takes out or puts in whole: their
+    lines bring no code. One of whose lines stays is reviewed, so that taking the #[cfg(test)] away is."""
+    changed, lines, out = {n for n, _ in part}, text.split("\n"), []
+    for i, line in enumerate(lines):
+        if not re.fullmatch(r"\s*(?:pub(?:\([a-z]+\))? )?mod [a-z_][a-z0-9_]*;\s*", line):
+            continue
+        j = i
+        while j > 0 and lines[j - 1].strip().startswith("#["):
+            j -= 1
+        attrs = [x.strip() for x in lines[j:i]]
+        if "#[cfg(test)]" in attrs and not any(a.startswith("#[path") for a in attrs) and all(n in changed for n in range(j + 1, i + 2)):
+            out.append((j + 1, i + 1))
+    return out
+
+
 def not_product(cwd, path, old, new):
     p = path.split("/")
     if len(p) < 4 or p[:2] != ["snowglob", "crates"]:
         return False
     if p[3] == "tests" and len(p) > 4 or path.endswith(".md"):
+        return True
+    if all(test_module(cwd, r, path) for r in (old, new) if blob(cwd, r, path) != ""):
         return True
     before, after = blob(cwd, old, path), blob(cwd, new, path)
     lines = changed_lines(cwd, old, new, path)
@@ -262,7 +314,7 @@ def not_product(cwd, path, old, new):
     if p[3] != "src" or not path.endswith(".rs"):
         return False
     for text, part, blocks in ((before, lines[0], []), (after, lines[1], plant_blocks(after, {n for n, _ in lines[1]}, path))):
-        spans, quiet = test_spans(text) + blocks, comment_lines(text)
+        spans, quiet = test_spans(text) + blocks + test_decls(text, part), comment_lines(text)
         for n, line in part:
             if not (any(a <= n <= z for a, z in spans) or plant(line, n, quiet, path, text)):
                 return False
@@ -300,9 +352,44 @@ def what_needs(cwd, base, head):
     return need
 
 
+def reviewed_diff(cwd, a, b):
+    """The net diff a..b in the reviewed part: KEY_PATHS, without the modules that are compiled for tests alone."""
+    files = git(cwd, "diff", "--name-only", "--no-renames", "-z", a, b, "--", *KEY_PATHS).split("\0")
+    keep = [f for f in files if f and not any(test_module(cwd, r, f) for r in (a, b) if blob(cwd, r, f) != "")]
+    if not keep:
+        return ""
+    return git(cwd, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", f"{a}..{b}", "--", *keep)
+
+
+def hunks(diff):
+    """The hunks of a diff, each (file, its lines without the line numbers): what a rebase alone doesn't change."""
+    out, f, h = [], None, None
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            f, h = line, None
+        elif line.startswith("@@"):
+            h = [re.sub(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*", "@@", line)]
+            out.append((f, h))
+        elif h is not None:
+            h.append(line)
+        elif not line.startswith("index "):
+            out.append((f, [line]))  # what a file without hunks says: a mode, a new or a binary file
+    return [(f, tuple(h)) for f, h in out]
+
+
+def interdiff(cwd, old, new):
+    """What changed in the reviewed code between two net diffs, each (a, b): the hunks of one that the other hasn't, [] if none."""
+    was, now = Counter(hunks(reviewed_diff(cwd, *old))), Counter(hunks(reviewed_diff(cwd, *new)))
+    out = []
+    for word, part in (("no longer there", was - now), ("new", now - was)):
+        for (f, h), n in sorted(part.items()):
+            out += [f"{word}: {f.removeprefix('diff --git ')}"] + ["  " + x for x in h]
+    return out
+
+
 def key(cwd, a, b):
     """The patch-id of the net diff a..b in the reviewed part; None if it changes nothing there."""
-    diff = git(cwd, "diff", "--no-color", "--no-ext-diff", "--no-textconv", f"{a}..{b}", "--", *KEY_PATHS)
+    diff = reviewed_diff(cwd, a, b)
     if not diff:
         return None
     p = subprocess.run(["git", "-C", cwd, "patch-id", "--stable"], input=diff, capture_output=True, text=True, check=True)
@@ -380,6 +467,7 @@ def verdict(cwd, main, head, comments, may, fetch=None):
     want = key(cwd, base, head)
     found, ignored = clearances(comments, may)
     say += [f"  ignored: {i}" for i in ignored]
+    since = None
     for h, b, who in found:
         hf, bf = resolve(cwd, h, fetch), resolve(cwd, b, fetch)
         if not hf or not bf:
@@ -388,9 +476,22 @@ def verdict(cwd, main, head, comments, may, fetch=None):
         if hf == head:
             return True, say + [f"review: cleared by {who}, {h[:12]} against {b[:12]}: this head"]
         mb = git(cwd, "merge-base", hf, bf, ok=True)
-        if mb and want and key(cwd, mb.strip(), hf) == want:
+        if not mb:
+            say.append(f"  {h[:12]} against {b[:12]} by {who}: the two have no common commit; a new line is needed")
+            continue
+        if want and key(cwd, mb.strip(), hf) == want:
             return True, say + [f"review: cleared by {who}, {h[:12]} against {b[:12]}: the same change of the reviewed code"]
-        say.append(f"  {h[:12]} against {b[:12]} by {who}: the reviewed code has changed since; a new line is needed")
+        d = interdiff(cwd, (mb.strip(), hf), (base, head))
+        if not d:
+            return True, say + [f"review: cleared by {who}, {h[:12]} against {b[:12]}: the same change of the reviewed code, moved"]
+        say.append(f"  {h[:12]} against {b[:12]} by {who}: the reviewed code has changed since, by {len(d)} lines")
+        if since is None or len(d) < len(since[1]):
+            since = (h, d)
+    if since:
+        h, d = since
+        say += [f"review: the change of the reviewed code since {h[:12]} was cleared (the two net diffs compared):"]
+        say += ["    " + line for line in d]
+        return False, say + [f"review: MISSING: needs review of the change since {h[:12]} alone, shown in this run's log, then a line for head {head[:12]}"]
     return False, say + [f"review: MISSING: needs a reviewer's clearance comment for head {head[:12]} (see CONTRIBUTING.md)"]
 
 
@@ -425,7 +526,9 @@ def ci(repo, pr, status=None):
                 return None
             raise
     passed, say = verdict(cwd, "refs/review/base", head, comments, writers(ask), fetch)
-    print("\n".join(say))
+    # What is printed holds the pull request's own lines (the change since a clearance): no line of it may be a workflow command.
+    stop = os.urandom(16).hex()
+    print(f"::stop-commands::{stop}\n" + "\n".join(say) + f"\n::{stop}::")
     if status is None:
         return 0 if passed else 1
     # A status is at most 140 characters: the last line, which names the clearance or what is missing.
@@ -535,6 +638,11 @@ def self_test():
         write("snowglob/crates/net/src/other.rs", "pub fn o() {\n    work();\n}\n", "other")
         write("snowglob/crates/flake/src/lib.rs", "pub fn f() {\n    work();\n}\n", "flake")
         write("snowglob/docs/A.md", "a\n", "docs")
+        write("snowglob/crates/dome/src/lib.rs", "#[cfg(test)]\nmod testwait;\nmod waits;\n", "dome")
+        write("snowglob/crates/dome/src/side.rs", "#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod waits;\nmod plain;\n"
+              "#[cfg(any(test, feature = \"x\"))]\nmod either;\n#[cfg(test)]\n#[path = \"elsewhere.rs\"]\nmod moved;\n", "side")
+        long = "".join(f"pub fn l{i}() {{\n    work();\n}}\n" for i in range(40))
+        write("snowglob/crates/storage/src/lib.rs", long, "storage")
         base = run("rev-parse", "main").strip()
         by = lambda h, b, a="MEMBER", who="r": {"user": {"login": who, "type": "User"}, "author_association": a, "body": f"Looked at it.\n\ncleared {h} against {b} by review\n"}
 
@@ -589,6 +697,25 @@ def self_test():
         case("a planted block with an else", "t10", [(lib, original.replace(at, at + "    if switch(\"PK_A\").is_ok() {\n        panic!();\n    } else {\n        work();\n    }\n"), "w")], False)
         case("braces that can't be followed", "t8", [(lib, original.replace("fn t() {", "fn t() { let s = r#\"; "), "w")], False)
         case("a binary file in a crate", "t9", [("snowglob/crates/net/src/x.bin", "\0\1\2", "w")], False)
+        dome = "snowglob/crates/dome/src/"
+        case("a module that lib.rs declares #[cfg(test)]", "t35", [(dome + "testwait.rs", "pub fn wait() {}\n", "w")], True)
+        case("... the same as testwait/mod.rs", "t36", [(dome + "testwait/mod.rs", "pub fn wait() {}\n", "w")], True)
+        case("a module that lib.rs declares without it", "t37", [(dome + "waits.rs", "pub fn wait() {}\n", "w")], False)
+        case("a module that side.rs declares #[cfg(test)], below another attribute", "t38", [(dome + "side/waits.rs", "pub fn w() {}\n", "w")], True)
+        case("a module that side.rs declares plainly", "t39", [(dome + "side/plain.rs", "pub fn w() {}\n", "w")], False)
+        case("a module declared #[cfg(any(test, ...))]", "t40", [(dome + "side/either.rs", "pub fn w() {}\n", "w")], False)
+        case("a #[cfg(test)] module that has a #[path]", "t41", [(dome + "side/moved.rs", "pub fn w() {}\n", "w")], False)
+        case("... nor the file that the #[path] names", "t42", [(dome + "side/elsewhere.rs", "pub fn w() {}\n", "w")], False)
+        case("a file of that name in another crate", "t43", [("snowglob/crates/fs/src/testwait.rs", "pub fn wait() {}\n", "w")], False)
+        case("a #[cfg(test)] module declared, with its file", "t45",
+             [(dome + "lib.rs", "#[cfg(test)]\nmod testwait;\nmod waits;\n#[cfg(test)]\nmod more;\n", "w"), (dome + "more.rs", "fn m() {}\n", "w")], True)
+        case("... and a plain one", "t46", [(dome + "lib.rs", "#[cfg(test)]\nmod testwait;\nmod waits;\nmod more;\n", "w")], False)
+        case("the #[cfg(test)] of a declaration taken away", "t47", [(dome + "lib.rs", "mod testwait;\nmod waits;\n", "w")], False)
+        case("... or made #[cfg(any(test, ...))]", "t48",
+             [(dome + "lib.rs", "#[cfg(any(test, feature = \"x\"))]\nmod testwait;\nmod waits;\n", "w")], False)
+        case("a #[cfg(test)] declaration taken away whole", "t49", [(dome + "lib.rs", "mod waits;\n", "w")], True)
+        case("the declaration taken away with the module changed", "t44",
+             [(dome + "testwait.rs", "pub fn wait() {}\n", "w"), (dome + "lib.rs", "mod testwait;\nmod waits;\n", "w")], False)
 
         h1 = case("product code of net, no line", "p", [(lib, "pub fn b() {}\n", "a")], False)
         for who, want in [("an-admin", True), ("a-maintainer", True), ("a-writer", True), ("a-triager", False),
@@ -666,7 +793,7 @@ def self_test():
         run("checkout", "-q", "-B", "m", base)
         write("snowglob/crates/net/tests/w.rs", "#[test] fn w() {}\n", "a test")
         run("merge", "-q", "--no-commit", "main")
-        os.makedirs(os.path.join(d, "snowglob/crates/dome/src"))
+        os.makedirs(os.path.join(d, "snowglob/crates/dome/src"), exist_ok=True)
         with open(os.path.join(d, "snowglob/crates/dome/src/lib.rs"), "w") as f:
             f.write("pub fn sneaked() {}\n")
         run("add", "-A")
@@ -680,6 +807,65 @@ def self_test():
         check("  ... and it says so", any("can't be fetched" in s for s in say), True, say)
         ok, say = V(d, "main", "p", [by("ab" * 20, base), by(h1, base)], fetch=lambda sha: None)
         check("an unfetchable line and a good one", ok, True, say)
+
+        # An older clearance: only what changed in the reviewed code since then needs review (the interdiff), and nothing if that is
+        # nothing. On a main of their own (m2), from the base.
+        st = "snowglob/crates/storage/src/lib.rs"
+        body = lambda i, new: (lambda t: t.replace(f"pub fn l{i}() {{\n    work();", f"pub fn l{i}() {{\n    {new};", 1))
+        run("checkout", "-q", "-B", "m2", base)
+        run("checkout", "-q", "-B", "q", base)
+        write(st, body(5, "work2()")(long), "the change", "w")
+        write("snowglob/docs/A.md", "pr\n", "a doc")
+        cleared = run("rev-parse", "HEAD").strip()
+        tip = lambda: run("rev-parse", "HEAD").strip()
+        def judged(head, main="m2"):
+            ok, say = V(d, main, head, [by(cleared, base)])
+            shown = [x[4:] for x in say if x.startswith("    ")]
+            return ok, say, shown
+        # Moved alone: main put lines before it, and the change is the same with other line numbers.
+        run("checkout", "-q", "m2")
+        write(st, "pub fn first() {}\n" + long, "main moves the file", "w")
+        run("checkout", "-q", "-B", "q2", "m2")
+        run("cherry-pick", f"{base}..{cleared}")
+        ok, say, shown = judged(tip())
+        check("rebased, the change of the reviewed code the same", ok, True, say)
+        # More after the line: the interdiff shows that, and not what was cleared.
+        write(st, body(30, "work3()")(open(os.path.join(d, st)).read()), "more", "w")
+        ok, say, shown = judged(tip())
+        check("more after the line: needs review", ok, False, say)
+        check("  ... of the change since alone", (any("work3" in x for x in shown), any("work2" in x for x in shown)), (True, False), say)
+        check("  ... and says so", "the change since " + cleared[:12] in say[-1], True, say)
+        check("  ... with nothing that can be pasted", any(LINE.fullmatch(x) for x in say), False, say)
+        # A conflict with main, resolved in the reviewed file: the hunks of the resolution, not the whole change.
+        run("checkout", "-q", "-B", "m3", base)
+        write(st, long.replace("pub fn l5() {", "pub fn l5() -> () {", 1), "main changes the same lines", "w")
+        run("checkout", "-q", "-B", "q3", cleared)
+        r = subprocess.run(["git", "-C", d, "merge", "-q", "--no-edit", "m3"], capture_output=True, text=True)
+        check("  (the merge conflicts, or this shows nothing)", r.returncode != 0, True, [r.stdout + r.stderr])
+        with open(os.path.join(d, st), "w") as f:
+            f.write(body(5, "work2()")(long).replace("pub fn l5() {", "pub fn l5() -> () {", 1))
+        run("add", st)
+        run("commit", "-q", "--no-edit")
+        ok, say, shown = judged(tip(), "m3")
+        check("a conflict resolved in the reviewed file: needs review", ok, False, say)
+        check("  ... of its hunks", (any("-> ()" in x for x in shown), any("work3" in x for x in shown), sum(x.strip() == "@@" for x in shown)), (True, False, 2), say)
+        # A rebase whose conflict is outside the reviewed code alone: still cleared.
+        run("checkout", "-q", "-B", "m4", base)
+        write("snowglob/docs/A.md", "main\n", "main changes the doc")
+        run("checkout", "-q", "-B", "q4", "m4")
+        r = subprocess.run(["git", "-C", d, "cherry-pick", f"{base}..{cleared}"], capture_output=True, text=True)
+        check("  (the rebase conflicts, or this shows nothing)", r.returncode != 0, True, [r.stdout + r.stderr])
+        with open(os.path.join(d, "snowglob/docs/A.md"), "w") as f:
+            f.write("main and pr\n")
+        run("add", "snowglob/docs/A.md")
+        subprocess.run(["git", "-C", d, "-c", "core.editor=true", "cherry-pick", "--continue"], capture_output=True, check=True)
+        ok, say, shown = judged(tip(), "m4")
+        check("rebased, the conflict only in a doc", ok, True, say)
+        # A module for tests alone changed after the line: no new review.
+        run("checkout", "-q", "-B", "q5", cleared)
+        write("snowglob/crates/dome/src/testwait.rs", "pub fn wait() {}\n", "a test module after the line", "w")
+        ok, say, shown = judged(tip())
+        check("a #[cfg(test)] module after the line keeps it", ok, True, say)
 
     # The brace scanner on its own.
     check("braces: a string with a brace", test_spans('#[cfg(test)]\nmod tests {\n  let s = "}";\n}\n'), [(1, 4)])
