@@ -392,9 +392,13 @@ pub struct Strays {
 /// regular file outside those directories we close; and a writable such file *on* 0, 1 or 2 — the ordinary
 /// `snowglob serve > log` — we reopen append-only rather than refuse, because an operator's log is not an attack.
 ///
+/// Only what the process was started with counts as inherited (`Started`, which the server takes from `Started::at_start`):
+/// what it opened itself before the walls (the memory of its guests, a look at the host's memory) is its own, which Rust closes
+/// when it is done with it. Closed here, the number is somebody else's after the next open, or a double close ends the process.
+///
 /// Call it once, in the real server's start, right before `process`. It is separate from `process` on purpose: a test
 /// may hold an inherited descriptor deliberately, and `process` must leave it be.
-pub fn shut_strays(keep: &[&Path]) -> io::Result<Strays> {
+pub fn shut_strays(keep: &[&Path], started: &Started) -> io::Result<Strays> {
     use std::os::unix::ffi::OsStrExt;
     let under = |p: &Path| keep.iter().any(|k| k.canonicalize().map(|k| p.starts_with(k)).unwrap_or(false));
     // The descriptors systemd's socket activation passed us: 3 .. 3+LISTEN_FDS, but only if LISTEN_PID is our own.
@@ -415,6 +419,9 @@ pub fn shut_strays(keep: &[&Path]) -> io::Result<Strays> {
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         if unsafe { libc::fstat(fd, &mut st) } != 0 || st.st_mode & S_IFMT != S_IFREG {
             continue; // Gone, or not a plain file: sockets, pipes, directories and devices are left as they are.
+        }
+        if fd >= 3 && !started.had(fd, &st) {
+            continue; // Opened by us, after the start: ours.
         }
         let link = std::fs::read_link(format!("/proc/self/fd/{fd}")).unwrap_or_default();
         if under(&link) {
@@ -452,6 +459,44 @@ pub fn shut_strays(keep: &[&Path]) -> io::Result<Strays> {
     }
     Ok(out)
 }
+/// The regular files that a process had open at one moment: each by its number and by the file it was then, so that a number that
+/// was closed and taken again by another file doesn't count.
+#[derive(Debug, Default)]
+pub struct Started(Vec<(i32, u64, u64)>);
+impl Started {
+    /// What is open now.
+    pub fn now() -> io::Result<Started> {
+        let mut out = vec![];
+        for fd in std::fs::read_dir("/proc/self/fd")?.flatten().filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok()) {
+            // SAFETY: fstat of a number into a buffer of ours; one that is gone (the directory just read) fails.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_mode & S_IFMT == S_IFREG {
+                out.push((fd, st.st_dev, st.st_ino));
+            }
+        }
+        Ok(Started(out))
+    }
+    /// What this process was started with: noted before `main` (`NOTE_START`), before anything of ours is open, in every program
+    /// that links this, so none can forget it.
+    pub fn at_start() -> io::Result<&'static Started> {
+        match AT_START.get() {
+            Some(Ok(s)) => Ok(s),
+            Some(Err(e)) => Err(io::Error::new(e.kind(), format!("the descriptors at the start: {e}"))),
+            None => Err(io::Error::other("the descriptors at the start were not noted")),
+        }
+    }
+    fn had(&self, fd: i32, st: &libc::stat) -> bool {
+        self.0.contains(&(fd, st.st_dev, st.st_ino))
+    }
+}
+static AT_START: std::sync::OnceLock<io::Result<Started>> = std::sync::OnceLock::new();
+extern "C" fn note_start() {
+    let _ = AT_START.set(Started::now());
+}
+/// Run by the loader before `main`, as the C library's constructors are.
+#[used]
+#[link_section = ".init_array"]
+static NOTE_START: extern "C" fn() = note_start;
 /// What name resolution, TLS roots, the C library and we read of the host. Of /proc nothing about other processes. The starter hands its rules on to servers, and each of those closes the rest.
 pub fn host_files(role: Role) -> Vec<&'static Path> {
     let of_proc: &[&str] = match role {
@@ -1682,6 +1727,37 @@ mod tests {
             assert!(wrong.is_empty(), "who, what, how it ended: {wrong:?}");
         }
     }
+    /// What the process opened itself after its start is its own, a regular file outside the data directory too: `shut_strays`
+    /// leaves it, and a new file on the number of an inherited one that was closed. Closed, the number is the next open's, and
+    /// Rust's own close ends the process ("owned file descriptor already closed").
+    #[test]
+    fn what_was_opened_after_the_start_is_kept() {
+        if !alone_here("what_was_opened_after_the_start_is_kept") {
+            return;
+        }
+        let out = std::env::temp_dir().join(format!("snowglob-own-out-{}", std::process::id()));
+        let other = out.with_extension("other");
+        std::fs::write(&out, "ours").unwrap();
+        std::fs::write(&other, "ours too").unwrap();
+        let co = std::ffi::CString::new(out.to_str().unwrap()).unwrap();
+        let cother = std::ffi::CString::new(other.to_str().unwrap()).unwrap();
+        // SAFETY: plain system calls on descriptors this process owns, in a child with no other thread.
+        unsafe {
+            let kept = child(|| {
+                let inherited = libc::open(co.as_ptr(), O_RDWR);
+                let start = Started::now().unwrap();
+                let own = libc::open(co.as_ptr(), O_RDWR);
+                libc::close(inherited);
+                let again = libc::open(cother.as_ptr(), O_RDWR);
+                assert_eq!(again, inherited, "the number is taken again");
+                let s = shut_strays(&[], &start).unwrap();
+                (s.closed == 0 && libc::fcntl(own, F_GETFD) >= 0 && libc::fcntl(again, F_GETFD) >= 0) as i32
+            });
+            assert_eq!(kept, -1, "shut_strays closed what the process opened after its start");
+        }
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&other);
+    }
     /// Landlock governs opens made after it, not descriptors inherited across our start, and the allowlist keeps
     /// ftruncate/pwrite/fallocate for our own files; so a writable descriptor to a file outside the data directory, handed
     /// to us by whoever started us, would stay fully writable under both walls. `shut_strays` closes it first. The control
@@ -1709,7 +1785,7 @@ mod tests {
                     let fd = libc::open(co.as_ptr(), O_RDWR);
                     assert!(fd >= 3);
                     if shut {
-                        shut_strays(&[&data]).unwrap();
+                        shut_strays(&[&data], &Started::now().unwrap()).unwrap();
                     }
                     (libc::ftruncate(fd, 0) == 0) as i32
                 })
@@ -1720,7 +1796,7 @@ mod tests {
             assert_eq!(
                 child(|| {
                     let fd = libc::open(ci.as_ptr(), O_RDWR);
-                    shut_strays(&[&data]).unwrap();
+                    shut_strays(&[&data], &Started::now().unwrap()).unwrap();
                     (libc::ftruncate(fd, 0) == 0) as i32
                 }),
                 -1,
@@ -1730,7 +1806,7 @@ mod tests {
             assert_eq!(
                 child(|| {
                     let s = libc::socket(AF_INET, SOCK_STREAM, 0);
-                    shut_strays(&[&data]).unwrap();
+                    shut_strays(&[&data], &Started::now().unwrap()).unwrap();
                     (libc::fcntl(s, F_GETFD) >= 0) as i32
                 }),
                 -1,
@@ -1743,7 +1819,7 @@ mod tests {
                     let fd = libc::open(co.as_ptr(), O_RDWR);
                     libc::dup2(fd, 1);
                     libc::close(fd);
-                    let r = shut_strays(&[&data]).unwrap();
+                    let r = shut_strays(&[&data], &Started::now().unwrap()).unwrap();
                     let fl = libc::fcntl(1, F_GETFL);
                     (fl >= 0 && fl & O_APPEND != 0 && r.appended.contains(&1)) as i32
                 }),
