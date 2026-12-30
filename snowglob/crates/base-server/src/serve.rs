@@ -220,7 +220,7 @@ fn network(cfg: &Cfg, o: &Options, port: u16) -> io::Result<Option<crate::outbou
 }
 
 /// A Unix socket that is made before it listens.
-struct Unix(std::os::fd::OwnedFd, libc::sockaddr_un, PathBuf);
+struct Unix(std::os::fd::OwnedFd);
 impl Unix {
     fn new(p: &std::path::Path) -> io::Result<Unix> {
         use std::os::unix::ffi::OsStrExt;
@@ -242,21 +242,34 @@ impl Unix {
             if libc::fchmod(s.as_raw_fd(), 0o600) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(Unix(s, a, p.into()))
+            // It takes the place of a socket that is left, and of nothing else.
+            use std::os::unix::fs::FileTypeExt;
+            if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_socket()) {
+                let _ = std::fs::remove_file(p);
+            }
+            // Named now, before the walls, which then need give no right to make files where it is. Until it listens a client is refused.
+            let n = std::mem::size_of::<libc::sockaddr_un>() as u32;
+            if libc::bind(s.as_raw_fd(), (&raw const a).cast(), n) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Unix(s))
         }
     }
-    /// Takes the place of a socket that is left, and of nothing else.
     fn listen(self) -> io::Result<std::os::unix::net::UnixListener> {
-        use std::os::unix::fs::FileTypeExt;
-        if std::fs::symlink_metadata(&self.2).is_ok_and(|m| m.file_type().is_socket()) {
-            let _ = std::fs::remove_file(&self.2);
-        }
-        let n = std::mem::size_of::<libc::sockaddr_un>() as u32;
-        // SAFETY: a valid address of this length.
-        if unsafe { libc::bind(self.0.as_raw_fd(), (&raw const self.1).cast(), n) != 0 || libc::listen(self.0.as_raw_fd(), 128) != 0 } {
+        // SAFETY: a socket of ours, with its name.
+        if unsafe { libc::listen(self.0.as_raw_fd(), 128) } != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(self.0.into())
+    }
+}
+
+/// What the walls let the server make beside its socket: nothing, since it has its name before them. The directory is often /tmp or
+/// /run, shared with everybody. The control of a test (PK_SOCKETDIR=1) is the rule of before, the whole directory.
+fn socket_rights(socket: Option<&std::path::Path>) -> Vec<PathBuf> {
+    match snowglob_flake::switch("PK_SOCKETDIR").is_ok() {
+        true => socket.and_then(|p| p.parent()).map(PathBuf::from).into_iter().collect(),
+        false => vec![],
     }
 }
 
@@ -283,11 +296,10 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         cfg.outbound = Some(out);
         println!("outbound network by {}; log and counters in {}", s.rules.display(), s.state.display());
     }
-    // Behind the walls there are no new Unix sockets. It gets its name below, when there is something to answer.
+    // Behind the walls there are no new Unix sockets, and no new files beside this one. It listens below, when there is something to answer.
     let named = o.socket.as_ref().map(|p| Unix::new(p)).transpose()?;
     if o.sandbox {
-        let dir = o.socket.as_ref().and_then(|p| p.parent()).map(PathBuf::from);
-        confine(&cfg, &dir.into_iter().collect::<Vec<_>>())?;
+        confine(&cfg, &socket_rights(o.socket.as_deref()))?;
     } else {
         reap_children();
     }
@@ -396,6 +408,7 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     quit.store(true, std::sync::atomic::Ordering::Relaxed);
     hub.shutdown();
     snowglob_glint::flush();
+    // Behind the walls only where it may remove files (`--no-sandbox`): otherwise the next start takes its place.
     if let Some(p) = &o.socket {
         let _ = std::fs::remove_file(p);
     }
@@ -404,15 +417,80 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
 
 #[cfg(test)]
 mod tests {
-    /// `restrict` sets SIGCHLD to SIG_IGN for the server and front roles, so a helper that ends
-    /// is reaped by the kernel at once and no zombie stays. Without that, every helper the
-    /// server starts and never waits for (the zygote, the pull-starter, the front-starter, the
-    /// outbound launcher) stays a zombie after it ends, and over many restarts the process
-    /// table fills up until no new process can be started.
-    ///
-    /// The control takes the setting away and must find a zombie: a test that cannot find one
-    /// proves nothing. Both halves run in a process of their own, since the signal handler is
-    /// process-wide and the other tests wait for their own children.
+    /// The socket of `--socket` is named before the walls go up, so the server needs no right to make files where it is, which is often
+    /// /tmp or /run, shared with everybody: there it could have put a socket or a file in the place of any other that it may remove.
+    #[test]
+    fn the_server_may_not_write_where_its_socket_is() {
+        // Alone in a process: the child is forked while only this test runs, and the walls are for good.
+        const ALONE: &str = "SNOWGLOB_TEST_SOCKET_WALLS";
+        if std::env::var_os(ALONE).is_none() {
+            let o = alone("the_server_may_not_write_where_its_socket_is").env(ALONE, "1").output().unwrap();
+            assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            return;
+        }
+        if snowglob_net::walls::version() < 1 {
+            eprintln!("NOT RUN: serve.rs: the_server_may_not_write_where_its_socket_is: this host has no Landlock");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("snowglob-socket-walls-{}", std::process::id()));
+        let (data, run) = (base.join("data"), base.join("run"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        let (there, p) = (run.clone(), run.join("s"));
+        // A client from outside the walls, as a client is.
+        let client = move || {
+            let t = std::time::Instant::now();
+            while std::os::unix::net::UnixStream::connect(&p).is_err() && t.elapsed().as_secs() < 20 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        // What serve() does, in this order.
+        let st = child(client, move || {
+            let p = there.join("s");
+            let u = super::Unix::new(&p).unwrap();
+            let cfg = crate::hub::Cfg { data: Some(data), landlock_optional: true, ..Default::default() };
+            super::confine(&cfg, &super::socket_rights(Some(&p))).unwrap();
+            let wrote = std::fs::write(there.join("other"), "").is_ok();
+            let answers = u.listen().unwrap().accept().is_ok();
+            (answers as i32) | (wrote as i32) << 1
+        });
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(st & 1 == 1, "the socket answers: {st}");
+        assert!(st & 2 == 0, "the server made a file beside its socket: {st}");
+    }
+    /// The control of the test above: with the rule of before (PK_SOCKETDIR=1) the server may make files where its socket is.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_server_that_may_write_beside_its_socket_is_noticed() {
+        let o = alone("the_server_may_not_write_where_its_socket_is").env("PK_SOCKETDIR", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && said.contains("made a file beside its socket"), "{said}");
+    }
+    /// This test program, to run one test alone.
+    fn alone(test: &str) -> std::process::Command {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", &format!("serve::tests::{test}"), "--nocapture", "--test-threads=1"]);
+        c
+    }
+    /// What `f` returns in a process of its own, or a negative signal number if it was ended by one; `meanwhile` runs here.
+    fn child(meanwhile: impl FnOnce(), f: impl FnOnce() -> i32) -> i32 {
+        // SAFETY: only this test's thread runs (`--test-threads=1`), so the child needs no lock that another holds.
+        unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                libc::alarm(60);
+                libc::_exit(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(100));
+            }
+            meanwhile();
+            let mut st = 0;
+            libc::waitpid(pid, &mut st, 0);
+            if libc::WIFSIGNALED(st) {
+                -libc::WTERMSIG(st)
+            } else {
+                libc::WEXITSTATUS(st)
+            }
+        }
+    }
     #[test]
     fn the_server_reaps_its_children() {
         const ALONE: &str = "SNOWGLOB_TEST_REAP";

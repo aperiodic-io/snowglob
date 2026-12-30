@@ -339,3 +339,28 @@ fn no_threads_at_the_start() {
     s.restart();
     assert_eq!(exec(&mut s.client(), "a", "cat /work/f").unwrap().1, "1");
 }
+
+/// The socket of `--socket` answers a server behind its walls, which may make nothing beside it (`serve::tests`): it has its name
+/// before them. One that a crash left is taken over by the next start.
+#[test]
+fn the_socket_answers_behind_the_walls_and_after_a_crash() {
+    use std::io::BufRead;
+    let mut s = Server::new("socket-walls", "delta");
+    let at = s.dir.with_extension("sock");
+    let _ = std::fs::remove_file(&at);
+    let ready = |at: &std::path::Path| {
+        let c = std::os::unix::net::UnixStream::connect(at).unwrap();
+        c.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(c).read_line(&mut line).unwrap();
+        line
+    };
+    for _ in 0..2 {
+        s.crash();
+        let a = at.clone();
+        s.restart_with(|c| {
+            c.env("FAKE_SOCKET", &a);
+        });
+        assert!(ready(&at).starts_with("{\"ready\":true"), "{}", log_of(&s.dir));
+    }
+}

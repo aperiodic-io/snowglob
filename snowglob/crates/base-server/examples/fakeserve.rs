@@ -52,7 +52,8 @@ fn main() -> std::io::Result<()> {
         accept_loss: a.get(4).is_some_and(|a| a == "--accept-loss"),
         ..Default::default()
     };
-    let mut o = Options { listen, max_conns: 256, worker, ..Default::default() };
+    let socket = std::env::var_os("FAKE_SOCKET").map(Into::into);
+    let mut o = Options { listen, max_conns: 256, worker, socket, ..Default::default() };
     // Tests ask as fast as they can, and mean something else by a refusal.
     (o.limits.rps, o.limits.burst) = (1e9, 1e9);
     let make = Box::new(Slot::plain);
