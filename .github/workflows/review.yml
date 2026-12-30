@@ -1,6 +1,6 @@
 name: review
 # Whether a pull request has the review it needs (snowglob/scripts/review.py, CONTRIBUTING.md): a clearance covers the pull
-# request's net change, and lives on it as a comment of the owner, a member or a collaborator. The verdict is the commit status
+# request's net change, and lives on it as a comment of who may write to the repository. The verdict is the commit status
 # `review` on the pull request's head; that is the check to require.
 #
 # Both events run this file and the script as they are on main, never the pull request's: a pull request could otherwise change
@@ -13,8 +13,10 @@ on:
   issue_comment:
     types: [created, edited, deleted]
 permissions: { contents: read, pull-requests: read, statuses: write }
-# Only a comment by the owner, a member or a collaborator can clear, so only such a comment (written, changed or deleted) runs
-# the check again. Anybody else's comment runs nothing and, in a group of its own, cancels nothing.
+# Only a comment by the owner, a member or a collaborator (by the event's author_association) runs the check again, written,
+# changed or deleted; anybody else's runs nothing and, in a group of its own, cancels nothing. That is a first filter only:
+# which lines clear the script decides, by each commenter's permission (admin, maintain or write), since the comments the
+# workflow's token reads call a member whose membership is private CONTRIBUTOR.
 concurrency:
   group: >-
     review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ (github.event_name == 'pull_request_target'
