@@ -185,6 +185,15 @@ pub trait Vm: Send + Sync {
     fn encode(&self, base: Option<&dyn Vm>, out: &mut Vec<u8>, sink: &mut dyn PageSink);
     /// `self` is any machine of the same kind; `base` as given to `encode`.
     fn decode(&self, base: Option<&dyn Vm>, inp: &[u8], src: &mut dyn PageSource) -> Option<Box<dyn Vm>>;
+    /// What changed since `last`, a copy of this machine as it was when it was last stored, and only those pages to `sink`. False: this
+    /// kind of machine can't, or `last` is of another kind; nothing was written, and the whole machine has to be encoded.
+    fn encode_since(&self, _last: &dyn Vm, _out: &mut Vec<u8>, _sink: &mut dyn PageSink) -> bool {
+        false
+    }
+    /// Inverse of `encode_since`: `last` is what was decoded from the state before. `self` is any machine of the same kind.
+    fn decode_since(&self, _last: &dyn Vm, _inp: &[u8], _src: &mut dyn PageSource) -> Option<Box<dyn Vm>> {
+        None
+    }
     fn any(&self) -> &dyn std::any::Any;
 }
 
@@ -455,6 +464,15 @@ impl Vm for Real {
     fn decode(&self, base: Option<&dyn Vm>, inp: &[u8], src: &mut dyn PageSource) -> Option<Box<dyn Vm>> {
         // What it has in common with `base` is copied from there.
         Some(Box::new(Real(snowglob_flake::at_rest(|| snowglob_crystal::Machine::decode(base.and_then(real), inp, src))?)))
+    }
+    fn encode_since(&self, last: &dyn Vm, out: &mut Vec<u8>, sink: &mut dyn PageSink) -> bool {
+        let Some(last) = real(last) else { return false };
+        self.0.encode_since(last, out, sink);
+        true
+    }
+    fn decode_since(&self, last: &dyn Vm, inp: &[u8], src: &mut dyn PageSource) -> Option<Box<dyn Vm>> {
+        let last = real(last)?;
+        Some(Box::new(Real(snowglob_flake::at_rest(|| snowglob_crystal::Machine::decode_since(last, inp, src))?)))
     }
     fn any(&self) -> &dyn std::any::Any {
         self
@@ -781,6 +799,25 @@ pub mod fake {
                 e.u(*c).b(b);
             }
             *out = e.0;
+        }
+        /// A change, as far as the scripted guest has one: the state it was made to, by its instructions and time, and then all of
+        /// it. So the records, the chain of `newest` and the pager that keeps numbers are under the tests of the server, its crashes
+        /// and its disks; and a change put on another state than its own is refused, as the real machine's decoder does.
+        fn encode_since(&self, last: &dyn Vm, out: &mut Vec<u8>, sink: &mut dyn PageSink) -> bool {
+            let Some(l) = last.any().downcast_ref::<Fake>() else { return false };
+            let mut e = Enc(std::mem::take(out));
+            e.u(l.icount).u(l.now);
+            *out = e.0;
+            self.encode(None, out, sink);
+            true
+        }
+        fn decode_since(&self, last: &dyn Vm, inp: &[u8], src: &mut dyn PageSource) -> Option<Box<dyn Vm>> {
+            let l = last.any().downcast_ref::<Fake>()?;
+            let mut d = Dec(inp);
+            if (d.u()?, d.u()?) != (l.icount, l.now) {
+                return None;
+            }
+            self.decode(None, d.0, src)
         }
         fn decode(&self, _: Option<&dyn Vm>, inp: &[u8], src: &mut dyn PageSource) -> Option<Box<dyn Vm>> {
             let mut d = Dec(inp);

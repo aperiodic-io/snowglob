@@ -1340,6 +1340,86 @@ fn shell_python_history_and_recovery() {
     }
 }
 
+/// Each command's state is logged as what changed since the one before (`rec::DELTA`), and what was acknowledged is there after a kill,
+/// in each of three lives, for a session and a copy of it that changes on its own. Before, each image was the whole machine.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn what_changed_is_logged_and_comes_back_after_a_kill() {
+    use snowglob_base_server::{session::rec, wal};
+    if tree() {
+        return does_not_apply("the tree store has no log of images");
+    }
+    let Some(dir) = data("delta") else { return };
+    let (key, port) = (key(&dir), port());
+    let mut s = serve(&dir, port, &key);
+    let (mut a, mut b) = (String::new(), String::new());
+    for round in 0..3 {
+        for i in 0..20 {
+            s.sh("a", &format!("echo {round}.{i} >> /work/n"));
+            a += &format!("{round}.{i}\n");
+            if round == 0 && i == 10 {
+                s.post("a/fork", snowglob_base_server::obj! {"session_id" => "b"});
+                b = a.clone();
+            }
+            if !b.is_empty() && i % 2 == 0 {
+                s.sh("b", &format!("echo b{round}.{i} >> /work/n"));
+                b += &format!("b{round}.{i}\n");
+            }
+        }
+        s.0.kill().unwrap();
+        s.0.wait().unwrap();
+        let (mut deltas, mut images) = (0, 0);
+        wal::scan(&dir, |_, r| match r[0] {
+            rec::DELTA => deltas += 1,
+            rec::IMAGE if r.last().is_some() => images += 1,
+            _ => {}
+        })
+        .unwrap();
+        assert!(deltas >= 20, "round {round}: {deltas} changes and {images} records of whole images and pages in the log");
+        s = serve(&dir, port, &key);
+        assert_eq!(s.sh("a", "cat /work/n"), a, "round {round}");
+        assert_eq!(s.sh("b", "cat /work/n"), b, "round {round}");
+    }
+}
+
+/// A change whose base is lost (PK_DELTALOSEMID=1: one in the middle of the chain) leaves the session damaged: it is never opened at a
+/// state that was not acknowledged. With the check of the base switched off as well (PK_DELTANOCHECK=1), the control, it is.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn a_change_without_its_base_is_refused() {
+    if tree() || !switches() {
+        return;
+    }
+    for control in [false, true] {
+        let Some(dir) = data(if control { "nobase-control" } else { "nobase" }) else { return };
+        let (key, port) = (key(&dir), port());
+        let mut s = serve(&dir, port, &key);
+        let mut a = String::new();
+        for i in 0..12 {
+            s.sh("a", &format!("echo {i} >> /work/n"));
+            a += &format!("{i}\n");
+        }
+        s.0.kill().unwrap();
+        s.0.wait().unwrap();
+        let mut c = Command::new(SNOWGLOB);
+        c.env("PK_DELTALOSEMID", "1");
+        if control {
+            c.env("PK_DELTANOCHECK", "1");
+        }
+        let s = serve_by(c, &dir, port, &key, &[]);
+        let mut cl = Client::new(&format!("127.0.0.1:{port}"), &key).unwrap();
+        let (st, out) = cl.call("POST", "/v1/sessions/a/exec", br#"{"command":"cat /work/n"}"#).unwrap();
+        let out = String::from_utf8_lossy(&out).into_owned();
+        drop(s);
+        let right = st == 200 && J::parse(out.as_bytes()).is_ok_and(|j| j.get("result").get("output").str() == Some(&a));
+        if control {
+            assert!(!right && st != 409, "the control: without the check it opens at another state: {st} {out}");
+        } else {
+            assert!(st == 409 && out.contains("damaged"), "a session with a change lost in the middle: {st} {out}");
+        }
+    }
+}
+
 /// Machines that together need several times the memory there is take turns, and each gives the right answer and is told the right time.
 /// One that stood still for memory longer than 200 ms, while its command waited, says so in the server's log, once, and why: a slow answer can then be told from a slow host.
 /// Control: SNOWGLOB_NO_PAUSE=1 (some are ended). SNOWGLOB_NO_LINE=1 is part of the test: else they would wait before they begin.

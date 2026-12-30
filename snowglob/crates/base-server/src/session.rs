@@ -109,10 +109,13 @@ pub mod rec {
     pub const ROLL: u8 = 14;
     /// Only a position: the session or its key has used its share of the disk, and its state is not here.
     pub const OVER: u8 = 15;
+    /// The end of an image that holds only what changed since the state of an earlier record: sid, that record's position, the
+    /// commit. Its pages are IMAGE records before it. A version without it refuses the log rather than read an older state.
+    pub const DELTA: u8 = 16;
     /// Two branches once took the same number for a new kind, and joined without a conflict.
     #[test]
     fn each_kind_has_its_own_number() {
-        let mut l = [VERSION, CREATE, INPUT, PUSH, UNDO, BRANCH, CHECKOUT, META, MARK, DELETE, IMAGE, POP, TIMERS, TRIM, ROLL, OVER];
+        let mut l = [VERSION, CREATE, INPUT, PUSH, UNDO, BRANCH, CHECKOUT, META, MARK, DELETE, IMAGE, POP, TIMERS, TRIM, ROLL, OVER, DELTA];
         l.sort();
         assert!(l.windows(2).all(|w| w[0] != w[1]), "{l:?}");
     }
@@ -258,6 +261,16 @@ impl State {
         }
     }
     pub fn encode(&self, base: &dyn Vm, out: &mut Vec<u8>, sink: &mut dyn crate::vm::PageSink) {
+        self.encode_with(base, None, out, sink);
+    }
+    /// With `last`, the machine as what changed since that one (`Vm::encode_since`). False: it can't be, and nothing was written.
+    fn encode_with(&self, base: &dyn Vm, last: Option<&dyn Vm>, out: &mut Vec<u8>, sink: &mut dyn crate::vm::PageSink) -> bool {
+        let mut vm = Vec::new();
+        match last {
+            Some(l) if !self.vm.encode_since(l, &mut vm, sink) => return false,
+            Some(_) => {}
+            None => self.vm.encode(Some(base), &mut vm, sink),
+        }
         let mut e = Enc::default();
         e.s(&self.cwd).pairs(&self.env).u(self.rpc.map_or(0, |p| p as u64 + 1)).u(self.conns.len() as u64);
         self.conns.keys().for_each(|c| {
@@ -275,12 +288,15 @@ impl State {
         for (p, on) in &self.timers {
             e.u(*p as u64).u(*on as u64);
         }
-        let mut vm = Vec::new();
-        self.vm.encode(Some(base), &mut vm, sink);
         e.b(&vm);
         out.extend_from_slice(&e.0);
+        true
     }
     pub fn decode(base: &dyn Vm, d: &mut Dec, src: &mut dyn crate::vm::PageSource) -> Option<State> {
+        State::decode_with(base, None, d, src)
+    }
+    /// With `last`, as `encode_with` wrote it against that one.
+    fn decode_with(base: &dyn Vm, last: Option<&dyn Vm>, d: &mut Dec, src: &mut dyn crate::vm::PageSource) -> Option<State> {
         let before = made();
         let (cwd, env) = (d.s()?, Arc::new(d.pairs()?));
         let rpc = d.u()?.checked_sub(1).map(|p| p as Pid);
@@ -291,7 +307,10 @@ impl State {
         let svcs = svcs.collect::<Option<_>>()?;
         let who = d.u()?;
         let timers = (0..d.u()?).map(|_| Some((d.n()?, d.yes()?))).collect::<Option<_>>()?;
-        let vm = base.decode(Some(base), d.b()?, src)?;
+        let vm = match last {
+            Some(l) => base.decode_since(l, d.b()?, src)?,
+            None => base.decode(Some(base), d.b()?, src)?,
+        };
         // What it shares with those read before it was not made again.
         let size = Size { had: made().wrapping_sub(before) >> 10, made: None };
         Some(State { conns, dials, names, svcs, timers, who, size, ..State::new(vm, cwd, env, rpc) })
@@ -488,6 +507,17 @@ pub struct CkState {
     /// may keep since then.
     pub last: Vec<u8>,
     pub over: bool,
+    /// The state of the last image in the log, against which the next one holds only what changed. None: the next one is whole.
+    pub prev: Option<Prev>,
+}
+/// The state of the last image in the log, for `rec::DELTA`.
+pub struct Prev {
+    /// Where its commit is: the next change names it.
+    pub lsn: u64,
+    pub core: Core,
+    /// Images since the last whole one, and how many pages had a number then. `u32::MAX`: the next is whole, as a checkpoint was taken.
+    pub since_whole: u32,
+    pub whole_pages: usize,
 }
 
 /// How often a machine crashed since the server started, and for how long it rests now. Each crash costs a restored state and
@@ -741,7 +771,7 @@ impl Cell {
             weight,
             asked: AtomicBool::new(false),
             disk_kib: AtomicU64::new(0),
-            ck: Mutex::new(CkState { pager: Pager::default(), file: None, gen: 0, spoilt: false, last: vec![], over: false }),
+            ck: Mutex::new(CkState { pager: Pager::default(), file: None, gen: 0, spoilt: false, last: vec![], over: false, prev: None }),
             share: Arc::default(),
             crashes: Default::default(),
             clients: Default::default(),
@@ -974,20 +1004,40 @@ impl Core {
     // ---- images ----
 
     pub fn encode(&self, base: &dyn Vm, out: &mut Vec<u8>, sink: &mut dyn crate::vm::PageSink) {
+        self.encode_with(base, None, out, sink);
+    }
+    /// What changed since `last`, a copy of this core as it was last stored (`copy`): its machine only, the rest whole. False: the
+    /// machine can't be, and nothing was written.
+    pub fn encode_since(&self, base: &dyn Vm, last: &Core, out: &mut Vec<u8>, sink: &mut dyn crate::vm::PageSink) -> bool {
+        self.encode_with(base, Some(&*last.s.vm), out, sink)
+    }
+    fn encode_with(&self, base: &dyn Vm, last: Option<&dyn Vm>, out: &mut Vec<u8>, sink: &mut dyn crate::vm::PageSink) -> bool {
+        let mut s = Vec::new();
+        if !self.s.encode_with(base, last, &mut s, sink) {
+            return false;
+        }
         let mut e = Enc::default();
         e.u(self.epoch_off).u(self.spent).u(self.used).u(self.runnable as u64).u(0).u(self.branches.len() as u64);
         self.branches.keys().for_each(|k| {
             e.s(k);
         });
         out.extend_from_slice(&e.0);
-        self.s.encode(base, out, sink);
+        out.extend_from_slice(&s);
         self.branches.values().for_each(|s| s.encode(base, out, sink));
+        true
     }
     pub fn decode(base: &dyn Vm, inp: &[u8], src: &mut dyn crate::vm::PageSource) -> Option<Core> {
+        Core::decode_with(base, None, inp, src)
+    }
+    /// Inverse of `encode_since`: `last` is the core decoded from the state before.
+    pub fn decode_since(base: &dyn Vm, last: &Core, inp: &[u8], src: &mut dyn crate::vm::PageSource) -> Option<Core> {
+        Core::decode_with(base, Some(&*last.s.vm), inp, src)
+    }
+    fn decode_with(base: &dyn Vm, last: Option<&dyn Vm>, inp: &[u8], src: &mut dyn crate::vm::PageSource) -> Option<Core> {
         let mut d = Dec(inp);
         let (off, spent, used, runnable, hist) = (d.u()?, d.u()?, d.u()?, d.yes()?, d.u()?);
         let names: Vec<String> = (0..d.u()?).map(|_| d.s()).collect::<Option<_>>()?;
-        let mut c = Core::new(State::decode(base, &mut d, src)?, 0);
+        let mut c = Core::new(State::decode_with(base, last, &mut d, src)?, 0);
         (c.epoch_off, c.runnable, c.fresh, c.spent, c.used) = (off, runnable, false, spent, used);
         for _ in 0..hist {
             c.history.push_back(State::decode(base, &mut d, src)?);
@@ -1000,6 +1050,10 @@ impl Core {
     /// A frozen copy for the checkpoint thread.
     pub fn freeze(&mut self) -> Core {
         self.work_since_ck = 0;
+        self.stored_copy()
+    }
+    /// A copy that nothing changes: what was stored last, for `encode_since`.
+    pub fn stored_copy(&self) -> Core {
         let mut c = Core::new(self.s.dup(), 0);
         (c.epoch_off, c.runnable, c.spent, c.used) = (self.epoch_off, self.runnable, self.spent, self.used);
         c.history = self.history.iter().map(State::dup).collect();

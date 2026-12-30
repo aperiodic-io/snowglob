@@ -14,7 +14,7 @@ use crate::hub::{invalid, same_state, state, Damaged, Durability, Hub, Recovered
 use crate::image::{absorb, ImageFile, Pager, Pages, Records};
 use crate::outbound::Access;
 use crate::room::{count_on, Whose};
-use crate::session::{rec, Cell, CkState, Core, Limits, Msg};
+use crate::session::{rec, Cell, CkState, Core, Limits, Msg, Prev};
 use crate::share::PAGE;
 use crate::tmpl::{template_file, Template};
 use crate::util::lock;
@@ -237,7 +237,8 @@ impl Keep for Files {
     /// Hand a frozen copy to the checkpoint thread.
     fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core) {
         let c = Copied::new(cell);
-        let _ = lock(&self.ckpt).send((core.freeze(), c, self.wal.end()));
+        let (frozen, at) = self.freeze(cell, core);
+        let _ = lock(&self.ckpt).send((frozen, c, at));
     }
     fn start(self: Arc<Self>, hub: Arc<Hub>) -> io::Result<()> {
         let Some(q) = lock(&self.frozen).take() else { return Ok(()) };
@@ -303,7 +304,7 @@ pub(crate) fn alone<T>(name: &str, save: impl FnOnce() -> T) -> Option<T> {
     }
 }
 /// A session found on disk, the log records newer than its checkpoint, and its stored pages.
-type Found = (Arc<Cell>, Vec<Vec<u8>>, Pages);
+type Found = (Arc<Cell>, Vec<(u64, Vec<u8>)>, Pages);
 fn session_file(dir: &Path, sid: u64, gen: u64) -> PathBuf {
     dir.join(files::name(sid, gen))
 }
@@ -319,6 +320,18 @@ fn roll_of(l: &[(u64, &str, u64)]) -> Vec<u8> {
     e.0
 }
 
+/// The control of `a_change_without_its_base_is_refused` (PK_DELTANOCHECK=1): changes are applied whatever state they were made to,
+/// and one that doesn't decode ends the chain at the state before, as a careless reader would.
+fn checks_off() -> bool {
+    snowglob_flake::switch("PK_DELTANOCHECK").is_ok()
+}
+/// Images of what changed in a row, at most, before the next is whole: a start decodes each of them.
+const MAX_CHAIN: u32 = 256;
+/// Whether images hold only what changed (`rec::DELTA`). PK_WHOLEIMAGES=1: each is whole, as before.
+fn delta_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| snowglob_flake::switch("PK_WHOLEIMAGES").is_err())
+}
 /// Whose share of the log's buffer a session's records count on: its key's, however many sessions the key has. Those of no key (made on
 /// the command line, number 0) share one.
 fn share_of(cell: &Cell) -> u64 {
@@ -331,6 +344,14 @@ fn share_of(cell: &Cell) -> u64 {
 }
 
 impl Files {
+    /// A copy for a checkpoint, and its position. What is logged after that starts with a whole image: a change after it would be made
+    /// to the state that was logged last, which need not be this one (`newest` refuses a change with no whole image before it).
+    fn freeze(&self, cell: &Cell, core: &mut Core) -> (Core, u64) {
+        if let Some(p) = &mut lock(&cell.ck).prev {
+            p.since_whole = u32::MAX;
+        }
+        (core.freeze(), self.wal.end())
+    }
     fn append(&self, cell: &Cell, body: &[u8]) -> u64 {
         // Before the lock that a checkpoint waits for: who waits for its share holds up nobody else. The turn ends after the place.
         let _turn = self.wal.my_turn(share_of(cell));
@@ -352,8 +373,8 @@ impl Files {
         // A program that runs on would use up what is left for deletions.
         let full = self.wal.full().filter(|_| !must);
         let fits = |pages: usize| {
-            if let Some(why) = full {
-                return Err(why);
+            if let Some(why) = &full {
+                return Err(why.clone());
             }
             let n = pages as u64 * PAGE;
             cell.share.take(n).or_else(|why| {
@@ -361,29 +382,66 @@ impl Files {
                 Ok(())
             })
         };
+        // Against the state of the last image, if it is in the log and can be: then only what changed since then. After a checkpoint
+        // was taken, and when too many pages keep a number that the machine may not have any more, the next one is whole.
+        let against = ck.prev.as_ref().filter(|p| delta_on() && !ck.last.is_empty() && p.since_whole < MAX_CHAIN);
+        let against = against.filter(|p| ck.pager.known() <= 2 * p.whole_pages + 1024).map(|p| (p.lsn, p.since_whole));
         // A refusal is no failure: the numbers of the pages of the state before must stay, for `again`.
+        let prev = ck.prev.take();
         let logged = ck.pager.storing(|p| {
-            let recs = match p.encode_if(fits, |o, s| core.encode(base, o, s)) {
-                Ok(recs) => recs,
-                Err(why) => return Ok(Err(why)),
+            let mut changes = None;
+            if let (Some((base_lsn, _)), Some(prev)) = (against, &prev) {
+                let mut ok = false;
+                let recs = p.encode_if_keeping(fits, |o, s| ok = core.encode_since(base, &prev.core, o, s));
+                // One that doesn't fit is tried whole: pages that are gone still have a number here, and only a whole image counts
+                // exactly what the machine holds (a session that fills its share and cleans up).
+                if let (Ok(recs), true) = (recs, ok) {
+                    changes = Some((recs, base_lsn));
+                }
+            }
+            let (recs, delta) = match changes {
+                Some((recs, base_lsn)) => (recs, Some(base_lsn)),
+                None => match p.encode_if(fits, |o, s| core.encode(base, o, s)) {
+                    Ok(recs) => (recs, None),
+                    Err(why) => return Ok(Err(why)),
+                },
             };
             let (mut lsn, mut last) = (0, vec![]);
-            for r in recs {
-                let mut e = Enc(vec![rec::IMAGE]);
-                e.u(cell.sid).u(0);
+            let mut recs = recs.peekable();
+            while let Some(r) = recs.next() {
+                // Pages are IMAGE records whatever comes after them; a commit of what changed is a DELTA, which names its base.
+                let mut e = match delta.filter(|_| recs.peek().is_none()) {
+                    Some(base_lsn) => {
+                        let mut e = Enc(vec![rec::DELTA]);
+                        e.u(cell.sid).u(base_lsn);
+                        e
+                    }
+                    None => {
+                        let mut e = Enc(vec![rec::IMAGE]);
+                        e.u(cell.sid).u(0);
+                        e
+                    }
+                };
                 e.0.extend_from_slice(&r);
                 lsn = self.wal.place((), &e.0);
                 self.wal.placed(share_of(cell), lsn, e.0.len() as u64);
                 last = r;
             }
-            Ok(Ok((lsn, last)))
+            Ok(Ok((lsn, last, delta.is_some())))
         });
         let lsn = match logged {
-            Ok(Ok((lsn, last))) => {
+            Ok(Ok((lsn, last, delta))) => {
                 (ck.last, ck.over) = (last, false);
+                let (since_whole, whole_pages) = match (delta, &prev) {
+                    (true, Some(p)) => (p.since_whole + 1, p.whole_pages),
+                    _ => (0, ck.pager.known()),
+                };
+                ck.prev = Some(Prev { lsn, core: core.stored_copy(), since_whole, whole_pages });
                 lsn
             }
             Ok(Err(why)) => {
+                // What was stored last is still the base of the next.
+                ck.prev = prev;
                 cell.share.refused(why);
                 ck.over = true;
                 // A position for those who wait, which says that nothing is there.
@@ -439,6 +497,7 @@ impl Files {
             core.encode(base, o, s);
         };
         let over = ck.over;
+        let prev = ck.prev.take();
         let again = if over { [&head, ck.last.get(1..).unwrap_or(&[])].concat() } else { vec![] };
         let gen = ck.gen + 1;
         // Under its final name a file is always complete.
@@ -448,7 +507,18 @@ impl Files {
                 || {
                     let mut f = ImageFile::create(&tmp)?;
                     // The machine has more than it may keep: its last stored state takes the place of its records, so that the log can be cut.
-                    f.append(if over { p.again(&again) } else { p.restart(enc) })?;
+                    // The last stored state may be the end of a DELTA, which needs the state before it: then that state whole.
+                    let whole = |o: &mut Vec<u8>, s: &mut dyn crate::vm::PageSink| {
+                        o.extend_from_slice(&head);
+                        if let Some(p) = &prev {
+                            p.core.encode(base, o, s);
+                        }
+                    };
+                    f.append(match (over, prev.is_some()) {
+                        (true, true) => p.restart(whole),
+                        (true, false) => p.again(&again),
+                        _ => p.restart(enc),
+                    })?;
                     Ok(f)
                 },
                 // Pages that were replaced since `lsn` have new numbers in it, and a state in the log may still name the old ones. So the
@@ -458,6 +528,7 @@ impl Files {
                 || wal::sync_dir(dir),
             )
         });
+        ck.prev = prev;
         if r.is_err() {
             // A full disk needs the room.
             let _ = std::fs::remove_file(tmp);
@@ -703,7 +774,7 @@ impl Files {
             let mut d = Dec(&b[1..]);
             match b[0] {
                 rec::VERSION => engine = d.s().unwrap_or_default(),
-                rec::CREATE | rec::DELETE | rec::IMAGE | rec::OVER | rec::POP | rec::ROLL => {}
+                rec::CREATE | rec::DELETE | rec::IMAGE | rec::DELTA | rec::OVER | rec::POP | rec::ROLL => {}
                 _ => {
                     let sid = d.u().unwrap_or(0);
                     if !ended.contains(&sid) && cells.get(&sid).is_none_or(|c| *lsn > c.0.ck_lsn.load(Relaxed)) {
@@ -772,8 +843,8 @@ impl Files {
             let Some((c, recs, _)) = cells.get_mut(&sid) else { return };
             if lsn > c.ck_lsn.load(Relaxed) {
                 c.last_lsn.store(lsn, Relaxed);
-                if b[0] == rec::IMAGE {
-                    recs.push(b);
+                if matches!(b[0], rec::IMAGE | rec::DELTA) {
+                    recs.push((lsn, b));
                 }
             }
         };
@@ -782,10 +853,29 @@ impl Files {
         if snowglob_flake::switch("SNOWGLOB_PLANT_FORGET_LAST").is_ok() {
             let mut seen = HashSet::new();
             for i in (0..recs.len()).rev() {
-                if recs[i].1[0] == rec::IMAGE && seen.insert(Dec(&recs[i].1[1..]).u()) {
+                if matches!(recs[i].1[0], rec::IMAGE | rec::DELTA) && seen.insert(Dec(&recs[i].1[1..]).u()) {
                     recs.remove(i);
                 }
             }
+        }
+        // The control of `a_change_without_its_base_is_refused` (PK_DELTALOSEMID=1): of each session, the first change that has another
+        // after it is lost, a loss in the middle of a chain.
+        if snowglob_flake::switch("PK_DELTALOSEMID").is_ok() {
+            let of = |r: &(u64, Vec<u8>)| (r.1[0] == rec::DELTA).then(|| Dec(&r.1[1..]).u()).flatten();
+            let mut lose = HashSet::new();
+            let mut seen: HashMap<u64, usize> = HashMap::new();
+            for (i, r) in recs.iter().enumerate() {
+                if let Some(sid) = of(r) {
+                    if let Some(first) = seen.insert(sid, i).filter(|_| !lose.iter().any(|&(s, _)| s == sid)) {
+                        lose.insert((sid, first));
+                    }
+                }
+            }
+            let mut i = 0;
+            recs.retain(|_| {
+                i += 1;
+                !lose.iter().any(|&(_, at)| at == i - 1)
+            });
         }
         recs.into_iter().for_each(|(lsn, b)| take(lsn, b));
         let mut damaged = BTreeMap::new();
@@ -916,7 +1006,15 @@ fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Re
     (c.created_ns, c.access, c.number) = (created, access, number);
     c.share = Arc::new(hub.share_of(&owner, Some(t), limits.stored_mib));
     c.share.set(file.len());
-    c.ck = Mutex::new(CkState { pager: Pager::from_pages(&pages), file: Some(file), gen, spoilt: false, last: vec![], over: false });
+    c.ck = Mutex::new(CkState {
+        pager: Pager::from_pages(&pages),
+        file: Some(file),
+        gen,
+        spoilt: false,
+        last: vec![],
+        over: false,
+        prev: None,
+    });
     if hub.cfg.durability == Durability::Delta {
         count(c, &lock(&c.core), &mut lock(&c.ck));
     }
@@ -937,17 +1035,41 @@ fn count(cell: &Cell, core: &Core, ck: &mut CkState) {
     ck.last = r.map(Records::commit).unwrap_or_default();
 }
 /// The last image in the log is the machine.
-fn newest(cell: &Cell, recs: &[Vec<u8>], pages: &mut Pages) -> Result<(), String> {
-    let mut image = None;
-    for r in recs {
+/// The last whole image, then each DELTA after it in order, each made to the state just read: a change whose base is not that one
+/// (its record was lost, or it has no whole image before it) leaves the session damaged, never at an older state.
+fn newest(cell: &Cell, recs: &[(u64, Vec<u8>)], pages: &mut Pages) -> Result<(), String> {
+    // The last whole image and the changes after it: (position, base, commit).
+    let mut chain: Vec<(u64, Option<u64>, Vec<u8>)> = vec![];
+    for (lsn, r) in recs {
         let mut d = Dec(&r[1..]);
         d.u();
-        d.u();
-        image = absorb(d.0, pages).map(<[u8]>::to_vec).or(image);
+        let base = d.u();
+        if let Some(m) = absorb(d.0, pages) {
+            match r[0] {
+                rec::DELTA => chain.push((*lsn, Some(base.ok_or("damaged page log")?), m.to_vec())),
+                _ => chain = vec![(*lsn, None, m.to_vec())],
+            }
+        }
     }
+    if let Some((_, Some(base), _)) = chain.first() {
+        return Err(format!("its newest state is a change to the state at {base}, which is not in the log"));
+    }
+    if let Some(w) = chain.windows(2).find(|w| w[1].1 != Some(w[0].0) && !checks_off()) {
+        return Err(format!("a change to the state at {}, after the one at {}: one is missing", w[1].1.unwrap_or(0), w[0].0));
+    }
+    let image = chain.first().map(|c| c.2.clone());
     if let Some(m) = image {
         let mut core = lock(&cell.core);
-        *core = Core::decode(cell.template.vm(), &m, pages).ok_or("damaged page log")?;
+        let mut now = Core::decode(cell.template.vm(), &m, pages).ok_or("damaged page log")?;
+        for (_, _, d) in &chain[1..] {
+            now = match Core::decode_since(cell.template.vm(), &now, d, pages) {
+                Some(c) => c,
+                // The control's careless reader: it goes on with what it has.
+                None if checks_off() => break,
+                None => return Err("damaged page log".into()),
+            };
+        }
+        *core = now;
         let mut ck = lock(&cell.ck);
         ck.pager = Pager::from_pages(pages);
         count(cell, &core, &mut ck);
@@ -1139,7 +1261,7 @@ mod tests {
             files.mark(&cell, &core, 0)
         };
         state(1, 1);
-        let (frozen, at) = (lock(&cell.core).freeze(), wal.end());
+        let (frozen, at) = files.freeze(&cell, &mut lock(&cell.core));
         // This one is acknowledged, the next one isn't.
         let told = state(1, 2);
         assert!(files.commit(told));
@@ -1147,7 +1269,7 @@ mod tests {
         files.write_checkpoint(&cell, &frozen, at, false).unwrap();
         // The host goes down, and the server starts again.
         let (_, _, mut pages) = ImageFile::load(&session_file(&dir, cell.sid, 1)).unwrap();
-        let recs: Vec<_> = wal.records().iter().filter(|r| r.0 > at && r.0 <= wal.durable()).map(|r| r.1.clone()).collect();
+        let recs: Vec<_> = wal.records().iter().filter(|r| r.0 > at && r.0 <= wal.durable()).cloned().collect();
         newest(&cell, &recs, &mut pages).expect("the session is lost");
         let is = lock(&cell.core).s.vm.read_file("/f", 1 << 20).unwrap();
         assert!([1, 3].contains(&is[0]) && is[4096] == 2, "{} {}", is[0], is[4096]);
@@ -1188,7 +1310,7 @@ mod tests {
                 files.mark(&cell, &core, 0)
             };
             state(1, 1);
-            let (frozen, at) = (lock(&cell.core).freeze(), wal.end());
+            let (frozen, at) = files.freeze(&cell, &mut lock(&cell.core));
             // Acknowledged: its first page is the one of the frozen state, the second one is new.
             let told = state(1, 2);
             assert!(files.commit(told));
@@ -1217,7 +1339,7 @@ mod tests {
             } else {
                 (0, Pages::default())
             };
-            let recs: Vec<_> = wal.records().iter().filter(|r| r.0 > from && r.0 <= wal.durable()).map(|r| r.1.clone()).collect();
+            let recs: Vec<_> = wal.records().iter().filter(|r| r.0 > from && r.0 <= wal.durable()).cloned().collect();
             newest(&cell, &recs, &mut pages).unwrap_or_else(|e| panic!("{fails} failed before; stored: {stored}: {e}"));
             let is = lock(&cell.core).s.vm.read_file("/f", 1 << 20).unwrap();
             assert_eq!((is[0], is[4096]), (1, 2), "{fails} failed before");

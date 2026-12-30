@@ -86,6 +86,22 @@ impl Pager {
         self.ids = new;
         Ok(bodies(out, meta))
     }
+    /// As `encode_if` for an encoding of what changed since the last one: pages that it doesn't name keep their numbers, as the state
+    /// before refers to them. Those that are gone keep theirs too, until a whole image (`encode_if`) leaves only those it names.
+    pub fn encode_if_keeping(
+        &mut self,
+        fits: impl FnOnce(usize) -> Result<(), String>,
+        enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink),
+    ) -> Result<Records, String> {
+        let mut meta = vec![COMMIT];
+        let mut s = Sink { old: &self.ids, new: HashMap::new(), next: &mut self.next, out: vec![], all: false };
+        enc(&mut meta, &mut s);
+        let (new, out) = (s.new, s.out);
+        // What it holds: all pages that keep a number, which is no less than the machine has.
+        fits(self.ids.len() + new.keys().filter(|k| !self.ids.contains_key(k)).count())?;
+        self.ids.extend(new);
+        Ok(bodies(out, meta))
+    }
     /// All pages that have a number, with metadata that was written before.
     pub fn again(&self, meta: &[u8]) -> Records {
         bodies(self.ids.values().cloned().collect(), [&[COMMIT], meta].concat())
