@@ -7,7 +7,7 @@ A 429 also carries a `Retry-After` header (seconds) and `"retry_after_s"` in the
 times in a row and rests: `crashes` and `rests_for_s` (or null) of a session say so.
 Authenticate with `Authorization: Bearer <api key>`. Console pages may instead use the `mote_session`
 cookie set by `POST /api/console/login`; requests that use it to change something must carry an `Origin`
-header of this server (403 otherwise; with `--public-url` exactly that address, and `login` refuses others too). `Authorization`, `Cookie`, `Host` and `Origin` may each come once (400 otherwise).
+header of this server (403 otherwise; with `--public-url` exactly that address, without it one with the host that `Host` names). `login` and `logout` refuse an `Origin` of another page the same way; programs, which send none, may sign in. `Authorization`, `Cookie`, `Host` and `Origin` may each come once (400 otherwise).
 **Within one tenant every key has all rights over all sessions**, whichever key made them, those of `--demo` visitors included. Customers who
 must not see each other are separated by `--multi`, not by keys.
 Unknown paths under `/api` and `/v1` give a JSON 404. Times end in `_us` or `_ns` and are measured, never estimated.
@@ -302,7 +302,7 @@ First run prints an admin token (also stored hashed); `snowglob keys admin LABEL
 
 | method and path | body | reply |
 |---|---|---|
-| `POST login` | `{token}` | `{ok}` and an `HttpOnly` cookie, `Secure` too if `Origin` or `X-Forwarded-Proto` says that the browser came over https. An API key works as well as the admin token, but makes and revokes no keys |
+| `POST login` | `{token}` | `{ok}` and an `HttpOnly` cookie, `Secure` too if `Origin` or `X-Forwarded-Proto` says that the browser came over https. An API key works as well as the admin token, but makes and revokes no keys. A key keeps its 16 newest sign-ins; a newer one signs the oldest out |
 | `POST logout` | | `{ok}` |
 | `GET me` (no auth) | | `{authenticated:false}` or `{authenticated:true, user:{name, tenant_id, tier:"local", limits:{rate_limit_rps, burst_capacity, max_in_flight, max_active_keys}}}` |
 | `GET keys` | | `{keys:[{key_id, prefix, label, active, rate_limit_rps, max_in_flight, requests_total, created_unix}]}` |
@@ -312,7 +312,7 @@ First run prints an admin token (also stored hashed); `snowglob keys admin LABEL
 | `GET sessions`, `DELETE sessions/:id` | | as `/v1` |
 | `GET templates`, `POST templates`, `DELETE templates/:name` | | as `/v1` |
 | `GET demo-token` (no auth, only with `--demo`) | | `{token, expires_at_unix, api_base:""}`; 404 when off. See below |
-| `POST playground` | `{code, session_id?}` | `{session_id, backend_id, output, exit_code, summon_us, exec_us, wal_sync_us, summon_ns}`; without `session_id` the machine is thrown away afterwards, with one it is a session of the key that asks, made like any other if there is none (same limits, same 409 and 507) |
+| `POST playground` | `{code, session_id?}` | `{session_id, backend_id, output, exit_code, summon_us, exec_us, wal_sync_us, summon_ns}`, `backend_id` a number made of the host's name, not the name; without `session_id` the machine is thrown away afterwards, with one it is a session of the key that asks, made like any other if there is none (same limits, same 409 and 507) |
 | `POST burst` | `{count}` | `{count, failed, wall_us, samples_us:[..], samples_ns:[..], done_us:[..], hosts:{"<name>":count}, summon_us:{p50,p95,p99,max}, summon_ns:{p50,p95,p99,max}}` |
 | `GET comparison` (no auth) | | `{measured_at, host, method, rows:[{id, name, cold_p50_us, cold_p95_us, warm_p50_us, idle_bytes, sample_count}]}`; only what `snowglob bench --save` measured on this machine, unmeasured fields are null |
 | `GET stats` | | `{boots_per_sec, capacity_per_sec, boots_total, sessions, machines_asleep, machines_running, live_frames_kib, processes_kib, memory_left_kib, workers, burst:{max_count, cooldown_s}}` |

@@ -1097,3 +1097,63 @@ fn tenants_have_their_own_processes() {
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(exec(&mut connect(&kb), "same", "cat /work/f").unwrap().1, "from-bolt");
 }
+
+/// Signing in and out, from a page: only from ours. Without `--public-url` that is a page from the host that the request names, and
+/// without a Host header none. Programs send no `Origin`. A cookie never counts for an `Origin` of `null` either.
+#[test]
+fn sign_in_and_out_only_from_our_own_pages() {
+    let s = Server::new("doors", "off");
+    let host = format!("127.0.0.1:{}", s.port);
+    let login = format!("{{\"token\":\"{}\"}}", s.key);
+    let ask = |path: &str, head: &str, body: &str| {
+        let r = raw(s.port, &format!("POST {path} HTTP/1.1\r\n{head}Connection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
+        r.split(' ').nth(1).unwrap().to_string()
+    };
+    let ours = format!("Host: {host}\r\nOrigin: http://{host}\r\n");
+    assert_eq!(ask("/api/console/login", &format!("Host: {host}\r\n"), &login), "200", "a program");
+    assert_eq!(ask("/api/console/login", &ours, &login), "200", "our page");
+    for o in ["http://evil.example", "null"] {
+        let theirs = format!("Host: {host}\r\nOrigin: {o}\r\n");
+        assert_eq!(ask("/api/console/login", &theirs, &login), "403", "{o}: sign in");
+        assert_eq!(ask("/api/console/logout", &theirs, ""), "403", "{o}: sign out");
+    }
+    assert_eq!(ask("/api/console/logout", &ours, ""), "200");
+    let r = raw(
+        s.port,
+        &format!("POST /api/console/login HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{login}", login.len()),
+    );
+    let cookie = r.split("mote_session=").nth(1).unwrap().split(';').next().unwrap();
+    let made = |head: &str| ask("/v1/sessions", &format!("{head}Cookie: mote_session={cookie}\r\n"), "{}");
+    assert_eq!(made(&ours), "200");
+    assert_ne!(made("Origin: null\r\n"), "200", "no Host, and an Origin without a host");
+}
+
+/// A key signs in as often as it likes, and the server keeps the newest of these sign-ins: an older one is signed out, and they take
+/// no more room however often it signs in.
+#[test]
+fn a_key_keeps_its_newest_sign_ins() {
+    let s = Server::new("sign-ins", "off");
+    let body = format!("{{\"token\":\"{}\"}}", s.key);
+    let me = |c: &str| get(s.port, "/api/console/me", &format!("Cookie: {c}\r\n")).contains("\"authenticated\":true");
+    let first = sign_in(s.port, &body).unwrap();
+    let all: Vec<String> = (0..40).map(|_| sign_in(s.port, &body).unwrap()).collect();
+    assert!(all[24..].iter().all(|c| me(c)), "a new sign-in is signed out");
+    assert!(!me(&first), "the oldest of 41 sign-ins is still signed in");
+}
+
+/// The name of the host the server runs on is not for whoever runs code there: the playground and a burst name it by a number.
+#[test]
+fn the_playground_does_not_name_the_host() {
+    let s = Server::new("hostname", "off");
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim().to_string();
+    let c = &mut s.client();
+    let (st, b) = c.call("POST", "/api/console/playground", b"{\"code\":\"1\"}").unwrap();
+    let b = String::from_utf8_lossy(&b).into_owned();
+    assert_eq!(st, 200, "{b}");
+    let id = J::parse(b.as_bytes()).unwrap().get("backend_id").str().unwrap().to_string();
+    assert!(!id.is_empty() && !id.contains(&name), "{id}");
+    let (st, b) = c.call("POST", "/api/console/burst", b"{\"count\":1}").unwrap();
+    let b = String::from_utf8_lossy(&b).into_owned();
+    assert_eq!(st, 200, "{b}");
+    assert!(!b.contains(&format!("\"{name}\"")) && b.contains(&format!("\"{id}\"")), "{b}");
+}
