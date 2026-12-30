@@ -78,11 +78,11 @@ export class Conflict extends APIError {
 export class TooLarge extends APIError {
   override name = "TooLarge";
 }
-/** 429, after the retries are used up. */
+/** 429, after the retries are used up. `retryAfterMs` is the requested delay. */
 export class RateLimited extends APIError {
   override name = "RateLimited";
 }
-/** 5xx. */
+/** 5xx. For 503, `retryAfterMs` is the requested delay when the server supplies one. */
 export class ServerError extends APIError {
   override name = "ServerError";
 }

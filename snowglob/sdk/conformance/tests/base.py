@@ -112,13 +112,21 @@ class Case(unittest.TestCase):
         return j
 
     def refused(self, r: Reply, *status: int) -> str:
-        """Every error is {"ok": false, "error": "text"}."""
+        """Every error has one envelope; 429 and 503 also agree on their retry delay."""
         self.assertIn(r.status, status or range(400, 500), r)
         self.assertEqual(r.headers.get_content_type(), "application/json", r)
         j = r.json
         self.assertIs(j.get("ok"), False, r)
         self.assertIsInstance(j.get("error"), str, r)
         self.assertTrue(j["error"], r)
+        if r.status in (429, 503):
+            self.assertRegex(r.headers["Retry-After"], r"^[1-9]\d*$")
+            self.shape(j, {"retry_after_s": int})
+            self.assertGreaterEqual(j["retry_after_s"], 1)
+            self.assertEqual(int(r.headers["Retry-After"]), j["retry_after_s"])
+        else:
+            self.assertIsNone(r.headers.get("Retry-After"), r)
+            self.assertNotIn("retry_after_s", j)
         return j["error"]
 
     def shape(self, value: Any, shape: dict[str, Any]) -> None:

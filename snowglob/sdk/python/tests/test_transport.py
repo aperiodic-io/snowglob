@@ -105,6 +105,18 @@ class Retries(Both):
             self.assertGreaterEqual(time.monotonic() - t, 0.4)
         self.both([reply(429, {"ok": False, "error": "x", "retry_after_s": 0.4})], f)
 
+    def test_503_retry_after_is_exposed(self):
+        async def f(c, s):
+            for after in (2, 3):
+                with self.assertRaises(snowglob.ServerError) as e:
+                    await c.health()
+                self.assertEqual((e.exception.retry_after, e.exception.status, e.exception.message), (after, 503, "later"))
+            self.assertEqual(len(s.requests), 2)
+        self.both([
+            reply(503, {"ok": False, "error": "later", "retry_after_s": 2}),
+            reply(503, {"ok": False, "error": "later"}, [("Retry-After", "3")]),
+        ], f, max_retries=0)
+
     def test_retry_after_beyond_the_deadline_fails_at_once(self):
         async def f(c, s):
             t = time.monotonic()

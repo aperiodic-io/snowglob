@@ -1,10 +1,35 @@
 # HTTP API
 
-All bodies are JSON unless stated. Errors are `{"ok": false, "error": "text"}` with status >= 400.
+All bodies are JSON unless stated.
 A body has to be valid JSON (RFC 8259) of at most 64 levels: numbers such as `01`, `1.` or `1e999` and half a surrogate pair (`"\ud83d"`, which Python's `json.dumps` writes for
 a name that is not UTF-8) are refused with 400. If a name comes twice in an object, the last one counts.
-A 429 also carries a `Retry-After` header (seconds) and `"retry_after_s"` in the body. It means too many requests of a key, or a session that crashed more than three
-times in a row and rests: `crashes` and `rests_for_s` (or null) of a session say so.
+## Error responses
+
+Every HTTP error, including one made by the HTTP parser, the front or the connection door, has status >= 400, `Content-Type: application/json`, a correct `Content-Length`, and the same envelope, `E`:
+`{"ok":false,"error":"text"}`. `R` below means that `E` also has `"retry_after_s":N`, an integer of at least 1, and that the reply has `Retry-After: N` with the same N. Other errors have neither retry field.
+Framing, front and door refusals, and a 421, close the connection; other errors can reuse it unless the request or server says `Connection: close`.
+
+| status | what is refused | body | headers beyond `Content-Type` and `Content-Length` |
+|---|---|---|---|
+| 400 | malformed HTTP or JSON, an invalid field, path or network rule | E | none |
+| 401 | a missing or invalid key, token or login | E | none |
+| 403 | an origin, key or demo-token permission | E | none |
+| 404 | an unknown route, session, template, file, branch, key or service | E | none |
+| 405 | an unknown operation or method | E | none |
+| 408 | a request head or body that timed out | E | none |
+| 409 | duplicate, incompatible, damaged or in-use state | E | none |
+| 413 | an HTTP body or file over its limit | E | none |
+| 421 | reuse of a connection for another key or tenant | E | `Connection: close` |
+| 429 | a rate, session, demo or build limit, or a session resting after crashes | E + R | `Retry-After: N` |
+| 431 | an HTTP head over its limit | E | none |
+| 500 | a handler panic or no reply | E | none |
+| 501 | an unsupported `Transfer-Encoding` | E | none |
+| 503 | temporary capacity, shutdown, or a machine, template or fork that is unavailable | E + R | `Retry-After: N` |
+| 505 | an unsupported HTTP version | E | none |
+| 507 | a storage or resource limit | E | none |
+
+A 429 can mean too many requests of a key, or a session that crashed more than three times in a row and rests: `crashes` and `rests_for_s` (or null) of a session say so. A 503 can be retried after its delay. A command that ran and failed is instead a 200 response with its `Result`, not an HTTP error.
+
 Authenticate with `Authorization: Bearer <api key>`. Console pages may instead use the `snowglob_session`
 cookie set by `POST /api/console/login`; requests that use it to change something must carry an `Origin`
 header of this server (403 otherwise; with `--public-url` exactly that address, without it one with the host that `Host` names). `login` and `logout` refuse an `Origin` of another page the same way; programs, which send none, may sign in. `Authorization`, `Cookie`, `Host` and `Origin` may each come once (400 otherwise).
