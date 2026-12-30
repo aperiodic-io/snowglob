@@ -9,17 +9,21 @@ name: ci
 # request. What a change can't break is left out inside the jobs instead (packaging/public-ci/crates.sh), and a change of docs
 # alone (scope, below) runs only lint's checks of text and skips every other job: a skipped job counts as passed.
 # A push to main runs everything and saves the cache that pull requests start from.
+# One run at a time for each pull request and for main: a new one cancels the one before, whose results no longer count (on main,
+# only the newest saves the cache that counts). Closing a pull request, merged or not, starts a run that only does that: it cancels
+# what is still running for it, and every job is skipped. Marking a draft ready starts no tests again when a run of this workflow
+# already passed for the same head (scope, below).
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, closed]
   push:
     branches: [main]
   workflow_dispatch:
 concurrency:
   # A run started by hand has a group of its own, so that several runs of one commit (to find tests that fail
   # only now and then) run side by side instead of replacing each other.
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 permissions: { contents: read }
 defaults: { run: { working-directory: snowglob } }
 env:
@@ -30,10 +34,15 @@ jobs:
   # tests/native/parts.py). A push to main that is docs alone runs nothing new either: main's cache stays that of its last code.
 # If scope itself fails, its output is empty and every job runs in full (!cancelled()): a failed scope must never skip lint,
 # since a skipped required check counts as passed.
+# Marking a draft ready (again=yes): nothing runs when each required check already passed for the same head, in a run of a
+# draft or one that was cancelled after them; the checks stay as they are. Looked up check by check, not by run: a run whose jobs
+# were skipped (docs alone, a pull request closed) also ends as passed. If the lookup fails, everything runs.
   scope:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    outputs: { docs: "${{ steps.scope.outputs.docs }}" }
+    permissions: { contents: read, checks: read }
+    outputs: { docs: "${{ steps.scope.outputs.docs }}", again: "${{ steps.again.outputs.again }}" }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { persist-credentials: false, fetch-depth: 2 }
@@ -41,11 +50,23 @@ jobs:
         id: scope
         env: { BASE: "${{ github.event.before }}", EVENT: "${{ github.event_name }}" }
         run: sh packaging/public-ci/docs-only.sh >> "$GITHUB_OUTPUT"
+      - name: Passed already?
+        id: again
+        if: github.event.action == 'ready_for_review'
+        env: { GH_TOKEN: "${{ github.token }}", HEAD: "${{ github.event.pull_request.head.sha }}", REPO: "${{ github.repository }}" }
+        run: |
+          passed=$(gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" --jq '.check_runs[] | select(.conclusion == "success") | .name') || exit 0
+          for c in lint "test (server)" "test (crystal)" "test (others)" controls "hostile (evil)" "hostile (spaces and the small ones)" \
+              "hostile (own and machines)" "hostile (sockets and control)" newcomer; do
+            printf '%s\n' "$passed" | grep -qxF "$c" || { echo "scope: $c has not passed for $HEAD; everything runs"; exit 0; }
+          done
+          echo "scope: every required check passed for $HEAD already; nothing runs again"
+          echo again=yes >> "$GITHUB_OUTPUT"
   # Everything that needs no guest: formatting, clippy, scripts, links, licences, the lists of places
   # and sums. No condition on the fork: the runners are GitHub's, anybody's pull request runs.
   lint:
     needs: scope
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -107,7 +128,7 @@ jobs:
   # with all of it took more than 25 minutes and was cut off. The cache is saved on main, so a pull request starts from main's build.
   test:
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.docs != 'yes' }}
+    if: ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes' }}
     strategy:
       fail-fast: false
       matrix:
@@ -149,7 +170,7 @@ jobs:
   # The controls, which need a build with the feature hostile in a directory of its own, and the program as it is delivered.
   controls:
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.docs != 'yes' }}
+    if: ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -192,7 +213,7 @@ jobs:
     # runner.sh by itself. Not here: forks (needs CI_ROOT, a root of its own) and model (needs TLC); the queue runs both.
     name: hostile (${{ matrix.group }})
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.docs != 'yes' }}
+    if: ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -250,7 +271,7 @@ jobs:
   # so that is a fault of the runner: the job says NOT RUN and fails, since a required check that passes would count it as a pass.
   newcomer:
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.docs != 'yes' }}
+    if: ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
