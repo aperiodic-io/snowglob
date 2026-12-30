@@ -325,6 +325,10 @@ fn roll_of(l: &[(u64, &str, u64)]) -> Vec<u8> {
 fn checks_off() -> bool {
     snowglob_flake::switch("PK_DELTANOCHECK").is_ok()
 }
+/// The control of `numbers_of_gone_pages_stay_bounded` (PK_DELTANOBOUND=1): changes go on however many pages keep a number.
+fn no_bound() -> bool {
+    snowglob_flake::switch("PK_DELTANOBOUND").is_ok()
+}
 /// Images of what changed in a row, at most, before the next is whole: a start decodes each of them.
 const MAX_CHAIN: u32 = 256;
 /// Whether images hold only what changed (`rec::DELTA`). PK_WHOLEIMAGES=1: each is whole, as before.
@@ -385,7 +389,7 @@ impl Files {
         // Against the state of the last image, if it is in the log and can be: then only what changed since then. After a checkpoint
         // was taken, and when too many pages keep a number that the machine may not have any more, the next one is whole.
         let against = ck.prev.as_ref().filter(|p| delta_on() && !ck.last.is_empty() && p.since_whole < MAX_CHAIN);
-        let against = against.filter(|p| ck.pager.known() <= 2 * p.whole_pages + 1024).map(|p| (p.lsn, p.since_whole));
+        let against = against.filter(|p| ck.pager.known() <= 2 * p.whole_pages + 1024 || no_bound()).map(|p| (p.lsn, p.since_whole));
         // A refusal is no failure: the numbers of the pages of the state before must stay, for `again`.
         let prev = ck.prev.take();
         let logged = ck.pager.storing(|p| {
@@ -1274,6 +1278,59 @@ mod tests {
         let is = lock(&cell.core).s.vm.read_file("/f", 1 << 20).unwrap();
         assert!([1, 3].contains(&is[0]) && is[4096] == 2, "{} {}", is[0], is[4096]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// Pages that are gone keep their numbers while only changes are logged, and the frames with them: memory that the machine doesn't
+    /// have any more, counted on its share (rule 5). A whole image follows once twice as many pages keep a number as the last whole one
+    /// had, and 1024 more, so no more are held. Here every commit gives every page a new frame, the worst case.
+    #[test]
+    fn numbers_of_gone_pages_stay_bounded() {
+        use crate::vm::{fake::Fake, Slot};
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::default())).unwrap();
+        hub.add_template(Template::from_vm("default", Box::new(Fake::default()), vec![], "/")).unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: PathBuf::new(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        };
+        let pages = 300;
+        let mut most = 0;
+        for i in 0..60u8 {
+            let mut core = lock(&cell.core);
+            core.s.vm.place("/f", &vec![i; pages * 4096]).unwrap();
+            assert!(files.commit(files.mark(&cell, &core, 0)));
+            most = most.max(lock(&cell.ck).pager.known());
+        }
+        let changes = wal.records().iter().filter(|r| r.1[0] == rec::DELTA).count();
+        assert!(changes > 10, "the control: changes were logged, {changes}");
+        let bound = 2 * pages + 1024 + pages;
+        assert!(most <= bound, "{most} pages kept a number, with {pages} in the machine; at most {bound}");
+    }
+    /// The control of the test above: without the bound (PK_DELTANOBOUND=1) it notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn without_the_bound_numbers_of_gone_pages_are_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_DELTANOBOUND", "1");
+            }
+            let out = c.args(["--exact", "keep::tests::numbers_of_gone_pages_stay_bounded"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("pages kept a number"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     /// A checkpoint that fails (a full disk) makes the pager forget its numbers. If the next one stores an older frozen state, its file
     /// has new numbers, while the newest state in the log, which was acknowledged, names the old ones: those pages are in no file and in
