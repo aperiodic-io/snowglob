@@ -1126,9 +1126,11 @@ mod tests {
     /// of the flooder's: nothing acknowledged is lost or moved.
     /// The tests of floods measure time: they don't run beside each other.
     static FLOODS: Mutex<()> = Mutex::new(());
-    /// How long another writer may wait while a key floods, on the disk of 100 MB/s that the hook makes: the key's share and one of its
-    /// records (9 MiB), and a batch of as much, are 180 ms; the rest is for a busy host. Without the share it is 1.1 s and more.
-    pub const FLOOD_LIMIT: Duration = Duration::from_millis(500);
+    /// How much may have to become durable before another writer's record while a key floods: the key's share and one of its records
+    /// (9 MiB), and a batch of as much. Counted in bytes, not time: on a disk of 100 MB/s that the hook makes they were 180 ms, but the
+    /// test writes 600 MiB to the real disk beside the other tests, and a busy runner's disk made 849 ms of 9 MiB (30 December 2026).
+    /// Without the share (`PK_ONEBUFFER=1`) 64 MiB and more were ahead, and with ten sessions of one key 122 MiB and more.
+    pub const FLOOD_AHEAD: u64 = 2 * (SHARE + (1 << 20));
     /// Behind a front a tenant's server has a part of the host, 150 MiB with eight tenants in 1.5 GiB, and the log's buffer of 64 MiB
     /// (two, while one is written) was not in it: under memory.py's attack the workers held 100 MiB of it beside their machines' memory,
     /// and Linux ended one (30 December 2026). Given less, no more waits.
@@ -1207,15 +1209,17 @@ mod tests {
             })
         };
         std::thread::sleep(Duration::from_millis(300));
-        let mut slowest = Duration::ZERO;
+        let (mut slowest, mut ahead) = (Duration::ZERO, 0);
         for i in 0..30u32 {
             let b = [&[4u8][..], &i.to_le_bytes()].concat();
             let _turn = w.my_turn(2);
             let t = Instant::now();
+            let before = w.durable();
             let end = w.append(&b);
             w.placed(2, end, b.len() as u64);
             assert!(w.commit(end));
             slowest = slowest.max(t.elapsed());
+            ahead = ahead.max(end - before);
             std::thread::sleep(Duration::from_millis(20));
         }
         over.store(true, SeqCst);
@@ -1231,9 +1235,12 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
         assert_eq!(mine, (0..30).collect::<Vec<_>>(), "the other's records, once and in order");
         assert_eq!(theirs, (0..flooded).collect::<Vec<_>>(), "the flooder's records, once and in order");
-        println!("the other's slowest acknowledgement: {slowest:?}, while {flooded} MiB were flooded");
+        println!(
+            "the other's slowest acknowledgement: {slowest:?}, after {} KiB ahead of it, while {flooded} MiB were flooded",
+            ahead >> 10
+        );
         assert!(flooded > 100, "the control: it flooded, {flooded} MiB");
-        assert!(slowest < FLOOD_LIMIT, "another writer waited {slowest:?} for an acknowledgement");
+        assert!(ahead <= FLOOD_AHEAD, "another writer waited for {} KiB ahead of it, {slowest:?}", ahead >> 10);
     }
     /// Review 3's: the flood comes from ten sessions of one key, which share one share (keep.rs asks by the key's number).
     #[test]
@@ -1268,15 +1275,17 @@ mod tests {
             })
             .collect();
         std::thread::sleep(Duration::from_millis(300));
-        let mut slowest = Duration::ZERO;
+        let (mut slowest, mut ahead) = (Duration::ZERO, 0);
         for i in 0..30u32 {
             let b = [&[4u8][..], &i.to_le_bytes()].concat();
             let _turn = w.my_turn(2);
             let t = Instant::now();
+            let before = w.durable();
             let end = w.append(&b);
             w.placed(2, end, b.len() as u64);
             assert!(w.commit(end));
             slowest = slowest.max(t.elapsed());
+            ahead = ahead.max(end - before);
             std::thread::sleep(Duration::from_millis(20));
         }
         over.store(true, SeqCst);
@@ -1292,9 +1301,12 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
         assert_eq!(mine, (0..30).collect::<Vec<_>>(), "the other's records, once and in order");
         let _ = theirs;
-        println!("the other's slowest acknowledgement: {slowest:?}, while {flooded} MiB were flooded");
+        println!(
+            "the other's slowest acknowledgement: {slowest:?}, after {} KiB ahead of it, while {flooded} MiB were flooded",
+            ahead >> 10
+        );
         assert!(flooded > 100, "the control: it flooded, {flooded} MiB");
-        assert!(slowest < FLOOD_LIMIT, "another writer waited {slowest:?} for an acknowledgement");
+        assert!(ahead <= FLOOD_AHEAD, "another writer waited for {} KiB ahead of it, {slowest:?}", ahead >> 10);
     }
     /// The control of the test above: with one buffer for all and no share for each (PK_ONEBUFFER=1), as before, it notices.
     #[test]
