@@ -84,20 +84,29 @@ fn filter() -> Filter {
     // Netlink only to ask for our own addresses and ways (NETLINK_ROUTE), which the C library does. Of the internet only streams
     // and datagrams, whatever their flags: a raw socket sees and sends what it likes, and one that holds a capability would get it.
     // Refused as for a process without it.
+    // A stream is TCP and a datagram UDP, by 0 or by its number: SCTP, MPTCP, ping and UDP-Lite are more of the kernel to reach,
+    // and are refused as Linux refuses a protocol it doesn't have. Every jump goes forward, to the line its comment names.
     let socket = [
-        load(arg(0)),
-        is(AF_INET as u32, 2, 0),
-        is(AF_INET6 as u32, 1, 0),
-        is(AF_NETLINK as u32, 5, 8),
-        load(arg(1)),
-        and(0xf),
-        is(SOCK_STREAM as u32, 4, 0),
-        is(SOCK_DGRAM as u32, 3, 0),
-        ret(errno(EPERM)),
-        load(arg(2)),
-        is(NETLINK_ROUTE as u32, 0, 1),
-        ret(ALLOW),
-        ret(errno(EAFNOSUPPORT)),
+        /* 0 */ load(arg(0)),
+        /* 1 */ is(AF_INET as u32, 2, 0), // 4
+        /* 2 */ is(AF_INET6 as u32, 1, 0), // 4
+        /* 3 */ is(AF_NETLINK as u32, 12, 15), // 16, 19
+        /* 4 */ load(arg(1)),
+        /* 5 */ and(0xf),
+        /* 6 */ is(SOCK_STREAM as u32, 0, 3), // 7, 10
+        /* 7 */ load(arg(2)),
+        /* 8 */ is(0, 9, 0), // 18
+        /* 9 */ is(IPPROTO_TCP as u32, 8, 5), // 18, 15
+        /* 10 */ is(SOCK_DGRAM as u32, 0, 3), // 11, 14
+        /* 11 */ load(arg(2)),
+        /* 12 */ is(0, 5, 0), // 18
+        /* 13 */ is(IPPROTO_UDP as u32, 4, 1), // 18, 15
+        /* 14 */ ret(errno(EPERM)),
+        /* 15 */ ret(errno(EPROTONOSUPPORT)),
+        /* 16 */ load(arg(2)),
+        /* 17 */ is(NETLINK_ROUTE as u32, 0, 1), // 18, 19
+        /* 18 */ ret(ALLOW),
+        /* 19 */ ret(errno(EAFNOSUPPORT)),
     ];
     on(SYS_socket, &socket);
     // A pair of streams stays connected to each other. One of datagrams could be connected anew, to a name.
@@ -311,6 +320,56 @@ mod tests {
             // As the host answers outside: some have no IPv6.
             let v6 = || e(socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0).into());
             assert_eq!(child(&dir, v6), forked(v6));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// Of the internet a stream is TCP and a datagram UDP: the protocol 0 or the one of its kind. SCTP, MPTCP, ping (ICMP of
+    /// datagrams, where `ping_group_range` lets it in) and UDP-Lite are more of the kernel to reach; each is refused as Linux refuses a
+    /// protocol it doesn't have. A row proves something only where the host gives it outside: those are named.
+    #[test]
+    fn of_the_internet_only_tcp_and_udp() {
+        let dir = std::env::temp_dir().join(format!("snowglob-net-protocols-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        const MPTCP: i32 = 262;
+        let refused = [
+            ("SCTP", AF_INET, SOCK_STREAM, IPPROTO_SCTP),
+            ("SCTP of IPv6", AF_INET6, SOCK_STREAM, IPPROTO_SCTP),
+            ("MPTCP", AF_INET, SOCK_STREAM, MPTCP),
+            ("MPTCP of IPv6", AF_INET6, SOCK_STREAM, MPTCP),
+            ("ping", AF_INET, SOCK_DGRAM, IPPROTO_ICMP),
+            ("ping of IPv6", AF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6),
+            ("UDP-Lite", AF_INET, SOCK_DGRAM, IPPROTO_UDPLITE),
+            ("SCTP of datagrams", AF_INET, SOCK_DGRAM, IPPROTO_SCTP),
+        ];
+        let (mut given, mut wrong) = (vec![], vec![]);
+        for (what, family, kind, proto) in refused {
+            let make = move || {
+                // SAFETY: a plain call.
+                let s = unsafe { socket(family, kind | SOCK_CLOEXEC, proto) };
+                e(s.into())
+            };
+            if forked(make) == 0 {
+                given.push(what);
+            }
+            let got = child(&dir, make);
+            if got != -EPROTONOSUPPORT {
+                wrong.push((what, got));
+            }
+        }
+        eprintln!("given by this host outside: {given:?}");
+        assert!(wrong.is_empty(), "not refused as a protocol Linux doesn't have (-{EPROTONOSUPPORT}): {wrong:?}");
+        // What it needs: 0, or the protocol of the kind.
+        for (family, kind, proto) in
+            [(AF_INET, SOCK_STREAM, 0), (AF_INET, SOCK_STREAM, IPPROTO_TCP), (AF_INET, SOCK_DGRAM, 0), (AF_INET, SOCK_DGRAM, IPPROTO_UDP)]
+        {
+            // SAFETY: a plain call.
+            let make = move || e(unsafe { socket(family, kind | SOCK_CLOEXEC, proto) }.into());
+            assert_eq!(child(&dir, make), 0, "{family} {kind} {proto}");
+        }
+        for (kind, proto) in [(SOCK_STREAM, IPPROTO_TCP), (SOCK_DGRAM, IPPROTO_UDP)] {
+            // SAFETY: a plain call.
+            let make = move || e(unsafe { socket(AF_INET6, kind | SOCK_CLOEXEC, proto) }.into());
+            assert_eq!(child(&dir, make), forked(make), "IPv6 {kind} {proto}, as the host answers outside");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
