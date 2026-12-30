@@ -359,11 +359,17 @@ impl Hub {
     /// Known by its name from now on, and stored. If that fails the one it would replace stays; a first one can be used as soon as `stored`
     /// has been able to store it.
     pub fn add_template(&self, t: Template) -> Result<Arc<Template>, String> {
+        // Storing reads the pages of the image, and behind a front it may wait for room as a guest does: no lock is held of more than this
+        // template until the list of templates, below. Not the clerk (`store_late`), which others wait for.
+        #[cfg(feature = "native")]
+        let waits = snowglob_flake::cold::Guest::enter();
         let t = Arc::new(self.onto_disk(t)?);
         if self.cfg.data.is_some() {
             lock(&self.forks).push(t.clone());
         }
         let file = self.store_file(&t);
+        #[cfg(feature = "native")]
+        drop(waits);
         let mut g = lock(&self.templates);
         let old = g.get(&t.name).filter(|e| e.t.is_some()).cloned();
         g.insert(t.name.clone(), Entry::ready(t.clone()));
