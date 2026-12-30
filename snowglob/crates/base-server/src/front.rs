@@ -97,6 +97,11 @@ pub(crate) fn no_split() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OFF.get_or_init(|| snowglob_flake::switch("PK_NOSPLIT").is_ok())
 }
+/// PK_LATESTART=1, the control of a test: whether one more worker fits is asked before its start may begin, as before.
+fn late_start() -> bool {
+    static LATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LATE.get_or_init(|| snowglob_flake::switch("PK_LATESTART").is_ok())
+}
 fn frame(kind: u8, n: u64) -> [u8; FRAME] {
     let mut f = [kind; FRAME];
     f[1..].copy_from_slice(&n.to_le_bytes());
@@ -111,8 +116,14 @@ fn hear(from: &UnixStream, said: &AtomicU64, cap: u64) -> bool {
     let mut b = [0u8; HEARD];
     // SAFETY: a valid descriptor and buffer. Without a place for them, descriptors that come along are closed by the kernel.
     let n = unsafe { libc::recv(from.as_raw_fd(), b.as_mut_ptr().cast(), HEARD, libc::MSG_DONTWAIT) };
+    // Ended before it read all that was sent to it, it is gone with ECONNRESET rather than 0.
+    let lost = n < 0 && !matches!(io::Error::last_os_error().raw_os_error(), Some(libc::EAGAIN | libc::EINTR));
     match n {
         0 => {
+            said.store(0, Relaxed);
+            return true;
+        }
+        _ if lost => {
             said.store(0, Relaxed);
             return true;
         }
@@ -179,8 +190,9 @@ fn starter(front: UnixStream, root: &Path, args: &[String], seal: &[u8; 32]) {
 }
 
 impl Front {
-    fn start(&self, tenant: &str, slot: &Slot) -> io::Result<Worker> {
-        let s = lock(&self.starter);
+    /// Start a worker with the starter `s`, which is let go once the worker is counted: whoever asks next whether one more fits
+    /// counts this one.
+    fn start(&self, s: std::sync::MutexGuard<UnixStream>, tenant: &str, slot: &Slot) -> io::Result<Worker> {
         send(&s, tenant.as_bytes(), None)?;
         let mut b = [0; 256];
         let link: UnixStream = match recv(&s, &mut b) {
@@ -192,12 +204,12 @@ impl Front {
             Some((_, fd)) => fd.map(|fd| Arc::new(std::fs::File::from(fd))),
             None => return Err(io::Error::other("no more workers are started")),
         };
-        drop(s);
         // Until it says what it holds, it holds what one does at least.
         let floor = self.floor();
         let (said, held, tell) = (Arc::new(AtomicU64::new(floor)), Arc::new(AtomicU64::new(floor)), Arc::new(link.try_clone()?));
         let given = Arc::new(AtomicU64::new(u64::MAX));
         *lock(&slot.view) = Some(View { said, tell, since: Instant::now(), status, given, held, gone: Arc::default() });
+        drop(s);
         Ok(Worker { link: Some(link), started: Instant::now(), row: 0 })
     }
     /// All workers that are there now, but `but`.
@@ -252,13 +264,19 @@ impl Front {
         let views = self.views(None);
         let held: Vec<u64> = views.iter().map(|v| v.worth(self.cap)).collect();
         views.iter().zip(&held).for_each(|(v, &h)| v.held.store(h, Relaxed));
-        let budget = self.budget(&held);
-        for (v, l) in views.iter().zip(snowglob_base_sched::split::limits(budget, &held, self.cap, GROW)) {
+        let (budget, floor) = (self.budget(&held), self.floor());
+        for (v, l) in views.iter().zip(snowglob_base_sched::split::limits(budget, &held, self.cap, GROW, floor)) {
             v.given.store(l, Relaxed);
             // Not to wait for one that doesn't read: it gets the next.
             let f = frame(LIMIT, l);
             // SAFETY: a valid descriptor and buffer.
-            unsafe { libc::send(v.tell.as_raw_fd(), f.as_ptr().cast(), FRAME, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+            let n = unsafe { libc::send(v.tell.as_raw_fd(), f.as_ptr().cast(), FRAME, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+            // Linux sends so few bytes whole or not at all. Were one cut, what follows would be read out of step: the link ends,
+            // and the next connection starts another worker.
+            if n > 0 && n < FRAME as isize {
+                // SAFETY: a valid descriptor.
+                unsafe { libc::shutdown(v.tell.as_raw_fd(), libc::SHUT_RDWR) };
+            }
         }
     }
     /// Hand a connection to the tenant's worker. `start` one if there is none; otherwise the answer is whether there was one.
@@ -285,6 +303,9 @@ impl Front {
             say!(tenant, "worker", "snowglob: worker of tenant {tenant} ended; starting another");
         }
         *w = None;
+        // Whether one more fits is asked with its start, one at a time: else two tenants that come at once both fit in room for one.
+        // The control of a test (PK_LATESTART=1): asked first, as before.
+        let starter = (!late_start()).then(|| lock(&self.starter));
         // What the last one held is free once it is gone, and the reader of its link says so.
         let views = self.views(Some(tenant));
         let held: Vec<u64> = views.iter().map(|v| v.held.load(Relaxed)).collect();
@@ -300,7 +321,8 @@ impl Front {
                 ),
             ));
         }
-        let x = w.insert(Worker { row, ..self.start(tenant, &slot)? });
+        let starter = starter.unwrap_or_else(|| lock(&self.starter));
+        let x = w.insert(Worker { row, ..self.start(starter, tenant, &slot)? });
         let link = x.link.as_ref().expect("a worker just started has its link");
         send(link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).map(|()| true)
     }
@@ -326,10 +348,14 @@ pub(crate) fn send(to: &UnixStream, bytes: &[u8], fd: Option<i32>) -> io::Result
             (*h).cmsg_len = libc::CMSG_LEN(4) as _;
             libc::CMSG_DATA(h).cast::<i32>().write_unaligned(fd);
         }
-        if libc::sendmsg(to.as_raw_fd(), &m, libc::MSG_NOSIGNAL) == bytes.len() as isize {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
+        // A link with a time limit is not taken up again after a signal, which says nothing of the other side. Nothing was sent then.
+        loop {
+            match libc::sendmsg(to.as_raw_fd(), &m, libc::MSG_NOSIGNAL) {
+                n if n == bytes.len() as isize => return Ok(()),
+                n if n < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) => continue,
+                n if n < 0 => return Err(io::Error::last_os_error()),
+                _ => return Err(io::Error::other("a message was sent in part")),
+            }
         }
     }
 }
@@ -360,8 +386,9 @@ pub(crate) fn recv(from: &UnixStream, b: &mut [u8]) -> Option<(usize, Option<Own
                 }
                 h = libc::CMSG_NXTHDR(&m, h);
             }
-            // Nobody who keeps to what was agreed sends two. What has no room here, the kernel closes.
-            let fd = all.pop().filter(|_| all.is_empty());
+            // Nobody who keeps to what was agreed sends two. What has no room here, the kernel closes, and then none is taken.
+            let cut = m.msg_flags & libc::MSG_CTRUNC != 0;
+            let fd = all.pop().filter(|_| all.is_empty() && !cut);
             return Some((n as usize, fd));
         }
     }
@@ -522,7 +549,7 @@ pub fn run(
     })?;
     // The first tenant's worker prints the first-run keys and answers requests without a key.
     let local = Arc::new(Slot::default());
-    *lock(&local.w) = Some(f.start("local", &local)?);
+    *lock(&local.w) = Some(f.start(lock(&f.starter), "local", &local)?);
     lock(&f.workers).insert("local".into(), local);
     println!("listening on http://{}", l.local_addr()?);
     let g = f.clone();
@@ -619,6 +646,19 @@ mod tests {
         assert!(hear(&front, &said, 1000), "gone");
         assert_eq!(said.load(Relaxed), 0);
     }
+    /// A worker that ends before it read all the front sent it is gone all the same: Linux then says ECONNRESET rather than nothing.
+    /// Taken for one that is there and quiet, it would be counted at its last word for good, and others would get less room for it.
+    #[test]
+    fn a_worker_that_ends_with_messages_unread_is_gone() {
+        let (front, worker) = UnixStream::pair().unwrap();
+        let said = AtomicU64::new(0);
+        (&worker).write_all(&(1u64 << 20).to_le_bytes()).unwrap();
+        (&front).write_all(&frame(LIMIT, 1)).unwrap();
+        drop(worker);
+        // Its last word first, at the next round that it is gone.
+        let gone = hear(&front, &said, u64::MAX) || hear(&front, &said, u64::MAX);
+        assert!(gone && said.load(Relaxed) == 0, "gone: {gone}, holds {}", said.load(Relaxed));
+    }
     /// A worker that is there and says it holds nothing is still taken at no less than what Linux shows of it, as `split::worth` has
     /// it, and gets a limit like any other. What Linux shows is read once, and the front reads that same text from a file: this
     /// process' memory changes between two reads while other tests run (on a runner 9484 KiB, then 9404, 30 December 2026).
@@ -649,6 +689,133 @@ mod tests {
         f.split();
         let (h, g) = (v.held.load(Relaxed), v.given.load(Relaxed));
         assert!(h >= measured && g < u64::MAX, "Linux shows {measured} KiB of it; taken at {h}, given {g}");
+    }
+    /// A front with room for `kib` in all, whose starter answers each tenant slowly with a link, as the real one does; and the ends of
+    /// those links, which say whether the front still has the other.
+    fn slow_front(kib: u64) -> (Arc<Front>, std::thread::JoinHandle<Vec<UnixStream>>) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let mut room = snowglob_base_sched::room::Room::new(Some(0));
+        (room.total, room.reserve) = (Some(kib), 0);
+        let root = std::env::temp_dir().join(format!("snowglob-front-slow-{}", std::process::id()));
+        let f = Front { tenants: Tenants::new(root, [0; 32]), workers: Mutex::default(), starter: Mutex::new(ours), room, cap: 1 << 30 };
+        let starter = std::thread::spawn(move || {
+            let (mut b, mut ends) = ([0; 256], vec![]);
+            while recv(&theirs, &mut b).is_some() {
+                // Long enough for another tenant to come while this one is started.
+                std::thread::sleep(Duration::from_millis(300));
+                let (link, worker) = UnixStream::pair().unwrap();
+                send(&theirs, b"+", Some(link.as_raw_fd())).unwrap();
+                send(&theirs, b"s", None).unwrap();
+                ends.push(worker);
+            }
+            ends
+        });
+        (Arc::new(f), starter)
+    }
+    fn connection() -> TcpStream {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        TcpStream::connect(l.local_addr().unwrap()).unwrap()
+    }
+    /// Room for one worker is room for one, however many tenants come at once: whether one more fits is asked and answered with the
+    /// start of the one admitted, before the next is asked about (rule 5).
+    #[test]
+    fn two_tenants_that_come_at_once_get_room_for_one_once() {
+        let (f, starter) = slow_front(FLOOR + FLOOR / 2);
+        let got: Vec<_> = ["a", "b"]
+            .map(|t| {
+                let f = f.clone();
+                std::thread::spawn(move || f.give(t, &connection(), true).map_err(|e| e.kind()))
+            })
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        let started = got.iter().filter(|r| matches!(r, Ok(true))).count();
+        assert_eq!(started, 1, "room for one, and {got:?}");
+        assert!(got.contains(&Err(io::ErrorKind::OutOfMemory)), "{got:?}");
+        drop(f);
+        assert_eq!(starter.join().unwrap().len(), 1, "workers started");
+    }
+    /// The control of the test above: asked before the start, as before (PK_LATESTART=1), both fit.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn tenants_that_are_admitted_before_their_start_are_noticed() {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "front::tests::two_tenants_that_come_at_once_get_room_for_one_once", "--nocapture", "--test-threads=1"]);
+        let o = c.env("PK_LATESTART", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && said.contains("room for one, and [Ok(true), Ok(true)]"), "{said}");
+    }
+    /// A worker that is gone keeps nothing of the front's: neither the link on which it said what it holds, nor its status. Tenants
+    /// come and go while the front runs, and each would keep two descriptors of the front's for good.
+    #[test]
+    fn a_gone_workers_descriptors_are_closed() {
+        let (f, starter) = slow_front(1 << 30);
+        assert!(f.give("a", &connection(), true).unwrap());
+        let slot = lock(&f.workers)["a"].clone();
+        let tell = lock(&slot.view).as_ref().unwrap().tell.clone();
+        assert_eq!(Arc::strong_count(&tell), 2, "the view's and ours");
+        // The worker ends: its end of the link closes. (The starter is done when it hears no more.)
+        lock(&f.starter).shutdown(std::net::Shutdown::Both).unwrap();
+        drop(starter.join().unwrap());
+        f.split();
+        assert!(lock(&slot.view).is_none(), "the view of a gone worker is kept");
+        assert_eq!(Arc::strong_count(&tell), 1, "the front keeps the link of a gone worker");
+    }
+    /// A signal that comes while the front waits to hand over a connection says nothing of the worker: the connection is handed over
+    /// all the same, and no second worker is started. A link with a time limit is not taken up again by Linux (SA_RESTART or not).
+    #[test]
+    fn a_signal_while_a_connection_is_handed_over_is_not_a_gone_worker() {
+        extern "C" fn nothing(_: i32) {}
+        let (front, worker) = UnixStream::pair().unwrap();
+        front.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+        front.set_nonblocking(true).unwrap();
+        while (&front).write(&[0; 4096]).is_ok() {}
+        front.set_nonblocking(false).unwrap();
+        // SAFETY: a handler that does nothing, for a signal only this test sends.
+        unsafe {
+            let mut a: libc::sigaction = std::mem::zeroed();
+            a.sa_sigaction = nothing as extern "C" fn(i32) as usize;
+            a.sa_flags = libc::SA_RESTART;
+            libc::sigaction(libc::SIGUSR2, &a, std::ptr::null_mut());
+        }
+        let c = connection();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = std::thread::spawn(move || {
+            // SAFETY: plain query.
+            tx.send(unsafe { libc::pthread_self() }).unwrap();
+            send(&front, &frame(CONNECTION, 0), Some(c.as_raw_fd()))
+        });
+        let t = rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        // SAFETY: a thread that is waiting in sendmsg, and our handler.
+        unsafe { libc::pthread_kill(t, libc::SIGUSR2) };
+        std::thread::sleep(Duration::from_millis(200));
+        // The worker reads again.
+        let mut b = vec![0; 1 << 20];
+        worker.set_nonblocking(true).unwrap();
+        while (&worker).read(&mut b).is_ok_and(|n| n > 0) {}
+        assert!(h.join().unwrap().is_ok(), "a signal was taken for a gone worker");
+    }
+    /// Descriptors that don't all fit are none: the kernel closes those that had no room, and says so.
+    #[test]
+    fn of_descriptors_cut_short_none_is_taken() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let pairs: Vec<_> = (0..6).map(|_| UnixStream::pair().unwrap()).collect();
+        let fds: Vec<i32> = pairs.iter().map(|p| p.0.as_raw_fd()).collect();
+        let mut c = [0u8; 64];
+        let mut iov = libc::iovec { iov_base: b"x".as_ptr().cast_mut().cast(), iov_len: 1 };
+        // SAFETY: as in `send`, with room for six.
+        unsafe {
+            let mut m: libc::msghdr = std::mem::zeroed();
+            (m.msg_iov, m.msg_iovlen) = (&mut iov, 1);
+            (m.msg_control, m.msg_controllen) = (c.as_mut_ptr().cast(), libc::CMSG_SPACE(24) as _);
+            let h = libc::CMSG_FIRSTHDR(&m);
+            ((*h).cmsg_level, (*h).cmsg_type, (*h).cmsg_len) = (libc::SOL_SOCKET, libc::SCM_RIGHTS, libc::CMSG_LEN(24) as _);
+            std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(h).cast::<i32>(), 6);
+            assert_eq!(libc::sendmsg(a.as_raw_fd(), &m, 0), 1);
+        }
+        let got = recv(&b, &mut [0; 8]).unwrap();
+        assert!(got.1.is_none(), "a descriptor of six was taken");
     }
     /// A worker that ended soon after its start is not started again at once, however often the front splits the host meanwhile:
     /// each start costs a recovery, and a guest may be the reason. The split that finds it gone gives back its descriptors, and

@@ -338,14 +338,14 @@ impl Room {
         *lock(&self.seen) = Seen { left, frames, heap: pages.unwrap_or(0) * 4 };
     }
     /// Threads that run guests or serve clients may not read files, so this one looks: often while somebody asks, else once a second.
-    /// `most`: when this process has so many KiB, files of large images are not read any more.
-    pub fn start(self: &Arc<Room>, most: u64) -> std::io::Result<()> {
+    /// `most`: when this process has so many KiB, files of large images are not read any more. Asked each time, as a front changes it.
+    pub fn start(self: &Arc<Room>, most: impl Fn() -> u64 + Send + 'static) -> std::io::Result<()> {
         let r = self.clone();
         let t = std::thread::Builder::new().name("room".into()).spawn(move || loop {
             let frames = held(0).0 as u64 * 4;
             r.look(frames);
             #[cfg(feature = "native")]
-            snowglob_flake::cold::set_most((r.may_read(most, snowglob_flake::resident() as u64 * 4, processes() as u64) / 4) as usize);
+            snowglob_flake::cold::set_most((r.may_read(most(), snowglob_flake::resident() as u64 * 4, processes() as u64) / 4) as usize);
             let often = r.asked.swap(false, Relaxed);
             std::thread::park_timeout(if often { FRESH } else { Duration::from_secs(1) });
         })?;
