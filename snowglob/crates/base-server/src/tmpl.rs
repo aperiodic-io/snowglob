@@ -715,11 +715,10 @@ impl Hub {
             crate::vm::install(&mut fs, path, text).map_err(|e| format!("cannot install {path}: {e:?}"))?;
         }
         let (used, inodes) = (fs.usage().bytes, fs.usage().inodes);
-        let most = used + (self.cfg.disk_mib << 20);
-        let bytes = size.disk_mib.map_or(most, |d| (d << 20).clamp(used, most));
+        let bytes = disk_bytes(size.disk_mib, used, self.cfg.disk_mib);
         // An inode takes host memory of its own.
         fs.set_limits(snowglob_fs::Limits { bytes, inodes: inodes + 200_000 });
-        let memory = size.memory_mib.map_or(self.cfg.machine_kib, |m| (m << 10).min(self.cfg.machine_kib));
+        let memory = memory_kib(size.memory_mib, self.cfg.machine_kib);
         let cfg = snowglob_crystal::Config {
             hostname: "snowglob".into(),
             mem_limit_frames: (memory / 4) as usize,
@@ -798,6 +797,17 @@ impl Hub {
     }
 }
 
+/// KiB of memory for the machines of a template: what its client asked for, at most what the server gives one. A number the client
+/// gives is checked only from below (at least 16 MiB): more than the server gives is the most, also where it doesn't fit in KiB.
+fn memory_kib(asked_mib: Option<u64>, most_kib: u64) -> u64 {
+    asked_mib.map_or(most_kib, |m| m.saturating_mul(1 << 10).min(most_kib))
+}
+/// Bytes that the files of a template's machines may take: what is there, and what its client asked for beyond it, at most what the
+/// server gives one (`--disk-mib`) beyond it.
+fn disk_bytes(asked_mib: Option<u64>, used: u64, most_mib: u64) -> u64 {
+    let most = used.saturating_add(most_mib.saturating_mul(1 << 20));
+    asked_mib.map_or(most, |d| d.saturating_mul(1 << 20).clamp(used, most))
+}
 /// `known` are the registries that the operator trusts, `room_mib` the memory that may be used for it.
 pub fn pull(
     image: &str,
@@ -1199,6 +1209,22 @@ fn tune_postgres(fs: &mut snowglob_fs::Fs, major: &str) -> Result<(), snowglob_f
 
 #[cfg(test)]
 mod tests {
+    /// A client that asks for more memory or disk than a number of KiB or bytes can hold gets the most the server gives, as for any
+    /// other number above it: the shift wrapped, and 2^54 MiB were 0 KiB, a machine without memory.
+    #[test]
+    fn a_size_too_large_for_its_unit_is_the_most() {
+        use super::{disk_bytes, memory_kib};
+        let most = 512 << 10;
+        assert_eq!(memory_kib(Some(1 << 54), most), most);
+        assert_eq!(memory_kib(Some((1 << 54) + 16), most), most);
+        assert_eq!(memory_kib(Some(64), most), 64 << 10);
+        assert_eq!(memory_kib(None, most), most);
+        let used = 10 << 20;
+        assert_eq!(disk_bytes(Some(1 << 44), used, 1024), used + (1024 << 20));
+        assert_eq!(disk_bytes(Some(u64::MAX), used, 1024), used + (1024 << 20));
+        assert_eq!(disk_bytes(Some(100), used, 1024), 100 << 20);
+        assert_eq!(disk_bytes(None, used, 1024), used + (1024 << 20));
+    }
     /// What comes from a registry must not take more memory than there is, whatever its manifest says: neither as it is fetched nor as files
     /// without contents. With a data directory layers wait on the disk, and may be larger.
     #[test]
