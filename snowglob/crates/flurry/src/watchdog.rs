@@ -3,50 +3,96 @@ use super::*;
 
 /// Call it before other threads run: later ones need no right to start programs then.
 pub fn start() {
-    clock();
+    // The scale is measured on whichever CPU: as all count alike from here on.
     skewed();
+    clock();
     fp_size();
     weigh::start();
 }
-/// Whether the cycle counters of the CPUs differ, so that a thread on one could read less than another one read just before on another.
-/// Linux takes another clock then. Ours is the counter, so the guests then read the clock of our kernel (vdso/amd64.c), which never goes
-/// back (`Smp::tick`). Looked at once, at start, for all CPUs that this process may run on: each pair takes turns. A CPU that we run on
-/// later and did not look at (the mask grew) makes it true from then on (`here`). A look that could not be finished counts as a skew.
+/// The clock of the guests is the cycle counter (vdso/amd64.c). Where the counters of the CPUs differ, a thread on one could read less
+/// than another one read just before on another; Linux takes another clock then. We correct each CPU by its offset from the first one,
+/// measured at start (`measure`), and the processes of a machine share the most that any of them read (`Smp::tick`), for what the offsets
+/// leave. A CPU that was not measured, as when the mask grows, reads our kernel's clock until the watchdog has measured it (`relook`).
+/// A look that could not be finished counts as a skew.
 pub fn skewed() -> bool {
-    *first() || SKEWED.load(Relaxed)
+    looked();
+    SKEWED.load(Relaxed)
 }
 static SKEWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The CPUs looked at, one bit each.
-static LOOKED: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
-fn first() -> &'static bool {
-    static S: OnceLock<bool> = OnceLock::new();
-    S.get_or_init(|| {
+/// How many CPUs the clock page has offsets for (vdso/amd64.c).
+pub(crate) const CPUS: usize = 384;
+/// Per CPU: its counter minus the first one's, in cycles; and whether it was measured, one bit each. Changed only by `measure`, and then
+/// `TABLE` counts on.
+static OFF: [std::sync::atomic::AtomicI64; CPUS] = [const { std::sync::atomic::AtomicI64::new(0) }; CPUS];
+static KNOWN: [AtomicU64; CPUS / 64] = [const { AtomicU64::new(0) }; CPUS / 64];
+static TABLE: AtomicU64 = AtomicU64::new(1);
+/// The CPU whose counter the others are measured against.
+static FIRST: AtomicU64 = AtomicU64::new(u64::MAX);
+fn looked() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
         let (k, _) = knobs();
-        let cpus = cpus();
-        for c in cpus.iter().filter(|c| **c < 64 * LOOKED.len()) {
-            LOOKED[c / 64].fetch_or(1 << (c % 64), Relaxed);
+        let mut cpus = cpus(0);
+        // PK_GROW=1: as if the mask held the first CPU only at start, and the others came later.
+        if k.grow {
+            cpus.truncate(1);
         }
-        k.skew > 0 || cpus.len() > 64 * LOOKED.len() || differ(&cpus)
+        measure(&cpus, true);
     })
 }
-/// Whether the counters may differ, as far as the CPU that this thread is on now can tell: also if it was never looked at.
-pub(crate) fn here() -> bool {
-    if skewed() {
-        return true;
-    }
+/// A look for CPUs that this process may now run on, and that were not measured. For the watchdog, about every second.
+pub(crate) fn relook() {
+    looked();
     // SAFETY: plain call.
-    let c = unsafe { libc::sched_getcpu() };
-    let known = usize::try_from(c).is_ok_and(|c| c < 64 * LOOKED.len() && LOOKED[c / 64].load(Relaxed) & 1 << (c % 64) != 0);
-    if !known {
+    let new: Vec<usize> = cpus(unsafe { libc::getpid() }).into_iter().filter(|c| !known(*c)).collect();
+    if !new.is_empty() {
+        measure(&new, false);
+    }
+}
+fn known(c: usize) -> bool {
+    c < CPUS && KNOWN[c / 64].load(Relaxed) & 1 << (c % 64) != 0
+}
+/// Measure `cpus` against the first CPU, and at start each pair of them too. What is found holds from then on: the table, and whether
+/// the host is skewed, change together, before the next `TABLE`.
+fn measure(cpus: &[usize], all_pairs: bool) {
+    let (k, _) = knobs();
+    let first = match FIRST.load(Relaxed) {
+        u64::MAX => match cpus.first() {
+            Some(c) => {
+                FIRST.store(*c as u64, Relaxed);
+                *c
+            }
+            None => return SKEWED.store(true, Relaxed),
+        },
+        f => f as usize,
+    };
+    let mut skew = k.clamp || (all_pairs && differ(cpus));
+    for c in cpus.iter().copied() {
+        if c >= CPUS {
+            // Not in the table: read by a system call.
+            skew = true;
+            continue;
+        }
+        let off = if c == first { Some(0) } else { offset(first, c) };
+        let Some(off) = off else {
+            skew = true;
+            continue;
+        };
+        let off = off.wrapping_add(fake(c));
+        skew |= off != 0;
+        OFF[c].store(off, Relaxed);
+        KNOWN[c / 64].fetch_or(1 << (c % 64), Relaxed);
+    }
+    if skew {
         SKEWED.store(true, Relaxed);
     }
-    !known
+    TABLE.fetch_add(1, Release);
 }
-/// The CPUs that this process may run on.
-fn cpus() -> Vec<usize> {
+/// The CPUs that thread `tid` may run on; 0: this one.
+fn cpus(tid: i32) -> Vec<usize> {
     // SAFETY: plain system call into memory of ours.
     let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
-    if unsafe { libc::sched_getaffinity(0, std::mem::size_of_val(&set), &mut set) } != 0 {
+    if unsafe { libc::sched_getaffinity(tid, std::mem::size_of_val(&set), &mut set) } != 0 {
         return vec![];
     }
     (0..libc::CPU_SETSIZE as usize).filter(|c| unsafe { libc::CPU_ISSET(*c, &set) }).collect()
@@ -73,21 +119,24 @@ fn differ(cpus: &[usize]) -> bool {
     }
     false
 }
-/// Two threads on `a` and `b` read the counter in turns, 2000 times each: whether one ever read less than the other's read before it.
-/// A look that could not be finished, because a thread was refused, may not run on its CPU or got no time for 50 ms, says nothing: true.
-fn behind(a: usize, b: usize) -> bool {
-    let ordered = || {
-        // SAFETY: amd64 always has both; the fence keeps the read after what came before it.
-        unsafe {
-            std::arch::x86_64::_mm_lfence();
-            std::arch::x86_64::_rdtsc()
-        }
-    };
+fn ordered() -> u64 {
+    // SAFETY: amd64 always has both; the fence keeps the read after what came before it.
+    unsafe {
+        std::arch::x86_64::_mm_lfence();
+        std::arch::x86_64::_rdtsc()
+    }
+}
+/// Two threads on `a` and `b` take turns, 2000 times each. Each reads the counter on its turn and hands it on, and `seen` gets the
+/// last two of `a` and the read of `b` in between, in the order in which they were taken. `None`: the look could not be finished,
+/// because a thread was refused, may not run on its CPU or got no time for 50 ms.
+fn turns(a: usize, b: usize, seen: &mut dyn FnMut(u64, u64, u64)) -> Option<()> {
     const GAVE_UP: u64 = u64::MAX;
-    let (turn, last, back) = (AtomicU64::new(0), AtomicU64::new(0), std::sync::atomic::AtomicBool::new(false));
+    const N: u64 = 2000;
+    let (turn, reads) = (AtomicU64::new(0), [const { AtomicU64::new(0) }; 3]);
+    let rows = Mutex::new(Vec::with_capacity(N as usize));
     std::thread::scope(|s| {
         for (me, cpu) in [(0, a), (1, b)] {
-            let (turn, last, back) = (&turn, &last, &back);
+            let (turn, reads, rows) = (&turn, &reads, &rows);
             let took = std::thread::Builder::new().spawn_scoped(s, move || {
                 // SAFETY: plain system call into memory of ours.
                 let pinned = unsafe {
@@ -99,7 +148,8 @@ fn behind(a: usize, b: usize) -> bool {
                     turn.store(GAVE_UP, Release);
                     return;
                 }
-                for i in 0..2000u64 {
+                let mut mine = Vec::new();
+                for i in 0..N {
                     let t = Instant::now();
                     loop {
                         match turn.load(Acquire) {
@@ -112,60 +162,137 @@ fn behind(a: usize, b: usize) -> bool {
                             _ => std::hint::spin_loop(),
                         }
                     }
-                    let (seen, now) = (last.load(Acquire), ordered());
-                    if now < seen {
-                        back.store(true, Relaxed);
+                    let now = ordered();
+                    if me == 0 {
+                        // a's read before b's, b's, and this one after it.
+                        if i > 0 {
+                            mine.push((reads[0].load(Acquire), reads[1].load(Acquire), now));
+                        }
+                        reads[0].store(now, Release);
+                    } else {
+                        reads[1].store(now, Release);
                     }
-                    last.store(now, Release);
                     turn.store(2 * i + me + 1, Release);
                 }
+                rows.lock().unwrap().extend(mine);
             });
             if took.is_err() {
                 turn.store(GAVE_UP, Release);
             }
         }
     });
-    back.load(Relaxed) || turn.load(Relaxed) == GAVE_UP
+    if turn.load(Relaxed) == GAVE_UP {
+        return None;
+    }
+    rows.into_inner().unwrap().into_iter().for_each(|(x, y, z)| seen(x, y, z));
+    Some(())
 }
-/// For tests of the hostile set. PK_SKEW=ns: lane i's clock, and our kernel's on CPU i, are i times so many ns behind, as on a host whose
-/// CPUs count differently; such a host is found skewed. PK_NOCLAMP=1, the control: the guests read the counter and our kernel takes the
-/// time as it comes, as we once did. PK_CLAMP=1, in any build, for measurements: as if the host were skewed.
+/// Whether one of `a` and `b` ever read less than the other read before it, or the look could not be finished.
+fn behind(a: usize, b: usize) -> bool {
+    let mut back = false;
+    turns(a, b, &mut |x, y, z| back |= y < x || z < y).is_none() || back
+}
+/// The counter of `b` minus that of `a`, in cycles, as far as their turns tell: `b` read between two reads of `a`, so the true offset
+/// lies between `y - z` and `y - x`; the narrowest of those, and 0 if 0 lies in it. `None`: not finished, or the reads contradict
+/// each other (a counter that runs at another rate).
+fn offset(a: usize, b: usize) -> Option<i64> {
+    let (mut lo, mut hi) = (i64::MIN, i64::MAX);
+    turns(a, b, &mut |x, y, z| {
+        lo = lo.max(y.wrapping_sub(z) as i64);
+        hi = hi.min(y.wrapping_sub(x) as i64);
+    })?;
+    if lo > hi {
+        return None;
+    }
+    Some(if lo <= 0 && 0 <= hi { 0 } else { lo + (hi - lo) / 2 })
+}
+/// What the clock page says of the CPUs, in the words of vdso/amd64.c: the mode, then the table.
+/// 0: the counter as it is, on any CPU; 1: a measured CPU as it is, else a system call; 2: a measured CPU less its offset, and the most
+/// that a process of the machine read; 3: always a system call.
+pub(crate) fn mode() -> u64 {
+    static RDTSCP: OnceLock<bool> = OnceLock::new();
+    let (k, _) = knobs();
+    let tscp = *RDTSCP.get_or_init(|| {
+        // RDTSCP: the extended leaf, EDX bit 27.
+        std::arch::x86_64::__cpuid(0x8000_0000).eax >= 0x8000_0001 && std::arch::x86_64::__cpuid(0x8000_0001).edx & 1 << 27 != 0
+    });
+    match (tscp, skewed() && !k.noclamp) {
+        (true, false) => 1,
+        (true, true) => 2,
+        (false, false) => 0,
+        (false, true) => 3,
+    }
+}
+/// The table as it is now, and its number: which CPUs were measured, and their offsets (0 where the host is not skewed).
+pub(crate) fn table() -> (u64, [u64; CPUS / 64], &'static [std::sync::atomic::AtomicI64; CPUS]) {
+    let n = TABLE.load(Acquire);
+    let (k, _) = knobs();
+    let mut known: [u64; CPUS / 64] = std::array::from_fn(|i| KNOWN[i].load(Relaxed));
+    // PK_UNGATED=1, the control of PK_GROW: CPUs that were not measured read as if they were.
+    if k.ungated {
+        known = [u64::MAX; CPUS / 64];
+    }
+    (n, known, &OFF)
+}
+/// The host's counter on this CPU, less its offset: as if all CPUs counted alike.
+pub(crate) fn counter() -> u64 {
+    if mode() != 2 {
+        return tsc();
+    }
+    let mut c = 0u32;
+    // SAFETY: only where `mode` found it.
+    let t = unsafe { std::arch::x86_64::__rdtscp(&mut c) };
+    let c = (c & 0xfff) as usize;
+    if c < CPUS && known(c) {
+        // PK_SKEW is in the guests' counters only, not in ours.
+        t.wrapping_sub(OFF[c].load(Relaxed).wrapping_sub(fake(c)) as u64)
+    } else {
+        t
+    }
+}
+/// The most that a process of the machine read may be ahead of what this CPU's counter says by so much, in ns, and no more: a process
+/// that wrote more there harms nobody but itself, and our kernel takes the word back.
+pub(crate) const AHEAD: u64 = 1_000_000;
+/// For tests of the hostile set. PK_SKEW=ns: the counter of CPU c is c times so many ns behind as the guests see it, as on a host whose
+/// CPUs count differently, for CPUs below 56; the look finds it so. PK_NOCLAMP=1, the control: the counter as it is, and no most, as we
+/// once did. PK_GROW=1: the mask grows after the start, see `looked`; PK_UNGATED=1 is its control. PK_CLAMP=1, in any build, for
+/// measurements: as if the host were skewed.
 #[derive(Default)]
 struct Knobs {
     skew: u64,
     noclamp: bool,
     clamp: bool,
+    grow: bool,
+    ungated: bool,
 }
 fn knobs() -> (&'static Knobs, ()) {
     static K: OnceLock<Knobs> = OnceLock::new();
     let read = |v: Result<String, _>| v.ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let h = cfg!(feature = "hostile");
     let k = K.get_or_init(|| Knobs {
-        skew: if cfg!(feature = "hostile") { read(snowglob_flake::switch("PK_SKEW")) } else { 0 },
-        noclamp: cfg!(feature = "hostile") && read(snowglob_flake::switch("PK_NOCLAMP")) == 1,
+        skew: if h { read(snowglob_flake::switch("PK_SKEW")) } else { 0 },
+        noclamp: h && read(snowglob_flake::switch("PK_NOCLAMP")) == 1,
         clamp: read(snowglob_flake::switch("PK_CLAMP")) == 1,
+        grow: h && read(snowglob_flake::switch("PK_GROW")) == 1,
+        ungated: h && read(snowglob_flake::switch("PK_UNGATED")) == 1,
     });
     (k, ())
 }
-/// The control, PK_NOCLAMP=1.
+/// PK_NOCLAMP=1.
 pub(crate) fn noclamp() -> bool {
     knobs().0.noclamp
 }
-/// Whether the guests read our kernel's clock.
-pub(crate) fn slow() -> bool {
-    let (k, _) = knobs();
-    !k.noclamp && (k.clamp || here())
-}
-/// How far the CPU that this thread is on is behind, for PK_SKEW.
-pub(crate) fn lag() -> u64 {
-    if knobs().0.skew == 0 {
+/// How far CPU `c`'s counter is behind as the guests see it, in cycles, for PK_SKEW.
+pub(super) fn lags(c: usize) -> u64 {
+    let ns = knobs().0.skew.wrapping_mul(c as u64);
+    if ns == 0 || c >= 56 {
         return 0;
     }
-    // SAFETY: plain call.
-    skew_of(usize::try_from(unsafe { libc::sched_getcpu() }).unwrap_or(0))
+    (((ns as u128) << 32) / scale().1.max(1) as u128) as u64
 }
-/// How far lane or CPU `lane` is behind, for PK_SKEW.
-pub(super) fn skew_of(lane: usize) -> u64 {
-    knobs().0.skew.wrapping_mul(lane as u64)
+/// What the look finds for CPU `c` with PK_SKEW: the same, as an offset.
+fn fake(c: usize) -> i64 {
+    (lags(c) as i64).wrapping_neg()
 }
 /// Start a thread that we cannot do without. The host may have none for a moment; if that lasts, the server ends: what was
 /// acknowledged is on disk, and whoever started it will do so again.
@@ -205,6 +332,7 @@ pub(crate) fn watch(confine: fn(), sweep: fn() -> bool, relief: fn() -> bool) {
             loop {
                 if swept.elapsed().as_secs() >= 1 {
                     swept = Instant::now();
+                    relook();
                     sweep();
                 }
                 if quiet < 200 {
@@ -350,7 +478,7 @@ fn tsc() -> u64 {
 /// ns since the start, from the cycle counter: read several times per stop. vdso/vdso.c computes the same.
 pub fn clock() -> u64 {
     let (t0, per) = scale();
-    ((tsc().wrapping_sub(t0) as u128 * per as u128) >> 32) as u64
+    ((counter().wrapping_sub(t0) as u128 * per as u128) >> 32) as u64
 }
 
 #[cfg(test)]

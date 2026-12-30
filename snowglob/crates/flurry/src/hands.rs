@@ -211,14 +211,7 @@ impl<'a> Hands<'a> {
         self.cpu.shadow.spill(b);
     }
     /// What Linux chose to run: from here on it is a guest that runs in the process of its address space. `None`: that space is not there.
-    pub(crate) fn enter<M: Memory>(
-        &mut self,
-        m: &mut M,
-        (tid, id): (u32, u32),
-        who: Who,
-        lane: usize,
-        zero: (u64, u64),
-    ) -> Option<Running> {
+    pub(crate) fn enter<M: Memory>(&mut self, m: &mut M, (tid, id): (u32, u32), who: Who, lane: usize, zero: u64) -> Option<Running> {
         // Our own kernel may have changed a page of this one since it stopped.
         self.point(m, id);
         let stamp = self.here(m, id)?.0.stamp.name();

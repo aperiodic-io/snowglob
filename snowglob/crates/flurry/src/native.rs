@@ -382,8 +382,6 @@ pub(crate) struct Go {
     pool: u64,
     /// What the guest's monotonic clock shows when `clock` is 0.
     zero: u64,
-    /// 1: the guest reads the clock of our kernel, because the counters of the CPUs differ (`skewed`).
-    slow: u64,
 }
 /// Why a lane stopped.
 pub struct Stop {
@@ -403,11 +401,11 @@ impl Go {
         self.stub.kick(self.lane)
     }
     /// Under the kernel lock: this lane will run. The commands for it must be published.
-    pub fn new(shadow: &mut Shadow, lane: usize, (zero, slow): (u64, u64)) -> (Go, u64) {
+    pub fn new(shadow: &mut Shadow, lane: usize, zero: u64) -> (Go, u64) {
         let (stub, upto) = shadow.publish();
         stub.running.fetch_add(1, Relaxed);
         trace!("G {:p} {}", shadow, stub.pid);
-        (Go { stub, lane, pool: shadow.pool(), zero, slow }, upto)
+        (Go { stub, lane, pool: shadow.pool(), zero }, upto)
     }
     /// Without the lock: put registers into the lane.
     pub(crate) fn load(&self, regs: &Regs) -> bool {
@@ -419,8 +417,23 @@ impl Go {
         let (t0, per) = scale();
         // SAFETY: `ctl` never changes.
         let page = unsafe { &(*self.stub.lanes[0].get()).ctl };
-        for (o, v) in [(256, t0), (264, self.zero.wrapping_sub(skew_of(self.lane))), (272, per), (280, self.slow)] {
+        for (o, v) in [(256, t0), (264, self.zero), (272, per), (280, mode())] {
             page.set(o, v);
+        }
+        // Which CPUs were measured, and their offsets: written again only when they changed.
+        let (n, known, off) = table();
+        if page.word(288) != n {
+            for (i, k) in known.iter().enumerate() {
+                page.set(512 + 8 * i, *k);
+            }
+            for (c, o) in off.iter().enumerate() {
+                page.set(1024 + 8 * c, o.load(Relaxed) as u64);
+            }
+            // PK_SKEW: how far each CPU's counter is behind, as the guest sees it; 0 in the product.
+            for c in 0..56 {
+                page.set(576 + 8 * c, lags(c));
+            }
+            page.set(288, n);
         }
         true
     }

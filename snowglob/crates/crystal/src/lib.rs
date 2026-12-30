@@ -286,6 +286,7 @@ impl Machine {
             futexes: Vec::new(),
             runq: Default::default(),
             clocks: Default::default(),
+            clock_ino: 0,
             drawn: None,
             on: Default::default(),
             attn: false,
@@ -440,11 +441,11 @@ impl Machine {
         };
         let old = std::mem::replace(&mut self.wall_off, off);
         if off != old {
-            let page = exec::vvar(off);
             for id in self.mms.iter().map(|m| m.0).collect::<Vec<_>>() {
                 let Some(mm) = self.mms.get_mut(id) else { continue };
                 if mm.find(mm::VVAR_VA).is_some_and(|v| v.flags & mm::VDSO != 0) {
-                    mm.show(mm::VVAR_VA >> 12, page.clone());
+                    let page = exec::vvar(off, mm);
+                    mm.show(mm::VVAR_VA >> 12, page);
                 }
             }
         }

@@ -476,6 +476,10 @@ pub trait System: Memory + Send + Sized + 'static {
     /// ns that the machine has run, and its monotonic clock when that was 0.
     fn icount(&mut self) -> &mut u64;
     fn time_base(&self) -> u64;
+    /// The word that the machine's processes share for their clock, see `native::mode`. None: there is none.
+    fn clock_word(&mut self) -> Option<*mut u64> {
+        None
+    }
     fn now(&self) -> u64;
     /// No timer is due before this; `u64::MAX`: there is none.
     fn next_timer(&self) -> u64;
@@ -632,8 +636,9 @@ struct St<M> {
     seen: Seen,
     /// Machine time and host clock when they were last equal.
     base: (u64, u64),
-    /// The guests read the clock of the kernel, see `native::slow`.
-    slow: bool,
+    /// The most machine time that the host's clock gave: without what the kernel adds for the work of calls, which each tick leaves
+    /// out again.
+    floor: u64,
     /// The client looks for output again soon by itself, and how many events were there at the last look at them.
     quiet: bool,
     looked: usize,
@@ -792,7 +797,7 @@ impl<M: System> Smp<M> {
             quit: false,
             seen: Seen::default(),
             base,
-            slow: false,
+            floor: base.0,
             quiet: false,
             looked: 0,
         };
@@ -1300,10 +1305,45 @@ impl<M: System> Smp<M> {
     /// The machine's time goes on with the host's. Never back: where the counters of the CPUs differ (`native::skewed`), the host's clock on
     /// this CPU may be behind what another one read before.
     fn tick(st: &mut St<M>) {
-        let n = st.base.0.wrapping_add(clock().wrapping_sub(native::lag()).saturating_sub(st.base.1));
-        let i = st.m.icount();
-        if n > *i || native::noclamp() {
-            *i = n;
+        let n = st.base.0.wrapping_add(clock().saturating_sub(st.base.1));
+        // PK_NOCLAMP=1, the control: as we once did.
+        if native::noclamp() {
+            *st.m.icount() = n;
+            return;
+        }
+        st.floor = st.floor.max(n);
+        if native::mode() == 2 {
+            Self::shared(st);
+        }
+        *st.m.icount() = st.floor;
+    }
+    /// Where the counters differ, the processes of a machine read through the most that any of them read (vdso/amd64.c), also what
+    /// they ask of the kernel. The kernel hands on what the host's clock says here, and never takes that word for its own time: what
+    /// it adds for calls, and each new base of the time, would come back to it from there and drive the clock on.
+    fn shared(st: &mut St<M>) {
+        let Some(w) = st.m.clock_word() else { return };
+        // SAFETY: a page of the machine's memory, aligned, which only its processes write, with atomic operations; while we hold the lock
+        // nothing else of ours touches it.
+        let w = unsafe { AtomicU64::from_ptr(w) };
+        let base = st.m.time_base();
+        let now = base.wrapping_add(st.floor);
+        let mut l = w.load(Acquire);
+        loop {
+            if l >= now {
+                if l - now < native::AHEAD {
+                    return;
+                }
+                // Far ahead: some process wrote it. Take it back.
+                if let Err(x) = w.compare_exchange_weak(l, now, AcqRel, Acquire) {
+                    l = x;
+                    continue;
+                }
+                return;
+            }
+            match w.compare_exchange_weak(l, now, AcqRel, Acquire) {
+                Ok(_) => return,
+                Err(x) => l = x,
+            }
         }
     }
     /// Everything between taking the lock and giving it back.
@@ -1322,15 +1362,8 @@ impl<M: System> Smp<M> {
         if st.keeper.is_some_and(|k| k.0 == i) {
             st.keeper = None;
         }
-        // From the first time that the counters may differ, the guests read the clock of the kernel. Their counter may have been ahead of
-        // this CPU's: the machine's time takes a step forward, so that the kernel's is not behind what they read.
-        if !st.slow && native::slow() {
-            st.slow = true;
-            st.base.0 = st.base.0.wrapping_add(1_000_000);
-            Self::tick(st);
-        }
         // What the guest's monotonic clock shows when the host's is 0.
-        let zero = (st.m.time_base().wrapping_add(st.base.0).wrapping_sub(st.base.1), st.slow as u64);
+        let zero = st.m.time_base().wrapping_add(st.base.0).wrapping_sub(st.base.1);
         let back = st.run[i].take();
         let bare = tune().early > 0 && back.is_none() && !st.park && !leave && st.run.iter().all(Option::is_none) && !st.procs.live();
         if std::mem::take(&mut st.m.on()[i].0) == GONE {
@@ -1600,6 +1633,7 @@ impl<M: System> Smp<M> {
         // The others sleep, have no thread, or wait for a place.
         (st.idle, st.keeper, st.park, st.parked) = (all & !1 & !st.queued, None, false, 0);
         (st.seen, st.base) = (Seen::default(), (*st.m.icount(), clock()));
+        st.floor = st.base.0;
         (st.alarm, st.quiet, st.looked) = (u64::MAX, false, 0);
         st.m.begin();
         self.unlock();
