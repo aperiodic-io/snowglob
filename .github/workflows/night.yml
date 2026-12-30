@@ -24,8 +24,9 @@ env:
   CARGO_INCREMENTAL: "0"
 jobs:
   # The proofs: Kani, Verus, TLC, heart.py. verify/tools.sh installs the provers, each at one version
-  # and checked by its hash; without them a step is skipped and says so (exit 77), which the job
-  # reports as not run, not as a pass.
+  # and checked by its hash. Here they are installed, so a step that finds its prover missing (exit 77)
+  # fails: until 30 December 2026 that passed as "NOT RUN", and Kani, which kani.py looks for in PATH,
+  # was never run.
   proofs:
     if: inputs.job == '' || inputs.job == 'proofs'
     runs-on: ubuntu-latest
@@ -45,20 +46,28 @@ jobs:
         run: |
           sudo apt-get install -qq -y default-jdk > /dev/null
           verify/tools.sh
+          # Kani as tools.sh installs it: cargo finds `cargo kani` in PATH, and Kani its own files in KANI_HOME.
+          echo "$HOME/.cache/snowglob-verify/kani/bin" >> "$GITHUB_PATH"
+          echo "KANI_HOME=$HOME/.cache/snowglob-verify/kani/home" >> "$GITHUB_ENV"
       - name: heart.py (Verus)
         run: |
           rc=0; python3 -I verify/heart.py || rc=$?
-          [ $rc = 77 ] && { echo "heart.py: NOT RUN (Verus is not installed)"; exit 0; }
+          [ $rc = 77 ] && { echo "heart.py: FAILED: Verus is missing, though tools.sh installed it"; exit 1; }
           exit $rc
       - name: Kani (the edges)
         run: |
           rc=0; python3 -I verify/edges/kani.py --jobs 4 || rc=$?
-          [ $rc = 77 ] && { echo "kani.py: NOT RUN (Kani is not installed)"; exit 0; }
+          [ $rc = 77 ] && { echo "kani.py: FAILED: Kani is missing, though tools.sh installed it"; exit 1; }
+          exit $rc
+      - name: Kani's planted faults (each must make its proof fail)
+        run: |
+          rc=0; python3 -I verify/edges/kani.py --plant --jobs 4 || rc=$?
+          [ $rc = 77 ] && { echo "kani.py --plant: FAILED: Kani is missing, though tools.sh installed it"; exit 1; }
           exit $rc
       - name: TLC (the model of pages)
         run: |
           rc=0; python3 -I verify/pages/run.py || rc=$?
-          [ $rc = 77 ] && { echo "pages/run.py: NOT RUN (TLC is not installed)"; exit 0; }
+          [ $rc = 77 ] && { echo "pages/run.py: FAILED: TLC is missing, though tools.sh installed it"; exit 1; }
           exit $rc
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -189,7 +198,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/data"
           sh -c 'ulimit -c 0; exec target/release/snowglob serve --data "$RUNNER_TEMP/data" --listen 127.0.0.1:8787' > "$RUNNER_TEMP/server.log" 2>&1 &
-          for i in $(seq 120); do grep -q "^API key: " "$RUNNER_TEMP/server.log" && break; sleep 0.5; done
+          for _ in $(seq 120); do grep -q "^API key: " "$RUNNER_TEMP/server.log" && break; sleep 0.5; done
           rc=0; timeout -k 20 25m python3 -I runtimes/smoke.py --on server --url http://127.0.0.1:8787 \
               --key "$(sed -n 's/^API key: //p' "$RUNNER_TEMP/server.log")" -j 3 || rc=$?
           [ $rc = 0 ] || tail -60 "$RUNNER_TEMP/server.log"
