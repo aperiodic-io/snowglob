@@ -47,19 +47,31 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 KEY_PATHS = [f"snowglob/crates/{c}/" for c in REVIEWED] + list(WORKSPACE) + [f":(exclude)snowglob/crates/{c}/tests/" for c in REVIEWED] \
     + [":(exclude,glob)**/*.md"]
 
-SWITCH = re.compile(r"""let\s+(?:_|[a-z_][a-z0-9_]*)\s*(?::\s*[A-Za-z]+\s*)?=\s*(?:[\w:]*::)?switch\("PK_[A-Z0-9_]+"\)"""
+SWITCH = re.compile(r"""let\s+(?:_|[a-z_][a-z0-9_]*)\s*(?::\s*[A-Za-z]+\s*)?=\s*(?P<path>(?:\w+::)*)switch\("PK_[A-Z0-9_]+"\)"""
                     r"""(?:\.(?:is_ok|is_err|is_some|is_none)\(\))?\s*;""")
 RAW = re.compile(r'b?r(?P<h>#*)"')
 CHAR = re.compile(r"b?'(\\u\{[0-9a-fA-F]+\}|\\.|[^\\'\n])'")
 TESTS = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+tests\s*\{")
-READS = r'(?:[\w:]*::)?switch\("PK_[A-Z0-9_]+"\)\.(?:is_ok|is_some)\(\)'
+READS = r'(?P<path>(?:\w+::)*)switch\("PK_[A-Z0-9_]+"\)\.(?:is_ok|is_some)\(\)'
 # What a planted block may do, line by line: fail, and nothing else. Anything else in it needs review.
-FAULT = r'(?:-?[0-9][0-9_]*|true|false|None|[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*)'
-BODY = re.compile(rf"""(?:panic|unreachable)!\((?:"[^"\\]*"(?:, [a-z_][\w.]*)*)?\);?|return Err\({FAULT}(?:\("[^"\\]*"\))?\);"""
-                  rf"""|[a-z_][\w.]* = {FAULT};|{FAULT}""")
+# A literal or a path (no call, no field): what a planted block may return.
+FAULT = r'(?:-?[0-9][0-9_]*|true|false|"[^"\\]*"|[A-Za-z_]\w*(?:::\w+)*)'
+BODY = re.compile(rf"""(?:panic|unreachable)!\((?:"[^"\\]*")?\);?|return Err\({FAULT}\);|return {FAULT};""")
 VALUE = r'!?[A-Za-z_][\w.]*(?:\.is_[a-z_]+\(\))?'
 TERM = rf'{VALUE}(?: (?:==|!=|<=|>=|<|>) (?:{VALUE}|[0-9][0-9_]*))?'
-PLANT_IF = re.compile(rf"\s*if (?:{TERM} && )*{READS}(?: && {TERM})* \{{\s*$")
+# The switch first: what follows it (&&) is never evaluated in a build without it.
+PLANT_IF = re.compile(rf"\s*if {READS}(?: && {TERM})* \{{\s*$")
+
+
+def switch_ok(prefix, path, text):
+    """Whether `<prefix>switch(` is snowglob's switch: flake's or flurry's, named in full, or as their own crate names it, or
+    bare where the file brings it in by `use`. Any other switch is somebody's code, and needs review."""
+    if prefix in ("snowglob_flake::", "snowglob_flurry::mem::"):
+        return True
+    crate = path.split("/")[2] if path.startswith("snowglob/crates/") else ""
+    if (crate, prefix) in (("flake", "crate::"), ("flurry", "mem::"), ("flurry", "crate::mem::")):
+        return True
+    return prefix == "" and bool(re.search(r"^\s*use (?:snowglob_flake::switch|snowglob_flurry::mem::switch);\s*$", text, re.M))
 
 
 def git(cwd, *args, ok=False, raw=False):
@@ -132,7 +144,7 @@ def test_spans(text):
     return spans
 
 
-def plant_blocks(text, added):
+def plant_blocks(text, added, path):
     """The lines (first, last) of each planted block that the change adds whole: `if ...switch("PK_X").is_ok() {` to its `}`."""
     b = braces(text)
     if b is None:
@@ -144,7 +156,8 @@ def plant_blocks(text, added):
         at += len(line) + 1
     out = []
     for n in sorted(added):
-        if n > len(lines) or not PLANT_IF.fullmatch(lines[n - 1]):
+        m = PLANT_IF.fullmatch(lines[n - 1]) if n <= len(lines) else None
+        if not m or not switch_ok(m["path"], path, text):
             continue
         close = pairs.get(starts[n - 1] + lines[n - 1].rindex("{"))
         if close is None:
@@ -186,9 +199,10 @@ def remarks(path, text, part):
     return False
 
 
-def plant(line, n, quiet):
+def plant(line, n, quiet, path, text):
     s = line.strip()
-    return bool(SWITCH.fullmatch(s)) or (n in quiet and "PK_" in s)
+    m = SWITCH.fullmatch(s)
+    return bool(m and switch_ok(m["path"], path, text)) or (n in quiet and "PK_" in s)
 
 
 def blob(cwd, rev, path):
@@ -243,10 +257,10 @@ def not_product(cwd, path, old, new):
         return True
     if p[3] != "src" or not path.endswith(".rs"):
         return False
-    for text, part, blocks in ((before, lines[0], []), (after, lines[1], plant_blocks(after, {n for n, _ in lines[1]}))):
+    for text, part, blocks in ((before, lines[0], []), (after, lines[1], plant_blocks(after, {n for n, _ in lines[1]}, path))):
         spans, quiet = test_spans(text) + blocks, comment_lines(text)
         for n, line in part:
-            if not (any(a <= n <= z for a, z in spans) or plant(line, n, quiet)):
+            if not (any(a <= n <= z for a, z in spans) or plant(line, n, quiet, path, text)):
                 return False
     return True
 
@@ -294,7 +308,9 @@ def key(cwd, a, b):
 def lines_of(body):
     """The (head, base) of each clearance line of a comment: a line of its own, outside fenced code."""
     out, fence = [], None
-    for line in body.replace("\r", "").split("\n"):
+    # What an HTML comment holds isn't shown, so it says nothing: taken out first, also one that isn't closed.
+    body = re.sub(r"<!--.*?(?:-->|\Z)", "", body.replace("\r", ""), flags=re.S)
+    for line in body.split("\n"):
         if m := re.match(r"\s{0,3}(`{3,}|~{3,})", line):
             if fence is None:
                 fence = m.group(1)[0] * len(m.group(1))
@@ -470,7 +486,9 @@ def self_test():
             return run("rev-parse", "HEAD").strip()
 
         lib = "snowglob/crates/net/src/lib.rs"
-        write(lib, "pub fn a() {\n    work();\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { let s = \"}\"; }\n}\n", "a", "w")
+        write(lib, "use snowglob_flake::switch;\n\npub fn a() {\n    work();\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { let s = \"}\"; }\n}\n", "a", "w")
+        write("snowglob/crates/net/src/other.rs", "pub fn o() {\n    work();\n}\n", "other")
+        write("snowglob/crates/flake/src/lib.rs", "pub fn f() {\n    work();\n}\n", "flake")
         write("snowglob/docs/A.md", "a\n", "docs")
         base = run("rev-parse", "main").strip()
         by = lambda h, b, a="MEMBER", who="r": {"user": {"login": who}, "author_association": a, "body": f"Looked at it.\n\ncleared {h} against {b} by review\n"}
@@ -495,7 +513,7 @@ def self_test():
         case("a switch read inside other code", "t7", [(lib, original.replace(at, at + "    if switch(\"PK_A\").is_ok() || ready() { work(); }\n"), "w")], False)
         case("a planted block that reads the environment", "t11", [(lib, original.replace(at, at + "    if std::env::var(\"PK_A\").is_ok() {\n        panic!();\n    }\n"), "w")], False)
         case("a planted block that does more than fail", "t12", [(lib, original.replace(at, at + "    if switch(\"PK_A\").is_ok() {\n        open_the_door();\n    }\n"), "w")], False)
-        case("a planted block that returns a fault", "t13", [(lib, original.replace(at, at + "    if flake::switch(\"PK_A\").is_ok() {\n        return Err(Errno::EIO);\n    }\n"), "w")], True)
+        case("a planted block that returns a fault", "t13", [(lib, original.replace(at, at + "    if snowglob_flake::switch(\"PK_A\").is_ok() {\n        return Err(Errno::EIO);\n    }\n"), "w")], True)
         case("a binding of the environment", "t14", [(lib, original.replace(at, at + "    let _ = env::var(\"PK_A\");\n"), "w")], False)
         case("// in a string is no comment", "t15", [(lib, original.replace(at, at + "    let s = \"// x\";\n"), "w")], False)
         case("// in a raw string over lines", "t16", [(lib, original.replace(at, at + "    let s = r#\"\n// PK_A\n\"#;\n"), "w")], False)
@@ -503,6 +521,26 @@ def self_test():
         case("a comment in a .toml file of a crate", "t18", [("snowglob/crates/net/Cargo.toml", "# a note\n", "a")], False)
         case("tests below src", "t19", [("snowglob/crates/net/src/tests/x.rs", "pub fn x() {}\n", "a")], False)
         case("the workspace's Cargo.lock", "t20", [("snowglob/Cargo.lock", "# changed\n", "a")], False)
+        other = "snowglob/crates/net/src/other.rs"
+        o_at = "pub fn o() {\n"
+        o_text = "pub fn o() {\n    work();\n}\n"
+        plantin = lambda cond, body="        panic!();\n": original.replace(at, at + f"    if {cond} {{\n{body}    }}\n")
+        case("a switch of another crate", "t21", [(lib, plantin('evil::switch("PK_A").is_ok()'), "w")], False)
+        case("a switch of another module", "t22", [(lib, plantin('mem::switch("PK_A").is_ok()'), "w")], False)
+        case("flurry's switch by its full name", "t23", [(lib, plantin('snowglob_flurry::mem::switch("PK_A").is_ok()'), "w")], True)
+        case("a bare switch where no use brings it in", "t24", [(other, o_text.replace(o_at, o_at + "    if switch(\"PK_A\").is_ok() {\n        panic!();\n    }\n"), "w")], False)
+        case("a bare binding where no use brings it in", "t25", [(other, o_text.replace(o_at, o_at + "    let _ = switch(\"PK_A\");\n"), "w")], False)
+        f_text = "pub fn f() {\n    work();\n}\n"
+        f_plant = "pub fn f() {\n    if crate::switch(\"PK_A\").is_ok() {\n        panic!();\n    }\n    work();\n}\n"
+        case("crate::switch in flake", "t26", [("snowglob/crates/flake/src/lib.rs", f_plant, "w")], True)
+        case("crate::switch elsewhere", "t34", [(other, f_plant.replace("pub fn f", "pub fn o"), "w")], False)
+        case("a planted block that sets a field", "t27", [(lib, plantin('switch("PK_A").is_ok()', "        self.open = true;\n"), "w")], False)
+        case("a planted block that sets a variable", "t28", [(lib, plantin('switch("PK_A").is_ok()', "        n = 0;\n"), "w")], False)
+        case("a planted block that panics with an argument", "t29", [(lib, plantin('switch("PK_A").is_ok()', "        panic!(\"{}\", open());\n"), "w")], False)
+        case("a planted block that returns a value", "t30", [(lib, plantin('switch("PK_A").is_ok()', "        return libc::EIO;\n"), "w")], True)
+        case("a planted block that returns a call", "t31", [(lib, plantin('switch("PK_A").is_ok()', "        return open();\n"), "w")], False)
+        case("a term before the switch", "t32", [(lib, plantin('ready() && switch("PK_A").is_ok()'), "w")], False)
+        case("a term after the switch", "t33", [(lib, plantin('switch("PK_A").is_ok() && n > 3'), "w")], True)
         case("a planted block with an else", "t10", [(lib, original.replace(at, at + "    if switch(\"PK_A\").is_ok() {\n        panic!();\n    } else {\n        work();\n    }\n"), "w")], False)
         case("braces that can't be followed", "t8", [(lib, original.replace("fn t() {", "fn t() { let s = r#\"; "), "w")], False)
         case("a binary file in a crate", "t9", [("snowglob/crates/net/src/x.bin", "\0\1\2", "w")], False)
@@ -522,6 +560,9 @@ def self_test():
             ("a line in an indented code block", f"    cleared {h1} against {base} by review"),
             ("a line inside a sentence", f"Not yet: cleared {h1} against {base} by review, after the fix"),
             ("a line of short hashes", f"cleared {h1[:12]} against {base[:12]} by review"),
+            ("a line in an HTML comment", f"<!-- cleared {h1} against {base} by review -->"),
+            ("a line in an HTML comment over lines", f"<!--\ncleared {h1} against {base} by review\n-->"),
+            ("a line after an HTML comment that isn't closed", f"<!-- later\n\ncleared {h1} against {base} by review\n"),
         ]:
             ok, say = verdict(d, "main", "p", [{"user": {"login": "r"}, "author_association": "MEMBER", "body": body}])
             check(name, ok, False, say)
