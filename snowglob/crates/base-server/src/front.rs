@@ -624,6 +624,35 @@ mod tests {
         let (h, g) = (v.held.load(Relaxed), v.given.load(Relaxed));
         assert!(h >= measured && g < u64::MAX, "Linux shows {measured} KiB of it; taken at {h}, given {g}");
     }
+    /// A worker that ended soon after its start is not started again at once, however often the front splits the host meanwhile:
+    /// each start costs a recovery, and a guest may be the reason. The split that finds it gone gives back its descriptors, and
+    /// keeps when it started and how many ended so (`give`'s pause).
+    #[test]
+    fn a_worker_that_ended_waits_its_pause_also_after_a_split() {
+        let (front, worker) = UnixStream::pair().unwrap();
+        let link = front.try_clone().unwrap();
+        drop(worker);
+        let root = std::env::temp_dir().join(format!("snowglob-pause-split-{}", std::process::id()));
+        let f = Front {
+            tenants: Tenants::new(root, [0; 32]),
+            workers: Mutex::default(),
+            // Nobody answers: a start that is tried says so.
+            starter: Mutex::new(UnixStream::pair().unwrap().0),
+            room: snowglob_base_sched::room::Room::new(None),
+            cap: 1 << 30,
+        };
+        let (said, held, given) = (Arc::new(AtomicU64::new(FLOOR)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
+        let v = View { said, tell: Arc::new(front), since: Instant::now(), status: None, given, held, gone: Arc::default() };
+        let slot = Arc::new(Slot::default());
+        *lock(&slot.view) = Some(v);
+        *lock(&slot.w) = Some(Worker { link, started: Instant::now(), row: 0 });
+        lock(&f.workers).insert("t".into(), slot);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        f.split();
+        let e = f.give("t", &s, true).unwrap_err().to_string();
+        assert_eq!(e, "the worker keeps failing", "started again at once after a split");
+    }
     /// What the front sends a worker comes whole, however the kernel cuts it; a message of a kind nobody knows, a connection without
     /// its descriptor and a limit with one are passed over, and the descriptor is not kept.
     #[test]
