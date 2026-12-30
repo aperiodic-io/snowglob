@@ -25,6 +25,17 @@ set -uo pipefail
 cd "$SNOWGLOB" || exit 1
 # The steps look there for what they have built. Elsewhere, a program from another time would be checked in its place.
 export CARGO_TARGET_DIR=$PWD/target
+# CHECK_BUILD_ONLY=yes: every `cargo test` builds what it would run (--no-run) and runs nothing. For CI on a push to main, which
+# only keeps the cache warm that pull requests start from; the tests of main run at night. Nothing is tested, whatever the summary says.
+if [ "${CHECK_BUILD_ONLY:-}" = yes ]; then
+    echo "check.sh: CHECK_BUILD_ONLY=yes: each cargo test only builds (--no-run); NOTHING is tested"
+    cargo() {
+        [ "$1" = test ] || { command cargo "$@"; return; }
+        local a=()
+        while [ $# -gt 0 ] && [ "$1" != -- ]; do a+=("$1"); shift; done
+        command cargo "${a[@]}" --no-run
+    }
+fi
 
 mode=fast only='' skip='' list=0 crates=all cores=$(nproc)
 while [ $# -gt 0 ]; do
@@ -250,12 +261,20 @@ memory() { # one customer against the memory of all, in a control group as the h
     root || return
     local how rc=0
     for how in "--times 5" "--how rewrite" "--how files" "--multi" "--multi --how files" "--how processes" \
-        "--how processes -- --key-memory-mib 500 --memory-reserve-mib 0"; do
+        "--how processes -- --key-memory-mib 500 --memory-reserve-mib 0" "--multi --tenants 8 --machines 48" "--multi --tenants 16 --machines 48"; do
         # shellcheck disable=SC2086
         packaging/memory.py target/release/snowglob $how || rc=1
     done
     # The control: without the limits the same attack ends the server.
     if packaging/memory.py target/release/snowglob -- --memory-reserve-mib 0 --tenant-mib 100000; then echo "the control did not fail"; rc=1; fi
+    # And with many tenants, if the front doesn't split the host among them (crates/base-sched/src/split.rs). Ends processes in two runs of two.
+    cargo build --locked -j "$J" --release --target-dir target/hostile -p snowglob-base-server --features hostile --bin snowglob || return 1
+    # It must fail for that reason, not for another.
+    if ! PK_NOSPLIT=1 packaging/memory.py target/hostile/release/snowglob --multi --tenants 8 --machines 48 --times 2 | tee /dev/stderr |
+        grep -q "Linux had to end nobody .*FAILED"; then
+        echo "the control of the split did not fail: Linux ended nobody"
+        rc=1
+    fi
     return $rc
 }
 # Formal verification of the heart: verify/README.md.

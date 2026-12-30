@@ -18,6 +18,7 @@ Our kernel decides from its page map, its counts and what it believes a confined
 | Switch | Mistake | Test | Noticed by |
 |---|---|---|---|
 | `PK_NOLIMBO=1` | a frame is given back before other CPUs have lost it | `evil unmap`, 4 CPUs | (a) |
+| `PK_KEEPSTALE=1` | `catch_up` keeps a page that moved, though its frame is now another file's | `punch 2000 file`, 2 CPUs | (a) |
 | `PK_NOCOW=1` | fork leaves the parent its right to write | `reads`, 1 and 4 CPUs | (b) |
 | `PK_NOSHARE=1` | a copy of a machine leaves the original its right to write | `pk snap`, `pk rest ... snap` | (c) |
 | `PK_COLDMAP=1` | pages are mapped ahead without asking whether their contents are there | `pk late` | (d) |
@@ -33,6 +34,11 @@ For the third there was no test: `pk rest ... snap` says "10 of 10 copies unchan
   kernel compares numbers when it takes the process and gives no command for those that fit, which is right. From then on they count as mapped, and (e) compares
   them (`fits` in flurry/src/follow.rs). For (e) alone the book asks our kernel: its own list of what is mapped, not the commands and not the host's page tables. Until 27 December 2026 the book kept the time of the preparation, and said (b) about a parent that had
   written to its own page before its child took the process: a false alarm in about 3 of 100 runs of `pk again` with 60 returns on a busy host.
+* The same later, at each `catch_up`: our kernel keeps a page whose frame is the one that the file or the address space has there now, compared by
+  number, though that frame may have been given back while nobody ran there and come to the same place again (`book::kept`). The book is
+  told the frame that our kernel's own page map or the file's has there, never the one mapped: a page kept wrongly then has another, and stays (a).
+  The control is `PK_KEEPSTALE=1` with `punch 2000 file` (above). Until 29 December 2026 the book said (a) about such a page, at the shared page of `guest/back.c`, in about 1 of 75 runs of `pk returns` with other seeds on a busy host, and in
+  CI once.
 * A right to write that is too old because of something else than a fork or a copy of a machine.
 * A right to write that is given wrongly **after** the copy: it is younger than the copy, so (c) lets it pass, and a copy at rest has no process, so (b) sees nobody else. `pk snap` covers this, which compares what the copy holds and runs it; its control is `PK_SHAREDOWN=1`, with which `is_owned` takes a page for ours that the copy has too.
 * A program that runs on after its command to stop and before the host has stopped it, if our kernel doesn't wait for it: the book takes our kernel's word for when it entered and left.

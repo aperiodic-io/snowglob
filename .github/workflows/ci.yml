@@ -8,7 +8,10 @@ name: ci
 # No filter of paths: lint is a required check, and a check whose workflow a filter left out stays pending and holds the pull
 # request. What a change can't break is left out inside the jobs instead (packaging/public-ci/crates.sh), and a change of docs
 # alone (scope, below) runs only lint's checks of text and skips every other job: a skipped job counts as passed.
-# A push to main runs everything and saves the cache that pull requests start from.
+# A push to main only builds: every job builds what it would test and saves the cache that pull requests start from, and runs
+# nothing (CHECK_BUILD_ONLY; hostile builds in its one job that saves, evil; no dogfood). The owner's decision of 30 December 2026.
+# Main is tested in full once a night (schedule), at its head: the net for two pull requests that each passed alone but break
+# together. A night whose head already passed in a night before runs nothing (scope).
 # One run at a time for each pull request and for main: a new one cancels the one before, whose results no longer count (on main,
 # only the newest saves the cache that counts). Closing a pull request, merged or not, starts a run that only does that: it cancels
 # what is still running for it, and every job is skipped. Marking a draft ready starts no tests again when a run of this workflow
@@ -18,16 +21,20 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, closed]
   push:
     branches: [main]
+  schedule:
+    - cron: "17 2 * * *"
   workflow_dispatch:
 concurrency:
   # A run started by hand has a group of its own, so that several runs of one commit (to find tests that fail
   # only now and then) run side by side instead of replacing each other.
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  # The night has a group of its own, so that a push to main doesn't cancel it.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event_name == 'schedule' && 'night' || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 permissions: { contents: read }
 defaults: { run: { working-directory: snowglob } }
 env:
   CARGO_TERM_COLOR: never
+  CHECK_BUILD_ONLY: "${{ github.event_name == 'push' && 'yes' || '' }}"
   CARGO_INCREMENTAL: "0"
 jobs:
   # Whether the change is docs alone: every path a Markdown file outside crates/, tests/ and verify/ (where tests read some,
@@ -41,8 +48,11 @@ jobs:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: { contents: read, checks: read }
-    outputs: { docs: "${{ steps.scope.outputs.docs }}", again: "${{ steps.again.outputs.again }}" }
+    permissions: { contents: read, checks: read, actions: read }
+    outputs:
+      docs: "${{ steps.scope.outputs.docs }}"
+      again: "${{ steps.again.outputs.again || steps.night.outputs.again }}"
+      engine: "${{ steps.engine.outputs.engine }}"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { persist-credentials: false, fetch-depth: 2 }
@@ -62,6 +72,27 @@ jobs:
           done
           echo "scope: every required check passed for $HEAD already; nothing runs again"
           echo again=yes >> "$GITHUB_OUTPUT"
+      - name: Passed a night before?
+        id: night
+        if: github.event_name == 'schedule'
+        env: { GH_TOKEN: "${{ github.token }}", SHA: "${{ github.sha }}", REPO: "${{ github.repository }}" }
+        run: |
+          n=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=schedule&head_sha=$SHA&status=success&per_page=1" --jq .total_count) || exit 0
+          [ "${n:-0}" -gt 0 ] || exit 0
+          echo "scope: a night run already passed for $SHA; nothing runs again"
+          echo again=yes >> "$GITHUB_OUTPUT"
+      # dogfood runs snowglob's tests in a machine: worth its hour on a pull request only when the change can break those tests
+      # (any crate, tests/, the Cargo files, dogfood itself), not for sdk/, python, the console or docs alone. Always at night.
+      - name: The engine touched?
+        id: engine
+        if: github.event_name == 'pull_request'
+        run: |
+          if ! paths=$(git diff --name-only HEAD^1 HEAD); then echo engine=yes >> "$GITHUB_OUTPUT"; exit 0; fi
+          if printf '%s\n' "$paths" | grep -qE '^snowglob/(crates|tests)/|^snowglob/Cargo\.(toml|lock)$|^snowglob/scripts/dogfood\.sh$|^\.github/workflows/ci\.yml$'; then
+            echo engine=yes
+          else
+            echo "scope: no crate, test or Cargo file changed: no dogfood" >&2; echo engine=no
+          fi >> "$GITHUB_OUTPUT"
   # Everything that needs no guest: formatting, clippy, scripts, links, licences, the lists of places
   # and sums. No condition on the fork: the runners are GitHub's, anybody's pull request runs.
   lint:
@@ -123,7 +154,7 @@ jobs:
 
   # All suites of the workspace, in release as shipped, in three shards side by side, by measured time (packaging/public-ci/crates.sh:
   # base-server; crystal; the rest), and the controls beside them. Only what the change can break, as scripts/affected.py of the base
-  # commit says; everything for a push to main and a run by hand. A shard that the change can't break says so and passes: these jobs are required checks, and a
+  # commit says; everything at night and for a run by hand; a push to main builds all of it and runs none (CHECK_BUILD_ONLY). A shard that the change can't break says so and passes: these jobs are required checks, and a
   # check that never runs would hold every pull request. Times on ubuntu-latest (4 CPUs) on 29 December 2026, from nothing: one job
   # with all of it took more than 25 minutes and was cut off. The cache is saved on main, so a pull request starts from main's build.
   test:
@@ -162,7 +193,7 @@ jobs:
           tail -n +1 -F target/check/tests.log 2> /dev/null & log=$!
           rc=0
           sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never CRATES="$CRATES" \
-              sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 20m scripts/check.sh full --only tests --crates "$CRATES" --skip fair.rs,real.rs' || rc=$?
+              CHECK_BUILD_ONLY="$CHECK_BUILD_ONLY" sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 20m scripts/check.sh full --only tests --crates "$CRATES" --skip fair.rs,real.rs' || rc=$?
           sleep 1; kill $log 2> /dev/null || true
           sudo chown -R "$(id -u):$(id -g)" target "$HOME/.cargo" 2> /dev/null || true
           echo "exit $rc"; exit $rc
@@ -199,7 +230,7 @@ jobs:
           tail -n +1 -F target/check/controls.log 2> /dev/null & log=$!
           rc=0
           sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never CRATES="$CRATES" \
-              sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 20m scripts/check.sh full --only controls,release --crates "$CRATES" --skip fair.rs,real.rs' || rc=$?
+              CHECK_BUILD_ONLY="$CHECK_BUILD_ONLY" sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 20m scripts/check.sh full --only controls,release --crates "$CRATES" --skip fair.rs,real.rs' || rc=$?
           sleep 1; kill $log 2> /dev/null || true
           sudo chown -R "$(id -u):$(id -g)" target "$HOME/.cargo" 2> /dev/null || true
           echo "exit $rc"; exit $rc
@@ -236,7 +267,12 @@ jobs:
         env:
           BASE: "${{ github.event.pull_request.base.sha }}"
           HEAD: "${{ github.event.pull_request.head.sha }}"
+          GROUP: "${{ matrix.group }}"
         run: |
+          # A push to main builds once, in the one group that saves the cache, and runs nothing.
+          if [ "$CHECK_BUILD_ONLY" = yes ] && [ "$GROUP" != evil ]; then
+            echo "hostile: a push to main: only evil builds, for the cache; NOT RUN"; echo run=no >> "$GITHUB_OUTPUT"; exit 0
+          fi
           sh packaging/public-ci/crates.sh hostile >> "$GITHUB_OUTPUT"
           grep -q '^run=yes' "$GITHUB_OUTPUT" || echo "hostile: the change can break nothing that these programs attack; not run, and not needed"
       - name: The machine
@@ -251,14 +287,14 @@ jobs:
       - if: steps.crates.outputs.run == 'yes'
         run: cargo build --locked --release -p pk --features hostile
       - name: The containers
-        if: steps.crates.outputs.run == 'yes'
+        if: steps.crates.outputs.run == 'yes' && env.CHECK_BUILD_ONLY != 'yes'
         run: |
           sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
           # All three, for every group: guest/setup.sh puts the test programs into each.
           for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
           sudo sh tests/native/guest/setup.sh; date +%T
       - name: The quick set, ${{ matrix.parts }}
-        if: steps.crates.outputs.run == 'yes'
+        if: steps.crates.outputs.run == 'yes' && env.CHECK_BUILD_ONLY != 'yes'
         env: { PARTS: "${{ matrix.parts }}" }
         run: |
           # shellcheck disable=SC2086
@@ -291,6 +327,7 @@ jobs:
           ulimit -c 0
           packaging/release.sh --quick
       - name: The newcomer's path
+        if: env.CHECK_BUILD_ONLY != 'yes'
         run: |
           rc=0
           sudo env PATH="$PATH" HOME="$HOME" sh -c 'ulimit -c 0; exec packaging/try.sh' || rc=$?
@@ -304,7 +341,9 @@ jobs:
   # it is seen as stable as `test` over several runs.
   dogfood:
     needs: [scope, lint]
-    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.scope.outputs.docs != 'yes' }}
+    if: >-
+      ${{ !cancelled() && needs.lint.result == 'success' && needs.scope.outputs.docs != 'yes'
+      && github.event_name != 'push' && needs.scope.outputs.engine != 'no' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 60

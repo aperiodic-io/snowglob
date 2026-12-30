@@ -238,6 +238,11 @@ pub struct Hub {
     accounts: Mutex<HashMap<String, Arc<Account>>>,
     pub forks: Mutex<Vec<Arc<Template>>>,
     pub room: Arc<Room>,
+    /// Behind a front: the limit for all that it gave this process, KiB (crates/base-sched/src/split.rs). `u64::MAX`: none yet.
+    pub given: AtomicU64,
+    /// Behind a front: the free frames that have memory, KiB, as last counted (`count_spare`). Elsewhere, and until then, all that
+    /// may be there: one process can afford to count what it may keep, but each of many workers would count it for nothing.
+    spare_kib: AtomicU64,
     /// The number of each key, on which its memory is counted.
     numbers: Mutex<HashMap<String, u16>>,
     pub building: AtomicBool,
@@ -354,6 +359,8 @@ impl Hub {
             templates: Mutex::default(),
             forks: Mutex::default(),
             room: Arc::new(Room::new(cfg.memory_reserve_mib)),
+            given: AtomicU64::new(u64::MAX),
+            spare_kib: AtomicU64::new(crate::room::SPARE),
             numbers: Mutex::default(),
             accounts: Mutex::default(),
             building: AtomicBool::new(false),
@@ -418,8 +425,15 @@ impl Hub {
     fn memory(&self, number: u16) -> (Use, Bounds) {
         let (all, own, others) = crate::room::held(number);
         let held = (all as u64 * 4, own as u64 * 4, others as u64 * 4);
-        let u = crate::room::usage(held, self.room.now(held.0), self.sockets(), self.cfg.behind_front, self.room.reserve);
-        (u, Bounds { all: self.cfg.tenant_kib, key: self.cfg.key_memory_mib << 10 })
+        let mut u = crate::room::usage(held, self.room.now(held.0), self.sockets(), self.cfg.behind_front, self.room.reserve);
+        u.all = u.all - crate::room::SPARE + self.spare_kib.load(Relaxed).min(crate::room::SPARE);
+        (u, Bounds { all: self.cfg.tenant_kib.min(self.given.load(Relaxed)), key: self.cfg.key_memory_mib << 10 })
+    }
+    /// All that this process holds, as the limit for all counts it, KiB: what it tells its front. Counts the spare frames first.
+    pub fn holds(&self) -> u64 {
+        #[cfg(feature = "native")]
+        self.spare_kib.store(snowglob_flake::spare() as u64 * 4, Relaxed);
+        self.memory(0).0.all
     }
     /// How much may still be taken, by whoever may take it.
     pub fn room_mib(&self) -> u64 {

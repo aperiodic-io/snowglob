@@ -315,7 +315,7 @@ impl Machine {
             s.wmem = s.wmem.saturating_sub(truesize(len));
             // Whoever waits for room in that buffer hears of it when it is down to a quarter, as Linux's unix_write_space
             // says: until then a blocked sender stays asleep and an edge-triggered poll is told nothing.
-            if self.socks.get(owner.0).is_some_and(|s| s.wmem.saturating_mul(4) <= self.sndbuf(s)) {
+            if self.socks.get(owner.0).is_some_and(|s| s.wmem.saturating_mul(4) <= self.unix_sndbuf(s)) {
                 if let Some(s) = self.socks.get_mut(owner.0) {
                     s.wgen += 1;
                 }
@@ -355,7 +355,7 @@ impl Machine {
         held + self.queue_room(room.saturating_sub(held), held)
     }
     /// The send buffer of an AF_UNIX message socket. With very many sockets it shrinks, except for a single message.
-    fn sndbuf(&self, s: &Sock) -> usize {
+    pub(crate) fn unix_sndbuf(&self, s: &Sock) -> usize {
         let v = s.sndbuf();
         if self.buf_cap() < 65536 {
             v.min(8192)
@@ -1181,7 +1181,7 @@ impl K<'_> {
                 self.m.socks.get(p).is_none_or(|q| q.held() < self.m.capacity(s, q) / 2)
             }
             Peer::Sock(p) if s.ty == DGRAM && self.m.queue_full(id, p) => false,
-            _ => s.family != UNIX || s.wmem * 4 <= self.m.sndbuf(s),
+            _ => s.family != UNIX || s.wmem <= self.m.unix_sndbuf(s) / 4,
         };
         if room {
             // All but TCP call the same thing by a second name.
@@ -1593,7 +1593,7 @@ impl K<'_> {
             return Err(Errno::EMSGSIZE);
         }
         self.may_go(id)?;
-        if self.s(id)?.wmem >= self.m.sndbuf(self.s(id)?) {
+        if self.s(id)?.wmem >= self.m.unix_sndbuf(self.s(id)?) {
             if nb || self.sock_deadline(timeo)? {
                 return Err(Errno::EAGAIN);
             }

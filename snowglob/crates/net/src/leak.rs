@@ -86,6 +86,8 @@ fn at(b: &[u8], needle: &[u8]) -> Found {
 /// What comes before the character's number may itself be written in the same way, as often as programs passed it on: `%252F`,
 /// `\\\\u002f`, `&amp;#47;`.
 fn ways(b: &[u8], mut f: impl FnMut(u8, usize)) -> bool {
+    #[cfg(test)]
+    tests::WAYS.with(|w| w.set(w.get() + 1));
     let Some(&c) = b.first() else { return true };
     f(c, 1);
     let short = b.len() < LONGEST;
@@ -363,17 +365,29 @@ mod tests {
             }
         }
     }
+    thread_local!(pub(super) static WAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
     /// A server that wants us to work: every byte could be the start.
+    ///
+    /// The work is counted, not timed, because time on a shared CPU says more about the other tests than about this one: with
+    /// four at once on four CPUs a megabyte took 7 s that takes 2 s alone. The count is the looks at what a byte may stand for,
+    /// each of at most `LONGEST` bytes; it is the same in every build and on every machine. The bounds are what the search does
+    /// today, per 100 bytes, and a little more: one that is passed means more work for the same bytes. If a change makes less,
+    /// lower them. The time is checked too, only for a slowdown of many times, such as a look that reads more than `LONGEST`.
     #[test]
     fn no_text_takes_long() {
-        let needles = [Zeroizing::new(b"%".repeat(60))];
-        for text in [&b"%"[..], b"%25", b"%25%", b"&#37;", b"\\"] {
-            let t = std::time::Instant::now();
-            let mut s = Search::default();
+        let needle = Zeroizing::new([&b"%".repeat(60)[..], b"x"].concat());
+        for (text, bound) in [(&b"%"[..], 6200), (b"%25", 4100), (b"%25%", 4600), (b"&#37;", 1250), (b"\\", 110)] {
+            let (t, mut s, mut bytes) = (std::time::Instant::now(), Search::default(), 0);
+            WAYS.with(|w| w.set(0));
             for _ in 0..16 {
-                let _ = s.push(&[Zeroizing::new([&needles[0][..], b"x"].concat())], &text.repeat((64 << 10) / text.len()));
+                let piece = text.repeat((64 << 10) / text.len());
+                bytes += piece.len();
+                let _ = s.push(std::slice::from_ref(&needle), &piece);
             }
-            assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?} for a megabyte", t.elapsed());
+            let ways = WAYS.with(|w| w.get());
+            let most = bound * bytes / 100;
+            assert!(ways as usize <= most, "{:?}: {ways} looks for {bytes} bytes, more than {most}", String::from_utf8_lossy(text));
+            assert!(t.elapsed() < std::time::Duration::from_secs(30), "{:?} for a megabyte", t.elapsed());
             assert!(s.held.len() <= 61 * LONGEST);
         }
     }

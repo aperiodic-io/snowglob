@@ -1368,8 +1368,16 @@ impl K<'_> {
     /// `old`: getdents of amd64, by which C libraries before 2.28 read folders. Its records are as long, but the kind is their last byte.
     pub fn sys_getdents(&mut self, fd: u64, buf: u64, len: u64, old: bool) -> Res {
         let (id, f) = self.file(fd)?;
+        // As Linux: a descriptor of O_PATH is none to read with, and a count is an int.
+        if matches!(f.kind, FileKind::Path(_)) {
+            return Err(Errno::EBADF);
+        }
+        let len = len as u32;
+        if len > i32::MAX as u32 {
+            return Err(Errno::EINVAL);
+        }
         let (start, ino, kind, m) = (f.pos, f.ino, f.kind.clone(), f.m);
-        let (mut out, pos, full) = self.dirents(kind, (ino, m), start, (len as u32 as usize).min(256 << 10))?;
+        let (mut out, pos, full) = self.dirents(kind, (ino, m), start, (len as usize).min(256 << 10))?;
         if out.is_empty() && full {
             return Err(Errno::EINVAL);
         }

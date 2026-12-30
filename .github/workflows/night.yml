@@ -146,6 +146,55 @@ jobs:
           mkdir "$RUNNER_TEMP/p"
           sh -c 'ulimit -c 0; exec timeout -k 20 25m python3 -I crates/base-server/tests/packages.py target/release/snowglob native "$1" pip git' sh "$RUNNER_TEMP/p"
 
+  # A key the operator stores for a host: the guest uses it and never reads it (crates/base-server/tests/keys.py). The host is
+  # a local HTTPS server with a CA of the test; only the image comes from Docker Hub.
+  keys:
+    if: inputs.job == '' || inputs.job == 'keys'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m
+          sh packaging/public-ci/setup.sh
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, shared-key: conformance, save-if: "false" }
+      - run: cargo build --locked --release -p snowglob-base-server --bin snowglob
+      - name: The key, used and not read
+        run: sh -c 'ulimit -c 0; exec timeout -k 20 20m python3 -I crates/base-server/tests/keys.py target/release/snowglob "$1"' sh "$RUNNER_TEMP/keys"
+
+  # The smoke tests of git, pip, pytest, node and npm (runtimes/smoke.toml, those with a server_image), each in a session of
+  # the real server: runtimes/smoke.py --on server. The images come from Docker Hub, the wheels from PyPI, by the host.
+  smoke:
+    if: inputs.job == '' || inputs.job == 'smoke'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m
+          sh packaging/public-ci/setup.sh
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, shared-key: conformance, save-if: "false" }
+      - run: cargo build --locked --release -p snowglob-base-server --bin snowglob
+      - name: The smoke tests
+        run: |
+          mkdir "$RUNNER_TEMP/data"
+          sh -c 'ulimit -c 0; exec target/release/snowglob serve --data "$RUNNER_TEMP/data" --listen 127.0.0.1:8787' > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 120); do grep -q "^API key: " "$RUNNER_TEMP/server.log" && break; sleep 0.5; done
+          rc=0; timeout -k 20 25m python3 -I runtimes/smoke.py --on server --url http://127.0.0.1:8787 \
+              --key "$(sed -n 's/^API key: //p' "$RUNNER_TEMP/server.log")" -j 3 || rc=$?
+          [ $rc = 0 ] || tail -60 "$RUNNER_TEMP/server.log"
+          exit $rc
+
   # The native kernel's hostile and snapshot tests in full (tests/native/test.sh ""), not the quick
   # set: about 25 minutes on a quiet machine, longer on a shared one. The containers come from
   # packaging/public-ci/roots.sh (Alpine's public package server alone).

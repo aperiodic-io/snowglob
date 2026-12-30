@@ -19,7 +19,7 @@ The rules each entry refers to are those of [AGENTS.md](../../AGENTS.md):
 
 | # | Fault | Rule | Reach | Planned |
 |---|---|---|---|---|
-| 1 | With `--multi`, every tenant may use up to half of the host's memory, so all tenants' limits together can exceed it. The memory test (`packaging/memory.py`) holds for one tenant and for its neighbour; it says nothing about many tenants filling the host at once. | 5 | The server and every tenant's machines, if Linux has to end processes. No data of another tenant is read. By reading. | One limit for the host that all tenants share. |
+| 1 | With many tenants attacking at once (`packaging/memory.py --multi --tenants 8` and `16`, 1.5 GiB, 4 CPUs), the neighbour's slowest answer takes more than the 1 s that the test allows: 1.06 to 1.69 s in 3 of 11 runs, 0.84 to 0.99 s in the others. Without the split (main, and the control) it did in 5 of 6 runs (1.2 to 1.7 s). Its commands are all answered right. Whether it waits for a CPU or for memory isn't shown. | 5 | Latency of one tenant while others attack. Shown. | To be found. |
 | 2 | The optional tree store (`--store tree`) decides at a stop whether a machine changed by its instruction count alone, where the default store asks whether it ran at all since its last record. We found no input that loses something, but haven't shown there is none. | 3 | What a service in one machine told its clients since its last record, at a stop in order. By reading. | A test of a machine that changes without instructions, or the default store's check. |
 | 3 | The tree store's compaction on a full disk retries under its lock, so other sessions of the store wait until there is room. | 5 | Sessions of the same server, with the tree store only. By reading. | Give the lock up between tries, and answer 507. |
 | 4 | The log's number (`wal-id`) is refused when damaged or missing beside a log that has one. A log whose first record is torn and whose `wal-end` is empty still gets a new number. That takes damage in two places at once. | 4 | Hole detection in that directory after such damage. By reading. | Refuse every log with records but without a number. |
@@ -90,6 +90,12 @@ K5 of the second (inotify) has three parts. That a dropped event wakes nobody ha
 watch from 1 again after the greatest is a pure function whose test names the edges value by value
 (`numbers_of_watches_are_never_shared`); that a read which can't deliver an event loses it is what Linux does, and
 `inotify_events` compares it with Linux.
+The close of a file that was unlinked while open, under a watch on its directory (K5), the edges of K8 (`mlockall(0)`, `utimes`
+with bad microseconds, `ioprio`, `futex` wake 0), the set-id bits after refused and plain calls (K9) and `arch_prctl` with bad
+addresses (N5) agreed with Linux when they were first run by hand; now `unlinked_close`, `odd_arguments`,
+`set_id_bits_after_calls` and `arch_prctl_with_bad_addresses` in `crates/crystal/tests/abi.rs` compare them with Linux, and
+`the_edges_that_linux_answers_are_noticed` plants one fault for each (`PK_NAMELESSQUIET`, `PK_WAKEZERO`, `PK_SETIDKEPT`,
+`PK_ANYBASE`).
 I3 of the first (addresses not refused) is decided in two places: the network for the guests (`Guard::allows` in
 `crates/net/src/addr.rs`, used by `Dial::run`) and the image helper's own list (`may_reach` in `crates/mold/src/http.rs`, used by
 its resolver and by `check_for_proxy`). The decisions are pure and their tests name each address, so the faults were planted once
@@ -136,6 +142,7 @@ Capabilities that a program dropped and that stayed in force have a control, `PK
 
 | Fault | Rule | Closed by | Test |
 |---|---|---|---|
+| With `--multi` every tenant could use up to half of the host's memory, and each judged by itself: when room was freed all let their machines grow into it, and Linux ended 5 to 16 processes with 8 tenants in 1.5 GiB | 5 | the front splits the host among the tenants and starts none for which there is no room, 29 December 2026 | `packaging/memory.py --multi --tenants 8` and `16` (no process ended in 11 runs), with a control (`PK_NOSPLIT=1`: 2 and 9 ended); `the_limits_together_are_never_more_than_the_budget`, `what_a_worker_says_is_clamped_and_takes_nothing_of_the_front` |
 | One write-ahead log buffer served the whole server: a key whose sessions wrote faster than the disk delayed every other key's acknowledged writes, up to two batches of the buffer (64 MiB each), 1.2–1.4 s on a disk of 100 MB/s | 5 | a share for each key, 8 MiB of its records not yet durable, past which it waits for its own; its sessions take turns, so a share per session (review 3: ten sessions of one key, 1.37 s) is not what bounds it. Another key then waits for one key's share, one record or image it began and the batch being written: 180–210 ms there with ten sessions of a key. Each flooding key has a share of its own, and keys are made by the operator; 29 December 2026 | `a_flood_holds_up_no_other_writer` in `crates/storage/src/wal.rs`, `many_sessions_of_one_key_hold_up_another_key_no_more_than_one` in `crates/base-server/src/keep.rs`, with controls |
 | A damaged `wal-id` was replaced by a random new number, which turned hole detection off | 4 | refused and left alone, 28 December 2026 | `a_damaged_number_of_the_log_is_refused_and_left_alone`, with a control |
 | The same, when `wal-id` was missing beside a log that had one | 4 | refused when the log has marks or a witness, 28 December 2026 | `review3_a_missing_number_beside_a_log_is_refused`, with a control |
@@ -173,6 +180,3 @@ what the reference refused) went with those engines, which were removed in Decem
   (`SECURITY_REVIEW.md` §5): shifts by 32 and more given in the X register of a filter program, and strict mode with amd64's
   numbers only (K4); `boot_id` in copies (K8); mounts on `/proc/1`, a read-only remount with writable mappings left, `dev`
   after 2^32 mounts, `TIOCGPTPEER` with a private devpts (K9).
-- Tests in the suite for what agreed with Linux when it was run by hand on 29 December 2026 (`SECURITY_REVIEW.md` §5): closing
-  an unlinked open file under a watch on its directory (K5); `mlockall(0)`, `utimes` with bad microseconds, `ioprio`, `futex`
-  wake 0 (K8); set-id bits after refused calls (K9); `arch_prctl` with a bad address (N5).

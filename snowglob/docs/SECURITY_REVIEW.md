@@ -254,25 +254,26 @@ below); points of the outside reviews that this page never named were not checke
     reading; no test compares a nested pid namespace with Linux.
   - K5: an event that a read can't deliver is lost, and nobody is woken for one dropped (`inotify_events` against Linux,
     control `PK_NOTEWAKE`); numbers of watches never shared (`numbers_of_watches_are_never_shared`). Closing an open file that
-    was unlinked is reported to a watch on its directory as on Linux: run for this page with a program of its own on Linux 6.18
-    and in snowglob, the same events; no test in the suite has it.
+    was unlinked is reported to a watch on its directory as on Linux (`unlinked_close` against Linux, also with two descriptors;
+    control `PK_NAMELESSQUIET`).
   - K6 (`clone`) and K1 (control messages): repaired, with controls (K6: `PK_CLONEPIDFD`, `PK_SPLITFULL`, `PK_MOVEFULL`, see
     `SECURITY_FINDINGS.md`; K1: `with_the_length_unchecked_a_short_control_message_is_noticed`, `PK_SHORTCMSG`).
   - K7: `MADV_DONTNEED`, `FREE` and `REMOVE` claim what they change; `follow.rs` (`flurry/src/follow.rs`) compares the mapping's
     rights before it keeps a translation (`allows`; `a_right_goes_that_the_mapping_does_not_give`,
     `a_right_that_is_gone_stays_gone_when_another_page_changes`).
   - K8, the rest: `mlockall(0)` (EINVAL), `utimes` with a million microseconds or with -1 (EINVAL), `ioprio_get` and
-    `ioprio_set`, and `futex` wake with 0 (wakes one, as Linux): run for this page with a program of its own on Linux 6.18 and in
-    snowglob, the same answers; no test in the suite has them. Ports below 1024 and `setfsuid` are decisions.
+    `ioprio_set`, and `futex` wake with 0 (wakes one, as Linux): `odd_arguments` against Linux, control `PK_WAKEZERO`. Ports
+    below 1024 and `setfsuid` are decisions.
   - K9, the set-id bits: a refused `write` (bad address), `truncate` to -1, `ftruncate` of a read-only descriptor, `chown` without
-    the right, `fallocate` with an unknown mode and `pwrite` at -1 leave or drop the bits as Linux does: run for this page the
-    same way, the same answers; no test in the suite has them.
+    the right, `fallocate` with an unknown mode and `pwrite` at -1 leave or drop the bits as Linux does, and so do a `chown` to
+    the file's own ids, a write of 0 bytes, one of 1 byte and a `truncate` (`set_id_bits_after_calls` against Linux, control
+    `PK_SETIDKEPT`).
 - **Native engine and memory.**
   - N3, the watchdog that could ring the bell of the turn before: repaired (`the_watchdog_rings_the_bell_of_the_turn_it_holds`,
     with a control).
-  - N5, `arch_prctl` with a bad address: no test in the suite was found by name. Run for this page with a program of its own
-    (four bad bases for `ARCH_SET_GS`, and `ARCH_GET_FS` to a bad address) on Linux 6.18 and in snowglob: the same answers,
-    EPERM and EFAULT.
+  - N5, `arch_prctl` with a bad address: four bad bases for `ARCH_SET_GS` and for `ARCH_SET_FS` are refused with EPERM and leave
+    the base as it was, and `ARCH_GET_FS` and `ARCH_GET_GS` to a bad address say EFAULT, as on Linux
+    (`arch_prctl_with_bad_addresses` against Linux; control `PK_ANYBASE`, with which the guest ends at the first bad base).
   - E1 to E4, the double hand-out of frames 0 and 1 and a full arena ending a tenant's other machines: repaired; tests in
     `flake/src/bits.rs` (`a_tiny_arena_gives_each_cell_to_one`, `a_full_arena_stops_only_who_asks`,
     `an_extent_on_an_empty_arena_is_counted_once`, the last with the control `PK_EXTENTLOW`).

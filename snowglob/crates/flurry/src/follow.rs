@@ -134,6 +134,10 @@ impl Mm {
 }
 
 /// Does the mapping give these rights?
+fn keep_stale() -> bool {
+    static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *KEEP.get_or_init(|| crate::slots::fault("PK_KEEPSTALE"))
+}
 fn allows(v: &Vma, write: bool, run: bool) -> bool {
     (!write || v.prot & WR != 0) && (!run || v.prot & X != 0)
 }
@@ -169,8 +173,18 @@ pub(crate) fn catch_up(mm: &mut Mm, fs: &Fs, cpu: &mut Cpu) {
         }
         let v = mm.vmas().get(mm.vmas().partition_point(|v| v.end <= p << 12)).filter(|v| v.start <= p << 12);
         let right = |(f, w, x)| v.is_some_and(|v| allows(v, w, x)) && mm.pages.still(p, f, w);
-        if cpu.shadow.entry(p).is_some_and(|e| !right(e)) {
+        // The control of the book's `kept` (verify/book): PK_KEEPSTALE=1 keeps every page that was told, right or not, and so below for pages
+        // of files that moved.
+        if cpu.shadow.entry(p).is_some_and(|e| !right(e)) && !keep_stale() {
             cpu.shadow.unmap(p, p + 1);
+        }
+        // Kept, for the book: the frame our kernel holds there counts as mapped from now on, if it is the one that was mapped. That frame
+        // is read here, not taken from `right`, so a page kept wrongly stays a page the book looks at.
+        #[cfg(feature = "hostile")]
+        if cpu.shadow.entry(p).is_some() {
+            if let Some(f) = mm.pages.get(p) {
+                snowglob_flake::book::kept(cpu.shadow.pid(), p, f.index());
+            }
         }
     }
     let new = fs.moved_since(was.at);
@@ -213,8 +227,15 @@ pub(crate) fn catch_up(mm: &mut Mm, fs: &Fs, cpu: &mut Cpu) {
                 let there = fs.map_of(ino).and_then(|m| m.get(page)).is_some_and(|g| g.index() == f);
                 there && allows(v, w, x) && (!w || v.shared() && fs.page_alone(ino, page))
             };
-            if cpu.shadow.entry(at >> 12).is_some_and(|e| !right(e)) {
+            if cpu.shadow.entry(at >> 12).is_some_and(|e| !right(e)) && !keep_stale() {
                 cpu.shadow.unmap(at >> 12, (at >> 12) + 1);
+            }
+            // As above: the frame of the file that our kernel holds there, read apart from `right`.
+            #[cfg(feature = "hostile")]
+            if cpu.shadow.entry(at >> 12).is_some() {
+                if let Some(f) = fs.map_of(ino).and_then(|m| m.get(page)) {
+                    snowglob_flake::book::kept(cpu.shadow.pid(), at >> 12, f.index());
+                }
             }
         }
     }
@@ -307,6 +328,57 @@ mod tests {
         assert!(check(&fs, p, seen), "control: nobody else has it, so it stays");
         let _copy = snowglob_flake::at_rest(|| fs.clone());
         assert!(!check(&fs, p, seen), "the copy has it too");
+    }
+    /// A process that sleeps has two pages of a file mapped. The frame of the first is given back and taken by another file, and the page
+    /// gets a new one; the second is written while a copy of the machine has it, so it moves and the copy keeps the old frame. Before the
+    /// process runs again, `catch_up` takes both from it: it would read another file's page, or the copy's.
+    #[test]
+    fn a_frame_that_is_somebody_elses_now_is_unmapped() {
+        // Other tests take frames from the same arena meanwhile: until the other file has the one given back, from the start.
+        let attempt = || {
+            let (mut fs, mut mm) = (Fs::new(), Mm::new());
+            let root = snowglob_fs::Cred::root();
+            let (ino, other) = (fs.create(1, b"f", 0o644, &root).unwrap(), fs.create(1, b"g", 0o644, &root).unwrap());
+            fs.write_at(ino, 0, &[1; 2 * 4096]).unwrap();
+            mm.insert(Vma { start: VA, end: VA + 2 * 4096, ino, off: 0, shm: 0, prot: R, flags: SHARED }, &mut fs).unwrap();
+            let mut cpu = Cpu::new();
+            cpu.shadow.seen = Seen::of(&fs);
+            for i in 0..2 {
+                cpu.shadow.put(PAGE + i, &HostPage { ptr: fs.page_ptr(ino, i).unwrap(), writable: false, exec: false });
+            }
+            let frame = |fs: &Fs, ino, i| fs.map_of(ino).and_then(|m| m.get(i)).map(|f| f.index());
+            let was = cpu.shadow.entry(PAGE).unwrap().0;
+            fs.punch_hole(ino, 0, 4096).unwrap();
+            fs.write_at(other, 0, &[2; 4096]).unwrap();
+            if frame(&fs, other, 0) != Some(was) {
+                return None;
+            }
+            fs.write_at(ino, 0, &[3; 4096]).unwrap();
+            let was = cpu.shadow.entry(PAGE + 1).unwrap().0;
+            let copy = snowglob_flake::at_rest(|| fs.clone());
+            fs.write_at(ino, 4096, &[4; 4096]).unwrap();
+            assert_eq!(frame(&copy, ino, 1), Some(was), "control: the copy has the old frame");
+            catch_up(&mut mm, &fs, &mut cpu);
+            Some([PAGE, PAGE + 1].map(|p| cpu.shadow.entry(p).is_some()))
+        };
+        let left = (0..100).find_map(|_| attempt()).expect("control: in 100 tries the other file never had the frame given back");
+        assert_eq!(left, [false; 2], "still mapped, at the other file's frame and at the copy's: {left:?}");
+    }
+    /// The control of the test above: with every page kept (PK_KEEPSTALE=1), it notices both.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_frame_kept_that_is_somebody_elses_now_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_KEEPSTALE", "1");
+            }
+            let out = c.args(["--exact", "follow::tests::a_frame_that_is_somebody_elses_now_is_unmapped"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("and at the copy's: [true, true]"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     /// A hole takes its own pages from a process that maps the file, and leaves the others mapped. With more runs than `Fs` names in one
     /// change, every page of the file goes, as before. A page of a hole that stayed would read what was there.

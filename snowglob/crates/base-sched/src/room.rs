@@ -375,6 +375,10 @@ impl Room {
     pub fn again(&self) {
         self.look(held(0).0 as u64 * 4);
     }
+    /// Look now, for a process that holds no frames: a front.
+    pub fn look_host(&self) {
+        self.look(0);
+    }
     /// The same as last seen, for the statistics.
     pub fn left(&self) -> Option<u64> {
         Some(lock(&self.seen).left?.saturating_sub(self.reserve))
