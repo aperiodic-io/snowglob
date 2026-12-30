@@ -8,6 +8,7 @@ description = "Outbound networking for guests: policy, name table, and the broke
 
 [dependencies]
 snowglob-dome.workspace = true
+snowglob-seal.workspace = true
 libc.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

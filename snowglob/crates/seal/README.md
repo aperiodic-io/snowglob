@@ -4,6 +4,8 @@ What a guest, a confined helper or a client hands us is hostile input. This crat
 into typed values, or refuses them: functions of a slice or a number, with no input or output, no unsafe code and no other crate of
 ours. Its release build keeps overflow checks on. The proofs about it run with `verify/edges/kani.py` (crate `snowglob-seal`).
 
+* [`addr`](src/addr.rs): which addresses the host may connect to for a guest (the broker) or a pull (mold): ranges, the forms of
+  IPv6 that carry an IPv4 address, the operator's permits. Which addresses are this host's own is asked of the kernel by the caller.
 * [`calls`](src/calls.rs): which command of a batch the worker refused, from the count it gives back.
 * [`errno`](src/errno.rs): the errors of Linux by their numbers, which every refusal of a guest's value is.
 * [`guest`](src/guest.rs): the starts and lengths of a guest's calls: whole pages, ranges, ends below a top, lists of buffers
