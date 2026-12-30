@@ -25,6 +25,12 @@ mod tests {
         }
     }
 
+    /// The stub tests fork without the alone run of the sandbox tests: they take the lock of testwait::Serial instead, so no
+    /// two of them run at once and a copy made by `fork` never waits for a lock that another test's thread holds.
+    fn serial() -> crate::testwait::Serial {
+        crate::testwait::Serial::take("dome-forks", crate::testwait::LOCK_DEADLINE)
+    }
+
     /// The worker's second lock besides seccomp (stub/stub.c `wall`): a confined process can open no file, reach no
     /// network, connect to no abstract unix socket outside its domain and signal nothing outside it, with every
     /// capability stripped. The probe build of the stub runs exactly the `wall` the real zygote applies and then tries
@@ -34,7 +40,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn a_worker_cannot_reach_the_host_or_another_tenant() {
-        use std::io::Read;
+        let _s = serial();
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         // An abstract unix listener outside the worker's Landlock domain, so the abstract-unix scope has a real target to
         // deny (with none listening, a connect fails with ECONNREFUSED before the scope is consulted).
@@ -62,6 +68,8 @@ mod tests {
                 let (argv, envp) = ([c"probe".as_ptr(), std::ptr::null()], [std::ptr::null::<i8>()]);
                 let pid = cvt(libc::fork() as i64, "fork") as i32;
                 if pid == 0 {
+                    // One that hangs ends with SIGALRM; the alarm stays across the exec.
+                    libc::alarm(300);
                     libc::dup2(wr.as_raw_fd(), 1);
                     libc::dup2(wr.as_raw_fd(), 6);
                     libc::syscall(libc::SYS_execveat, bin.as_raw_fd(), c"".as_ptr(), argv.as_ptr(), envp.as_ptr(), libc::AT_EMPTY_PATH);
@@ -69,9 +77,13 @@ mod tests {
                 }
                 drop(wr);
                 let mut buf = [0u8; 56];
-                std::fs::File::from(rd).read_exact(&mut buf).expect("the probe reported seven errnos");
-                let mut st = 0;
-                libc::waitpid(pid, &mut st, 0);
+                crate::testwait::read_with_deadline(
+                    rd.as_raw_fd(),
+                    &mut buf,
+                    "the seven errnos of the stub probe",
+                    crate::testwait::DEADLINE,
+                );
+                crate::testwait::wait_pid(pid, "the stub probe", crate::testwait::DEADLINE);
                 std::array::from_fn(|i| i64::from_le_bytes(buf[i * 8..i * 8 + 8].try_into().unwrap()))
             }
         };
@@ -128,6 +140,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn wall_dies_when_landlock_is_refused() {
+        let _s = serial();
         use std::os::fd::AsRawFd;
         // Run the probe ELF (whose cmain calls wall() first), optionally behind a seccomp filter that answers `errno`
         // to syscall `nr` (and, when `arg0` is set, only when the call's first argument equals it — so one prctl option
@@ -141,6 +154,8 @@ mod tests {
                 let (argv, envp) = ([c"probe".as_ptr(), std::ptr::null()], [std::ptr::null::<i8>()]);
                 let pid = cvt(libc::fork() as i64, "fork") as i32;
                 if pid == 0 {
+                    // One that hangs ends with SIGALRM; the alarm stays across the exec.
+                    libc::alarm(300);
                     let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
                     libc::dup2(null, 1);
                     if errno != 0 {
@@ -172,8 +187,7 @@ mod tests {
                     libc::syscall(libc::SYS_execveat, bin.as_raw_fd(), c"".as_ptr(), argv.as_ptr(), envp.as_ptr(), libc::AT_EMPTY_PATH);
                     libc::_exit(99);
                 }
-                let mut st = 0;
-                libc::waitpid(pid, &mut st, 0);
+                let st = crate::testwait::wait_pid(pid, "the stub probe of wall_dies_when_landlock_is_refused", crate::testwait::DEADLINE);
                 libc::WEXITSTATUS(st)
             }
         };

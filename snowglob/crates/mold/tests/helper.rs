@@ -307,7 +307,7 @@ fn a_failure_keeps_its_words() {
 #[test]
 fn a_huge_answer_is_not_allocated_for() {
     let mut bytes = (1u64 << 40).to_le_bytes().to_vec();
-    bytes.extend_from_slice(b"mote-oa1");
+    bytes.extend_from_slice(b"sglob-a1");
     let e = match remote::read_reply(&mut &bytes[..], 1000) {
         Ok(_) => panic!("a huge answer was taken"),
         Err(e) => e,
