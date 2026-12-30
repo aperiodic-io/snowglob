@@ -507,7 +507,7 @@ class Soak:
         a = self.a
         self.t0, self.samples, self.strays, self.names = time.time(), [], set(), set()
         out = subprocess.run([a.snowglob, "keys", "add", "soak", "--data", a.data], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=True).stdout
-        self.c.key = next(x for x in out.split() if x.startswith("mote_"))
+        self.c.key = next(x for x in out.split() if x.startswith(("sg_", "mote_")))
         self.server.start()
         for name, image in {"default": None, **IMAGES}.items():
             if image:

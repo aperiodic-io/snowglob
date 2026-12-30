@@ -90,7 +90,11 @@ struct Looks {
 /// So many wait for a look at a time. Others hear at once that their key is unknown; a new one is known at the latest with the next regular look.
 const WAITING: usize = 4;
 
-/// Whose key this may be by its own words, and whether it can't be anybody else's. A new key names its tenant (`mote_TENANT_...`), so that the
+/// How a key begins: `sg_` and `sg_admin_` since 30 December 2026. Keys made before begin with `mote_` and `mote_admin_`, the project's
+/// earlier name; they are read until 1.0. A key is found by the hash of all of it, so the beginning only says whose it may be.
+pub const PREFIXES: [&str; 4] = ["sg_", "sg_admin_", "mote_", "mote_admin_"];
+
+/// Whose key this may be by its own words, and whether it can't be anybody else's. A new key names its tenant (`sg_TENANT_...`), so that the
 /// front of a server with several finds it in one file. It proves nothing: only the hash in that file does. Keys of a server with one tenant
 /// and those made before December 2026 have no name in them.
 pub fn tenants_in(secret: &str) -> (Vec<&str>, bool) {
@@ -99,7 +103,7 @@ pub fn tenants_in(secret: &str) -> (Vec<&str>, bool) {
         (random.len() == 48 && random.bytes().all(|c| c.is_ascii_hexdigit()) && valid_name(t)).then_some(t)
     };
     // `admin` in it can also be the name of a tenant, or the beginning of one.
-    let mut all: Vec<&str> = ["mote_", "mote_admin_"].into_iter().filter_map(name).collect();
+    let mut all: Vec<&str> = PREFIXES.into_iter().filter_map(name).collect();
     let sure = !all.is_empty() && all != ["admin"];
     if !sure {
         all.push("local");
@@ -187,7 +191,7 @@ impl Keys {
     pub fn add_with(&self, label: &str, admin: bool, manage: bool, ttl: Option<(Duration, Limits)>) -> (String, Arc<Key>) {
         let limits = ttl.map_or(self.limits, |t| t.1);
         let whose = if self.tenant == "local" { String::new() } else { format!("{}_", self.tenant) };
-        let secret = format!("{}_{whose}{}", if admin { "mote_admin" } else { "mote" }, hex(&random::<24>()));
+        let secret = format!("{}_{whose}{}", if admin { "sg_admin" } else { "sg" }, hex(&random::<24>()));
         let k = Arc::new(Key {
             id: format!("key_{}", hex(&random::<6>())),
             hash: sha256(secret.as_bytes()),
@@ -324,7 +328,7 @@ mod tests {
         let (mut secrets, mut ids) = (std::collections::HashSet::new(), std::collections::HashSet::new());
         for _ in 0..200 {
             let (s, key) = k.add("t", false, None);
-            let random = s.strip_prefix("mote_acme_").expect("whose it is");
+            let random = s.strip_prefix("sg_acme_").expect("whose it is");
             assert!(random.len() == 48 && random.bytes().all(|c| c.is_ascii_hexdigit()), "{s}");
             assert_eq!(tenants_in(&s).0, ["acme"]);
             assert!(secrets.insert(s) && ids.insert(key.id.clone()));

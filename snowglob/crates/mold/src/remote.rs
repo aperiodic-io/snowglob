@@ -21,8 +21,8 @@ use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const REQUEST: &[u8; 8] = b"mote-oq1";
-const ANSWER: &[u8; 8] = b"mote-oa1";
+const REQUEST: &[u8; 8] = b"sglob-q1";
+const ANSWER: &[u8; 8] = b"sglob-a1";
 /// The certificates a request may carry: a system's store holds about 150, each about 1.5 KiB.
 const MOST_ROOTS: usize = 4096;
 const MOST_ROOT: usize = 16 << 10;

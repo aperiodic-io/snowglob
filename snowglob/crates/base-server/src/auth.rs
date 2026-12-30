@@ -168,10 +168,17 @@ mod tests {
                 let (names, sure) = tenants_in(&s);
                 assert!(names.contains(&t), "{s} of {t}: {names:?}");
                 assert!(k.prefix.len() + 40 == s.len() && (t == "local" || sure || t == "admin"), "{s}");
+                assert!(s.starts_with(if admin { "sg_admin_" } else { "sg_" }), "{s}");
+                // A key of before 30 December 2026 has `mote` where a new one has `sg`, and names the same tenant until 1.0.
+                let old = s.replacen("sg", "mote", 1);
+                assert_eq!(tenants_in(&old), (names.clone(), sure), "{old}");
             }
         }
         // Older ones, and those of others, can be anybody's.
         for s in [
+            format!("sg_{:048x}", 1),
+            format!("sg_admin_{:048x}", 1),
+            "sg_acme_123".into(),
             format!("mote_{:048x}", 1),
             format!("mote_admin_{:048x}", 1),
             "mote_acme_123".into(),

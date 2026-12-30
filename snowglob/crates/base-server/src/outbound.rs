@@ -115,7 +115,7 @@ impl Access {
             return Ok(());
         }
         // Next to the image's own roots, for programs that have to trust the broker where it adds a secret.
-        const BUNDLE: &str = "/etc/ssl/certs/mote.pem";
+        const BUNDLE: &str = "/etc/ssl/certs/snowglob.pem";
         // Debian and Alpine, Red Hat, SUSE, and what is left.
         const ROOTS: [&str; 4] =
             ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"];
@@ -1049,10 +1049,10 @@ mod tests {
                 crate::vm::put(fs, "/etc/passwd", b"root").unwrap();
                 crate::vm::mkdirs(fs, "/dev").unwrap();
                 link(fs, "/etc/resolv.conf", to);
-                link(fs, "/etc/ssl/certs/mote.pem", "/etc/passwd");
+                link(fs, "/etc/ssl/certs/snowglob.pem", "/etc/passwd");
             });
             assert_eq!((r, text(&vm, "/etc/resolv.conf").as_str()), (Ok(()), NAMES), "{to}");
-            assert_eq!((text(&vm, "/etc/ssl/certs/mote.pem").as_str(), text(&vm, "/etc/passwd").as_str()), ("\nCERT", "root"));
+            assert_eq!((text(&vm, "/etc/ssl/certs/snowglob.pem").as_str(), text(&vm, "/etc/passwd").as_str()), ("\nCERT", "root"));
         }
         // The same file under another name keeps what it has.
         let (r, vm, _) = furnished("", |fs| {
@@ -1083,8 +1083,8 @@ mod tests {
                 crate::vm::put(fs, "/usr/share/roots", b"ROOTS").unwrap();
                 link(fs, at, "/usr/share/roots");
             });
-            assert_eq!((r, text(&vm, "/etc/ssl/certs/mote.pem").as_str()), (Ok(()), "ROOTS\nCERT"), "{at}");
-            assert!(env.contains(&("SSL_CERT_FILE".into(), "/etc/ssl/certs/mote.pem".into())));
+            assert_eq!((r, text(&vm, "/etc/ssl/certs/snowglob.pem").as_str()), (Ok(()), "ROOTS\nCERT"), "{at}");
+            assert!(env.contains(&("SSL_CERT_FILE".into(), "/etc/ssl/certs/snowglob.pem".into())));
         }
     }
 

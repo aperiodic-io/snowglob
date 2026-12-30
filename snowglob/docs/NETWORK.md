@@ -283,7 +283,7 @@ environment, snapshots, forks or logs, and not in the worker.
 "secrets": [{
   "name": "openai",
   "host": "api.openai.com",             // exact name, no wildcard
-  "file": "/etc/mote/secrets/openai",      // never inline
+  "file": "/etc/snowglob/secrets/openai",      // never inline
   "header": "authorization",
   "format": "Bearer {}",                 // or "basic": "x-access-token" for git over HTTPS
   "port": 443,                          // the default
@@ -307,7 +307,7 @@ guest ══ TLS, certificate from the tenant's own CA ══▶ broker ══ T
   through untouched and is not readable for us.
 * The broker checks the server's certificate itself, because the guest no longer can. It never sends a secret without TLS or to an unverified server.
 * Only HTTP/1.1. A client that insists on HTTP/2 (gRPC) or pins certificates fails; it does not fall back to something weaker.
-* The guest has to trust the CA. The server writes the image's own roots and it to `/etc/ssl/certs/mote.pem` (not through a link either) and sets the variables that tools with a bundle of their own read: `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
+* The guest has to trust the CA. The server writes the image's own roots and it to `/etc/ssl/certs/snowglob.pem` (not through a link either) and sets the variables that tools with a bundle of their own read: `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
   `CURL_CA_BUNDLE`, `PIP_CERT`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, `AWS_CA_BUNDLE`, `DENO_CERT`. Java keystores are not covered.
 * **Without a CA:** the guest uses `http://api.openai.com/...`. The unencrypted part never leaves the host; the broker speaks TLS to the server as above. This suits
   any client with a configurable base URL.
