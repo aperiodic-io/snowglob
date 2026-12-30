@@ -386,6 +386,8 @@ pub struct Bounds {
     pub in_memory: u64,
     /// Who the helper is, and so who must own its page file: the owner of the directory if not said.
     pub owner: Option<u32>,
+    /// The digest that the pull asked for, if it named one: the image must be that one, whatever the helper says it was asked.
+    pub pinned: Option<Digest>,
 }
 
 impl Bounds {
@@ -397,6 +399,7 @@ impl Bounds {
             platform: req.platform.clone(),
             in_memory,
             owner: None,
+            pinned: Reference::parse(&req.image).ok().and_then(|r| r.digest),
         }
     }
 }
@@ -479,8 +482,8 @@ fn adopt_from(a: Answer, b: &Bounds, dir: &Path, file: File, check: bool) -> Res
     let digest = Digest::parse(&a.digest).map_err(&blamed)?;
     let ref_digest = Digest::parse(&a.ref_digest).map_err(&blamed)?;
     let reference = Reference::parse(&a.reference).map_err(&blamed)?;
-    // A reference that names a digest names the one that was fetched.
-    if let Some(want) = &reference.digest {
+    // A reference that names a digest names the one that was fetched: the one the server asked for, and the one the helper names.
+    for want in b.pinned.iter().chain(&reference.digest) {
         if check && *want != ref_digest {
             return Err(blamed(Error::DigestMismatch { expected: want.to_string(), actual: ref_digest.to_string() }));
         }
@@ -508,6 +511,11 @@ fn adopt_from(a: Answer, b: &Bounds, dir: &Path, file: File, check: bool) -> Res
         if check && p.at.checked_add(PAGE_SIZE as u64).is_none_or(|e| e > size) {
             return Err(blamed(Error::Protocol(format!("the image helper put page data at {} of {size} bytes", p.at))));
         }
+    }
+    // And each in a place of its own, as the helper writes them: one place named for many pages would make a small file stand for
+    // many pages, which would all be read into memory below, as the file is small.
+    if check && !apart(&a.pages) {
+        return Err(blamed(Error::Protocol("the image helper put two pages in one place of the page file".into())));
     }
     let frames = if size <= b.in_memory {
         // Small enough to be in memory, as it is today: every page is read and checked now.
@@ -592,6 +600,13 @@ fn read_pages(file: &File, pages: &[Place], check: bool) -> Result<Vec<Frame>> {
         out.push(Frame::from_slice(&buf));
     }
     Ok(out)
+}
+
+/// Whether no two pages lie in the same bytes of the page file.
+fn apart(pages: &[Place]) -> bool {
+    let mut at: Vec<u64> = pages.iter().map(|p| p.at).collect();
+    at.sort_unstable();
+    at.windows(2).all(|w| w[1] - w[0] >= PAGE_SIZE as u64)
 }
 
 /// Nothing of an image that failed stays behind: a name that is not ours is not touched.
