@@ -17,27 +17,30 @@ static inline long fall(long nr,long a,long b){long r;asm volatile("syscall":"=a
 // are read together, and again if they have changed.
 // The mode (watchdog.rs `mode`): 0, the counter as it is; 1, rdtscp, and on a CPU that was not measured the kernel's clock; 2, the same,
 // less the CPU's offset, through the most that a process of the machine read, for CPUs whose counters differ; 3, the kernel's always.
-// `l`: the shared word, read before the clock was. A value that the processes read then was not ahead of the clock by more than the CPUs'
-// counters differ, so one that is more than AHEAD ahead was written by somebody else: it counts for nothing. Read later, it may be ahead
-// by as long as this thread was stopped in between, and is right.
-static inline unsigned long most(unsigned long n,unsigned long l,unsigned long m){
-  if(m!=2||!VVAR[1]||(l>n&&l-n>=AHEAD))return n;
-  for(;;){if(l>=n)return l;if(__atomic_compare_exchange_n(LAST,&l,n,1,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return n;}
-}
-static inline unsigned long mono(void){
-  unsigned lo,hi,aux=0;unsigned long b,z,r,m,l=VVAR[1]?__atomic_load_n(LAST,__ATOMIC_ACQUIRE):0;
-  do{b=CTL[0];z=CTL[1];r=CTL[2];m=CTL[3];
-    if(m)asm volatile("rdtscp":"=a"(lo),"=d"(hi),"=c"(aux)::"memory");else asm volatile("lfence\n rdtsc":"=a"(lo),"=d"(hi)::"memory");
-  }while(z!=CTL[1]||b!=CTL[0]||r!=CTL[2]||m!=CTL[3]);
-  unsigned c=aux&0xfff;unsigned long t=((unsigned long)hi<<32|lo)-(m&&c<56?CTL[40+c]:0);   // less what tests say (PK_SKEW), else 0
+// One read: the shared word, then the clock, of the counter or the kernel's. With the word read first, a value that the processes read
+// was not ahead of the clock by more than the CPUs' counters differ, so one that is more than AHEAD ahead was written by somebody else
+// and counts for nothing. A word read after the clock may be ahead by as long as this thread was stopped in between, and be right: so
+// when the word has changed under us, all is read again, in the same order.
+static inline unsigned long once(unsigned long*l,unsigned long*m){
+  unsigned lo,hi,aux=0;unsigned long b,z,r;*l=VVAR[1]?__atomic_load_n(LAST,__ATOMIC_ACQUIRE):0;
+  do{b=CTL[0];z=CTL[1];r=CTL[2];*m=CTL[3];
+    if(*m)asm volatile("rdtscp":"=a"(lo),"=d"(hi),"=c"(aux)::"memory");else asm volatile("lfence\n rdtsc":"=a"(lo),"=d"(hi)::"memory");
+  }while(z!=CTL[1]||b!=CTL[0]||r!=CTL[2]||*m!=CTL[3]);
+  unsigned c=aux&0xfff;unsigned long t=((unsigned long)hi<<32|lo)-(*m&&c<56?CTL[40+c]:0);   // less what tests say (PK_SKEW), else 0
   // Once a thread of the machine ran on a CPU that was not measured, its kernel's clock (which counts the work of calls too) and the
   // counters of the others all go through the most, in all its processes at once.
-  if(m==1&&VVAR[1]&&*SEEN)m=2;
-  if(m>=3||(m&&(c>=CPUS||!(CTL[32+c/64]>>(c%64)&1)))){
-    if(m<3&&VVAR[1]){*SEEN=1;m=2;}
-    struct ts k;fall(228,1,(long)&k);return most(k.s*1000000000ul+k.n,l,m);}
-  if(m==2)t-=CTL[96+c];
-  return most(z+(unsigned long)((unsigned __int128)(t-b)*r>>32),l,m);
+  if(*m==1&&VVAR[1]&&*SEEN)*m=2;
+  if(*m>=3||(*m&&(c>=CPUS||!(CTL[32+c/64]>>(c%64)&1)))){
+    if(*m<3&&VVAR[1]){*SEEN=1;*m=2;}
+    struct ts k;fall(228,1,(long)&k);return k.s*1000000000ul+k.n;}
+  if(*m==2)t-=CTL[96+c];
+  return z+(unsigned long)((unsigned __int128)(t-b)*r>>32);
+}
+static inline unsigned long mono(void){
+  for(;;){unsigned long l,m,n=once(&l,&m);
+    if(m!=2||!VVAR[1]||(l>n&&l-n>=AHEAD))return n;
+    if(l>=n)return l;
+    if(__atomic_compare_exchange_n(LAST,&l,n,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return n;}
 }
 int __vdso_clock_gettime(int id,struct ts*t){
   unsigned long n;

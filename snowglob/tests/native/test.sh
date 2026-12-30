@@ -194,6 +194,8 @@ machines) for w in timers gone ticks snap early busy clock; do o=$(t 0 "machines
     t 0 "machines that rest without threads: the clock where CPUs count differently" env PK_SKEW=50 $PK rest $R clock
     t 0 "machines that rest without threads: the clock where CPUs count differently, between processes" env PK_SKEW=50 $PK rest $R clock forks
     t 0 "machines that rest without threads: the clock where the CPUs grow, and count differently" env PK_GROW=1 PK_SKEW=50 $PK rest $R clock
+    # A process may write the word that the machine's processes share for their clock: no read takes what is far ahead.
+    t 0 "machines that rest without threads: the clock while a thread writes its shared word" env PK_CLAMP=1 $PK rest $R clock tamper
     # A thread that was woken and does not run yet is no thread for the next one; and machines that compute may have all threads there are. Both waited for ever once.
     for e in PK_DROWSY=600 PK_CREW=1 PK_CREW=2; do t 0 "machines that compute leave room for others, $e" env $e $PK rest $R busy; done
     t 0 "time goes on while a sleeping machine is copied again and again" $PK rest $R still
