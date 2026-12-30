@@ -115,7 +115,7 @@ pub fn restrict(
     // directory. Landlock governs only opens made after it, and our allowlist keeps ftruncate/pwrite/fallocate for our own
     // files, so such an inherited descriptor would otherwise stay writable under both walls. A writable regular file on
     // 0/1/2 (an operator's `snowglob serve > log`) is reopened append-only, not closed.
-    match crate::sandbox::shut_strays(writable) {
+    match crate::sandbox::Started::at_start().and_then(|at| crate::sandbox::shut_strays(writable, at)) {
         Ok(s) if s.closed > 0 || !s.appended.is_empty() || !s.left.is_empty() => eprintln!(
             "snowglob: before locking, closed {} inherited file descriptor(s) outside the data directory; reopened append-only {:?}; left {:?}",
             s.closed, s.appended, s.left
