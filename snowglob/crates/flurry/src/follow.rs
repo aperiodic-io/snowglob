@@ -334,28 +334,34 @@ mod tests {
     /// process runs again, `catch_up` takes both from it: it would read another file's page, or the copy's.
     #[test]
     fn a_frame_that_is_somebody_elses_now_is_unmapped() {
-        let (mut fs, mut mm) = (Fs::new(), Mm::new());
-        let root = snowglob_fs::Cred::root();
-        let (ino, other) = (fs.create(1, b"f", 0o644, &root).unwrap(), fs.create(1, b"g", 0o644, &root).unwrap());
-        fs.write_at(ino, 0, &[1; 2 * 4096]).unwrap();
-        mm.insert(Vma { start: VA, end: VA + 2 * 4096, ino, off: 0, shm: 0, prot: R, flags: SHARED }, &mut fs).unwrap();
-        let mut cpu = Cpu::new();
-        cpu.shadow.seen = Seen::of(&fs);
-        for i in 0..2 {
-            cpu.shadow.put(PAGE + i, &HostPage { ptr: fs.page_ptr(ino, i).unwrap(), writable: false, exec: false });
-        }
-        let frame = |fs: &Fs, ino, i| fs.map_of(ino).and_then(|m| m.get(i)).map(|f| f.index());
-        let was = cpu.shadow.entry(PAGE).unwrap().0;
-        fs.punch_hole(ino, 0, 4096).unwrap();
-        fs.write_at(other, 0, &[2; 4096]).unwrap();
-        assert_eq!(frame(&fs, other, 0), Some(was), "control: the other file has the frame now");
-        fs.write_at(ino, 0, &[3; 4096]).unwrap();
-        let was = cpu.shadow.entry(PAGE + 1).unwrap().0;
-        let copy = snowglob_flake::at_rest(|| fs.clone());
-        fs.write_at(ino, 4096, &[4; 4096]).unwrap();
-        assert_eq!(frame(&copy, ino, 1), Some(was), "control: the copy has the old frame");
-        catch_up(&mut mm, &fs, &mut cpu);
-        let left = [PAGE, PAGE + 1].map(|p| cpu.shadow.entry(p).is_some());
+        // Other tests take frames from the same arena meanwhile: until the other file has the one given back, from the start.
+        let attempt = || {
+            let (mut fs, mut mm) = (Fs::new(), Mm::new());
+            let root = snowglob_fs::Cred::root();
+            let (ino, other) = (fs.create(1, b"f", 0o644, &root).unwrap(), fs.create(1, b"g", 0o644, &root).unwrap());
+            fs.write_at(ino, 0, &[1; 2 * 4096]).unwrap();
+            mm.insert(Vma { start: VA, end: VA + 2 * 4096, ino, off: 0, shm: 0, prot: R, flags: SHARED }, &mut fs).unwrap();
+            let mut cpu = Cpu::new();
+            cpu.shadow.seen = Seen::of(&fs);
+            for i in 0..2 {
+                cpu.shadow.put(PAGE + i, &HostPage { ptr: fs.page_ptr(ino, i).unwrap(), writable: false, exec: false });
+            }
+            let frame = |fs: &Fs, ino, i| fs.map_of(ino).and_then(|m| m.get(i)).map(|f| f.index());
+            let was = cpu.shadow.entry(PAGE).unwrap().0;
+            fs.punch_hole(ino, 0, 4096).unwrap();
+            fs.write_at(other, 0, &[2; 4096]).unwrap();
+            if frame(&fs, other, 0) != Some(was) {
+                return None;
+            }
+            fs.write_at(ino, 0, &[3; 4096]).unwrap();
+            let was = cpu.shadow.entry(PAGE + 1).unwrap().0;
+            let copy = snowglob_flake::at_rest(|| fs.clone());
+            fs.write_at(ino, 4096, &[4; 4096]).unwrap();
+            assert_eq!(frame(&copy, ino, 1), Some(was), "control: the copy has the old frame");
+            catch_up(&mut mm, &fs, &mut cpu);
+            Some([PAGE, PAGE + 1].map(|p| cpu.shadow.entry(p).is_some()))
+        };
+        let left = (0..100).find_map(|_| attempt()).expect("control: in 100 tries the other file never had the frame given back");
         assert_eq!(left, [false; 2], "still mapped, at the other file's frame and at the copy's: {left:?}");
     }
     /// The control of the test above: with every page kept (PK_KEEPSTALE=1), it notices both.
