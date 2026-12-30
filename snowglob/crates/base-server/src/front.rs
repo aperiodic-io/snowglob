@@ -222,9 +222,22 @@ impl Front {
             return;
         }
         self.room.look_host();
-        for v in self.views(None) {
-            if hear(&v.tell, &v.said, self.cap) {
+        // Look at every worker on its own slot, and clear the slot of one that is gone: the link and
+        // the status file stay open otherwise until the tenant comes back, which may never happen.
+        // Every dead worker keeps three descriptors that everybody else needs. The locks are taken
+        // in the order of `give` (the worker before the view), one slot at a time.
+        {
+            let slots: Vec<Arc<Slot>> = lock(&self.workers).values().cloned().collect();
+            for slot in slots {
+                let mut w = lock(&slot.w);
+                let mut view = lock(&slot.view);
+                let Some(v) = view.as_ref() else { continue };
+                if !v.gone.load(Relaxed) && !hear(&v.tell, &v.said, self.cap) {
+                    continue;
+                }
                 v.gone.store(true, Relaxed);
+                *view = None;
+                *w = None;
             }
         }
         let views = self.views(None);
