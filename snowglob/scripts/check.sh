@@ -246,6 +246,8 @@ fuzz() { fuzz/run-memmodel.sh 20; }
 ordering() { CARGO_BUILD_JOBS=$J scripts/ordering.sh; }
 # The static one where it was built, as it is shipped: only that runs in an empty directory tree.
 restricted() {
+    # docs/PORTING.md names it, but it was never brought into this tree: say so, as for queue-test.py, instead of "not found".
+    [ -f scripts/restricted.sh ] || { echo "NOT RUN: scripts/restricted.sh: not in this tree"; return $SKIPPED; }
     local s=target/x86_64-unknown-linux-musl/release/snowglob
     [ -x $s ] || { s=target/release/snowglob; echo "skipped: the static program, it was not built"; }
     scripts/restricted.sh $s
