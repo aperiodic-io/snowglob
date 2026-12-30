@@ -935,6 +935,44 @@ impl Wal {
         }
         ok
     }
+    /// `note` for a new segment: until it is written nobody is told that the segment holds their records, as while the log can't be
+    /// written (`insist`). False: the log stops.
+    fn witness(&self, pos: u64) -> bool {
+        if self.note(pos, self.first()) {
+            return true;
+        }
+        let since = Instant::now();
+        say!(
+            "",
+            "log",
+            "snowglob: the end of the log in {} cannot be noted in {END_NAME}. It is tried again until it works; nothing is acknowledged meanwhile",
+            self.dir.display()
+        );
+        let mut pause = 20;
+        loop {
+            *lock(&self.failing) = Some((since, format!("{END_NAME} cannot be written")));
+            self.failed.store(true, Release);
+            drop(lock(&self.st));
+            self.done.notify_all();
+            let g = lock(&self.st);
+            if g.stop {
+                return false;
+            }
+            drop(self.work.wait_timeout(g, Duration::from_millis(pause)));
+            pause = (pause * 2).min(500);
+            if self.note(pos, self.first()) {
+                self.failed.store(false, Release);
+                *lock(&self.failing) = None;
+                say!(
+                    "",
+                    "log is well again",
+                    "snowglob: the end of the log can be noted again after {:.1} s: it goes on",
+                    since.elapsed().as_secs_f64()
+                );
+                return true;
+            }
+        }
+    }
     fn first(&self) -> u64 {
         lock(&self.segs).keys().next().copied().unwrap_or(0)
     }
@@ -999,8 +1037,8 @@ impl Wal {
             self.syncs.fetch_add(1, Relaxed);
             self.sync_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
             // The file can be lost as a whole, with every mark that would prove it. Said before anybody is told; once for each file.
-            if std::mem::take(&mut fresh) {
-                self.note(pos, self.first());
+            if std::mem::take(&mut fresh) && !self.witness(pos) {
+                return;
             }
             quiet = Instant::now();
             spare.clear();
@@ -1598,6 +1636,33 @@ mod tests {
         w.retire(ends[2]);
         w.stop();
         assert!(lose_first("beginning-3"));
+        fs::remove_dir_all(d).unwrap();
+    }
+    /// The witness of a new segment is written before anybody is told that it holds their records: without it a segment lost as a
+    /// whole would look like the end of the log, and what was acknowledged in it would be gone without a word. While it can't be
+    /// written nothing is acknowledged; once it can, it goes on.
+    #[test]
+    fn nothing_is_acknowledged_in_a_segment_without_its_witness() {
+        let d = tmp("no-witness");
+        let w = Wal::open(&d, 0, 1).unwrap();
+        assert!(w.commit(w.append(&[1; 100])));
+        fs::remove_file(d.join(END_NAME)).unwrap();
+        fs::create_dir(d.join(END_NAME)).unwrap();
+        let lsn = w.append(&[2; 100]);
+        let acknowledged = w.commit(lsn);
+        fs::remove_dir(d.join(END_NAME)).unwrap();
+        assert!(!acknowledged, "acknowledged in a segment that nothing proves");
+        let t = Instant::now();
+        while !w.commit(lsn) {
+            assert!(t.elapsed() < Duration::from_secs(10), "not again once the witness can be written");
+        }
+        let c = tmp("no-witness-copy");
+        copy_all(&d, &c);
+        let (_, last) = segments(&c).unwrap().into_iter().rfind(|(_, p)| fs::metadata(p).unwrap().len() > 100).unwrap();
+        fs::remove_file(last).unwrap();
+        assert!(scan(&c, |_, _| ()).is_err_and(|e| e.to_string().contains("damaged")), "a lost segment is not noticed");
+        fs::remove_dir_all(c).unwrap();
+        w.stop();
         fs::remove_dir_all(d).unwrap();
     }
     /// The last segment can be gone as a whole, right after a crash, and with it every mark that could prove it.
