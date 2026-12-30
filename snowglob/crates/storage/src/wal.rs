@@ -139,8 +139,8 @@ pub fn cannot_read(p: &Path, e: &io::Error) -> io::Error {
 pub const PATIENCE: Duration = Duration::from_secs(5);
 /// How much waits in memory at most.
 const BUFFER: usize = 64 << 20;
-/// How much of what one key placed may wait in memory before it waits for its own to be durable. Others' acknowledgements wait
-/// for no more of its records than this, one image of it that was begun, and the batch the disk writes at the moment.
+/// How much of what one key placed may wait in memory before it waits for its own to be durable, at most half of what may wait at all
+/// (`Wal::share`). Others' acknowledgements wait for no more of its records than this, one image of it that was begun, and the batch the disk writes at the moment.
 const SHARE: u64 = 8 << 20;
 
 /// The keys of which one session places at the moment.
@@ -295,7 +295,7 @@ impl Log for Wal {
         drop(busy);
         let turn = Turn(Some((self.turns.clone(), who)));
         if let Some((end, bytes)) = lock(&self.owners).get(&who).copied() {
-            if bytes > SHARE && self.durable() < end && !lock(&self.st).ending {
+            if bytes > self.share() && self.durable() < end && !lock(&self.st).ending {
                 // A disk that fails says so to whoever waits for its acknowledgement; here only the flood waits.
                 let _ = self.commit(end);
             }
@@ -636,6 +636,11 @@ impl Wal {
         self.most.store(bytes.clamp(1 << 20, BUFFER), Relaxed);
         drop(g);
         self.done.notify_all();
+    }
+    /// What one key may place before it waits for its own: `SHARE`, and no more than half of what may wait in memory, so that one key
+    /// never fills it (a_key_fills_no_more_than_its_share_of_a_small_buffer).
+    fn share(&self) -> u64 {
+        SHARE.min(self.most() as u64 / 2)
     }
     /// The control of a test (PK_WHOLEBUFFER=1): `BUFFER`, whatever it was given, as before.
     fn most(&self) -> usize {
@@ -1274,6 +1279,56 @@ mod tests {
         );
         assert!(flooded > 100, "the control: it flooded, {flooded} MiB");
         assert!(ahead <= FLOOD_AHEAD, "another writer waited for {} KiB ahead of it, {slowest:?}", ahead >> 10);
+    }
+    /// The share of a key fits in what may wait in memory. Given 4 MiB (a server behind a front), one key with the fixed share of 8 MiB
+    /// placed until the whole buffer was its own, and everybody else's records waited for room behind it. Its share is now half of what
+    /// may wait, so no more than that and one of its records waits in memory for it.
+    #[test]
+    fn a_key_fills_no_more_than_its_share_of_a_small_buffer() {
+        let _alone = lock(&FLOODS);
+        let d = tmp("smallshare");
+        let w = Wal::open(&d, 0, 64 << 20).unwrap();
+        w.hold_at_most(4 << 20);
+        // A slow disk: 10 ms for each write.
+        w.set_hook(|| std::thread::sleep(Duration::from_millis(10)));
+        let over = Arc::new(AtomicBool::new(false));
+        let flood = {
+            let (w, over) = (w.clone(), over.clone());
+            std::thread::spawn(move || {
+                while !over.load(SeqCst) {
+                    let _turn = w.my_turn(1);
+                    let end = w.append(&[3u8; 128 << 10]);
+                    w.placed(1, end, 128 << 10);
+                }
+            })
+        };
+        let (mut most, t) = (0, std::time::Instant::now());
+        while t.elapsed() < Duration::from_millis(600) {
+            most = most.max(lock(&w.st).buf.len());
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        over.store(true, SeqCst);
+        flood.join().unwrap();
+        w.stop();
+        fs::remove_dir_all(&d).unwrap();
+        assert!(most > 1 << 20, "the control: it flooded, {most} bytes waited");
+        assert!(most <= (2 << 20) + (256 << 10), "{} KiB of one key waited in memory, with 4 MiB given", most >> 10);
+    }
+    /// The control of the test above: without a share for each key (PK_ONEBUFFER=1) it notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_key_over_its_share_of_a_small_buffer_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_ONEBUFFER", "1");
+            }
+            let out = c.args(["--exact", "wal::tests::a_key_fills_no_more_than_its_share_of_a_small_buffer"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("of one key waited in memory"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     /// Review 3's: the flood comes from ten sessions of one key, which share one share (keep.rs asks by the key's number).
     #[test]
