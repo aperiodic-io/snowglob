@@ -104,7 +104,7 @@ pub fn restrict(
     // State that is made the first time it is asked for, with calls that the threads which run guests or read clients won't have
     // (`sandbox::guest_thread`): made now, for the whole process.
     crate::util::spin_budget();
-    crate::api::hostname();
+    crate::api::backend_id();
     let ca = std::env::var_os("SSL_CERT_FILE").map(PathBuf::from);
     // Read while every file still may be: a helper that fetches an image gets them from us (`pull::fetch`).
     snowglob_mold::operator_roots();
