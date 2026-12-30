@@ -364,6 +364,43 @@ fn what_is_gone_is_refused_with_a_word() {
         assert!(!dir.exists(), "{a:?}");
     }
 }
+/// `--store tree` is experimental, outside of what the storage contract promises for 1.0 (the owner's decision of 30 December 2026):
+/// whoever starts it is told so at the start, and `--help` says it. The control: with `--store files` and without `--store`, it is not
+/// said.
+#[test]
+fn the_tree_store_says_it_is_experimental() {
+    let dir = std::env::temp_dir().join(format!("snowglob-tree-says-{}", std::process::id()));
+    let warn = "experimental: not covered by the storage contract's promises for 1.0";
+    // Also when an assertion fails: a store left behind holds its disk.
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _gone = Gone(dir.clone());
+    for (store, said) in [(Some("tree"), true), (Some("files"), false), (None, false)] {
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = dir.join("data");
+        let mut c = Command::new("timeout");
+        c.args(["3", env!("CARGO_BIN_EXE_snowglob"), "serve", "--listen", "127.0.0.1:0", "--data", data.to_str().unwrap()]);
+        if let Some(s) = store {
+            c.args(["--store", s]);
+        }
+        // A tree takes a quarter of the free disk unless told otherwise.
+        if store == Some("tree") {
+            c.args(["--store-mib", "64"]);
+        }
+        let o = c.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &dir).output().unwrap();
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(e.contains(warn) && e.contains("--store tree"), said, "{store:?}: {:?} {e}", o.status);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let o = Command::new(env!("CARGO_BIN_EXE_snowglob")).arg("--help").output().unwrap();
+    let help = String::from_utf8_lossy(&o.stdout);
+    let line = help.lines().find(|l| l.contains("--store files|tree")).unwrap_or_default();
+    assert!(line.contains("tree is experimental"), "--help: {line:?}");
+}
 /// `--durability replay` kept what went into a machine and ran it again. No engine can do that any more, so such a directory is refused by
 /// name and left alone: ignoring its records would lose what was acknowledged. The control: without them it is read.
 #[test]

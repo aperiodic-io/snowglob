@@ -3,6 +3,12 @@
 Found by use and not fixed. Security problems are in [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) instead. Each entry says what happens, how to reproduce it, and on which commit;
 where no second reproduction is recorded, start by reproducing. Remove an entry when its fix is pushed.
 
+## Store `tree` is experimental (30 December 2026, by decision)
+
+The owner's decision of 30 December 2026: `--store tree` is outside of what [STORAGE_CONTRACT.md](STORAGE_CONTRACT.md) promises for 1.0 and may be
+removed. The server says so at the start, and `--help` says it. Its entries below stay open; new work, such as fairness between tenants and limits of
+memory, is for `--store files` only. Test: `the_tree_store_says_it_is_experimental` in `crates/base-server/tests/server_store.rs`.
+
 ## Differences from Linux that the upstream suites found (29 December 2026, main 4e64370, open)
 
 `tests/upstream/run.py` runs the same tests natively and in snowglob. Each case below passes natively and fails in snowglob. None of them answers

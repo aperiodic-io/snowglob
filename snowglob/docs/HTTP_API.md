@@ -131,6 +131,9 @@ of the server or a loss of power.** Not everything that somebody saw is acknowle
 | `acked` | as with `delta` | usually the last **1 s**, more while the store is busy, but never more than without the `fsync`: the answer is sent at once, before that state is stored |
 | `off` | everything since the server started | everything since the server started |
 
+`--store tree` is experimental: outside of the promises for 1.0, and it may be removed (`docs/STORAGE_CONTRACT.md` of the source). The server says so at the
+start; `--store files`, the default, is what is promised.
+
 `acked` is for services that are rebuilt or retried after a crash anyway, a web app, a cache, a test's database: a commit of a
 database that syncs before it answers, Postgres with its defaults, took 0.06 ms instead of 2.2 ms with `delta` (native 0.11 to 0.35 ms;
 on one host with 4 CPUs, 29 December 2026, `bench/syncs.py` in the repository). What the API answers waits for the store as with `delta`, an `exec` or `rpc`, the end of a stream and a read of a file included. Streamed output before that
