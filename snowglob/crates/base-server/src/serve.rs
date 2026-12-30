@@ -242,9 +242,12 @@ impl Unix {
             if libc::fchmod(s.as_raw_fd(), 0o600) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            // It takes the place of a socket that is left, and of nothing else.
+            // It takes the place of a socket that is left, and of nothing else: not of one that a server answers on, which is checked
+            // before the data directory's lock, so a second start with the same name ends on EADDRINUSE and the first keeps it.
             use std::os::unix::fs::FileTypeExt;
-            if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_socket()) {
+            if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_socket())
+                && std::os::unix::net::UnixStream::connect(p).is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
+            {
                 let _ = std::fs::remove_file(p);
             }
             // Named now, before the walls, which then need give no right to make files where it is. Until it listens a client is refused.
@@ -491,6 +494,15 @@ mod tests {
             }
         }
     }
+    /// `restrict` sets SIGCHLD to SIG_IGN for the server and front roles, so a helper that ends
+    /// is reaped by the kernel at once and no zombie stays. Without that, every helper the
+    /// server starts and never waits for (the zygote, the pull-starter, the front-starter, the
+    /// outbound launcher) stays a zombie after it ends, and over many restarts the process
+    /// table fills up until no new process can be started.
+    ///
+    /// The control takes the setting away and must find a zombie: a test that cannot find one
+    /// proves nothing. Both halves run in a process of their own, since the signal handler is
+    /// process-wide and the other tests wait for their own children.
     #[test]
     fn the_server_reaps_its_children() {
         const ALONE: &str = "SNOWGLOB_TEST_REAP";

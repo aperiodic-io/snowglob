@@ -364,3 +364,45 @@ fn the_socket_answers_behind_the_walls_and_after_a_crash() {
         assert!(ready(&at).starts_with("{\"ready\":true"), "{}", log_of(&s.dir));
     }
 }
+
+/// A second start with the same `--socket` and data directory leaves the socket of the server that runs alone: it fails on the data
+/// directory, which another server has, and the socket still answers that one. The name of a socket that answers is nobody's to take.
+#[test]
+fn a_second_start_leaves_the_socket_of_the_server_that_runs() {
+    use std::io::BufRead;
+    let mut s = Server::new("socket-second", "delta");
+    let at = s.dir.with_extension("sock");
+    let _ = std::fs::remove_file(&at);
+    let ready = |at: &std::path::Path| -> std::io::Result<String> {
+        let c = std::os::unix::net::UnixStream::connect(at)?;
+        c.set_read_timeout(Some(std::time::Duration::from_secs(20)))?;
+        let mut line = String::new();
+        std::io::BufReader::new(c).read_line(&mut line)?;
+        Ok(line)
+    };
+    s.crash();
+    let a = at.clone();
+    s.restart_with(|c| {
+        c.env("FAKE_SOCKET", &a);
+    });
+    assert!(ready(&at).unwrap().starts_with("{\"ready\":true"), "{}", log_of(&s.dir));
+    // The same data and socket, another port, as a second start by mistake.
+    let log = std::fs::File::options().append(true).open(s.dir.with_extension("log")).unwrap();
+    let mut second = std::process::Command::new(Server::binary())
+        .arg(&s.dir)
+        .arg(free_port().to_string())
+        .arg("delta")
+        .env("FAKE_SOCKET", &at)
+        .stdout(std::process::Stdio::null())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    let t = std::time::Instant::now();
+    while second.try_wait().unwrap().is_none() {
+        // It waits up to 30 s for the other to end.
+        assert!(t.elapsed().as_secs() < 60, "a second server on the same data directory runs");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let now = ready(&at);
+    assert!(now.as_ref().is_ok_and(|l| l.starts_with("{\"ready\":true")), "the server that runs lost its socket: {now:?}");
+}
