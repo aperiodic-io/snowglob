@@ -3,7 +3,7 @@
 
 OLD and NEW are `snowglob` programs, DIR is for data; an image store of earlier runs in DIR/blobs is used again. The old one stores a session
 with a Python that remembers a number, files, a snapshot and a copy, and ends: in order, or killed. The new one has to know all of it, and
-so does the old one afterwards. JIT is a program from before the engines for RISC-V were taken out, built as was the default
+so does the old one afterwards, or it refuses what the new one wrote and changes no file (a kind of record it doesn't know). JIT is a program from before the engines for RISC-V were taken out, built as was the default
 then: the new one must refuse its directories without a change, and it must be able to go on with them itself."""
 import hashlib, json, os, re, shutil, signal, socket, subprocess, sys, time, urllib.error, urllib.request
 
@@ -72,6 +72,21 @@ class Server:
         self.p.wait(120)
 
 
+def wait_end(s, patience=60):
+    """Whether the server ends by itself before it is ready: it refused the directory."""
+    end = time.time() + patience
+    while time.time() < end:
+        if s.p.poll() is not None:
+            return True
+        try:
+            if s.api("GET", "/templates/default")["template"]["status"] == "ready":
+                return False
+        except (urllib.error.URLError, ConnectionError):
+            pass
+        time.sleep(0.1)
+    return False
+
+
 def make(s):
     s.api("POST", "/sessions", {"session_id": "a"})
     s.py("a", "import builtins, os; builtins.n = 41; open('/work/f', 'w').write('one'); r, w = os.pipe(); builtins.p = (r, w); os.write(w, b'in the pipe')")
@@ -106,18 +121,30 @@ for store in ("files", "tree"):
     for how in (signal.SIGTERM, signal.SIGKILL):
         args = ["--store", store, "--durability", "delta"] + (["--store-mib", "2048"] if store == "tree" else [])
         d = case(f"up-{store}-{how.name}", args, how)
+        wrote = []
         for who, program in (("new", NEW), ("old", OLD)):
-            s = Server(program, d, args).ready()
+            before = files(d)
+            s = Server(program, d, args)
+            if who == "old" and wait_end(s):
+                # A log with records of a kind it doesn't know, such as the images of what changed (`rec::DELTA`) for an old one
+                # from before them: refused, and nothing changed.
+                now = files(d)
+                assert "Nothing was changed" in s.text() and now == before, [k for k in {**now, **before} if now.get(k) != before.get(k)]
+                print(f"ok   {store}, {how.name}: the old one refuses what the new one wrote, and changes nothing:", s.text().strip().split("\n")[-1][:160], flush=True)
+                continue
+            s.ready()
             look(s)
             s.sh("a", f"echo {who} >> who")
+            wrote.append(who)
             s.end(how)
         s = Server(NEW, d, args).ready()
-        assert s.sh("a", "cat who") == "new\nold", "what one of the two wrote is missing"
+        assert s.sh("a", "cat who") == "\n".join(wrote), "what one of the two wrote is missing"
         s.api("POST", "/sessions/a/checkout", {"name": "before"})
         assert s.sh("a", "cat f; ls who 2>/dev/null || echo; md5sum -c sum") == "one\nbig: OK", "the snapshot"
         assert s.py("a", "import builtins; print(builtins.n)") == "41", "the memory of the snapshot"
         s.end(signal.SIGKILL)
-        print(f"ok   {store}, {how.name}: the new one goes on with it, then the old one, then the new one", flush=True)
+        then = "then the old one, " if "old" in wrote else ""
+        print(f"ok   {store}, {how.name}: the new one goes on with it, {then}then the new one", flush=True)
         shutil.rmtree(d)
 # A directory of the engines for RISC-V: refused by both ways to keep a session, however the server ended, and left as it was.
 if JIT:

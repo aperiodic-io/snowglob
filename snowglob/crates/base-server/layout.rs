@@ -261,6 +261,10 @@ const SAME: &[(u64, u64)] = &[
     (0x5ece_7fe5_86d8_f5cb, 0xb008_aa86_7d3b_c1d1),
     // The rename for the publication: the crates' names stand in what is hashed.
     (0xd47a_906a_abff_9b2b, 0xb008_aa86_7d3b_c1d1),
+    // 30 December 2026: images of what changed (`rec::DELTA`), and the codec of the machine against the state of the last image. All
+    // that the version before reads is written as before, byte for byte: checkpoints, templates, IMAGE records. DELTA is a kind it
+    // doesn't know, so it refuses a log that has one and changes nothing (tests/upgrade.py).
+    (0x57b8_73f9_a943_2ed8, 0xb711_2d2c_18cf_d209),
 ];
 /// The name of a layout.
 #[allow(dead_code)]
