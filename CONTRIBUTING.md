@@ -52,7 +52,8 @@ What is proven, and how to run it: [verify/README.md](snowglob/verify/README.md)
 ## Security
 
 * Whoever writes a mechanism doesn't clear it. Anything a guest can touch is attacked by somebody else, by reading and by running, before it reaches the main branch. For outside contributors: the maintainers attack and clear.
-* A clearance holds for the commit that was attacked. Moved onto another base, or joined with another feature, the mechanism is looked at again: two sound parts have made a hole together.
+* A clearance holds for the change that was attacked: the pull request's net change, what its squash puts on main (`git patch-id --stable` of `git diff <merge-base with main>..<head>`). Rebasing the pull request or merging main into it keeps the clearance; any other change of the pull request needs a new one. Joined with another feature, the mechanism is looked at again: two sound parts have made a hole together.
+* **A clearance lives on the pull request**, as a comment of a reviewer with the line `cleared <head> against <base> by review` (a line relayed for a reviewer who can't write here says so: "relayed from review 3"). Only comments of the owner, a member or a collaborator count. The check `review` ([scripts/review.py](snowglob/scripts/review.py), as it is on main) names the commits that need review, and passes when a line covers the net change; tests, docs, CI and comments alone need none. Lines of `clearances.txt` from before stay valid while the switch lasts.
 * A new shortcut (an answer without a stop, a shared page, a reused process) lists what takes it back. **What the list doesn't name counts as a danger**, never as harmless.
 * A new system call says what it does in namespaces: whose pid, uid and gid does it take and return, and with whose rights?
 * A security fix goes before everything else and gets a test that stays.
