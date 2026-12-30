@@ -102,11 +102,11 @@ struct Knobs {
 }
 fn knobs() -> (&'static Knobs, ()) {
     static K: OnceLock<Knobs> = OnceLock::new();
-    let read = |n: &str| snowglob_flake::switch(n).ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let read = |v: Result<String, _>| v.ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     let k = K.get_or_init(|| Knobs {
-        skew: if cfg!(feature = "hostile") { read("PK_SKEW") } else { 0 },
-        noclamp: cfg!(feature = "hostile") && read("PK_NOCLAMP") == 1,
-        clamp: read("PK_CLAMP") == 1,
+        skew: if cfg!(feature = "hostile") { read(snowglob_flake::switch("PK_SKEW")) } else { 0 },
+        noclamp: cfg!(feature = "hostile") && read(snowglob_flake::switch("PK_NOCLAMP")) == 1,
+        clamp: read(snowglob_flake::switch("PK_CLAMP")) == 1,
     });
     (k, ())
 }
