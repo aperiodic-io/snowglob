@@ -71,8 +71,9 @@ Clients on the host itself appear to the guest as `10.0.2.2`, never as loopback,
 loopback without a password.
 
 `samples` lists up to 16 shell commands that sessions of the template will often run. The server runs them on
-copies of the machine that it throws away, only to have their code compiled. The shell and Python always get
-some samples. This happens again in the background after a restart, because compiled code is not stored.
+copies of the machine that it throws away, to warm shared file pages and host caches before similar client work.
+The shell and Python always get some samples. This happens again in the background after a restart, because those
+host caches are not stored.
 
 Forks have their own random numbers, and so has a session after `undo` and `checkout`: what it drew in the time that was taken back
 may be known outside and does not come again. Only `exact` forks repeat everything; they answer `shared_secrets: true`.
