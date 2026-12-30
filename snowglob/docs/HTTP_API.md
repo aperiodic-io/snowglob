@@ -305,7 +305,7 @@ don't exist; `/v1` is the same either way.
 
 First run prints an admin token (also stored hashed); `snowglob keys admin LABEL` makes another. There is no external sign-in.
 
-A key **may manage** its tenant, or not. One that may signs in here, sees the tenant's keys, and builds and deletes templates; making and revoking keys also needs the admin token. Admin tokens may. Other keys may only if they were made so: `"manage": true` in `POST keys`, or `snowglob keys manager LABEL`; `snowglob keys add LABEL` and `POST keys` without it make keys that may not, which do everything else as before (sessions, commands, files, the list of templates) and get 403 here and for template changes. Keys in a key file from before this existed may, until the operator writes `"manage": false` into their entry.
+A key **may manage** its tenant, or not. One that may signs in here, sees the tenant's keys, and builds and deletes templates; making and revoking keys also needs the admin token. Admin tokens may. So may the API key that the server prints at its first start. Other keys may only if they were made so: `"manage": true` in `POST keys`, or `snowglob keys manager LABEL`; `snowglob keys add LABEL` and `POST keys` without it make keys that may not, which do everything else as before (sessions, commands, files, the list of templates) and get 403 here and for template changes. Keys in a key file from before this existed may, until the operator writes `"manage": false` into their entry.
 
 | method and path | body | reply |
 |---|---|---|

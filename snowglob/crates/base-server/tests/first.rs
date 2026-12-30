@@ -103,6 +103,10 @@ fn the_start_says_what_runs_and_how_the_template_ended() {
     assert!(l.contains("127.0.0.1:1"), "{l}");
     s.says(&["API key: sg_"], 10);
     assert!(s.0.try_wait().unwrap().is_none());
+    // It is the operator's own and does all that a newcomer does: templates too.
+    let o = Command::new(SNOWGLOB).args(["keys", "list", "--data"]).arg(&dir).output().unwrap();
+    let list = String::from_utf8(o.stdout).unwrap();
+    assert!(list.lines().any(|l| l.ends_with("first run") && l.contains(" manager ")), "{list}");
     // The key was shown once. Next time the way to another one is.
     drop(s);
     Server::start(&dir, "127.0.0.1:0").says(&["snowglob keys add"], 10);
