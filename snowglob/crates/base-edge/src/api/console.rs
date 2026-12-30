@@ -1,5 +1,5 @@
 //! The console's own requests: signing in and out, keys, the playground, bursts, and the address of the console.
-use super::{body, text, Fail};
+use super::{body, fail, text, Fail};
 use crate::json::J;
 
 /// The token of `POST /api/console/login`, if the body has one as a string.
@@ -13,7 +13,17 @@ pub fn token(b: &J) -> Option<&str> {
 }
 /// The label of a new key: at most 80 characters, `default` if there is none.
 pub fn key_label(b: &[u8]) -> Result<String, Fail> {
-    Ok(body(b, &["label"])?.get("label").str().unwrap_or("default").chars().take(80).collect())
+    key_ask(b).map(|k| k.0)
+}
+/// The label of a new key, and whether it may manage its tenant (`"manage": true`; without it, it doesn't).
+pub fn key_ask(b: &[u8]) -> Result<(String, bool), Fail> {
+    let j = body(b, &["label", "manage"])?;
+    let manage = match j.get("manage") {
+        J::Null => false,
+        J::Bool(m) => *m,
+        _ => return fail(400, "'manage' must be true or false"),
+    };
+    Ok((j.get("label").str().unwrap_or("default").chars().take(80).collect(), manage))
 }
 /// Code for the playground, and the session it runs in: one for this request only if none is named.
 /// Code for the playground, and the session it runs in: one for this request only if none is named. The fields are private: only

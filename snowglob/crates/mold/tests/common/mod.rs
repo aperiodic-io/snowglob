@@ -181,7 +181,15 @@ pub fn lookup(st: &Store, path: &str) -> Reply {
 
 pub fn request(host: &str) -> PullRequest {
     let mut r = PullRequest::new(format!("{host}/a/b:t"));
-    r.net = NetPolicy { registries: None, allow_private: true, proxy_guards: false, plain_http: true, docker_mirror: None, roots: None };
+    r.net = NetPolicy {
+        registries: None,
+        allow_private: true,
+        proxy_guards: false,
+        plain_http: true,
+        docker_mirror: None,
+        roots: None,
+        private_origins: vec![],
+    };
     r.timeout = Some(std::time::Duration::from_secs(30));
     r
 }

@@ -160,7 +160,7 @@ fn key(dir: &std::path::Path) -> String {
 }
 fn key_of(dir: &std::path::Path, tenant: &str) -> String {
     let a = Auth::open(Some(dir), tenant, Limits { rps: 1e6, burst: 1e6, in_flight: 64, max_keys: 5 }).unwrap();
-    let key = a.add("t", false, None).0;
+    let key = a.add_with("t", false, true, None).0;
     a.save().unwrap();
     key
 }
@@ -2529,10 +2529,15 @@ fn tenants_have_their_own_rules() {
         if st != 200 {
             return format!("{st} {}", String::from_utf8_lossy(&b));
         }
-        let code = format!(
-            "{}\ntry: print(sys.say(sys.c('{name}.example.com'), 'I am {i}'))\nexcept OSError as e: print(type(e).__name__)",
-            helpers(out)
-        );
+        // Start the machine and define the helpers first, as connections_do_not_fork_or_go_back does: the answer is the signal that
+        // the machine is ready, so the network test below does not ask in the same call that starts the machine, which under load
+        // is what made the combined call fail with PermissionError (issue #77).
+        let (st, b) =
+            c.call("POST", "/v1/sessions/s/rpc", snowglob_base_server::obj! {"code" => helpers(out)}.to_string().as_bytes()).unwrap();
+        if st != 200 {
+            return format!("{st} {}", String::from_utf8_lossy(&b));
+        }
+        let code = format!("try: print(sys.say(sys.c('{name}.example.com'), 'I am {i}'))\nexcept OSError as e: print(type(e).__name__)");
         let (_, b) = c.call("POST", "/v1/sessions/s/rpc", snowglob_base_server::obj! {"code" => code}.to_string().as_bytes()).unwrap();
         J::parse(&b).unwrap().get("result").get("output").str().unwrap_or("?").into()
     };
@@ -3006,6 +3011,40 @@ fn an_image_larger_than_4_gib() {
     others.iter().for_each(|n| assert_eq!(s.py(n, "import sys\nprint(sys.n + 1, end='')"), "42", "{n}"));
     s.sh("new-of-the-small-image", "ls -lR / > /dev/null");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--image-in-memory-mib` keeps the files of an image above so many MiB on the disk, read when a machine first looks at them, as an image
+/// above 1 GiB always is. With many tenants, each with its own template, that is most of what an idle one holds: python:3.12-alpine has
+/// 53 MiB of files, of which a first command reads 7 to 17 (30 December 2026). The answers are the same.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn the_files_of_an_image_can_stay_on_the_disk() {
+    let Some(dir) = data("in-memory") else { return };
+    let (key, port) = (key(&dir), port());
+    let args = ["--console", "--image-in-memory-mib", "1"];
+    let mut s = serve_with(&dir, port, &key, &args);
+    let live = || {
+        let mut c = Client::new(&format!("127.0.0.1:{port}"), &key).unwrap();
+        let (st, b) = c.call("GET", "/api/console/stats", b"").unwrap();
+        let j = J::parse(&b).unwrap();
+        assert_eq!(st, 200, "{j}");
+        j.get("live_frames_kib").u64().unwrap() >> 10
+    };
+    let idle = live();
+    assert!(idle < 40, "an idle server holds {idle} MiB of frames, with the image's 53 MiB of files on the disk");
+    assert_eq!(s.sh("a", "python3 -c 'import json, sqlite3; print(json.dumps([1]))'"), "[1]\n");
+    assert_eq!(
+        s.sh("a", "sha256sum /usr/local/bin/python3.12 | cut -c1-16; wc -c < /usr/local/lib/libpython3.12.so.1.0"),
+        s.sh("b", "sha256sum /usr/local/bin/python3.12 | cut -c1-16; wc -c < /usr/local/lib/libpython3.12.so.1.0")
+    );
+    eprintln!("an idle server with the image's files on the disk: {idle} MiB of frames, {} after a command", live());
+    // After a start that reads the stored template, too.
+    s.0.kill().unwrap();
+    s.0.wait().unwrap();
+    s = serve_with(&dir, port, &key, &args);
+    let again = live();
+    assert!(again < 40, "after a start: {again} MiB of frames");
+    assert_eq!(s.sh("c", "python3 -c 'import json, sqlite3; print(json.dumps([1]))'"), "[1]\n");
 }
 
 /// Building a template frees frames that keep their memory: they were never given back, as that only begins at 64 MiB of them, and

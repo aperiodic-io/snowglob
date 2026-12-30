@@ -388,7 +388,7 @@ impl Hub {
     /// A large one is stored at once, and what is used from then on is what a start of the server would find: its pages are in that file, and
     /// in memory once somebody has looked at them.
     fn onto_disk(&self, t: Template) -> Result<Template, String> {
-        let large = cfg!(feature = "native") && t.base.is_none() && t.disk_kib > crate::image::IN_MEMORY >> 10;
+        let large = cfg!(feature = "native") && t.base.is_none() && t.disk_kib > crate::image::in_memory() >> 10;
         let Some(d) = self.dir.as_ref().filter(|_| large) else { return Ok(t) };
         let (name, p) = (t.name.clone(), template_file(d, t.id));
         self.store_file(&t).map_err(|m| format!("cannot store template {name}: {m}"))?;
@@ -674,7 +674,7 @@ impl Hub {
             return Err("no memory is left for another template".into());
         }
         // What is left, or an image could take more than all sessions may. A larger one lies on the disk, except for its beginning.
-        let on_disk = cfg!(feature = "native") && self.cfg.data.is_some() && room << 20 > crate::image::IN_MEMORY;
+        let on_disk = cfg!(feature = "native") && self.cfg.data.is_some() && room << 20 > crate::image::in_memory();
         let most = if on_disk { r.size_mib } else { room.min(r.size_mib) };
         let img = pull(&r.image, r.auth.clone(), &known, most, room, self.cfg.data.as_deref())?;
         let cwd = if img.config.workdir == "/" { "/work" } else { &img.config.workdir };
@@ -715,13 +715,12 @@ impl Hub {
             crate::vm::install(&mut fs, path, text).map_err(|e| format!("cannot install {path}: {e:?}"))?;
         }
         let (used, inodes) = (fs.usage().bytes, fs.usage().inodes);
-        let most = used + (self.cfg.disk_mib << 20);
-        let bytes = size.disk_mib.map_or(most, |d| (d << 20).clamp(used, most));
+        let bytes = disk_bytes(size.disk_mib, used, self.cfg.disk_mib);
         // An inode takes host memory of its own.
         fs.set_limits(snowglob_fs::Limits { bytes, inodes: inodes + 200_000 });
-        let memory = size.memory_mib.map_or(self.cfg.machine_kib, |m| (m << 10).min(self.cfg.machine_kib));
+        let memory = memory_kib(size.memory_mib, self.cfg.machine_kib);
         let cfg = snowglob_crystal::Config {
-            hostname: "mote".into(),
+            hostname: "snowglob".into(),
             mem_limit_frames: (memory / 4) as usize,
             max_procs: size.processes.map_or(self.cfg.max_procs, |p| (p as usize).min(self.cfg.max_procs)),
             seed: random(),
@@ -798,6 +797,17 @@ impl Hub {
     }
 }
 
+/// KiB of memory for the machines of a template: what its client asked for, at most what the server gives one. A number the client
+/// gives is checked only from below (at least 16 MiB): more than the server gives is the most, also where it doesn't fit in KiB.
+fn memory_kib(asked_mib: Option<u64>, most_kib: u64) -> u64 {
+    asked_mib.map_or(most_kib, |m| m.saturating_mul(1 << 10).min(most_kib))
+}
+/// Bytes that the files of a template's machines may take: what is there, and what its client asked for beyond it, at most what the
+/// server gives one (`--disk-mib`) beyond it.
+fn disk_bytes(asked_mib: Option<u64>, used: u64, most_mib: u64) -> u64 {
+    let most = used.saturating_add(most_mib.saturating_mul(1 << 20));
+    asked_mib.map_or(most, |d| d.saturating_mul(1 << 20).clamp(used, most))
+}
 /// `known` are the registries that the operator trusts, `room_mib` the memory that may be used for it.
 pub fn pull(
     image: &str,
@@ -809,7 +819,7 @@ pub fn pull(
 ) -> Result<snowglob_mold::Image, String> {
     let req = request(image, auth, known, size_mib, room_mib, data)?;
     let r = pulled(&req).map_err(|e| match (e, snowglob_mold::Reference::parse(image)) {
-        (e @ snowglob_mold::Error::Policy(_), Ok(r)) if !req.net.allow_private => {
+        (e @ snowglob_mold::Error::Policy(_), Ok(r)) if !req.net.allow_private && !req.net.private_origins.contains(&r.registry) => {
             format!("{e}. If {0} is a registry you trust, the operator allows it with: snowglob registry add {0}", r.registry)
         }
         (e, _) => said(e, size_mib, data),
@@ -840,7 +850,7 @@ fn pulled(req: &snowglob_mold::PullRequest) -> Result<snowglob_mold::Image, snow
     let Some(dir) = dir else { return snowglob_mold::pull(req) };
     let nonce = crate::util::hex(&crate::util::random::<16>());
     let job = snowglob_mold::remote::Job::new(req.clone(), dir, nonce);
-    let bounds = snowglob_mold::remote::Bounds::of(req, crate::image::IN_MEMORY);
+    let bounds = snowglob_mold::remote::Bounds::of(req, crate::image::in_memory());
     crate::pull::fetch(job, &bounds, req.timeout)
 }
 
@@ -911,7 +921,7 @@ fn request(
         let s = std::fs::create_dir_all(d)
             .and_then(|()| crate::image::disk::Unpacked::new(d))
             .map_err(|e| format!("cannot use {}: {e}", d.display()))?;
-        req.spill = Some((Arc::new(s), crate::image::IN_MEMORY));
+        req.spill = Some((Arc::new(s), crate::image::in_memory()));
     }
     req.cache_dir = data.map(|d| d.join("blobs"));
     req.images = data.map(|d| d.join("images"));
@@ -1074,7 +1084,7 @@ impl Hub {
 
 // ---- init ----
 
-const INIT: &str = "/etc/mote/init";
+const INIT: &str = "/etc/snowglob/init";
 /// Process 1 of every machine. Linux exempts it from `kill(-1)` and from signals it has no handler
 /// for, and gives it all orphans, so it must not be a program of the user. This one sleeps until a child
 /// has ended and collects it.
@@ -1132,8 +1142,18 @@ pub(crate) fn repeats(exe: &[u8], env: &[u8]) -> Option<&'static str> {
         b"deno" => Some("deno"),
         b"redis-server" => Some("redis-server"),
         // Started with options of its own, in place of those that load our module.
-        b"node" if without(b"NODE_OPTIONS=", b"--require=/etc/mote/node.js") => Some("node"),
-        b"bun" if without(b"BUN_OPTIONS=", b"--preload=/etc/mote/bun.js") => Some("bun"),
+        // Machines made before 30 December 2026 load it from /etc/mote, the project's earlier name; read until 1.0.
+        b"node"
+            if without(b"NODE_OPTIONS=", b"--require=/etc/snowglob/node.js")
+                && without(b"NODE_OPTIONS=", b"--require=/etc/mote/node.js") =>
+        {
+            Some("node")
+        }
+        b"bun"
+            if without(b"BUN_OPTIONS=", b"--preload=/etc/snowglob/bun.js") && without(b"BUN_OPTIONS=", b"--preload=/etc/mote/bun.js") =>
+        {
+            Some("bun")
+        }
         _ => None,
     }
 }
@@ -1141,8 +1161,8 @@ pub(crate) fn repeats(exe: &[u8], env: &[u8]) -> Option<&'static str> {
 /// and flag by which it loads a module that does without, and that module.
 fn fresh_uuids(img: &snowglob_mold::Image) -> impl Iterator<Item = Module> + '_ {
     const ALL: [(&str, Module); 2] = [
-        ("node", ("NODE_OPTIONS", "--require", "/etc/mote/node.js", include_bytes!("../../../node/node.js"))),
-        ("bun", ("BUN_OPTIONS", "--preload", "/etc/mote/bun.js", include_bytes!("../../../node/bun.js"))),
+        ("node", ("NODE_OPTIONS", "--require", "/etc/snowglob/node.js", include_bytes!("../../../node/node.js"))),
+        ("bun", ("BUN_OPTIONS", "--preload", "/etc/snowglob/bun.js", include_bytes!("../../../node/bun.js"))),
     ];
     let path = var(img, "PATH").unwrap_or("/usr/local/bin:/usr/bin:/bin");
     let has =
@@ -1163,7 +1183,7 @@ pub fn is_postgres(img: &snowglob_mold::Image) -> bool {
 /// Settings for a database that sleeps. They go into the sample that `initdb` copies, so that they
 /// apply to new databases, and both the user's edits and command line still win.
 fn tune_postgres(fs: &mut snowglob_fs::Fs, major: &str) -> Result<(), snowglob_fs::Errno> {
-    const CONF: &str = "/etc/mote/postgresql.conf";
+    const CONF: &str = "/etc/snowglob/postgresql.conf";
     crate::vm::install(fs, CONF, include_bytes!("../../../postgres/snowglob.conf"))?;
     let paths = ["/usr/local/share/postgresql".into(), format!("/usr/share/postgresql/{major}"), "/usr/share/postgresql".into()];
     // The control of a test (PK_PGLINK=1): a link is followed and the file it names tuned, as before.
@@ -1189,6 +1209,22 @@ fn tune_postgres(fs: &mut snowglob_fs::Fs, major: &str) -> Result<(), snowglob_f
 
 #[cfg(test)]
 mod tests {
+    /// A client that asks for more memory or disk than a number of KiB or bytes can hold gets the most the server gives, as for any
+    /// other number above it: the shift wrapped, and 2^54 MiB were 0 KiB, a machine without memory.
+    #[test]
+    fn a_size_too_large_for_its_unit_is_the_most() {
+        use super::{disk_bytes, memory_kib};
+        let most = 512 << 10;
+        assert_eq!(memory_kib(Some(1 << 54), most), most);
+        assert_eq!(memory_kib(Some((1 << 54) + 16), most), most);
+        assert_eq!(memory_kib(Some(64), most), 64 << 10);
+        assert_eq!(memory_kib(None, most), most);
+        let used = 10 << 20;
+        assert_eq!(disk_bytes(Some(1 << 44), used, 1024), used + (1024 << 20));
+        assert_eq!(disk_bytes(Some(u64::MAX), used, 1024), used + (1024 << 20));
+        assert_eq!(disk_bytes(Some(100), used, 1024), 100 << 20);
+        assert_eq!(disk_bytes(None, used, 1024), used + (1024 << 20));
+    }
     /// What comes from a registry must not take more memory than there is, whatever its manifest says: neither as it is fetched nor as files
     /// without contents. With a data directory layers wait on the disk, and may be larger.
     #[test]
@@ -1269,18 +1305,23 @@ mod tests {
     #[test]
     fn a_node_is_fresh_only_if_its_options_load_the_module() {
         let of = |exe: &str, env: &str| super::repeats(exe.as_bytes(), env.as_bytes());
-        assert_eq!(of("/usr/local/bin/node", "A=1\0NODE_OPTIONS=--require=/etc/mote/node.js --no-warnings\0"), None);
-        assert_eq!(of("/usr/local/bin/bun", "BUN_OPTIONS=--preload=/etc/mote/bun.js\0"), None);
-        for env in [
-            "",
-            "X=/etc/mote/node.js\0",
-            "X=--require=/etc/mote/node.js\0NODE_OPTIONS=--no-warnings\0",
-            "NODE_OPTIONS=\0NODE_OPTIONS=--require=/etc/mote/node.js\0",
-            "NODE_OPTIONS=--require=/etc/mote/node.js.old\0",
-        ] {
-            assert_eq!(of("/usr/local/bin/node", env), Some("node"), "{env:?}");
+        // Machines made before 30 December 2026 have the module in /etc/mote, and are as fresh.
+        for dir in ["/etc/snowglob", "/etc/mote"] {
+            assert_eq!(of("/usr/local/bin/node", &format!("A=1\0NODE_OPTIONS=--require={dir}/node.js --no-warnings\0")), None);
+            assert_eq!(of("/usr/local/bin/bun", &format!("BUN_OPTIONS=--preload={dir}/bun.js\0")), None);
+            for env in [
+                "".into(),
+                format!("X={dir}/node.js\0"),
+                format!("X=--require={dir}/node.js\0NODE_OPTIONS=--no-warnings\0"),
+                format!("NODE_OPTIONS=\0NODE_OPTIONS=--require={dir}/node.js\0"),
+                format!("NODE_OPTIONS=--require={dir}/node.js.old\0"),
+                format!("BUN_OPTIONS=--preload={dir}/bun.js\0"),
+            ] {
+                assert_eq!(of("/usr/local/bin/node", &env), Some("node"), "{env:?}");
+            }
+            assert_eq!(of("/bin/deno", &format!("NODE_OPTIONS=--require={dir}/node.js\0")), Some("deno"));
         }
-        assert_eq!(of("/bin/deno", "NODE_OPTIONS=--require=/etc/mote/node.js\0"), Some("deno"));
+        assert_eq!(of("/usr/local/bin/bun", "BUN_OPTIONS=--preload=/etc/elsewhere/bun.js\0"), Some("bun"));
         assert_eq!(of("/bin/sh", ""), None);
     }
 }

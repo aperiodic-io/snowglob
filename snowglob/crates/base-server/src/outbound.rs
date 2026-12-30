@@ -120,7 +120,7 @@ impl Access {
             return Ok(());
         }
         // Next to the image's own roots, for programs that have to trust the broker where it adds a secret.
-        const BUNDLE: &str = "/etc/ssl/certs/mote.pem";
+        const BUNDLE: &str = "/etc/ssl/certs/snowglob.pem";
         // Debian and Alpine, Red Hat, SUSE, and what is left.
         const ROOTS: [&str; 4] =
             ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"];
@@ -200,6 +200,8 @@ struct Inner {
     machines: HashMap<u64, Machine>,
     /// What waits for all machines together, in bytes.
     waiting: usize,
+    /// Machines were stopped at the smaller limit of [`ALL_MAX`]: once all together are below it, each is looked at again.
+    crowded: bool,
     ways: BTreeMap<u64, Way>,
     /// From the broker's number to ours.
     wires: HashMap<u64, u64>,
@@ -773,11 +775,21 @@ impl Inner {
         let m = self.machines.entry(w.sid).or_default();
         if w.waiting > WAITING_MAX || m.waiting > most {
             m.clogged.insert(conn);
+            self.crowded |= most < MACHINE_MAX;
         }
         m.clogged.contains(&conn)
     }
-    /// Less waits: the machine may go on.
+    /// Less waits: the machine may go on. And when all together have less than [`ALL_MAX`] again, so may those that were stopped
+    /// because of the others, whose own waiting may not change before they go on.
     fn eased(&mut self, sid: u64) {
+        self.ease(sid);
+        if self.crowded && self.waiting <= ALL_MAX {
+            self.crowded = false;
+            let stopped: Vec<u64> = self.machines.iter().filter(|(_, m)| !m.clogged.is_empty()).map(|(sid, _)| *sid).collect();
+            stopped.into_iter().for_each(|sid| self.ease(sid));
+        }
+    }
+    fn ease(&mut self, sid: u64) {
         let most = self.most();
         let Some(m) = self.machines.get_mut(&sid).filter(|m| !m.clogged.is_empty() && m.waiting < most / 2) else { return };
         let ways = &self.ways;
@@ -1065,10 +1077,10 @@ mod tests {
                 crate::vm::put(fs, "/etc/passwd", b"root").unwrap();
                 crate::vm::mkdirs(fs, "/dev").unwrap();
                 link(fs, "/etc/resolv.conf", to);
-                link(fs, "/etc/ssl/certs/mote.pem", "/etc/passwd");
+                link(fs, "/etc/ssl/certs/snowglob.pem", "/etc/passwd");
             });
             assert_eq!((r, text(&vm, "/etc/resolv.conf").as_str()), (Ok(()), NAMES), "{to}");
-            assert_eq!((text(&vm, "/etc/ssl/certs/mote.pem").as_str(), text(&vm, "/etc/passwd").as_str()), ("\nCERT", "root"));
+            assert_eq!((text(&vm, "/etc/ssl/certs/snowglob.pem").as_str(), text(&vm, "/etc/passwd").as_str()), ("\nCERT", "root"));
         }
         // The same file under another name keeps what it has.
         let (r, vm, _) = furnished("", |fs| {
@@ -1099,8 +1111,8 @@ mod tests {
                 crate::vm::put(fs, "/usr/share/roots", b"ROOTS").unwrap();
                 link(fs, at, "/usr/share/roots");
             });
-            assert_eq!((r, text(&vm, "/etc/ssl/certs/mote.pem").as_str()), (Ok(()), "ROOTS\nCERT"), "{at}");
-            assert!(env.contains(&("SSL_CERT_FILE".into(), "/etc/ssl/certs/mote.pem".into())));
+            assert_eq!((r, text(&vm, "/etc/ssl/certs/snowglob.pem").as_str()), (Ok(()), "ROOTS\nCERT"), "{at}");
+            assert!(env.contains(&("SSL_CERT_FILE".into(), "/etc/ssl/certs/snowglob.pem".into())));
         }
     }
 
@@ -1216,6 +1228,50 @@ mod tests {
         }
         assert_eq!(all(&n), 0);
         assert!(conns.iter().all(|c| !n.too_much(*c)) && n.machines.values().all(|m| m.clogged.is_empty()));
+    }
+    /// While all machines together have too much waiting, one with a little is stopped too. Once the others' waiting has gone, it
+    /// goes on, even if its own server reads nothing yet: that server may wait for it.
+    #[test]
+    fn a_machine_stopped_because_all_had_too_much_goes_on_when_they_no_longer_have() {
+        let mut n = Inner::default();
+        let slow = n.open(1000, Weak::new(), String::new(), 1, 0).unwrap();
+        n.portion(0, NOTHING);
+        // Its server reads nothing: what is under way stays, and two more chunks wait.
+        (0..UNSENT_MAX / CHUNK + 2).for_each(|_| n.put(slow, 0, data(CHUNK)));
+        for k in 0.. {
+            assert!(k < 100, "handing over does not end");
+            if n.ready.is_empty() {
+                break;
+            }
+            n.portion(0, NOTHING);
+        }
+        assert!(!n.too_much(slow));
+        // The disk stalls for many others.
+        let conns: Vec<u64> = (1..=300).map(|sid| n.open(sid, Weak::new(), String::new(), 1, 0).unwrap()).collect();
+        n.portion(0, NOTHING);
+        let mut i = 0;
+        for c in &conns {
+            while !n.too_much(*c) {
+                assert!(i < 100_000, "filling does not end");
+                i += 1;
+                n.taken(*c, 1);
+                n.put(*c, i, data(30_000));
+            }
+        }
+        assert!(n.waiting > ALL_MAX && n.too_much(slow));
+        // And catches up.
+        let mut free = vec![];
+        for k in 0.. {
+            assert!(k < 100_000, "catching up does not end: {} ready, {} KiB waiting", n.ready.len(), n.waiting >> 10);
+            conns.iter().for_each(|c| n.sent(*c, UNSENT_MAX));
+            let p = n.portion(i, NOTHING);
+            free.extend(p.free.iter().map(|f| f.0));
+            if p.out.is_empty() && n.ready.is_empty() {
+                break;
+            }
+        }
+        assert!(n.waiting == n.machines[&1000].waiting && n.waiting > 2 * CHUNK && n.waiting <= ALL_MAX, "only its own waits");
+        assert!(!n.too_much(slow) && free.contains(&slow), "stopped with {} KiB waiting", n.machines[&1000].waiting >> 10);
     }
     #[test]
     fn a_machine_fills_only_so_much_while_the_disk_stalls() {

@@ -614,3 +614,21 @@ fn copies_are_no_way_past_the_limit() {
     assert!(write(&t, 2, 1, 15, 1).is_err());
     std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
 }
+
+/// Behind a front a tenant's server has a part of the host, and what the store copies to write is in it: four threads copied up to
+/// 4 MiB each, more than the sixteenth of a part of 150 MiB that may wait. Given less, it copies no more at once, and all is there.
+#[test]
+fn no_more_is_copied_at_once_than_was_given() {
+    let d = dir("given");
+    Tree::create(&d, "a", 64 << 20).unwrap();
+    let t = Tree::open(&d, "a").unwrap();
+    t.hold_at_most(256 << 10);
+    let p = page(9);
+    let many: Vec<_> = (0..2000).map(|k| (k, Some(&p))).collect();
+    t.apply(&[put(1, None, &many, b"")]).unwrap();
+    let most = t.copied_at_once.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(all(&t, 1), (0..2000).map(|k| (k, 9)).collect(), "what was written");
+    assert!(most > 0, "the control: it copied");
+    assert!(most <= 256 << 10, "{} KiB were copied at once, with 256 KiB given", most >> 10);
+    std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
+}

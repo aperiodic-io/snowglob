@@ -196,7 +196,8 @@ controls() {
         an_answer_without_its_effect_is_noticed a_memfd_that_cannot_run_is_noticed a_wrong_word_on_hardlinks_is_noticed an_ignored_nice_limit_is_noticed capabilities_kept_after_a_drop_are_noticed || rc=1
     ! has storage || cargo test "${how[@]}" -p snowglob-storage --features hostile --lib "${r[@]}" --exact \
         image::tests::without_the_sum_changed_files_are_read staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed wal::tests::a_reserve_that_is_not_given_back_is_noticed \
-        wal::tests::a_flood_that_holds_up_others_is_noticed wal::tests::more_in_memory_than_was_given_is_noticed || rc=1
+        wal::tests::a_flood_that_holds_up_others_is_noticed wal::tests::more_in_memory_than_was_given_is_noticed \
+        wal::tests::a_key_over_its_share_of_a_small_buffer_is_noticed || rc=1
     ! has base-edge || cargo test "${how[@]}" -p snowglob-base-edge --features hostile --lib "${r[@]}" --exact \
         front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --lib "${r[@]}" --exact \
@@ -214,13 +215,14 @@ controls() {
         review3_rights_left_to_waiting_processes_at_a_copy_are_noticed \
         a_store_that_waits_for_its_turn_loses_nothing_answered a_save_that_fails_at_the_stop_costs_nobody_else \
         log::without_the_door_many_crashes_fill_the_log without_the_check_a_key_makes_keys \
-        without_the_record_a_crashed_session_is_noticed disk::without_the_deletion_a_fork_leaves_its_ports believing_the_name_in_a_cookie_is_noticed demo_keys_without_their_limits_are_noticed reading_a_request_two_ways_is_noticed a_front_that_does_not_wait_for_a_sign_in_is_noticed \
+        without_the_record_a_crashed_session_is_noticed disk::without_the_deletion_a_fork_leaves_its_ports disk::a_session_that_fails_to_open_keeps_what_completes_its_file believing_the_name_in_a_cookie_is_noticed demo_keys_without_their_limits_are_noticed reading_a_request_two_ways_is_noticed a_front_that_does_not_wait_for_a_sign_in_is_noticed \
         disk::each::a_loss_on_a_nearly_full_disk_is_found a_log_that_loses_its_number_is_noticed a_console_that_says_too_much_is_noticed \
         a_server_that_cuts_late_is_noticed acked_shows_what_was_synced_before_it_is_stored acked_reads_only_what_is_stored \
+        opening_a_whole_long_log_is_noticed a_log_that_changes_between_recovery_reads_is_refused \
         a_panic_behind_the_walls_prints_named_frames || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
         outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed tmpl::tests::tuning_through_a_link_is_noticed \
-        keep::tests::a_share_for_each_session_is_noticed || rc=1
+        keep::tests::a_share_for_each_session_is_noticed front::tests::a_front_that_reads_the_tenants_data_is_noticed || rc=1
     local real=crates/base-server/tests/real.rs tests
     mapfile -t tests < <(grep -A1 '^#\[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA' $real | sed -n 's/^fn \([a-z0-9_]*\)(.*/\1/p')
     [ ${#tests[@]} -gt 0 ] || { echo "error: no test in $real needs the feature hostile"; rc=1; }
@@ -246,6 +248,8 @@ fuzz() { fuzz/run-memmodel.sh 20; }
 ordering() { CARGO_BUILD_JOBS=$J scripts/ordering.sh; }
 # The static one where it was built, as it is shipped: only that runs in an empty directory tree.
 restricted() {
+    # docs/PORTING.md names it, but it was never brought into this tree: say so, as for queue-test.py, instead of "not found".
+    [ -f scripts/restricted.sh ] || { echo "NOT RUN: scripts/restricted.sh: not in this tree"; return $SKIPPED; }
     local s=target/x86_64-unknown-linux-musl/release/snowglob
     [ -x $s ] || { s=target/release/snowglob; echo "skipped: the static program, it was not built"; }
     scripts/restricted.sh $s

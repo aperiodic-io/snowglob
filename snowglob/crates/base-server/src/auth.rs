@@ -27,7 +27,14 @@ impl std::ops::Deref for Auth {
 }
 impl Auth {
     pub fn open(dir: Option<&Path>, tenant: &str, limits: Limits) -> std::io::Result<Auth> {
-        let a = Auth { keys: Keys::new(tenant, limits), path: dir.map(|d| d.join("keys.json")), seen: Mutex::new(None) };
+        // A tenant's keys are apart from its data, where the front may read them and nothing else (`keys_of`).
+        if let Some(d) = dir {
+            snowglob_base_edge::front::move_keys(d, tenant)?;
+            // Keys of an older tenant of this name are not this one's.
+            snowglob_base_edge::front::claim_keys(d, tenant)?;
+        }
+        let path = dir.map(|d| snowglob_base_edge::front::keys_of(d, tenant));
+        let a = Auth { keys: Keys::new(tenant, limits), path, seen: Mutex::new(None) };
         a.reload()?;
         Ok(a)
     }
@@ -48,10 +55,14 @@ impl Auth {
         let new = self.keys.all();
         self.change(|| self.keys.keep_unstored(new))
     }
-    /// A new key that is stored. If that fails there is none.
+    /// A new key that is stored. If that fails there is none. It may manage if it is an admin key.
     pub fn make(&self, label: &str, admin: bool) -> std::io::Result<(String, Arc<Key>)> {
+        self.make_with(label, admin, admin)
+    }
+    /// The same, saying whether it may manage.
+    pub fn make_with(&self, label: &str, admin: bool, manage: bool) -> std::io::Result<(String, Arc<Key>)> {
         let mut made = None;
-        let r = self.change(|| made = Some(self.keys.add(label, admin, None)));
+        let r = self.change(|| made = Some(self.keys.add_with(label, admin, manage, None)));
         let (secret, k) = made.ok_or_else(|| std::io::Error::other("the key file can't be read"))?;
         if let Err(e) = r {
             self.keys.forget(&k.id);
@@ -71,6 +82,9 @@ impl Auth {
             return Ok(());
         };
         let mut seen = lock(&self.seen);
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
         let l = crate::wal::create_private(&p.with_extension("lock"))?;
         // SAFETY: an open descriptor; closing it gives the lock back.
         while unsafe { libc::flock(l.as_raw_fd(), libc::LOCK_EX) } != 0 {
@@ -164,10 +178,17 @@ mod tests {
                 let (names, sure) = tenants_in(&s);
                 assert!(names.contains(&t), "{s} of {t}: {names:?}");
                 assert!(k.prefix.len() + 40 == s.len() && (t == "local" || sure || t == "admin"), "{s}");
+                assert!(s.starts_with(if admin { "sg_admin_" } else { "sg_" }), "{s}");
+                // A key of before 30 December 2026 has `mote` where a new one has `sg`, and names the same tenant until 1.0.
+                let old = s.replacen("sg", "mote", 1);
+                assert_eq!(tenants_in(&old), (names.clone(), sure), "{old}");
             }
         }
         // Older ones, and those of others, can be anybody's.
         for s in [
+            format!("sg_{:048x}", 1),
+            format!("sg_admin_{:048x}", 1),
+            "sg_acme_123".into(),
             format!("mote_{:048x}", 1),
             format!("mote_admin_{:048x}", 1),
             "mote_acme_123".into(),

@@ -28,6 +28,8 @@ const KEY: &str = "sk-very-secret-0123456789";
 struct Fake {
     answers: Mutex<HashMap<String, Vec<Vec<IpAddr>>>>,
     asked: AtomicUsize,
+    /// Lookups of names that begin with "slow." wait while this is set.
+    slow: AtomicBool,
 }
 impl Fake {
     fn set(&self, name: &str, answers: &[&[&str]]) {
@@ -38,6 +40,9 @@ impl Fake {
 impl Resolver for Fake {
     fn lookup(&self, name: &str) -> std::io::Result<Vec<IpAddr>> {
         self.asked.fetch_add(1, SeqCst);
+        while name.starts_with("slow.") && self.slow.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let mut m = self.answers.lock().unwrap();
         let l = m.get_mut(name).ok_or(ErrorKind::NotFound)?;
         Ok(if l.len() > 1 { l.remove(0) } else { l[0].clone() })
@@ -56,6 +61,8 @@ struct World {
     broker: Option<std::thread::JoinHandle<std::io::Result<()>>>,
     /// The disk of the audit log has no room to spare.
     short: Arc<AtomicBool>,
+    /// Making sure of a line of the audit log waits while this is set.
+    slow_disk: Arc<AtomicBool>,
 }
 impl World {
     fn new(operator: &str) -> World {
@@ -74,12 +81,19 @@ impl World {
         let ca = Ca::load_or_create(&dir).unwrap();
         let short = Arc::new(AtomicBool::new(false));
         let no = short.clone();
-        let audit = Audit::keeping(&dir.join("audit"), op.audit).unwrap().with_room(move |_| !no.load(SeqCst));
+        let slow_disk = Arc::new(AtomicBool::new(false));
+        let slow = slow_disk.clone();
+        let audit = Audit::keeping(&dir.join("audit"), op.audit).unwrap().with_room(move |_| !no.load(SeqCst)).with_sync(move |f| {
+            while slow.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            f.sync_data()
+        });
         let b = Broker::new(op, dns.clone(), audit, Some(ca), roots).unwrap();
         let (link, other) = UnixStream::pair().unwrap();
         link.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let broker = Some(std::thread::spawn(move || b.run(other)));
-        let mut w = World { link, frames: Frames::default(), dns, dir, ca: String::new(), next: 1, seen: vec![], broker, short };
+        let mut w = World { link, frames: Frames::default(), dns, dir, ca: String::new(), next: 1, seen: vec![], broker, short, slow_disk };
         let ToWorker::Hello { certificate, operator } = w.recv() else { panic!() };
         assert!(!operator.contains(KEY) && Operator::without_keys(&operator).is_ok());
         w.ca = certificate;
@@ -542,6 +556,103 @@ fn connection_and_rate_limits() {
         w.send(ToBroker::Cut { conn: c });
     }
     assert_eq!(w.open_as(3, "a.example.com", port), Err(NO_ROOM), "burst of two");
+}
+
+/// The line for a new connection is on disk before it is made. While the disk takes long for that, the connections that are
+/// there go on, also when the broker writes lines of its own.
+#[test]
+fn a_slow_disk_holds_up_only_new_connections() {
+    let (port, _) = serve(echo);
+    let mut w = World::new(&op("").replace("PORT", &port.to_string()));
+    w.dns.set("a.example.com", &[&["127.0.0.1"]]);
+    w.dns.set("b.example.com", &[&["127.0.0.1"]]);
+    w.session(1, &all(port));
+    let (c, d) = (w.open("a.example.com", port).unwrap(), w.open("a.example.com", port).unwrap());
+    w.slow_disk.store(true, SeqCst);
+    let new = (w.next, w.next += 1).0;
+    w.send(ToBroker::Open { conn: new, session: 1, host: "b.example.com".into(), port });
+    std::thread::sleep(Duration::from_millis(200));
+    // Its end has a line in the log.
+    w.send(ToBroker::Cut { conn: d });
+    let t = Instant::now();
+    w.data(c, b"ping");
+    let slow = w.slow_disk.clone();
+    let fast = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        slow.store(false, SeqCst);
+    });
+    let echoed = loop {
+        match w.recv() {
+            ToWorker::Data { conn, data } if conn == c => break data,
+            _ => {}
+        }
+    };
+    let took = t.elapsed();
+    fast.join().unwrap();
+    assert_eq!(&*echoed, b"ping");
+    assert!(took < Duration::from_secs(2), "the connection that was there waited {took:?} for the disk");
+    assert!(matches!(w.about(new), ToWorker::Opened { errno: 0, .. }), "the new one is made once the disk is done");
+}
+
+/// A second connection to the same place, whose note only counts into the line of the first: it is not made before that line is on
+/// disk either. Before, the first held the log until its line was sure; now it lets go first, and the second must still wait.
+#[test]
+fn a_repeated_connection_waits_for_the_line_it_is_counted_in() {
+    let (port, _) = serve(echo);
+    let mut w = World::new(&op("").replace("PORT", &port.to_string()));
+    w.dns.set("b.example.com", &[&["127.0.0.1"]]);
+    w.session(1, &all(port));
+    w.slow_disk.store(true, SeqCst);
+    let first = (w.next, w.next += 1).0;
+    w.send(ToBroker::Open { conn: first, session: 1, host: "b.example.com".into(), port });
+    std::thread::sleep(Duration::from_millis(300));
+    let second = (w.next, w.next += 1).0;
+    w.send(ToBroker::Open { conn: second, session: 1, host: "b.example.com".into(), port });
+    let slow = w.slow_disk.clone();
+    let t = Instant::now();
+    let fast = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        slow.store(false, SeqCst);
+    });
+    let opened = loop {
+        match w.recv() {
+            ToWorker::Opened { conn, errno: 0 } if conn == first || conn == second => break t.elapsed(),
+            _ => {}
+        }
+    };
+    fast.join().unwrap();
+    assert!(opened > Duration::from_secs(2), "a connection was made after {opened:?}, while no line of it was on disk");
+}
+
+/// Connections that take long to be made, as many as the broker makes at once: a session that asks for them leaves room for
+/// the others.
+#[test]
+fn a_session_does_not_take_all_dials() {
+    let (port, _) = serve(echo);
+    // Limits that an operator may set; the defaults let a session have fewer connections at once than the broker dials.
+    let wide = r#""conns":1000,"rate":1000,"burst":1000"#;
+    let mut w = World::new(&op(&format!(r#","limits":{{{wide}}},"total":{{{wide}}}"#)).replace("PORT", &port.to_string()));
+    w.dns.set("a.example.com", &[&["127.0.0.1"]]);
+    w.dns.set("slow.example.com", &[&["127.0.0.1"]]);
+    w.dns.slow.store(true, SeqCst);
+    let p = all(port).replacen('{', &format!(r#"{{"limits":{{{wide}}},"#), 1);
+    (1..=2).for_each(|i| w.session(i, &p));
+    let slow: Vec<u64> = (0..256).map(|_| (w.next, w.next += 1).0).collect();
+    slow.iter().for_each(|&conn| w.send(ToBroker::Open { conn, session: 1, host: "slow.example.com".into(), port }));
+    let other = (w.next, w.next += 1).0;
+    w.send(ToBroker::Open { conn: other, session: 2, host: "a.example.com".into(), port });
+    let mut opened = HashMap::new();
+    while opened.len() < 257 {
+        if let ToWorker::Opened { conn, errno, .. } = w.recv() {
+            opened.insert(conn, errno);
+            if conn == other {
+                w.dns.slow.store(false, SeqCst);
+            }
+        }
+    }
+    assert_eq!(opened[&other], 0, "the other session is refused");
+    let refused = slow.iter().filter(|c| opened[c] != 0).count();
+    assert!(refused > 0 && refused < 256, "{refused} of the slow ones refused");
 }
 
 #[test]
@@ -1197,6 +1308,7 @@ fn program(dir: &std::path::Path, operator: &str) -> Program {
         seen: vec![],
         broker: Some(broker),
         short: Default::default(),
+        slow_disk: Default::default(),
     };
     std::fs::create_dir_all(&w.dir).unwrap();
     let ToWorker::Hello { certificate, .. } = w.recv() else { panic!() };

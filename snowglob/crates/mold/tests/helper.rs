@@ -307,7 +307,7 @@ fn a_failure_keeps_its_words() {
 #[test]
 fn a_huge_answer_is_not_allocated_for() {
     let mut bytes = (1u64 << 40).to_le_bytes().to_vec();
-    bytes.extend_from_slice(b"mote-oa1");
+    bytes.extend_from_slice(b"sglob-a1");
     let e = match remote::read_reply(&mut &bytes[..], 1000) {
         Ok(_) => panic!("a huge answer was taken"),
         Err(e) => e,
@@ -330,4 +330,48 @@ fn one_page_file_per_pull() {
     assert_eq!(t.join().unwrap(), 1, "a second pull of the same name must fail");
     assert!(matches!(r, Reply::Failed(_)));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What a pull asked for by digest is held to that digest, not to what the helper says it was asked for: a helper that named
+/// the image without its digest skipped the check, and the server took whatever image it unpacked.
+#[test]
+fn a_digest_that_was_asked_for_holds_whatever_the_helper_names() {
+    let pin = format!("sha256:{}", "ab".repeat(32));
+    let mut r = PullRequest::new(format!("example.com/app@{pin}"));
+    r.max_unpacked_bytes = 1 << 30;
+    r.max_entries = 100_000;
+    let b = Bounds::of(&r, 1 << 30);
+    let (mut a, dir) = pack("pinned");
+    a.reference = "example.com/app:latest".into();
+    let e = refused(Reply::Image(a), &b, &dir);
+    assert!(e.contains(&pin), "{e}");
+    // The control: the same answer with the digest that was asked for is taken.
+    let (mut a, dir2) = pack("pinned-control");
+    (a.reference, a.ref_digest) = ("example.com/app:latest".into(), pin.clone());
+    assert!(remote::adopt(Reply::Image(a), &b, &dir2, NONCE).is_ok());
+    for d in [dir, dir2] {
+        std::fs::remove_dir_all(d).ok();
+    }
+}
+
+/// Every page has a place of its own in the page file. A helper that named one place for many pages made a small file stand for
+/// as many pages as the pull may unpack, and as the file was small, all of them were read into memory at once, past the bound
+/// on the memory that an image may take before it is left on the disk (`--image-in-memory-mib`).
+#[test]
+fn pages_that_share_a_place_are_refused() {
+    let (mut a, dir) = pack("shared-places");
+    let first = a.pages[0];
+    a.pages.extend(std::iter::repeat_n(first, 10_000));
+    let e = refused(Reply::Image(a), &bounds(), &dir);
+    assert!(e.contains("place"), "{e}");
+    // Nor by part of a page.
+    let (mut a, dir2) = pack("overlapping-places");
+    // One byte after the first page, so inside the file: a check of the file's size alone sees nothing wrong.
+    let first = a.pages[0];
+    a.pages.push(Place { at: first.at + 1, ..first });
+    let e = refused(Reply::Image(a), &bounds(), &dir2);
+    assert!(e.contains("place"), "{e}");
+    for d in [dir, dir2] {
+        std::fs::remove_dir_all(d).ok();
+    }
 }

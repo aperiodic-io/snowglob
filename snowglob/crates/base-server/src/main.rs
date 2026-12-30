@@ -38,11 +38,13 @@ snowglob: small Linux machines that start and copy in milliseconds
   snowglob check                                 what works on this host, what is slower and what is missing
 
 Common: --slots N   --durability delta|acked|off   --expose IP
-        --store files|tree (where sessions are kept)   --store-mib N (size of a new tree, a quarter of what is free)
+        --store files|tree (where sessions are kept; tree is experimental, outside the promises for 1.0, and may be removed)
+        --store-mib N (size of a new tree, a quarter of what is free)
         --memory-mib N (per machine, 512)   --tenant-mib N (all together, 8192; with --multi for each tenant, at most half of the host's)
         --pause-mib N (the most that machines may take on the disk which stand still for want of memory; as much as is free, but for 1 GiB)
         --job-mib N (what a new session is expected to need, until some of its template have ended; it waits until there is as much)
         --image-mib N (the largest image, unpacked, 32768, with --multi or --demo 4096; 4096 at most without --data)
+        --image-in-memory-mib N (what stays in memory of an image's files, 1024 at most and by default; the rest is read when looked at)
         --disk-mib N (beyond the image, 1024)   --max-processes N (1024)   --output-kib N (per command, 8192)
         --key-memory-mib N (memory of all machines of one key, no limit)
         --memory-reserve-mib N (what stays free on the host, a tenth: 128 to 2048; 0: don't look)
@@ -73,6 +75,17 @@ impl Args {
     fn num<T: std::str::FromStr>(&mut self, n: &str) -> Option<T> {
         self.opt(n).map(|v| v.parse().unwrap_or_else(|_| die(&format!("bad value for {n}: {v}"))))
     }
+    /// A size in units of `unit` bytes: refused if its bytes don't fit in a number, which is where shifting it would wrap.
+    fn size(&mut self, n: &str, unit: u64) -> Option<u64> {
+        let v: Option<u64> = self.num(n);
+        if v.is_some_and(|v| v.checked_mul(unit).is_none()) {
+            die(&format!("{n} is at most {}", u64::MAX / unit));
+        }
+        v
+    }
+    fn mib(&mut self, n: &str) -> Option<u64> {
+        self.size(n, 1 << 20)
+    }
     fn next(&mut self, what: &str) -> String {
         // A lone `-` is the standard input, no option.
         if self.0.is_empty() || (self.0[0].starts_with('-') && self.0[0] != "-") {
@@ -98,7 +111,7 @@ fn engine() -> MakeSlot {
 /// The last commit with the engines for RISC-V programs and with `--durability replay`.
 const LAST: &str = "f9de542c";
 fn kind() -> Box<dyn Vm> {
-    let cfg = snowglob_crystal::Config { hostname: "mote".into(), mem_limit_frames: 1, max_procs: 1, seed: [0; 32], wall_ns: 0 };
+    let cfg = snowglob_crystal::Config { hostname: "snowglob".into(), mem_limit_frames: 1, max_procs: 1, seed: [0; 32], wall_ns: 0 };
     Box::new(Real(snowglob_crystal::Machine::new(snowglob_fs::Fs::new(), cfg)))
 }
 /// The default data directory, and the one of before the rename when only that one is there.
@@ -184,10 +197,10 @@ fn main() {
     if let Some(n) = a.num("--slots") {
         cfg.slots = std::cmp::max(1, n);
     }
-    if let Some(n) = a.num::<u64>("--memory-mib") {
+    if let Some(n) = a.mib("--memory-mib") {
         cfg.machine_kib = n << 10;
     }
-    match a.num::<u64>("--tenant-mib") {
+    match a.mib("--tenant-mib") {
         Some(n) => cfg.tenant_kib = n << 10,
         // One of several tenants doesn't get the whole host.
         None if a.0.iter().any(|x| x == "--worker") => {
@@ -196,31 +209,37 @@ fn main() {
         }
         None => {}
     }
-    if let Some(n) = a.num::<u64>("--pause-mib") {
+    if let Some(n) = a.mib("--pause-mib") {
         cfg.pause_kib = n.saturating_mul(1 << 10);
     }
-    if let Some(n) = a.num::<u64>("--job-mib") {
+    if let Some(n) = a.mib("--job-mib") {
         cfg.job_kib = n << 10;
     }
-    for (n, to) in [
-        ("--disk-mib", &mut cfg.disk_mib),
-        ("--cpu-seconds", &mut cfg.limits.cpu_s),
-        ("--idle-timeout", &mut cfg.limits.idle_s),
-        ("--max-lifetime", &mut cfg.limits.life_s),
-        ("--output-kib", &mut cfg.limits.output_kib),
-        ("--key-stored-mib", &mut cfg.key_stored_mib),
-        ("--key-memory-mib", &mut cfg.key_memory_mib),
+    for (n, unit, to) in [
+        ("--disk-mib", 1 << 20, &mut cfg.disk_mib),
+        ("--cpu-seconds", 1, &mut cfg.limits.cpu_s),
+        ("--idle-timeout", 1, &mut cfg.limits.idle_s),
+        ("--max-lifetime", 1, &mut cfg.limits.life_s),
+        ("--output-kib", 1 << 10, &mut cfg.limits.output_kib),
+        ("--key-stored-mib", 1 << 20, &mut cfg.key_stored_mib),
+        ("--key-memory-mib", 1 << 20, &mut cfg.key_memory_mib),
     ] {
-        if let Some(v) = a.num::<u64>(n) {
+        if let Some(v) = a.size(n, unit) {
             *to = v;
         }
     }
-    cfg.memory_reserve_mib = a.num("--memory-reserve-mib");
+    cfg.memory_reserve_mib = a.mib("--memory-reserve-mib");
     // Whatever one machine can have, for itself and a few named checkpoints.
-    cfg.limits.stored_mib = a.num("--session-stored-mib").unwrap_or(4 * (cfg.disk_mib + (cfg.machine_kib >> 10)));
+    cfg.limits.stored_mib = a.mib("--session-stored-mib").unwrap_or(4 * (cfg.disk_mib + (cfg.machine_kib >> 10)));
     // Others than the operator may ask for images there. Only one is made at a time, and it uses the disk of all.
     let shared = cmd == "serve" && a.0.iter().any(|x| matches!(x.as_str(), "--multi" | "--demo" | "--worker"));
-    cfg.image_mib = a.num("--image-mib").unwrap_or(if shared { 4096 } else { cfg.image_mib });
+    cfg.image_mib = a.mib("--image-mib").unwrap_or(if shared { 4096 } else { cfg.image_mib });
+    if let Some(n) = a.num::<u64>("--image-in-memory-mib") {
+        if n > snowglob_base_server::image::IN_MEMORY >> 20 {
+            die(&format!("--image-in-memory-mib may be {} at most", snowglob_base_server::image::IN_MEMORY >> 20));
+        }
+        snowglob_base_server::image::set_in_memory(n << 20);
+    }
     if let Some(n) = a.num("--max-processes") {
         cfg.max_procs = n;
     }
@@ -243,7 +262,15 @@ fn main() {
         Some("tree") => Store::Tree,
         Some(o) => die(&format!("unknown store {o}")),
     };
-    cfg.store_mib = a.num("--store-mib");
+    // The owner's decision of 30 December 2026: the tree is outside of what STORAGE_CONTRACT.md promises for 1.0. Workers get the
+    // switch from their front, which says it once.
+    if cfg.store == Store::Tree && !a.0.iter().any(|x| x == "--worker") {
+        eprintln!(
+            "snowglob: --store tree is experimental: not covered by the storage contract's promises for 1.0, and it may be removed; \
+             --store files, the default, is"
+        );
+    }
+    cfg.store_mib = a.mib("--store-mib");
     cfg.accept_loss = a.flag("--accept-loss");
     if cfg.store == Store::Tree && cfg.durability == Durability::Off {
         die("--store tree stores sessions, and --durability off does not; leave out one of them");
@@ -319,6 +346,9 @@ fn main() {
                 }
                 return;
             }
+            // What it starts first (the starter below, the parent of the confined processes in
+            // `engine`) is started as the server runs: termination signals blocked, all descriptors.
+            snowglob_base_server::serve::prepare();
             // Before the server confines itself, which is when it can still start a program: one
             // process whose only task is to start the helper of one image, as the front's starter
             // starts its workers.

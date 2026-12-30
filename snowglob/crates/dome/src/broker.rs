@@ -81,12 +81,19 @@ fn filter() -> Filter {
     f.allow(ALLOWED_ARCH);
     let mut on = |nr, body: &[sock_filter]| f.on(nr, body);
     // No Unix sockets by name: other daemons listen there. The C library then asks DNS itself.
-    // Netlink only to ask for our own addresses and ways (NETLINK_ROUTE), which the C library does.
+    // Netlink only to ask for our own addresses and ways (NETLINK_ROUTE), which the C library does. Of the internet only streams
+    // and datagrams, whatever their flags: a raw socket sees and sends what it likes, and one that holds a capability would get it.
+    // Refused as for a process without it.
     let socket = [
         load(arg(0)),
-        is(AF_INET as u32, 4, 0),
-        is(AF_INET6 as u32, 3, 0),
-        is(AF_NETLINK as u32, 0, 3),
+        is(AF_INET as u32, 2, 0),
+        is(AF_INET6 as u32, 1, 0),
+        is(AF_NETLINK as u32, 5, 8),
+        load(arg(1)),
+        and(0xf),
+        is(SOCK_STREAM as u32, 4, 0),
+        is(SOCK_DGRAM as u32, 3, 0),
+        ret(errno(EPERM)),
         load(arg(2)),
         is(NETLINK_ROUTE as u32, 0, 1),
         ret(ALLOW),
@@ -151,6 +158,8 @@ pub fn enter(state: &Path) -> io::Result<bool> {
             return Err(io::Error::last_os_error());
         }
     }
+    // Whatever it was started with (a program with file capabilities, root of a container): it needs none.
+    crate::sandbox::no_capabilities()?;
     libraries();
     let read = ["/etc", "/run/systemd/resolve", "/run/resolvconf", "/run/NetworkManager", "/lib", "/lib64", "/usr/lib", "/usr/lib64"];
     // Our own files are written, removed and created, and nothing else is.
@@ -170,15 +179,19 @@ mod tests {
     fn child(dir: &Path, f: impl FnOnce() -> i32) -> i32 {
         forked(|| if enter(dir).is_ok() { f() } else { 99 })
     }
+    /// The broker tests fork without the alone run of the sandbox tests: they take the lock of testwait::Serial instead, so no
+    /// two of them run at once and a copy made by `fork` never waits for a lock that another test's thread holds.
     fn forked(f: impl FnOnce() -> i32) -> i32 {
+        let _serial = crate::testwait::Serial::take("dome-forks", crate::testwait::LOCK_DEADLINE);
         // SAFETY: the child has one thread and ends without returning to the test harness.
         unsafe {
             let pid = fork();
             if pid == 0 {
+                // One that hangs ends with SIGALRM, and the parent's wait below has its own deadline.
+                alarm(300);
                 _exit(f());
             }
-            let mut st = 0;
-            waitpid(pid, &mut st, 0);
+            let st = crate::testwait::wait_pid(pid, "the child of a broker test", crate::testwait::DEADLINE);
             if WIFSIGNALED(st) {
                 WTERMSIG(st)
             } else {
@@ -250,6 +263,55 @@ mod tests {
             assert_eq!(child(&dir, || std::net::ToSocketAddrs::to_socket_addrs("localhost:80").is_err() as i32), 0);
         }
         assert_eq!(run(|| std::thread::spawn(|| 5).join().unwrap()), -5);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// A broker started with capabilities (by root without `--user`, from a program with file capabilities, as root of a container)
+    /// keeps none once confined, and gets no socket of a kind that only they allow: a raw one sees and sends what it likes.
+    #[test]
+    fn a_confined_broker_has_no_capability_and_no_raw_socket() {
+        let dir = std::env::temp_dir().join(format!("snowglob-net-caps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let effective = || {
+            let s = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+            let l = s.lines().find_map(|l| l.strip_prefix("CapEff:")).unwrap().trim().to_string();
+            u64::from_str_radix(&l, 16).unwrap()
+        };
+        if effective() & (1 << CAP_NET_RAW) == 0 {
+            return crate::not_run::not_run("this test needs CAP_NET_RAW to start with");
+        }
+        // SAFETY: each closure runs alone in a child.
+        unsafe {
+            // Read from outside: once confined it can't read the file in /proc itself, nor ask with capget, and a panic in the child
+            // ended it with 0, as if nothing were left.
+            let mut p = [0; 2];
+            assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
+            let pid = fork();
+            if pid == 0 {
+                let ok = enter(&dir).is_ok();
+                libc::write(p[1], [ok as u8].as_ptr().cast(), 1);
+                libc::sleep(10);
+                _exit(0);
+            }
+            let mut b = [0u8];
+            assert_eq!(libc::read(p[0], b.as_mut_ptr().cast(), 1), 1);
+            let s = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+            kill(pid, SIGKILL);
+            waitpid(pid, std::ptr::null_mut(), 0);
+            libc::close(p[0]);
+            libc::close(p[1]);
+            assert_eq!(b[0], 1, "it was confined");
+            let left = u64::from_str_radix(s.lines().find_map(|l| l.strip_prefix("CapEff:")).unwrap().trim(), 16).unwrap();
+            assert_eq!(left, 0, "a capability is left");
+            assert_eq!(child(&dir, || e(socket(AF_INET, SOCK_RAW, IPPROTO_ICMP).into())), -EPERM);
+            assert_eq!(child(&dir, || e(socket(AF_INET6, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMPV6).into())), -EPERM);
+            // SOCK_PACKET (10), the old kind of AF_PACKET, which also needs the capability.
+            assert_eq!(child(&dir, || e(socket(AF_INET, 10, 0).into())), -EPERM);
+            // What it needs is there: streams and datagrams, which may come with flags.
+            assert_eq!(child(&dir, || e(socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0).into())), 0);
+            // As the host answers outside: some have no IPv6.
+            let v6 = || e(socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0).into());
+            assert_eq!(child(&dir, v6), forked(v6));
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// It needs `bind` for netlink. A port, even one where it can't listen, would be taken from a neighbour.

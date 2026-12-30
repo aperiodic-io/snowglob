@@ -21,11 +21,14 @@ use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const REQUEST: &[u8; 8] = b"mote-oq1";
-const ANSWER: &[u8; 8] = b"mote-oa1";
+const REQUEST: &[u8; 8] = b"sglob-q1";
+const ANSWER: &[u8; 8] = b"sglob-a1";
 /// The certificates a request may carry: a system's store holds about 150, each about 1.5 KiB.
 const MOST_ROOTS: usize = 4096;
 const MOST_ROOT: usize = 16 << 10;
+// The flags of x86_64, the only target (crates/flurry); other processors give them other numbers.
+#[cfg(not(target_arch = "x86_64"))]
+compile_error!("O_NOFOLLOW, O_NONBLOCK and O_TMPFILE below are the numbers of x86_64");
 const O_NOFOLLOW: i32 = 0o400000;
 const O_NONBLOCK: i32 = 0o4000;
 /// A file without a name, in the directory that is opened (`__O_TMPFILE | O_DIRECTORY`).
@@ -60,7 +63,7 @@ impl Job {
         let r = &self.req;
         let mut o = Out::new();
         o.bytes(REQUEST);
-        o.u32(2);
+        o.u32(3);
         o.text(&r.image);
         match &r.auth {
             crate::Auth::Anonymous => o.u8(0),
@@ -85,6 +88,8 @@ impl Job {
             None => o.bool(false),
         }
         o.opt_text(n.docker_mirror.as_deref());
+        o.u32(n.private_origins.len() as u32);
+        n.private_origins.iter().for_each(|s| o.text(s));
         match &n.roots {
             Some(l) => {
                 o.bool(true);
@@ -112,7 +117,7 @@ impl Job {
             return Err(Error::Protocol("the request for an image is not of the expected kind".into()));
         }
         match i.u32()? {
-            2 => {}
+            3 => {}
             v => return Err(Error::Protocol(format!("the request for an image is of version {v}"))),
         }
         let image = i.text(wire::MAX_TEXT)?;
@@ -137,6 +142,11 @@ impl Job {
             false => None,
         };
         let docker_mirror = i.opt_text(wire::MAX_TEXT)?;
+        let n = i.u32()? as usize;
+        if n > 64 {
+            return Err(Error::Protocol(format!("{n} registries that may be private")));
+        }
+        let private_origins = (0..n).map(|_| i.text(wire::MAX_TEXT)).collect::<Result<Vec<_>>>()?;
         let roots = match i.bool()? {
             true => {
                 let n = i.u32()? as usize;
@@ -169,6 +179,7 @@ impl Job {
         req.net.plain_http = f & 4 != 0;
         req.net.registries = registries;
         req.net.docker_mirror = docker_mirror;
+        req.net.private_origins = private_origins;
         req.net.roots = roots;
         req.platform = platform;
         req.max_bytes = max_bytes;
@@ -375,6 +386,8 @@ pub struct Bounds {
     pub in_memory: u64,
     /// Who the helper is, and so who must own its page file: the owner of the directory if not said.
     pub owner: Option<u32>,
+    /// The digest that the pull asked for, if it named one: the image must be that one, whatever the helper says it was asked.
+    pub pinned: Option<Digest>,
 }
 
 impl Bounds {
@@ -386,6 +399,7 @@ impl Bounds {
             platform: req.platform.clone(),
             in_memory,
             owner: None,
+            pinned: Reference::parse(&req.image).ok().and_then(|r| r.digest),
         }
     }
 }
@@ -468,8 +482,8 @@ fn adopt_from(a: Answer, b: &Bounds, dir: &Path, file: File, check: bool) -> Res
     let digest = Digest::parse(&a.digest).map_err(&blamed)?;
     let ref_digest = Digest::parse(&a.ref_digest).map_err(&blamed)?;
     let reference = Reference::parse(&a.reference).map_err(&blamed)?;
-    // A reference that names a digest names the one that was fetched.
-    if let Some(want) = &reference.digest {
+    // A reference that names a digest names the one that was fetched: the one the server asked for, and the one the helper names.
+    for want in b.pinned.iter().chain(&reference.digest) {
         if check && *want != ref_digest {
             return Err(blamed(Error::DigestMismatch { expected: want.to_string(), actual: ref_digest.to_string() }));
         }
@@ -497,6 +511,11 @@ fn adopt_from(a: Answer, b: &Bounds, dir: &Path, file: File, check: bool) -> Res
         if check && p.at.checked_add(PAGE_SIZE as u64).is_none_or(|e| e > size) {
             return Err(blamed(Error::Protocol(format!("the image helper put page data at {} of {size} bytes", p.at))));
         }
+    }
+    // And each in a place of its own, as the helper writes them: one place named for many pages would make a small file stand for
+    // many pages, which would all be read into memory below, as the file is small.
+    if check && !apart(&a.pages) {
+        return Err(blamed(Error::Protocol("the image helper put two pages in one place of the page file".into())));
     }
     let frames = if size <= b.in_memory {
         // Small enough to be in memory, as it is today: every page is read and checked now.
@@ -581,6 +600,13 @@ fn read_pages(file: &File, pages: &[Place], check: bool) -> Result<Vec<Frame>> {
         out.push(Frame::from_slice(&buf));
     }
     Ok(out)
+}
+
+/// Whether no two pages lie in the same bytes of the page file.
+fn apart(pages: &[Place]) -> bool {
+    let mut at: Vec<u64> = pages.iter().map(|p| p.at).collect();
+    at.sort_unstable();
+    at.windows(2).all(|w| w[1] - w[0] >= PAGE_SIZE as u64)
 }
 
 /// Nothing of an image that failed stays behind: a name that is not ours is not touched.

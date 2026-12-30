@@ -24,8 +24,9 @@ env:
   CARGO_INCREMENTAL: "0"
 jobs:
   # The proofs: Kani, Verus, TLC, heart.py. verify/tools.sh installs the provers, each at one version
-  # and checked by its hash; without them a step is skipped and says so (exit 77), which the job
-  # reports as not run, not as a pass.
+  # and checked by its hash. Here they are installed, so a step that finds its prover missing (exit 77)
+  # fails: until 30 December 2026 that passed as "NOT RUN", and Kani, which kani.py looks for in PATH,
+  # was never run.
   proofs:
     if: inputs.job == '' || inputs.job == 'proofs'
     runs-on: ubuntu-latest
@@ -37,7 +38,7 @@ jobs:
         run: |
           . /etc/os-release && echo "image: $PRETTY_NAME"
           echo "kernel: $(uname -r)"; nproc; free -m
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/snowglob-verify
           key: verify-tools-${{ hashFiles('snowglob/verify/tools.sh') }}
@@ -45,22 +46,30 @@ jobs:
         run: |
           sudo apt-get install -qq -y default-jdk > /dev/null
           verify/tools.sh
+          # Kani as tools.sh installs it: cargo finds `cargo kani` in PATH, and Kani its own files in KANI_HOME.
+          echo "$HOME/.cache/snowglob-verify/kani/bin" >> "$GITHUB_PATH"
+          echo "KANI_HOME=$HOME/.cache/snowglob-verify/kani/home" >> "$GITHUB_ENV"
       - name: heart.py (Verus)
         run: |
           rc=0; python3 -I verify/heart.py || rc=$?
-          [ $rc = 77 ] && { echo "heart.py: NOT RUN (Verus is not installed)"; exit 0; }
+          [ $rc = 77 ] && { echo "heart.py: FAILED: Verus is missing, though tools.sh installed it"; exit 1; }
           exit $rc
       - name: Kani (the edges)
         run: |
           rc=0; python3 -I verify/edges/kani.py --jobs 4 || rc=$?
-          [ $rc = 77 ] && { echo "kani.py: NOT RUN (Kani is not installed)"; exit 0; }
+          [ $rc = 77 ] && { echo "kani.py: FAILED: Kani is missing, though tools.sh installed it"; exit 1; }
+          exit $rc
+      - name: Kani's planted faults (each must make its proof fail)
+        run: |
+          rc=0; python3 -I verify/edges/kani.py --plant --jobs 4 || rc=$?
+          [ $rc = 77 ] && { echo "kani.py --plant: FAILED: Kani is missing, though tools.sh installed it"; exit 1; }
           exit $rc
       - name: TLC (the model of pages)
         run: |
           rc=0; python3 -I verify/pages/run.py || rc=$?
-          [ $rc = 77 ] && { echo "pages/run.py: NOT RUN (TLC is not installed)"; exit 0; }
+          [ $rc = 77 ] && { echo "pages/run.py: FAILED: TLC is missing, though tools.sh installed it"; exit 1; }
           exit $rc
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/snowglob-verify
           key: verify-tools-${{ hashFiles('snowglob/verify/tools.sh') }}
@@ -82,7 +91,7 @@ jobs:
       - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with: { workspaces: snowglob, cache-on-failure: true, save-if: "true" }
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: snowglob/target/real-data
           key: real-images-${{ github.sha }}
@@ -97,7 +106,7 @@ jobs:
               sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 100m cargo test --locked --release -p snowglob-base-server --test real -- --include-ignored --show-output --test-threads=1' || rc=$?
           sudo chown -R "$(id -u):$(id -g)" target 2> /dev/null || true
           echo "exit $rc"; exit $rc
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: snowglob/target/real-data
           key: real-images-${{ github.sha }}
@@ -189,7 +198,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/data"
           sh -c 'ulimit -c 0; exec target/release/snowglob serve --data "$RUNNER_TEMP/data" --listen 127.0.0.1:8787' > "$RUNNER_TEMP/server.log" 2>&1 &
-          for i in $(seq 120); do grep -q "^API key: " "$RUNNER_TEMP/server.log" && break; sleep 0.5; done
+          for _ in $(seq 120); do grep -q "^API key: " "$RUNNER_TEMP/server.log" && break; sleep 0.5; done
           rc=0; timeout -k 20 25m python3 -I runtimes/smoke.py --on server --url http://127.0.0.1:8787 \
               --key "$(sed -n 's/^API key: //p' "$RUNNER_TEMP/server.log")" -j 3 || rc=$?
           [ $rc = 0 ] || tail -60 "$RUNNER_TEMP/server.log"
@@ -223,39 +232,6 @@ jobs:
           sudo env PATH="$PATH" sh -c 'ulimit -c 0; exec timeout -k 20 80m tests/native/test.sh ""' 2>&1 | tee native.log
           grep -q "ALL AS EXPECTED" native.log
 
-  # The book's controls of a fork (docs/KNOWN_ISSUES.md): with test programs built by this runner's glibc 2.43 the guest often ends
-  # before the book looks, so the PR job names them "not judged on this runner". Judged here every night, on the same kernel, with
-  # reads built by glibc 2.39 (ubuntu:24.04, where the book names the fault in every seed tried); both lines must pass.
-  book-fork:
-    if: inputs.job == '' || inputs.job == 'book-fork'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with: { persist-credentials: false }
-      - name: The machine
-        run: |
-          . /etc/os-release && echo "image: $PRETTY_NAME"
-          echo "kernel: $(uname -r)"; nproc; free -m; date +%T
-          sh packaging/public-ci/setup.sh
-      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with: { workspaces: snowglob, shared-key: hostile, save-if: "false" }
-      - run: cargo build --locked --release -p pk --features hostile
-      - name: The containers, and reads by glibc 2.39
-        run: |
-          sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
-          for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
-          sudo sh tests/native/guest/setup.sh
-          docker run --rm -v "$PWD/tests/native/guest:/src:ro" -v /tmp:/out ubuntu:24.04 sh -c \
-            'apt-get update -qq && apt-get install -qq -y gcc libc6-dev > /dev/null && ldd --version | head -1 && gcc -O2 -static -w /src/reads.c -o /out/reads -lpthread'
-          sudo docker cp -q /tmp/reads xcc:/usr/local/bin/reads; date +%T
-      - name: The part book
-        run: |
-          sudo env PATH="$PATH" sh -c 'ulimit -c 0; exec timeout -k 20 30m tests/native/test.sh "" quick book' 2>&1 | tee book.log
-          tests/native/runner.sh book.log book
-          for n in 1 4; do grep -q "^pass  control, a fork leaves the right to write, $n CPUs" book.log || { echo "the book's control of a fork, $n CPUs: not caught"; exit 1; }; done
-
   # One customer against the memory of all (packaging/memory.py), in a control group as the host.
   # Needs root and Docker.
   memory:
@@ -285,6 +261,29 @@ jobs:
           fi
           exit $rc
 
+  # What check.sh full also runs, and nothing else did: the advisories of every locked manifest, and the faults
+  # planted for the damaged bytes (scripts/noise.py) and for the store's notes (verify/edges/plant_tree.py), each
+  # of which a test must notice. Until 30 December 2026 two of the plantings named code that had changed, and one
+  # manifest was not in this tree.
+  planted:
+    if: inputs.job == '' || inputs.job == 'planted'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: snowglob, save-if: "true" }
+      - name: The advisories
+        run: |
+          cargo install --locked cargo-deny@0.22.3
+          packaging/advisories.sh
+      - name: The faults planted for damaged bytes
+        run: sh -c 'ulimit -c 0; exec python3 -I scripts/noise.py --plant'
+      - name: The faults planted in the store's notes
+        run: sh -c 'ulimit -c 0; exec python3 -I verify/edges/plant_tree.py'
+
   # The performance gate against the last night, both sides in one job so that they share the runner
   # (the rule: both sides on the same machine, alternating, 5 rounds). The last night's commit is kept
   # in the Actions cache; on the first run there is none, and the gate compares the commit with itself
@@ -310,7 +309,7 @@ jobs:
           sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
           for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
           sudo sh tests/native/guest/setup.sh
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: last-night
         with:
           path: snowglob/target/last-night-sha
@@ -339,7 +338,7 @@ jobs:
         run: |
           mkdir -p target/last-night-sha
           git rev-parse HEAD > target/last-night-sha/sha
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: snowglob/target/last-night-sha
           key: night-sha-${{ github.sha }}

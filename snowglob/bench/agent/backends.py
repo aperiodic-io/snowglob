@@ -380,7 +380,7 @@ class Snowglob:
         self.dir = f"{CACHE}/snowglob-{self.name}{'-real' if REAL else ''}"
         os.makedirs(self.dir, exist_ok=True)
         out = sh(SNOWGLOB, "keys", "add", uuid.uuid4().hex[:8], "--data", self.dir)
-        self.key = next(w for w in out.split() if w.startswith("mote_"))
+        self.key = next(w for w in out.split() if w.startswith(("sg_", "mote_")))
         self.log = open(f"{CACHE}/{self.name}.log", "a")
         self.p = subprocess.Popen([LAUNCH, group("server"), "--", SNOWGLOB, "serve", "--listen", f"127.0.0.1:{self.port}", "--data", self.dir,
                                    "--image", f"postgres@{IMAGE}", "--rps", "1000000", "--in-flight", "2000", "--tenant-mib", "11000", *self.extra],
