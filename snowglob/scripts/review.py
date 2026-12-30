@@ -20,8 +20,8 @@ It counts for the head it names, and for a later head when the key of merge-base
 rebase, a merge of main, a test under tests/ or a doc added later keeps it; a change in src, also in a `mod tests` block, needs
 a new line. An old head that can't be fetched is named, and a new line is needed.
 
-Only comments by who may write to the repository count (its permission admin, maintain or write, asked of the API for each
-login): anybody can comment here. A comment's author_association isn't asked: the workflow's token reads a member whose
+Only comments by a person (user.type User; a bot or an app clears nothing) who may write to the repository count (its
+permission admin, maintain or write, asked of the API for each login): anybody can comment here. A comment's author_association isn't asked: the workflow's token reads a member whose
 membership is private as CONTRIBUTOR.
 
     review.py --repo OWNER/NAME --pr N       in CI: GITHUB_TOKEN; prints the verdict, exit 1 if review is missing
@@ -345,9 +345,13 @@ def clearances(comments, may):
     """(head, base, who) of each line in a comment of a writer (may); and what was left out, and why."""
     found, ignored = [], []
     for c in comments:
-        who = (c.get("user") or {}).get("login")
+        user = c.get("user") or {}
+        who = user.get("login")
         lines = lines_of(c.get("body") or "")
         if not lines:
+            continue
+        if user.get("type") != "User":  # a bot or an app: whatever it may write, it clears nothing, and isn't asked
+            ignored.append(f"a line by {who or '?'} ({user.get('type')}): only a person clears")
             continue
         if not who or not may(who):
             ignored.append(f"a line by {who or '?'}: only who may write to the repository (admin, maintain, write) clears")
@@ -532,7 +536,7 @@ def self_test():
         write("snowglob/crates/flake/src/lib.rs", "pub fn f() {\n    work();\n}\n", "flake")
         write("snowglob/docs/A.md", "a\n", "docs")
         base = run("rev-parse", "main").strip()
-        by = lambda h, b, a="MEMBER", who="r": {"user": {"login": who}, "author_association": a, "body": f"Looked at it.\n\ncleared {h} against {b} by review\n"}
+        by = lambda h, b, a="MEMBER", who="r": {"user": {"login": who, "type": "User"}, "author_association": a, "body": f"Looked at it.\n\ncleared {h} against {b} by review\n"}
 
         def case(name, branch, edits, want, comments=(), fetch=None):
             run("checkout", "-q", "-B", branch, base)
@@ -599,15 +603,18 @@ def self_test():
         ok, say = V(d, "main", "p", [{"user": None, "author_association": "OWNER", "body": f"cleared {h1} against {base} by review"}])
         check("a line by no user", ok, False, say)
         asked.clear()
+        for kind in ("Bot", "Organization", None):
+            ok, say = V(d, "main", "p", [{"user": {"login": "a-writer", "type": kind}, "body": f"cleared {h1} against {base} by review"}])
+            check(f"a line by a writer of type {kind}", (ok, asked), (False, []), say)
         ok, say = verdict(d, "main", "p", [by(h1, base, "NONE", "a-reader"), by(h1, base, "NONE", "a-reader"),
-                                           {"user": {"login": "a-writer"}, "body": "no line, so not asked"}, by(h1, base, "NONE", "a-writer")], writers(ask))
+                                           {"user": {"login": "a-writer", "type": "User"}, "body": "no line, so not asked"}, by(h1, base, "NONE", "a-writer")], writers(ask))
         check("each login is asked once, and only with a line", (ok, asked), (True, ["a-reader", "a-writer"]), say)
         try:
             verdict(d, "main", "p", [by(h1, base, "MEMBER", "a-writer")], writers(lambda login: 1 / 0))
             check("an API that fails stops the check", "a verdict", "an error")
         except ZeroDivisionError:
             check("an API that fails stops the check", "an error", "an error")
-        ok, say = V(d, "main", "p", [{"user": {"login": "x"}, "author_association": "MEMBER", "body": f"cleared {h1} by review"}])
+        ok, say = V(d, "main", "p", [{"user": {"login": "x", "type": "User"}, "author_association": "MEMBER", "body": f"cleared {h1} by review"}])
         check("a line without a base", ok, False, say)
         for name, body in [
             ("a line in a quote", f"> cleared {h1} against {base} by review"),
@@ -621,7 +628,7 @@ def self_test():
             ("a line in a script block", f"<script>\ncleared {h1} against {base} by review\n</script>"),
             ("a line in a style block", f"<STYLE type=\"text/css\">\ncleared {h1} against {base} by review\n</style >"),
         ]:
-            ok, say = V(d, "main", "p", [{"user": {"login": "r"}, "author_association": "MEMBER", "body": body}])
+            ok, say = V(d, "main", "p", [{"user": {"login": "r", "type": "User"}, "author_association": "MEMBER", "body": body}])
             check(name, ok, False, say)
         check("what is missing can't be pasted as a line", any(re.search(r"cleared [0-9a-f]+ against", s) for s in say), False, say)
 
