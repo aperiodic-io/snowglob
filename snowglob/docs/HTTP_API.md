@@ -287,6 +287,8 @@ itself as soon as it can write again; nobody has to restart it.
 * **A single session that can't be read** (`--store files`: its file or its template is lost, damaged or an older one; `--store tree`: its contents or its template are damaged): the server starts, the others
   work, and every request to that one is answered with 409 and the reason. Its name stays taken, so nobody gets an empty machine instead. Put the file
   or the directory back from a copy, `DELETE` the session, or start once with `--accept-loss`, which goes on with what is left of it (`--store tree`: without that session).
+  Until then, with `--store files`, the log keeps what came after the session's file, so that a file put back opens with everything it was told was stored;
+  the log can't get shorter than that meanwhile.
 * **Copies of the data directory:** stop the server first, or take a snapshot of the file system. A copy of the files one after the other while the
   server runs does not fit together, and is refused as above.
 * **A file that can't be read at the start**, because the disk or the host reports an error: the server does not start, names the file and
