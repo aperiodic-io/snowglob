@@ -26,7 +26,7 @@ FAULTS = [
     ("a list of names longer than its extension", "net/src/hello.rs", "self.0.split_at_checked(n).ok_or(BadHello::NotTls)?", "self.0.split_at(n)", 0),
     ("the address of the name asked for before", "net/src/dns.rs", "            Some(i) => i,\n", "            Some(i) => i.saturating_sub(1),\n", 1),
     ("a label that ends behind the packet", "net/src/dns.rs", "let l = q.get(at..at + n)?;", "let l = &q[at..at + n];", 1),
-    ("content cut short without a word", "mold/src/tar.rs", "        if n == 0 {\n            return Err(bad(\"archive is truncated\"));\n        }\n        self.left", "        self.left", 0),
+    ("content cut short without a word", "mold/src/tar.rs", "        if n == 0 {\n            return Err(bad(TRUNCATED));\n        }\n        self.left", "        self.left", 0),
     ("a header that must come in one piece", "mold/src/tar.rs", "            at += n;\n        }\n        if h.iter()", "            at += n;\n            break;\n        }\n        if h.iter()", 0),
     ("a record of a header longer than what is left", "mold/src/tar.rs", "len < sp + 3 || len > d.len() ||", "len < sp + 3 ||", 0),
     ("a user number that means: as it is", "mold/src/config.rs", ".filter(|&n| n != u32::MAX)", "", 1),

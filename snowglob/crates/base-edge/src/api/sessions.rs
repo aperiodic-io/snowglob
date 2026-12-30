@@ -104,6 +104,8 @@ impl LimitAsk {
     }
 }
 
+/// The longest policy a session may ask for, as JSON. The broker takes all of a session's, its ancestors' included, in 1 MiB.
+pub const NETWORK_MAX: usize = 64 << 10;
 /// The policy of a session as the client wrote it, an object; the network crate reads it itself and refuses what it does not know.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkWish(String);
@@ -111,7 +113,13 @@ impl NetworkWish {
     pub fn of(b: &J) -> Result<Option<NetworkWish>, Fail> {
         match b.get("network") {
             J::Null => Ok(None),
-            o @ J::Obj(_) => Ok(Some(NetworkWish(o.to_string()))),
+            o @ J::Obj(_) => {
+                let t = o.to_string();
+                if t.len() > NETWORK_MAX {
+                    return fail(400, "'network' is longer than 64 KiB");
+                }
+                Ok(Some(NetworkWish(t)))
+            }
             _ => fail(400, "'network' must be an object"),
         }
     }

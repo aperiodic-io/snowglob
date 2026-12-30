@@ -32,11 +32,11 @@ fn access_rules() {
         login.len()
     ));
     assert!(r.contains("HttpOnly") && r.contains("SameSite=Strict"), "{r}");
-    let cookie = r.split("mote_session=").nth(1).unwrap().split(';').next().unwrap();
+    let cookie = r.split("snowglob_session=").nth(1).unwrap().split(';').next().unwrap();
     let post = |origin: &str| {
         let o = if origin.is_empty() { String::new() } else { format!("Origin: {origin}\r\n") };
         let r = raw(&format!(
-            "POST /v1/sessions HTTP/1.1\r\nHost: {host}\r\n{o}Cookie: mote_session={cookie}\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{{}}"
+            "POST /v1/sessions HTTP/1.1\r\nHost: {host}\r\n{o}Cookie: snowglob_session={cookie}\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{{}}"
         ));
         r.split(' ').nth(1).unwrap().to_string()
     };
@@ -193,7 +193,7 @@ fn a_name_in_a_cookie_proves_nothing() {
         let said: Vec<String> = ["acme", "nobody"]
             .iter()
             .flat_map(|t| [format!("{t}~00"), format!("{t}~{zeros}~{zeros}"), format!("{t}~~")])
-            .map(|c| ask(path, &format!("mote_session={c}")).split("\r\n").next().unwrap().to_string())
+            .map(|c| ask(path, &format!("snowglob_session={c}")).split("\r\n").next().unwrap().to_string())
             .collect();
         assert!(said.iter().all(|r| *r == said[0]), "{path}: {said:?}");
         assert_eq!(running(&s), ["local"], "{path} started somebody's process");
@@ -211,6 +211,7 @@ fn a_name_in_a_cookie_proves_nothing() {
         let said: Vec<String> = ["acme", "nobody"]
             .iter()
             .flat_map(|t| [format!("{t}~00"), format!("{t}~{zeros}~{zeros}"), format!("{t}~~")])
+            // Under the cookie's name of before 30 December 2026, which is read until 1.0.
             .map(|c| ask(path, &format!("mote_session={c}")))
             // Keys and times that are made new for each answer aside.
             .map(|r| {
@@ -269,7 +270,10 @@ fn a_cookie_that_is_over_starts_nothing() {
     let silent = |c: &str| {
         for path in ["/healthz", "/api/console/demo-token", "/api/console/comparison"] {
             let r = ask(path, c);
-            assert!(r.starts_with("HTTP/1.1 401 ") && !r.contains("active_sessions") && !r.contains("mote_"), "{path}: {r}");
+            assert!(
+                r.starts_with("HTTP/1.1 401 ") && !r.contains("active_sessions") && !r.contains("sg_") && !r.contains("mote_"),
+                "{path}: {r}"
+            );
         }
         assert!(ask("/api/console/me", c).contains("\"authenticated\":false"));
     };
@@ -495,7 +499,7 @@ fn good_keys_do_not_wait_for_strangers() {
     assert!(Command::new("mkfifo").arg(d.join("keys.json")).status().unwrap().success());
     let port = s.port;
     let (tx, rx) = std::sync::mpsc::channel();
-    for bad in [format!("mote_{:048x}", 1), format!("mote_stuck_{:048x}", 1)] {
+    for bad in [format!("sg_{:048x}", 1), format!("sg_stuck_{:048x}", 1), format!("mote_{:048x}", 1)] {
         let (tx, bad) = (tx.clone(), bad.clone());
         std::thread::spawn(move || tx.send(ask(port, bad)));
     }
@@ -544,7 +548,7 @@ fn front_and_server_read_a_request_the_same_way() {
     };
     let sized = |b: &str| format!("Content-Length: {}\r\n", b.len());
     // The same key, written in every way that JSON and HTTP allow.
-    let odd = token(&ka).replace("mote_", "\\u006dote_");
+    let odd = token(&ka).replace("sg_", "\\u0073g_");
     let b = token(&ka);
     for (what, r) in [
         ("an escaped letter in the key", post("/api/console/login", &sized(&odd), &odd)),

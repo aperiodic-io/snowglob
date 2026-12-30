@@ -29,7 +29,7 @@ overwrite = false
 
 [[step]]
 copy = "snowglob.conf"
-to = "/etc/mote/postgresql.conf"
+to = "/etc/snowglob/postgresql.conf"
 
 [[step]]
 copy = "files/"
@@ -38,7 +38,7 @@ to = "/opt/snowglob"
 [[step]]
 run = """
 set -e
-echo "include '/etc/mote/postgresql.conf'" >> /usr/local/share/postgresql/postgresql.conf.sample
+echo "include '/etc/snowglob/postgresql.conf'" >> /usr/local/share/postgresql/postgresql.conf.sample
 mkdir -p /work
 python3 -m compileall -q /usr/local/lib/python3.12 -x 'test|idlelib|lib2to3|tkinter|turtledemo|site-packages' || true
 """
