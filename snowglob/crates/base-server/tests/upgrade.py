@@ -127,9 +127,12 @@ for store in ("files", "tree"):
             s = Server(program, d, args)
             if who == "old" and wait_end(s):
                 # A log with records of a kind it doesn't know, such as the images of what changed (`rec::DELTA`) for an old one
-                # from before them: refused, and nothing changed.
+                # from before them: refused, and nothing changed. Only that refusal: one for the state's name, say, still fails. The
+                # versions of December 2026 give it in their words for a record of a kind they do not know (--durability replay).
                 now = files(d)
-                assert "Nothing was changed" in s.text() and now == before, [k for k in {**now, **before} if now.get(k) != before.get(k)]
+                kind = "were kept with --durability replay" in s.text()
+                assert kind and "Nothing was changed" in s.text(), s.text()
+                assert now == before, [k for k in {**now, **before} if now.get(k) != before.get(k)]
                 print(f"ok   {store}, {how.name}: the old one refuses what the new one wrote, and changes nothing:", s.text().strip().split("\n")[-1][:160], flush=True)
                 continue
             s.ready()
