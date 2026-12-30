@@ -84,7 +84,8 @@ The operator's file, readable by the broker and not writable by the worker, sets
 
 A session asks for a policy of the same form when it is created (`"network"` in `POST /v1/sessions` or in the template), without `deny`,
 `permit_private`, `permit_host` or secret values. What applies is the **intersection** of the two, for hosts, ports and limits. Forks and branches inherit it
-and can only narrow it. The guest can neither see nor change it.
+and can only narrow it. The guest can neither see nor change it. A policy is at most 64 KiB of JSON; a session whose policies, its ancestors'
+included, would not fit in one message to the broker (1 MiB) is refused with 400.
 
 * Names are compared as lower-case ASCII (A-labels) without the trailing dot. Unicode, empty labels, and names that look like addresses
   (`127.1`, `0x7f000001`) are refused when the policy is loaded and again when a guest asks. No regular expressions.
