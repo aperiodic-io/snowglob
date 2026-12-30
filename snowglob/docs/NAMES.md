@@ -35,7 +35,10 @@ the SDKs, the console, and the operations **copy**, **snapshot** and **restore**
 ## Using the names
 
 * Write the name with a capital in prose ("Dome refuses the call"). In code and paths it is the crate's (`snowglob_dome::`, `crates/dome`).
-* Three things keep their old words: the macro `say!`, the domains of `scripts/risk.txt` (`domain=walls`, as the clearances name them), and
-  what others see on the wire, such as the user agent `mote-oci`
+* Two things keep their old words: the macro `say!` and the domains of `scripts/risk.txt` (`domain=walls`, as the clearances name them).
+* What others see took the project's name on 30 December 2026: keys begin with `sg_` and `sg_admin_`, the console's cookie is
+  `snowglob_session`, our files in a machine are in `/etc/snowglob` and its CA bundle is `/etc/ssl/certs/snowglob.pem`, the user agent is
+  `snowglob-oci`, and the machine's host and kernel are called `snowglob`. Until 1.0 what was made before is still read: keys that begin
+  with `mote_` or `mote_admin_`, the cookie `mote_session`, and the module for Node and Bun in `/etc/mote` of a machine made before.
 * Where the reader may not know the name yet, add the plain part once: "Dome (the confinement)".
 * A new part gets a name only if it is a wall, a whole layer or something a user talks about. Everything else stays plain.

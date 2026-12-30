@@ -28,7 +28,7 @@ class Server:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
-        self.key = re.search(r"mote_\w+", subprocess.run([program, "keys", "add", "t", "--data", d], check=True, capture_output=True, text=True).stdout)[0]
+        self.key = re.search(r"(?:sg|mote)_\w+", subprocess.run([program, "keys", "add", "t", "--data", d], check=True, capture_output=True, text=True).stdout)[0]
         self.log = open(d + ".log", "w+")
         self.p = subprocess.Popen([program, "serve", "--listen", f"127.0.0.1:{self.port}", "--data", d, *args], stdout=self.log, stderr=self.log)
 

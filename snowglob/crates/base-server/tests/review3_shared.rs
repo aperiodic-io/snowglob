@@ -204,9 +204,13 @@ fn review3_what_waiting_processes_of_the_original_write_later_no_copy_sees() {
     assert_eq!(l, "COPIES ok", "{said}");
 }
 /// The control of the test above: with the rights left at a copy (PK_NOSHARE=1), what waiting processes write shows in the copies.
+/// Where it lands decides how: a word that is wrong, or a copy that stops, when it lands in what the copy's own kernel keeps. Either is a
+/// copy's failure, which the test above, without the fault, never has (20 of 20 under load, two at a time on two CPUs); a control that
+/// asked for the word alone missed 4 of 20 so.
 #[test]
 #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
 fn review3_rights_left_to_waiting_processes_at_a_copy_are_noticed() {
-    let (l, _) = run_one("idle", &[("PK_NOSHARE", "1")]);
-    assert!(l.contains("WRONG") && !l.contains("before any copy"), "the control found nothing: {l}");
+    let (l, said) = run_one("idle", &[("PK_NOSHARE", "1")]);
+    assert!(l != "COPIES ok" && l.contains("a copy"), "the control found nothing: {l} {said}");
+    assert!(!l.contains("before any copy") && !l.starts_with("COPIES the original"), "not the copies' fault: {l}");
 }
