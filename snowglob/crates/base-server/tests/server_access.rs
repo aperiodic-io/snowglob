@@ -1126,8 +1126,8 @@ fn sign_in_and_out_only_from_our_own_pages() {
         s.port,
         &format!("POST /api/console/login HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{login}", login.len()),
     );
-    let cookie = r.split("mote_session=").nth(1).unwrap().split(';').next().unwrap();
-    let made = |head: &str| ask("/v1/sessions", &format!("{head}Cookie: mote_session={cookie}\r\n"), "{}");
+    let cookie = r.split("snowglob_session=").nth(1).unwrap().split(';').next().unwrap();
+    let made = |head: &str| ask("/v1/sessions", &format!("{head}Cookie: snowglob_session={cookie}\r\n"), "{}");
     assert_eq!(made(&ours), "200");
     assert_ne!(made("Origin: null\r\n"), "200", "no Host, and an Origin without a host");
 }
