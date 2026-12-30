@@ -191,6 +191,12 @@ impl Slab {
         let torn = |w: &usize| b.backed[w / 64] >> (w % 64) & 1 != 0 && b.words[*w] != u64::MAX;
         (0..b.words.len()).filter(torn).map(|w| (b.words[w] & !b.bare[w]).count_ones() as usize).sum()
     }
+    /// Free cells that have memory, between others in use or not: what the next to come get without the host.
+    pub fn spare(&self) -> usize {
+        let b = self.bits();
+        let backed = |w: &usize| b.backed[w / 64] >> (w % 64) & 1 != 0;
+        (0..b.words.len()).filter(backed).map(|w| (b.words[w] & !b.bare[w]).count_ones() as usize).sum()
+    }
     fn grow(&self, b: &mut Bits) {
         let w = b.words.len();
         assert!((w + 8) * 64 <= self.cells, "out of {}-byte cells", self.cell);
@@ -464,6 +470,24 @@ mod tests {
         // Trimming takes cells for a moment, on nobody's account.
         s.trim(0, usize::MAX);
         assert_eq!(s.held(0), (0, 0, 0));
+    }
+    /// Free cells that have memory are counted, wholly free words and those between cells in use, and none once the host has them
+    /// back: a worker behind a front says that much (crates/base-sched/src/split.rs).
+    #[test]
+    fn free_cells_with_memory_are_counted() {
+        let s: &Slab = Box::leak(Box::new(Slab::new(4096, 1 << 20, 1, true)));
+        assert_eq!(s.spare(), 0);
+        let a = s.alloc_run(256);
+        // Memory is counted by words of 64: the rest of the last one the run touched is free and counts too, which errs to the safe side.
+        let rest = s.spare();
+        assert!(rest < 64, "{rest}");
+        a.iter().step_by(2).for_each(|&i| s.free_bit(i));
+        assert_eq!(s.spare(), rest + 128, "between others");
+        a.iter().skip(1).step_by(2).for_each(|&i| s.free_bit(i));
+        assert_eq!(s.spare(), rest + 256);
+        s.trim(0, usize::MAX);
+        // Words that are wholly free go back; the first keeps the cell that is never handed out.
+        assert!(s.spare() < 64, "given back: {}", s.spare());
     }
     /// A panic while a machine runs must not leave its number on the thread, which goes on for others.
     #[test]

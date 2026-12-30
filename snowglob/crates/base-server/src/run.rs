@@ -42,6 +42,8 @@ pub fn run(cfg: Cfg, spec: Spec, make: MakeSlot, kind: Box<dyn Vm>) -> Result<()
             crate::pull::start(d, cfg.landlock_optional).map_err(|e| format!("cannot start the image helper: {e}"))?;
         }
         crate::serve::confine(&cfg, &[]).map_err(|e| format!("cannot confine the process: {e}"))?;
+    } else {
+        crate::serve::reap_children();
     }
     let name = spec.name.clone().unwrap_or_else(|| {
         let base = spec.image.rsplit('/').next().unwrap_or("main");
@@ -223,6 +225,9 @@ pub fn run(cfg: Cfg, spec: Spec, make: MakeSlot, kind: Box<dyn Vm>) -> Result<()
 
 pub fn recover(cfg: Cfg, make: MakeSlot, kind: Box<dyn Vm>) -> Result<(), String> {
     crate::serve::prepare();
+    // The zygote was started by `engine()` before this was called; reap it when it ends.
+    // Nothing here waits for a child, so the default handler is not needed.
+    crate::serve::reap_children();
     // Nothing may be exposed or resumed here, only brought up to date.
     let cfg = Cfg { publish: vec![(0, 0)], ..cfg };
     let hub = Hub::open(cfg, Auth::open(None, "local", NO_LIMITS).map_err(|e| e.to_string())?, make, kind).map_err(|e| e.to_string())?;

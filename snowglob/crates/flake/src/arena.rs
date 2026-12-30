@@ -77,6 +77,11 @@ pub fn held(n: u16) -> (usize, usize, usize) {
 pub fn torn() -> usize {
     frames().torn()
 }
+/// Free frames that have memory.
+#[cfg(feature = "native")]
+pub fn spare() -> usize {
+    frames().spare()
+}
 /// `(live frames, frames ever touched)`.
 pub fn arena_stats() -> (usize, usize) {
     frames().stats()

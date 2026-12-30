@@ -177,7 +177,7 @@ session that exists keeps its own, and a fork has those of its parent, except fo
 | age | none | `--max-lifetime`; `limits.max_lifetime_s` | the session is deleted |
 | disk of a session: its files, memory and named checkpoints, and what it was forked from | 4 times memory and files of a machine | `--session-stored-mib`; `limits.stored_mib` | see below |
 | disk of all sessions that a key made | none | `--key-stored-mib` | see below |
-| memory of all sessions, their undo histories and branches | 8192 MiB; with `--multi` for each tenant, at most half of the host's | `--tenant-mib` | see below |
+| memory of all sessions, their undo histories and branches | 8192 MiB; with `--multi` for each tenant, at most half of the host's, and what the front gives it of the host (OPERATING.md) | `--tenant-mib` | see below |
 | memory of all sessions of a key | none | `--key-memory-mib` | see below |
 | memory that stays free on the host, or in the server's control group | a tenth, 128 to 2048 MiB | `--memory-reserve-mib`; 0: don't look | see below |
 

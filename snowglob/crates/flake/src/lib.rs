@@ -22,7 +22,7 @@ pub use arena::{arena_base, arena_stats, prefault, resident, Frame, Unread, AREN
 pub use arena::{
     arena_fd, cold, frame_of, frame_ptr, held,
     limbo::{abandon, at_rest, end_limbo, in_limbo, leave_limbo, limbo, may_copy, seen_to, working, Kept, Said},
-    on_excess, torn, trim, trim_all,
+    on_excess, spare, torn, trim, trim_all,
 };
 #[cfg(feature = "native")]
 pub use cost::{costs, Cost};

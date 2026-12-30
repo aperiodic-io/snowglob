@@ -64,6 +64,10 @@ minute (`snowglob: NAME: 1,234 more of this kind in 60 s: crash`); warnings abou
 Set `MemoryMax=` for the service. Without it a busy server competes with everything else on the host. snowglob sees this limit and keeps a tenth of it free (at least 128 MiB, at most 2 GiB; `--memory-reserve-mib N`): before
 Linux would have to end processes, new machines are refused, and the one that holds the most gives back: its undo history first, then its processes. If hardly anything is left, it is the one that grows. Memory is
 shared out between keys, and one customer may have 20 of them: so with several customers each needs a tenant (`--multi`), which gets half of the host at most.
+The front splits the host among the tenants' processes (crates/base-sched/src/split.rs): each says what it holds every 20 ms and gets a limit back, and one that holds
+little may always grow up to an even part, while those that hold the most give back. A tenant whose process isn't running yet is started only if the host has room for what
+one holds at least (for `python:3.12-alpine` about 190 MiB with its spare frames); otherwise its requests get 503, "the server is short of memory for another tenant", until
+there is. With 1.5 GiB that is seven tenants at once.
 Within one team `--key-memory-mib N` limits each key. All visitors of `--demo` count as one key.
 If memory runs out all the same, because something else on the host took it, Linux ends a guest's process first, and with `--multi` the largest tenant's server; the others go on. Machines that do nothing keep their
 memory: snowglob doesn't move them to the disk yet.

@@ -1,0 +1,122 @@
+# How much a change to a file can harm, and which review domain owns it. scripts/moves.py reads it, always from the main branch:
+# a change can't lower its own level or drop a domain.
+# LEVEL[/DOMAIN] PATTERN; the first line that fits a file counts, and `*` also stands for `/`. A change has the level of its highest file.
+# What no line names is high/other.
+#   low     green tests of the fast kind
+#   medium  all tests
+#   high    all tests, the short hostile tests, and somebody else has attacked exactly this version (per high domain touched)
+# Domains for high-risk clearances:
+#   tools   checks, build scripts, manifests, CI, and shared verification scripts
+#   walls   seccomp/Landlock confinement, filter specs, worker stub, and broker sandbox
+#   engine  crates/flake and crates/flurry: memory arena, CoW/limbo, page state, places, SMP scheduling, guest memory doors, worker runtime
+#   kernel  crates/crystal and crates/fs: Linux syscall emulation and in-guest filesystem
+#   edge    client ingress, HTTP, auth, API, tenant routing, and log door
+#   network outbound network broker, policy, TLS/HTTP/DNS filtering
+#   images  untrusted OCI decompression and tar unpacking
+#   wire    crates/seal: the pure decoders of what guests, helpers and clients hand us
+#   other   implicit fallback domain for any unmatched path
+
+# What decides about changes, before anything else.
+high/tools      snowglob/scripts/commit-msg*
+high/tools      snowglob/scripts/affected.py
+high/tools      snowglob/scripts/affected.txt
+high/tools      snowglob/scripts/risk.txt
+high/tools      snowglob/scripts/check.sh
+high/tools      snowglob/scripts/lib.sh
+high/tools      snowglob/scripts/clippy-gate.py
+high/tools      snowglob/tests/native/parts.txt
+high/tools      snowglob/tests/native/parts.py
+high/walls      snowglob/verify/filters/*
+high/engine     snowglob/verify/place/*
+high/engine     snowglob/verify/pagestate/*
+high/engine     snowglob/verify/pages/*
+high/engine     snowglob/verify/book/*
+high/tools      snowglob/verify/*
+
+# Compiled into programs or started by them, whatever it's called.
+high/tools      snowglob/crates/*/build.rs
+# The walls, their contract included (crates/dome/CONTRACT.md).
+high/walls      snowglob/crates/dome/*
+low             snowglob/crates/*.md
+
+# Walls: what calls the crate in the order its contract says. enter.rs is the engine's side of a stop (stub/enter.h is the other); procs.rs
+# starts the zygote and decides by its Landlock level whether guests may run.
+high/walls      snowglob/crates/flurry/src/enter.rs
+high/walls      snowglob/crates/flurry/src/procs.rs
+high/walls      snowglob/crates/net/src/process.rs
+# The pure decoders: every value that crosses a wall as bytes or numbers is read there first.
+high/wire       snowglob/crates/seal/*
+# The server's side of image helpers: it starts them through their starter and believes their answer only through oci::remote.
+high/images     snowglob/crates/base-server/src/pull.rs
+
+# Edge: client ingress, HTTP, auth, API, tenant routing, and log door.
+# What a client talks to, as a crate of its own: all of it.
+high/edge       snowglob/crates/base-edge/*
+high/edge       snowglob/crates/base-server/src/front.rs
+high/edge       snowglob/crates/base-server/src/auth.rs
+high/edge       snowglob/crates/base-server/src/api/*
+high/edge       snowglob/crates/base-server/src/net.rs
+high/edge       snowglob/crates/base-server/src/vm.rs
+high/edge       snowglob/crates/glint/*
+
+# Network: outbound network broker, policy, TLS/HTTP/DNS filtering.
+high/network    snowglob/crates/base-server/src/outbound.rs
+
+# Images: untrusted OCI decompression and tar unpacking.
+high/images     snowglob/crates/mold/src/tar.rs
+high/images     snowglob/crates/mold/src/unpack.rs
+high/images     snowglob/crates/mold/src/decompress.rs
+
+# Tests: whoever weakens one is seen by the author of the next failure only, so all of them run.
+medium          snowglob/crates/*/tests/*
+medium          snowglob/crates/not_run.rs
+medium          snowglob/tests/*
+# The kernel's test program, never linked into snowglob; engine fault switches live in mem, cpu and kernel (high), and pk/build.rs stays high above.
+medium          snowglob/crates/pk/*
+
+# Engine: arena/CoW/limbo, page state, places, SMP scheduling, guest memory doors, and worker runtime.
+high/engine     snowglob/crates/flake/*
+high/engine     snowglob/crates/flurry/*
+high/engine     snowglob/crates/agent/*
+
+# Kernel: Linux syscall emulation and in-guest filesystem. No unsafe code there: what touches memory is the engine's.
+high/kernel     snowglob/crates/crystal/*
+high/kernel     snowglob/crates/fs/*
+
+# Network (rest of crate after walls rules above).
+high/network    snowglob/crates/net/*
+
+# Workspace, CI, and shared root helpers.
+high/tools      .github/workflows/*
+high/tools      .gitignore
+high/tools      snowglob/.gitignore
+high/tools      snowglob/Cargo.toml
+high/tools      snowglob/Cargo.lock
+high/tools      snowglob/README.md
+high/tools      snowglob/clippy.toml
+high/tools      snowglob/crates/children.rs
+high/tools      snowglob/crates/noise.rs
+
+medium          snowglob/crates/base-server/*
+# Who runs when and who waits (room.rs and sched.rs of the server until December 2026, medium there): no wall is decided in it.
+medium          snowglob/crates/base-sched/*
+medium          snowglob/crates/mold/*
+medium          snowglob/crates/scene/*
+
+medium          snowglob/sdk/*
+medium          snowglob/python/*
+medium          snowglob/mcp/*
+medium          snowglob/console/*
+medium          snowglob/node/*
+medium          snowglob/packaging/*
+medium          snowglob/runtimes/*
+medium          snowglob/postgres/*
+
+low             AGENTS.md
+low             snowglob/docs/*
+low             snowglob/bench/*
+low             snowglob/compat/*
+low             snowglob/testkit/*
+low             snowglob/fuzz/*
+low             snowglob/scripts/*
+low             snowglob/rustfmt.toml

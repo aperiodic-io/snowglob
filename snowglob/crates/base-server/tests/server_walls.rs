@@ -23,6 +23,40 @@ fn every_thread_is_confined() {
     assert!(done(&all), "{all:?}");
 }
 
+#[test]
+fn the_server_and_front_reap_helpers_with_and_without_the_sandbox() {
+    use std::os::unix::process::CommandExt;
+    for (name, extra) in [
+        ("sandbox", &[][..]),
+        ("no-sandbox", &["--no-sandbox"][..]),
+        ("multi-sandbox", &["--multi"][..]),
+        ("multi-no-sandbox", &["--multi", "--no-sandbox"][..]),
+    ] {
+        let dir = std::env::temp_dir().join(format!("snowglob-e2e-reap-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_snowglob"));
+        c.args(["serve", "--image", "127.0.0.1:1/x:1", "--listen", "127.0.0.1:0", "--data"]).arg(&dir).args(extra);
+        c.stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+        let mut child = c.spawn().unwrap();
+        let ignored = |pid: u32| {
+            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+            let mask = status.lines().find_map(|l| l.strip_prefix("SigIgn:")).and_then(|v| u64::from_str_radix(v.trim(), 16).ok());
+            mask.is_some_and(|m| m & (1 << (libc::SIGCHLD - 1)) != 0)
+        };
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() && !ignored(child.id()) && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let reaping = ignored(child.id());
+        let status = child.try_wait().unwrap();
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(reaping, "{name}: SIGCHLD was not ignored (status {status:?})");
+    }
+}
+
 /// Where the kernel has no Landlock, only an explicit choice starts the server.
 #[test]
 fn no_landlock_no_server() {
