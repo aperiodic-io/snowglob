@@ -91,3 +91,28 @@ fn giving_up_at_once_is_noticed() {
     assert_eq!(run(false), (true, false), "without the fault");
     assert_eq!(run(true), (false, true), "with it");
 }
+/// Nor does another that wants the same page while a guest waits for room for it: it may hold locks of more than one machine, and
+/// pages of an image are those of every machine of its template (review 3).
+#[test]
+fn review3_who_wants_the_page_a_guest_waits_for_does_not_wait() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    cold::set_patience(3000);
+    let v = Arc::new(cold_pages(1));
+    cold::set_most(0);
+    let g = {
+        let v = v.clone();
+        std::thread::spawn(move || {
+            let _guest = cold::Guest::enter();
+            v[0].read().is_err()
+        })
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    let r = v[0].read().is_err();
+    let waited = t.elapsed();
+    let gave_up = g.join().unwrap();
+    cold::set_most(usize::MAX);
+    cold::set_patience(0);
+    assert!(r && gave_up);
+    assert!(waited < Duration::from_millis(500), "a thread that runs no guest waited {waited:?} for the page a guest waited for");
+}

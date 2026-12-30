@@ -80,14 +80,13 @@ pub fn take_full() -> bool {
     FULL.with(|f| f.replace(false))
 }
 /// At the limit, with a page of an image to read: whether there is room before patience ends. Only a guest waits, and without a lock of
-/// ours: the page is on its way (`ON_ITS_WAY`), so that only who wants the same one waits with us.
+/// ours or a claim of the page: who wants the same one meanwhile, perhaps a thread with locks of more than one machine, reads it or
+/// gives up at once, as without patience (review 3).
 fn room_comes(full: impl Fn() -> bool) -> bool {
-    static NO: OnceLock<bool> = OnceLock::new();
-    // The control of a test (PK_NOREADWAIT=1): given up at once, as before.
-    let ms = PATIENCE.load(Relaxed);
-    if ms == 0 || GUEST.with(|g| g.get()) == 0 || *NO.get_or_init(|| crate::switch("PK_NOREADWAIT").is_ok()) {
+    if !may_wait() {
         return false;
     }
+    let ms = PATIENCE.load(Relaxed);
     let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
     while std::time::Instant::now() < end {
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -98,6 +97,12 @@ fn room_comes(full: impl Fn() -> bool) -> bool {
     false
 }
 
+/// Whether this thread runs a guest and may wait at the limit.
+fn may_wait() -> bool {
+    static NO: OnceLock<bool> = OnceLock::new();
+    // The control of a test (PK_NOREADWAIT=1): given up at once, as before.
+    PATIENCE.load(Relaxed) > 0 && GUEST.with(|g| g.get()) > 0 && !*NO.get_or_init(|| crate::switch("PK_NOREADWAIT").is_ok())
+}
 fn bits() -> &'static [AtomicU64] {
     static B: OnceLock<Vec<AtomicU64>> = OnceLock::new();
     // Zeroes from the host: only what is used costs memory.
@@ -149,19 +154,31 @@ impl Drop for Here<'_> {
 /// Reads it in. An error: it is as it was, and has no memory.
 #[cold]
 pub(super) fn warm(i: u32) -> Result<(), Unread> {
-    let mut w = ON_ITS_WAY.lock().unwrap_or_else(|e| e.into_inner());
-    while w.contains(&i) {
-        w = ARRIVED.wait(w).unwrap_or_else(|e| e.into_inner());
-    }
-    // Perhaps somebody else was first. If they could not read it, we try ourselves, and are told as well.
-    let place = find(&open(i), i);
-    let Some((from, key)) = place else { return Ok(()) };
-    w.push(i);
-    drop(w);
+    let mut waited = false;
+    let (from, key, full) = loop {
+        let mut w = ON_ITS_WAY.lock().unwrap_or_else(|e| e.into_inner());
+        while w.contains(&i) {
+            w = ARRIVED.wait(w).unwrap_or_else(|e| e.into_inner());
+        }
+        // Perhaps somebody else was first. If they could not read it, we try ourselves, and are told as well.
+        let place = find(&open(i), i);
+        let Some((from, key)) = place else { return Ok(()) };
+        let at_limit = || from.of().is_none() && super::resident() >= MOST.load(Relaxed);
+        // A guest waits for room once, before it claims the page, and then looks again from the start: meanwhile another may have
+        // read it, and where it was is then no more.
+        if !waited && at_limit() && may_wait() {
+            drop(w);
+            waited = true;
+            room_comes(at_limit);
+            continue;
+        }
+        w.push(i);
+        drop(w);
+        let full = at_limit();
+        break (from, key, full);
+    };
     let one = [i];
     let here = Here(&one);
-    let at_limit = || from.of().is_none() && super::resident() >= MOST.load(Relaxed);
-    let full = at_limit() && !room_comes(at_limit);
     if full {
         FULL.with(|f| f.set(true));
         static SAID: std::sync::Once = std::sync::Once::new();
