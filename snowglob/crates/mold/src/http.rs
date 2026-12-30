@@ -21,8 +21,11 @@ pub struct NetPolicy {
     /// If set, only these registries (`docker.io`, `ghcr.io`, `host:port`, ...) may be used. Token
     /// and blob-storage hosts named by an allowed registry are not matched against this list.
     pub registries: Option<Vec<String>>,
-    /// Permit loopback, private, link-local and other non-public addresses, and those of this host.
+    /// Permit loopback, private, link-local and other non-public addresses, and those of this host, wherever the pull goes.
     pub allow_private: bool,
+    /// The hosts (`host[:port]`, as images name them) that may be at such an address: those the operator listed. Not the places they
+    /// send a pull to, their blobs or their token servers, unless those are listed too: they are judged as any other.
+    pub private_origins: Vec<String>,
     /// The operator's HTTPS proxy refuses such addresses by itself. Without that, a name that only the proxy can look up is
     /// refused, unless it comes from a registry that is well known, the mirror, or on the list above.
     pub proxy_guards: bool,
@@ -50,6 +53,7 @@ pub(crate) struct Http {
     direct: Agent,
     proxied: Option<(Agent, Proxy)>,
     allow_private: bool,
+    origins: Vec<(String, u16)>,
     /// Names that cannot be looked up here may go to the proxy.
     unseen: bool,
     plain_http: bool,
@@ -61,6 +65,19 @@ pub(crate) struct Http {
 struct Guard {
     inner: DefaultResolver,
     allow_private: bool,
+    /// The hosts and ports that may be private.
+    origins: Vec<(String, u16)>,
+}
+/// The host and port of a registry as images name it (`host[:port]`), for `scheme`.
+fn origin_of(registry: &str, plain_http: bool) -> Option<(String, u16)> {
+    let u = parse(&format!("{}://{registry}/", if plain_http { "http" } else { "https" })).ok()?;
+    let (_, host, port) = origin(&u);
+    Some((host, port))
+}
+/// Whether `u` goes to one of those hosts and ports.
+fn is_origin(o: &[(String, u16)], u: &Uri) -> bool {
+    let (_, host, port) = origin(u);
+    o.iter().any(|(h, p)| (h, *p) == (&host, port))
 }
 
 impl Resolver for Guard {
@@ -72,8 +89,9 @@ impl Resolver for Guard {
     ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
         let all = self.inner.resolve(uri, config, timeout)?;
         let mut ok = self.empty();
+        let here = self.allow_private || is_origin(&self.origins, uri);
         for a in all.iter() {
-            if self.allow_private || may_reach(a.ip()) {
+            if here || may_reach(a.ip()) {
                 ok.push(*a);
             }
         }
@@ -106,6 +124,7 @@ impl Http {
     /// `known`: the registry is one whose redirects and token servers can be trusted to be no trap.
     pub fn new(policy: &NetPolicy, timeout: Option<Duration>, known: bool) -> Http {
         let tls = TlsConfig::builder().root_certs(roots(policy)).build();
+        let origins: Vec<_> = policy.private_origins.iter().filter_map(|r| origin_of(r, policy.plain_http)).collect();
         let agent = |proxy: Option<Proxy>, guard: bool| {
             let cfg = Agent::config_builder()
                 .proxy(proxy)
@@ -119,13 +138,15 @@ impl Http {
                 .user_agent("snowglob-oci/0.1")
                 .build();
             let inner = DefaultResolver::default();
-            Agent::with_parts(cfg, DefaultConnector::default(), Guard { inner, allow_private: policy.allow_private || !guard })
+            let (allow_private, origins) = (policy.allow_private || !guard, origins.clone());
+            Agent::with_parts(cfg, DefaultConnector::default(), Guard { inner, allow_private, origins })
         };
         Http {
             direct: agent(None, true),
             // The unguarded resolver here only ever looks up the operator's own proxy.
             proxied: Proxy::try_from_env().map(|p| (agent(Some(p.clone()), false), p)),
             allow_private: policy.allow_private,
+            origins,
             unseen: known || policy.proxy_guards,
             plain_http: policy.plain_http,
             deadline: timeout.map(|t| Instant::now() + t),
@@ -185,7 +206,7 @@ impl Http {
         let Some((agent, _)) = self.proxied.as_ref().filter(|(_, p)| https && !p.is_no_proxy(uri)) else {
             return Ok(&self.direct);
         };
-        if !self.allow_private {
+        if !self.allow_private && !is_origin(&self.origins, uri) {
             check_for_proxy(uri.host().unwrap_or("").trim_matches(['[', ']']), self.unseen)?;
         }
         Ok(agent)

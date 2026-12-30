@@ -406,3 +406,64 @@ fn a_second_start_leaves_the_socket_of_the_server_that_runs() {
     let now = ready(&at);
     assert!(now.as_ref().is_ok_and(|l| l.starts_with("{\"ready\":true")), "the server that runs lost its socket: {now:?}");
 }
+
+/// The processes that the server starts before it confines itself (the parent of the confined processes, the starter of image
+/// helpers) are started as the server runs: termination signals blocked, which the server waits for and ends by in order, rather
+/// than ending at Ctrl-C before it, and as many descriptors as it may have. `run` did it in that order; `serve` started them first.
+#[test]
+fn what_the_server_starts_first_is_prepared_as_the_server() {
+    use std::os::unix::process::CommandExt;
+    let dir = std::env::temp_dir().join(format!("snowglob-e2e-prepared-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_snowglob"));
+    c.args(["serve", "--image", "127.0.0.1:1/x:1", "--listen", "127.0.0.1:0", "--data"]).arg(&dir);
+    c.stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+    // Fewer descriptors at first than it may have, as a login shell gives: the server takes all it may.
+    // SAFETY: plain calls on local data between fork and exec.
+    unsafe {
+        c.pre_exec(|| {
+            let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut r);
+            r.rlim_cur = r.rlim_cur.min(r.rlim_max / 2).min(1024);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &r);
+            Ok(())
+        });
+    }
+    let mut server = c.spawn().unwrap();
+    let status = |pid: u32, key: &str| {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        s.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| u64::from_str_radix(v.trim(), 16).ok())
+    };
+    let files = |pid: u32| {
+        let l = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap_or_default();
+        l.lines().find(|l| l.starts_with("Max open files")).map(|l| l.split_whitespace().nth(3).unwrap_or("").to_string())
+    };
+    let children = |pid: u32| -> Vec<(u32, String)> {
+        let all = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok());
+        all.filter_map(|p| {
+            let s = std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?;
+            let (name, rest) = s.rsplit_once(") ")?;
+            (rest.split(' ').nth(1)?.parse::<u32>().ok()? == pid).then(|| (p, name.rsplit_once('(').map_or("", |n| n.1).to_string()))
+        })
+        .collect()
+    };
+    // Ready when it ignores SIGCHLD, which it does when it confines itself, after both were started.
+    let t = Instant::now();
+    while status(server.id(), "SigIgn:").is_none_or(|m| m & (1 << (libc::SIGCHLD - 1)) == 0) && t.elapsed() < Duration::from_secs(20) {
+        assert!(server.try_wait().unwrap().is_none(), "the server ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (kids, ours) = (children(server.id()), files(server.id()));
+    let wrong: Vec<_> = kids
+        .iter()
+        .map(|(p, n)| (n.clone(), status(*p, "SigBlk:").unwrap_or(0), files(*p)))
+        .filter(|(_, blocked, f)| blocked & (1 << (libc::SIGINT - 1)) == 0 || blocked & (1 << (libc::SIGTERM - 1)) == 0 || *f != ours)
+        .collect();
+    // SAFETY: our own process group.
+    unsafe { libc::kill(-(server.id() as i32), libc::SIGKILL) };
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(kids.len() >= 2, "the parent of the confined processes and the starter of helpers: {kids:?}");
+    assert!(wrong.is_empty(), "started otherwise than the server, which may have {ours:?} descriptors: {wrong:?}");
+}

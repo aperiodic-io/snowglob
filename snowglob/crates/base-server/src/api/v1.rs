@@ -124,7 +124,7 @@ impl Api {
                 (200, j)
             }),
             V1::Disk => Ok((200, self.disk())),
-            V1::Templates(t) => self.templates(t, req),
+            V1::Templates(t) => template_change(&t, &key).and_then(|_| self.templates(t, req)),
             V1::NoOperation(code) => fail(code, "no such operation"),
             V1::NoEndpoint => fail(404, "no such endpoint"),
         })
