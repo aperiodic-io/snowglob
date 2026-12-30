@@ -59,6 +59,11 @@ jobs:
           rc=0; python3 -I verify/edges/kani.py --jobs 4 || rc=$?
           [ $rc = 77 ] && { echo "kani.py: FAILED: Kani is missing, though tools.sh installed it"; exit 1; }
           exit $rc
+      - name: Kani's planted faults (each must make its proof fail)
+        run: |
+          rc=0; python3 -I verify/edges/kani.py --plant --jobs 4 || rc=$?
+          [ $rc = 77 ] && { echo "kani.py --plant: FAILED: Kani is missing, though tools.sh installed it"; exit 1; }
+          exit $rc
       - name: TLC (the model of pages)
         run: |
           rc=0; python3 -I verify/pages/run.py || rc=$?
