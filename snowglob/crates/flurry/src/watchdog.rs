@@ -61,8 +61,9 @@ fn differ(cpus: &[usize]) -> bool {
     for _ in 1..n {
         let pairs: Vec<(usize, usize)> = (0..n / 2).filter_map(|k| Some((c[k]?, c[n - 1 - k]?))).collect();
         let bad = std::thread::scope(|s| {
-            let each: Vec<_> = pairs.iter().map(|(a, b)| s.spawn(move || behind(*a, *b))).collect();
-            each.into_iter().any(|t| t.join().unwrap_or(true))
+            // A thread that Linux refuses is a look not taken: as if skewed.
+            let each: Vec<_> = pairs.iter().map(|(a, b)| std::thread::Builder::new().spawn_scoped(s, move || behind(*a, *b))).collect();
+            each.into_iter().any(|t| t.map_or(true, |t| t.join().unwrap_or(true)))
         });
         if bad {
             return true;
@@ -73,7 +74,7 @@ fn differ(cpus: &[usize]) -> bool {
     false
 }
 /// Two threads on `a` and `b` read the counter in turns, 2000 times each: whether one ever read less than the other's read before it.
-/// A look that could not be finished, because a thread may not run on its CPU or got no time for 50 ms, says nothing: true.
+/// A look that could not be finished, because a thread was refused, may not run on its CPU or got no time for 50 ms, says nothing: true.
 fn behind(a: usize, b: usize) -> bool {
     let ordered = || {
         // SAFETY: amd64 always has both; the fence keeps the read after what came before it.
@@ -87,7 +88,7 @@ fn behind(a: usize, b: usize) -> bool {
     std::thread::scope(|s| {
         for (me, cpu) in [(0, a), (1, b)] {
             let (turn, last, back) = (&turn, &last, &back);
-            s.spawn(move || {
+            let took = std::thread::Builder::new().spawn_scoped(s, move || {
                 // SAFETY: plain system call into memory of ours.
                 let pinned = unsafe {
                     let mut c: libc::cpu_set_t = std::mem::zeroed();
@@ -119,6 +120,9 @@ fn behind(a: usize, b: usize) -> bool {
                     turn.store(2 * i + me + 1, Release);
                 }
             });
+            if took.is_err() {
+                turn.store(GAVE_UP, Release);
+            }
         }
     });
     back.load(Relaxed) || turn.load(Relaxed) == GAVE_UP
