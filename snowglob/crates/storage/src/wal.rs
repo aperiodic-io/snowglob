@@ -374,6 +374,8 @@ pub struct Wal {
     segs: Mutex<BTreeMap<u64, PathBuf>>,
     /// The log doesn't need what is before this position.
     given_up: AtomicU64,
+    /// The file of the witness was made, and its directory not synced since: whatever it holds may be gone after a crash.
+    dir_owed: AtomicBool,
     /// What the second witness says, see `END_NAME`.
     noted: AtomicU64,
     /// Which of its two places is next.
@@ -614,6 +616,7 @@ impl Wal {
             low: AtomicBool::new(false),
             segs: Mutex::new(segs),
             given_up: AtomicU64::new(0),
+            dir_owed: AtomicBool::new(false),
             noted: AtomicU64::new(end),
             second: Mutex::default(),
             syncs: AtomicU64::new(0),
@@ -918,12 +921,17 @@ impl Wal {
         let pos = pos.max(self.noted.load(Acquire));
         let p = self.dir.join(END_NAME);
         let write = || {
-            let new = !p.exists();
+            // Made now, or made by a try whose sync of the directory failed: until one succeeds, the name may not be on the disk.
+            let new = !p.exists() || self.dir_owed.load(Acquire);
+            if new {
+                self.dir_owed.store(true, Release);
+            }
             let f = File::options().write(true).create(true).truncate(false).mode(0o600).open(&p)?;
             f.write_all_at(&witness(self.id, pos, first), if *second { 4096 } else { 0 })?;
             f.sync_all()?;
             if new {
-                self.open_dir.sync_all()?;
+                planted(3).and_then(|_| self.open_dir.sync_all())?;
+                self.dir_owed.store(false, Release);
             }
             Ok::<_, io::Error>(())
         };
@@ -934,6 +942,44 @@ impl Wal {
             self.noted.store(pos, Release);
         }
         ok
+    }
+    /// `note` for a new segment: until it is written nobody is told that the segment holds their records, as while the log can't be
+    /// written (`insist`). False: the log stops.
+    fn witness(&self, pos: u64) -> bool {
+        if self.note(pos, self.first()) {
+            return true;
+        }
+        let since = Instant::now();
+        say!(
+            "",
+            "log",
+            "snowglob: the end of the log in {} cannot be noted in {END_NAME}. It is tried again until it works; nothing is acknowledged meanwhile",
+            self.dir.display()
+        );
+        let mut pause = 20;
+        loop {
+            *lock(&self.failing) = Some((since, format!("{END_NAME} cannot be written")));
+            self.failed.store(true, Release);
+            drop(lock(&self.st));
+            self.done.notify_all();
+            let g = lock(&self.st);
+            if g.stop {
+                return false;
+            }
+            drop(self.work.wait_timeout(g, Duration::from_millis(pause)));
+            pause = (pause * 2).min(500);
+            if self.note(pos, self.first()) {
+                self.failed.store(false, Release);
+                *lock(&self.failing) = None;
+                say!(
+                    "",
+                    "log is well again",
+                    "snowglob: the end of the log can be noted again after {:.1} s: it goes on",
+                    since.elapsed().as_secs_f64()
+                );
+                return true;
+            }
+        }
     }
     fn first(&self) -> u64 {
         lock(&self.segs).keys().next().copied().unwrap_or(0)
@@ -999,8 +1045,8 @@ impl Wal {
             self.syncs.fetch_add(1, Relaxed);
             self.sync_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
             // The file can be lost as a whole, with every mark that would prove it. Said before anybody is told; once for each file.
-            if std::mem::take(&mut fresh) {
-                self.note(pos, self.first());
+            if std::mem::take(&mut fresh) && !self.witness(pos) {
+                return;
             }
             quiet = Instant::now();
             spare.clear();
@@ -1110,6 +1156,10 @@ impl<'a> Dec<'a> {
         for s in (0..64).step_by(7) {
             let (&b, r) = self.0.split_first()?;
             self.0 = r;
+            // The tenth byte holds the last bit; more is no number, as is a last byte of zeroes after the first: `Enc` spells neither.
+            if s == 63 && b > 1 || s > 0 && b == 0 {
+                return None;
+            }
             v |= ((b & 127) as u64) << s;
             if b < 128 {
                 return Some(v);
@@ -1157,6 +1207,22 @@ mod tests {
         assert_eq!([0, 1, 2, 256].map(|n| Dec(&of(n)).yes()), [Some(false), Some(true), None, None]);
         assert_eq!([u32::MAX as u64, 1 << 32, 1 << 32 | 1].map(|n| Dec(&of(n)).n::<u32>()), [Some(u32::MAX), None, None]);
         assert_eq!([80, 65_616].map(|n| Dec(&of(n)).n::<u16>()), [Some(80), None]);
+    }
+    /// A number has one spelling, the one `Enc` writes, and none of more than 64 bits. In the tenth byte the bits above the first
+    /// were dropped, so that ten bytes of 0xff and 0x7f read as u64::MAX, and any other number could be spelled with zeroes at its end.
+    #[test]
+    fn a_number_spelled_otherwise_is_refused() {
+        let back = |b: &[u8]| Dec(b).u();
+        for n in [0, 1, 127, 128, 300, u32::MAX as u64, 1 << 63, u64::MAX] {
+            let mut e = Enc::default();
+            e.u(n);
+            assert_eq!(back(&e.0), Some(n), "{n}");
+        }
+        let max = [&[0xff; 9][..], &[0x01]].concat();
+        assert_eq!(back(&max), Some(u64::MAX));
+        for b in [[&[0xff; 9][..], &[0x7f]].concat(), [&[0xff; 9][..], &[0x02]].concat(), vec![0x80, 0x00], vec![0x81, 0x80, 0x00]] {
+            assert_eq!(back(&b), None, "{b:02x?}");
+        }
     }
     /// One session that writes faster than the disk doesn't hold up the acknowledgements of another beyond a bound (row 2 of
     /// SECURITY_FINDINGS): here a disk of about 100 MB/s, a session that places 1 MiB records as fast as it can, and another that
@@ -1579,6 +1645,51 @@ mod tests {
         w.stop();
         assert!(lose_first("beginning-3"));
         fs::remove_dir_all(d).unwrap();
+    }
+    /// The witness of a new segment is written before anybody is told that it holds their records: without it a segment lost as a
+    /// whole would look like the end of the log, and what was acknowledged in it would be gone without a word. While it can't be
+    /// written nothing is acknowledged; once it can, it goes on.
+    #[test]
+    fn nothing_is_acknowledged_in_a_segment_without_its_witness() {
+        let d = tmp("no-witness");
+        let w = Wal::open(&d, 0, 1).unwrap();
+        assert!(w.commit(w.append(&[1; 100])));
+        fs::remove_file(d.join(END_NAME)).unwrap();
+        fs::create_dir(d.join(END_NAME)).unwrap();
+        let lsn = w.append(&[2; 100]);
+        let acknowledged = w.commit(lsn);
+        fs::remove_dir(d.join(END_NAME)).unwrap();
+        assert!(!acknowledged, "acknowledged in a segment that nothing proves");
+        let t = Instant::now();
+        while !w.commit(lsn) {
+            assert!(t.elapsed() < Duration::from_secs(10), "not again once the witness can be written");
+        }
+        let c = tmp("no-witness-copy");
+        copy_all(&d, &c);
+        let (_, last) = segments(&c).unwrap().into_iter().rfind(|(_, p)| fs::metadata(p).unwrap().len() > 100).unwrap();
+        fs::remove_file(last).unwrap();
+        assert!(scan(&c, |_, _| ()).is_err_and(|e| e.to_string().contains("damaged")), "a lost segment is not noticed");
+        fs::remove_dir_all(c).unwrap();
+        w.stop();
+        fs::remove_dir_all(d).unwrap();
+    }
+    /// A witness whose name may not be on the disk yet proves nothing: when the directory could not be synced after its file was made,
+    /// the next try must sync it too, not take the file that is there for one that will be found after a crash.
+    #[test]
+    fn a_witness_whose_directory_was_not_synced_is_not_taken_for_written() {
+        let d = tmp("witness-dir");
+        let w = Wal::open(&d, 0, 1).unwrap();
+        assert!(w.commit(w.append(&[1; 100])));
+        fs::remove_file(d.join(END_NAME)).unwrap();
+        // The directory can't be synced, now and on the next try.
+        PLANT.with(|p| p.set(3));
+        let first = w.note(1, w.first());
+        let again = w.note(1, w.first());
+        PLANT.with(|p| p.set(0));
+        w.stop();
+        fs::remove_dir_all(d).unwrap();
+        assert!(!first, "noted without syncing the directory of a new witness");
+        assert!(!again, "noted on the next try, though the directory of the witness was never synced");
     }
     /// The last segment can be gone as a whole, right after a crash, and with it every mark that could prove it.
     #[test]
