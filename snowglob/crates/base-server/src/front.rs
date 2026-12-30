@@ -34,7 +34,8 @@ use crate::util::{lock, random};
 pub use snowglob_base_edge::front::{tag, tenant_dir, Tenants, TAG};
 
 struct Worker {
-    link: UnixStream,
+    /// None once a split found it gone and gave its descriptors back; when it started and its row stay for `give`'s pause.
+    link: Option<UnixStream>,
     started: Instant,
     /// How many before this one ended soon after their start, one after the other.
     row: u32,
@@ -197,7 +198,7 @@ impl Front {
         let (said, held, tell) = (Arc::new(AtomicU64::new(floor)), Arc::new(AtomicU64::new(floor)), Arc::new(link.try_clone()?));
         let given = Arc::new(AtomicU64::new(u64::MAX));
         *lock(&slot.view) = Some(View { said, tell, since: Instant::now(), status, given, held, gone: Arc::default() });
-        Ok(Worker { link, started: Instant::now(), row: 0 })
+        Ok(Worker { link: Some(link), started: Instant::now(), row: 0 })
     }
     /// All workers that are there now, but `but`.
     fn views(&self, but: Option<&str>) -> Vec<View> {
@@ -225,11 +226,17 @@ impl Front {
         // Look at every worker on its own slot, and clear the slot of one that is gone: the link and
         // the status file stay open otherwise until the tenant comes back, which may never happen.
         // Every dead worker keeps three descriptors that everybody else needs. The locks are taken
-        // in the order of `give` (the worker before the view), one slot at a time.
+        // in the order of `give` (the worker before the view), one slot at a time. A slot whose worker `give` holds (it may wait
+        // for a start for seconds) is left for the next split, and only the link is dropped: when the worker started and how
+        // many ended so stay, for `give`'s pause.
         {
             let slots: Vec<Arc<Slot>> = lock(&self.workers).values().cloned().collect();
             for slot in slots {
-                let mut w = lock(&slot.w);
+                let mut w = match slot.w.try_lock() {
+                    Ok(w) => w,
+                    Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => continue,
+                };
                 let mut view = lock(&slot.view);
                 let Some(v) = view.as_ref() else { continue };
                 if !v.gone.load(Relaxed) && !hear(&v.tell, &v.said, self.cap) {
@@ -237,7 +244,9 @@ impl Front {
                 }
                 v.gone.store(true, Relaxed);
                 *view = None;
-                *w = None;
+                if let Some(x) = &mut *w {
+                    x.link = None;
+                }
             }
         }
         let views = self.views(None);
@@ -259,7 +268,7 @@ impl Front {
         let mut row = 0;
         if let Some(x) = &mut *w {
             // Fails once the worker is gone: nobody else has the other end.
-            if send(&x.link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).is_ok() {
+            if x.link.as_ref().is_some_and(|l| send(l, &frame(CONNECTION, 0), Some(s.as_raw_fd())).is_ok()) {
                 return Ok(true);
             }
         }
@@ -292,7 +301,8 @@ impl Front {
             ));
         }
         let x = w.insert(Worker { row, ..self.start(tenant, &slot)? });
-        send(&x.link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).map(|()| true)
+        let link = x.link.as_ref().expect("a worker just started has its link");
+        send(link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).map(|()| true)
     }
     fn route(&self, s: TcpStream) {
         self.tenants.route(s, |t, s, start| self.give(t, s, start));
@@ -645,7 +655,7 @@ mod tests {
         let v = View { said, tell: Arc::new(front), since: Instant::now(), status: None, given, held, gone: Arc::default() };
         let slot = Arc::new(Slot::default());
         *lock(&slot.view) = Some(v);
-        *lock(&slot.w) = Some(Worker { link, started: Instant::now(), row: 0 });
+        *lock(&slot.w) = Some(Worker { link: Some(link), started: Instant::now(), row: 0 });
         lock(&f.workers).insert("t".into(), slot);
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let s = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
