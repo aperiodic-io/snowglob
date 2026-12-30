@@ -984,14 +984,13 @@ mod tests {
             assert_eq!(wal.cut(), if full { 0 } else { 5 }, "room: {}", !full);
         }
     }
-    /// One key's share of the log's buffer is one, however many sessions it has: ten sessions of one key that write faster than the
-    /// disk hold up another key's acknowledgements no more than one would. Review 3's finding on the share per session (29 December 2026).
-    #[test]
-    fn many_sessions_of_one_key_hold_up_another_key_no_more_than_one() {
+    /// How long another key waits at most for an acknowledgement while `sessions` sessions of one key write faster than the disk,
+    /// and how many MiB they wrote. On a disk of 100 MB/s besides the real one, which is the host's and shared with other tests.
+    fn another_key_waits(sessions: usize) -> (std::time::Duration, u64) {
         use crate::vm::{fake::Fake, Slot};
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
         use std::time::{Duration, Instant};
-        let dir = std::env::temp_dir().join(format!("snowglob-key-share-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("snowglob-key-share-{}-{sessions}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
@@ -1020,7 +1019,7 @@ mod tests {
             lost_max: 1,
         });
         let over = Arc::new(AtomicBool::new(false));
-        let floods: Vec<_> = (0..10)
+        let floods: Vec<_> = (0..sessions)
             .map(|i| {
                 let (c, files, over) = (cell(&format!("flood{i}"), "k"), files.clone(), over.clone());
                 std::thread::spawn(move || {
@@ -1047,10 +1046,23 @@ mod tests {
         let flooded: u64 = floods.into_iter().map(|f| f.join().unwrap()).sum();
         wal.stop();
         std::fs::remove_dir_all(&dir).unwrap();
-        println!("the other key's slowest acknowledgement: {slowest:?}, while ten sessions of one key flooded {flooded} MiB");
+        (slowest, flooded)
+    }
+    /// One key's share of the log's buffer is one, however many sessions it has: ten sessions of one key that write faster than the
+    /// disk hold up another key's acknowledgements no more than one would. Review 3's finding on the share per session (29 December 2026).
+    /// One session is measured before and after the ten, on the same disk: the bound is the disk's, not a number of milliseconds, which
+    /// a runner's disk shared with other tests didn't keep (1.24 s, 29 December 2026).
+    #[test]
+    fn many_sessions_of_one_key_hold_up_another_key_no_more_than_one() {
+        use std::time::Duration;
+        let (before, _) = another_key_waits(1);
+        let (ten, flooded) = another_key_waits(10);
+        let (after, _) = another_key_waits(1);
+        let one = before.max(after);
+        println!("the other key's slowest acknowledgement: {ten:?} while ten sessions of one key flooded {flooded} MiB, {one:?} with one");
         assert!(flooded > 100, "the control: it flooded, {flooded} MiB");
-        // As in storage's tests of floods (wal::tests::FLOOD_LIMIT): 180 ms of share, record and batch, and room for a busy host.
-        assert!(slowest < Duration::from_millis(500), "another key waited {slowest:?} for an acknowledgement");
+        // Twice what one session costs, and 100 ms for the scheduler. A share for each session would cost ten.
+        assert!(ten < one * 2 + Duration::from_millis(100), "another key waited {ten:?} for an acknowledgement, {one:?} with one session");
     }
     /// The control of the test above: with a share for each session (PK_SHAREOFSESSION=1), the sessions of one key together hold up
     /// another key, and it notices.
