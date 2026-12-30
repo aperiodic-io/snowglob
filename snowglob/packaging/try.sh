@@ -236,7 +236,7 @@ D
     check "a new key" in_it sh -s < "$work/service"
     check "copies are independent" use "http://$(docker port "$id-deb" 8787)" "$(docker exec "$id-deb" sudo -u snowglob snowglob keys add try --data /var/lib/snowglob | head -n 1)"
     check "an image from docker save" sh -c "docker save python:3.12-alpine | docker exec -i $id-deb sudo -u snowglob snowglob image load - --data /var/lib/snowglob"
-    check "a machine of it" loaded "http://$(docker port "$id-deb" 8787)" "$(docker exec "$id-deb" sudo -u snowglob snowglob keys add try4 --data /var/lib/snowglob | head -n 1)"
+    check "a machine of it" loaded "http://$(docker port "$id-deb" 8787)" "$(docker exec "$id-deb" sudo -u snowglob snowglob keys manager try4 --data /var/lib/snowglob | head -n 1)"
     check "the network outside" network "http://$(docker port "$id-deb" 8787)" "$(docker exec "$id-deb" sudo -u snowglob snowglob keys add try3 --data /var/lib/snowglob | head -n 1)"
     # As an update does: the files are others, the server is still the old one.
     check "installed again under a running server" in_it sh -c 'dpkg -i /root/snowglob-*.deb'

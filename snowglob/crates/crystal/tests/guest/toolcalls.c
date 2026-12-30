@@ -54,8 +54,8 @@ int main(void) {
       lseek(f, 0, SEEK_SET); write(f, "X", 1); char b[8] = {0}; pread(f, b, 7, 0); printf("now %s; ", b); E("flags", fcntl(f, F_GETFL) & (O_APPEND | O_ACCMODE)));
     T("eventfd", int e = eventfd(2, EFD_SEMAPHORE | EFD_NONBLOCK); uint64_t v; E("read", read(e, &v, 8)); printf("v %lu; ", (unsigned long)v); read(e, &v, 8);
       E("empty", read(e, &v, 8)); v = UINT64_MAX; E("max", write(e, &v, 8)); v = UINT64_MAX - 1; E("near max", write(e, &v, 8)); E("short", read(e, &v, 4)));
-    T("timerfd", int t = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK); struct itimerspec s = {{0, 0}, {0, 1000000}}; E("set", timerfd_settime(t, 0, &s, 0));
-      uint64_t n; E("early", read(t, &n, 8)); usleep(20000); E("after", read(t, &n, 8)); printf("n %lu; ", (unsigned long)n); E("bad clock", timerfd_create(99, 0)));
+    T("timerfd", int t = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK); struct itimerspec s = {{0, 0}, {0, 200000000}}; E("set", timerfd_settime(t, 0, &s, 0));
+      uint64_t n; E("early", read(t, &n, 8)); usleep(250000); E("after", read(t, &n, 8)); printf("n %lu; ", (unsigned long)n); E("bad clock", timerfd_create(99, 0)));
     T("inotify", int i = inotify_init1(IN_NONBLOCK); E("watch", inotify_add_watch(i, ".", IN_CREATE | IN_DELETE)); close(mk("in", "x")); unlink("in");
       char b[4096]; long n = read(i, b, sizeof b); int k = 0; for (char *p = b; p < b + n; k++) { struct inotify_event *e = (void *)p; printf("%s %s; ", e->mask & IN_CREATE ? "create" : e->mask & IN_DELETE ? "delete" : "other", e->name); p += sizeof *e + e->len; }
       E("watch a missing file", inotify_add_watch(i, "nope", IN_ALL_EVENTS)); E("rm bad wd", inotify_rm_watch(i, 99)));
