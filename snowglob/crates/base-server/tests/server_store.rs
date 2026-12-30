@@ -538,9 +538,28 @@ fn opening_a_whole_long_log_is_noticed() {
     assert!(e.contains("peak RSS"), "{e}");
 }
 
+/// How much more memory a start takes for a long log than the same server takes for a short one. The peak of the whole process is
+/// not the measure: it depends on the machine (allocator, kernel, huge pages), 13 MiB here and 40 MiB on CI's runners for the
+/// same build, while what recovery holds is the difference. Half of the log is the bound: one segment and its records at a time
+/// stay far below it (1.5 MiB more here), the whole log held at once (the control) is all of it more (66 MiB here).
 fn long_log_open_memory(name: &str, whole: bool) -> Result<(), String> {
     let mut s = Server::new(name, "delta");
     assert_eq!(exec(&mut s.client(), "a", "append /work/f preserved").unwrap().0, 0);
+    s.crash();
+    let start = |s: &Server| {
+        Server::start_with(&s.dir, s.port, "delta", |c| {
+            if whole {
+                c.env("PK_WALWHOLE", "1");
+            }
+        })
+    };
+    let peak_of = |s: &Server| {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", s.child.id())).unwrap();
+        status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap().trim().trim_end_matches(" kB").parse::<u64>().unwrap()
+    };
+    // The same server, the same session, a short log.
+    s.child = start(&s);
+    let short = peak_of(&s);
     s.crash();
     pad_log(&s, 128);
     let bytes: u64 = std::fs::read_dir(&s.dir)
@@ -551,17 +570,12 @@ fn long_log_open_memory(name: &str, whole: bool) -> Result<(), String> {
         .sum();
     assert!(bytes >= 64 << 20, "only {bytes} bytes of log");
     let opened = Instant::now();
-    s.child = Server::start_with(&s.dir, s.port, "delta", |c| {
-        if whole {
-            c.env("PK_WALWHOLE", "1");
-        }
-    });
+    s.child = start(&s);
     let open_ms = opened.elapsed().as_secs_f64() * 1000.0;
-    let status = std::fs::read_to_string(format!("/proc/{}/status", s.child.id())).unwrap();
-    let peak = status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap().trim().trim_end_matches(" kB").parse::<u64>().unwrap();
-    eprintln!("{name}: {bytes} bytes of log, open {open_ms:.1} ms, peak RSS {peak} KiB");
-    if peak > 32 << 10 {
-        return Err(format!("peak RSS {peak} KiB to open {bytes} bytes of log"));
+    let peak = peak_of(&s);
+    eprintln!("{name}: {bytes} bytes of log, open {open_ms:.1} ms, peak RSS {peak} KiB, {short} KiB with a short log");
+    if peak > short + bytes / 2 / 1024 {
+        return Err(format!("peak RSS {peak} KiB to open {bytes} bytes of log, {short} KiB with a short one"));
     }
     assert_eq!(exec(&mut s.client(), "a", "cat /work/f").unwrap().1, "preserved");
     Ok(())
