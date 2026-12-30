@@ -25,6 +25,17 @@ set -uo pipefail
 cd "$SNOWGLOB" || exit 1
 # The steps look there for what they have built. Elsewhere, a program from another time would be checked in its place.
 export CARGO_TARGET_DIR=$PWD/target
+# CHECK_BUILD_ONLY=yes: every `cargo test` builds what it would run (--no-run) and runs nothing. For CI on a push to main, which
+# only keeps the cache warm that pull requests start from; the tests of main run at night. Nothing is tested, whatever the summary says.
+if [ "${CHECK_BUILD_ONLY:-}" = yes ]; then
+    echo "check.sh: CHECK_BUILD_ONLY=yes: each cargo test only builds (--no-run); NOTHING is tested"
+    cargo() {
+        [ "$1" = test ] || { command cargo "$@"; return; }
+        local a=()
+        while [ $# -gt 0 ] && [ "$1" != -- ]; do a+=("$1"); shift; done
+        command cargo "${a[@]}" --no-run
+    }
+fi
 
 mode=fast only='' skip='' list=0 crates=all cores=$(nproc)
 while [ $# -gt 0 ]; do
