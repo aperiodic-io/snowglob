@@ -30,8 +30,8 @@ use snowglob_storage::staged::Lost;
 pub trait Keep: Send + Sync {
     /// Ask for everything up to `lsn` to become durable, without waiting.
     fn request(&self, lsn: u64);
-    /// No more than about so many bytes wait in memory for the disk, and a batch that is written beside them (`Log::hold_at_most`). The
-    /// tree store's own does not listen yet.
+    /// No more than about so many bytes wait in memory for the disk, and a batch that is written beside them (`Log::hold_at_most`); in the
+    /// tree store, no more are copied to be written at once (`Staged::hold_at_most`).
     fn hold_at_most(&self, _bytes: usize) {}
     /// Wait for `lsn`. False: what happened there may not be acknowledged, see `lost`; or the disk has been failing for some
     /// seconds, and it may become durable later.
@@ -595,6 +595,9 @@ impl Files {
                 roll.push((c.sid, &*c.name, ck));
             }
         }
+        // A damaged session holds the log from where its file was stored: its files are left alone, and so is what completes them. Should
+        // the file come back, it opens with everything it was told was stored (a_damaged_session_keeps_what_the_log_has_of_it).
+        held.extend(damaged.values().map(|d| files::Held { ck: d.at, last: u64::MAX, first: d.at }));
         // Read after the sessions: whoever left them before is here.
         let keep = files::cut_at(end, held, lock(&self.gone).iter().map(|g| g.lsn).min());
         // Once the log is cut, nothing else tells that these exist, nor how new their files have to be. A disk can lose a file it has confirmed.
@@ -812,7 +815,10 @@ impl Files {
         crate::util::crew("start", hub.sched.slots(), |_| loop {
             crate::sandbox::guest_thread();
             let Some((cell, recs, pages)) = lock(&work).pop() else { return };
-            let r = catch_unwind(AssertUnwindSafe(|| newest(cell, recs, pages)));
+            // SNOWGLOB_PLANT_OPEN_FAILS=NAME, for tests: that session's records can't be taken at this start, as with a fault of the
+            // decoder that a later version repairs.
+            let planted = snowglob_flake::switch("SNOWGLOB_PLANT_OPEN_FAILS").is_ok_and(|n| n == cell.name);
+            let r = if planted { Ok(Err("planted".into())) } else { catch_unwind(AssertUnwindSafe(|| newest(cell, recs, pages))) };
             if let Err(e) = r.unwrap_or_else(|_| Err("the machine crashed".into())) {
                 lock(&failed).push((cell.sid, e));
             }
@@ -821,7 +827,9 @@ impl Files {
         for (sid, why) in failed.into_inner().unwrap() {
             let c = &cells[&sid].0;
             info.failed.push(format!("session {}: {why}", c.name));
-            damaged.insert(c.name.clone(), Damaged { sid, at: c.last_lsn.load(Relaxed), why });
+            // Its file is stored up to `ck_lsn`, and the log holds the rest from there: it must still be there when this session opens
+            // (a_session_that_fails_to_open_keeps_what_completes_its_file). Its last record would let the log go that the newest image needs.
+            damaged.insert(c.name.clone(), Damaged { sid, at: c.ck_lsn.load(Relaxed), why });
             if !hub.cfg.accept_loss {
                 cells.remove(&sid);
             }

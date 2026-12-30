@@ -30,8 +30,11 @@ impl<T> Default for Chan<T> {
 }
 impl<T> Chan<T> {
     pub fn send(&self, v: T) {
-        lock(&self.q).push_back(v);
+        let mut q = lock(&self.q);
+        q.push_back(v);
+        // Under the lock: `recv` counts it off under the lock too, and so never before it was counted on.
         self.n.fetch_add(1, Release);
+        drop(q);
         self.cv.notify_one();
     }
     pub fn recv(&self, timeout: Duration) -> Option<T> {
@@ -84,6 +87,31 @@ pub fn give_back() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The count of a channel says how many wait; one that is taken is counted off after it was counted on, never before, or the count
+    /// is for a moment four thousand million and whoever looks at it thinks there is something.
+    #[test]
+    fn a_channel_never_counts_below_nothing() {
+        let c = Chan::<u32>::default();
+        let (below, stop) = (AtomicU32::new(0), std::sync::atomic::AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let ends: Vec<_> = (0..3)
+                .flat_map(|_| {
+                    [
+                        s.spawn(|| (0..100_000).for_each(|i| c.send(i))),
+                        s.spawn(|| (0..100_000).for_each(|_| _ = c.recv(Duration::from_secs(5)).unwrap())),
+                    ]
+                })
+                .collect();
+            s.spawn(|| {
+                while !stop.load(Relaxed) {
+                    below.fetch_add((c.n.load(Relaxed) > 1 << 31) as u32, Relaxed);
+                }
+            });
+            ends.into_iter().for_each(|e| e.join().unwrap());
+            stop.store(true, Relaxed);
+        });
+        assert_eq!((below.load(Relaxed), c.n.load(Relaxed)), (0, 0), "seen below nothing, and the count at the end");
+    }
     #[test]
     fn hashes() {
         assert_eq!(hex(&sha256(b"abc"))[..16], *"ba7816bf8f01cfea");

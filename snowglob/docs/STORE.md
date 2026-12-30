@@ -1,5 +1,8 @@
 # snowglob-store: sessions as references to stored pages
 
+**Experimental** (the owner's decision of 30 December 2026): `--store tree` is outside of what [STORAGE_CONTRACT.md](STORAGE_CONTRACT.md) promises for 1.0 and may be removed;
+the server says so at the start. New work, such as fairness between tenants and limits of memory, is for `--store files` only.
+
 What `snowglob serve --store tree` keeps its sessions in; the default is `--store files`, which is not described here. One crate, one type:
 `snowglob_store::tree::Tree`. A machine is a table of pages and some metadata. Machines that were copied from each other share the stored
 pages, so a copy costs its metadata, and a page is stored once.

@@ -170,6 +170,10 @@ impl Staged {
             hook: Mutex::default(),
         })
     }
+    /// No more than about so many bytes are copied to be written at once, by all threads that write together (`Tree::hold_at_most`).
+    pub fn hold_at_most(&self, bytes: usize) {
+        self.tree.hold_at_most(bytes / THREADS)
+    }
     pub fn tree(&self) -> &Arc<Tree> {
         &self.tree
     }

@@ -15,7 +15,6 @@ hostile = ["native", "snowglob-flurry/hostile"]
 [dependencies]
 snowglob-flurry.workspace = true
 snowglob-fs.workspace = true
-imbl.workspace = true
 
 [dev-dependencies]
 snowglob-flake.workspace = true
