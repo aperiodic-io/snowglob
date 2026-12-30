@@ -13,8 +13,9 @@ impl Buf {
     fn layout(cap: usize) -> std::alloc::Layout {
         std::alloc::Layout::from_size_align(cap, 4096).unwrap()
     }
+    /// Panics if `n` bytes can't be had at all, as `Vec` does: none of it may wrap around.
     pub fn with_capacity(n: usize) -> Buf {
-        let cap = n.max(4096).next_multiple_of(4096);
+        let cap = n.max(4096).checked_next_multiple_of(4096).expect("capacity overflow");
         // SAFETY: non-zero size.
         let p = unsafe { std::alloc::alloc(Buf::layout(cap)) };
         if p.is_null() {
@@ -29,8 +30,9 @@ impl Buf {
         self.len = 0;
     }
     fn reserve(&mut self, n: usize) {
-        if self.len + n > self.cap {
-            let mut b = Buf::with_capacity((self.len + n).max(self.cap * 2));
+        let want = self.len.checked_add(n).expect("capacity overflow");
+        if want > self.cap {
+            let mut b = Buf::with_capacity(want.max(self.cap.saturating_mul(2)));
             b.extend(self);
             *self = b;
         }
@@ -68,5 +70,32 @@ impl Drop for Buf {
     fn drop(&mut self) {
         // SAFETY: allocated with this layout.
         unsafe { std::alloc::dealloc(self.p, Buf::layout(self.cap)) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Buf;
+    /// A size that can't be had is refused with a panic, as `Vec` does. Before, `len + n` wrapped around, nothing was reserved, and
+    /// `zeroes` wrote past the end of the allocation (the process died with SIGSEGV).
+    #[test]
+    #[should_panic(expected = "capacity overflow")]
+    fn a_size_that_wraps_around_is_refused() {
+        let mut b = Buf::with_capacity(4096);
+        b.extend(&[1]);
+        b.zeroes(usize::MAX);
+    }
+    #[test]
+    #[should_panic(expected = "capacity overflow")]
+    fn a_capacity_that_wraps_around_is_refused() {
+        Buf::with_capacity(usize::MAX - 10);
+    }
+    #[test]
+    fn it_grows_and_keeps_what_it_has() {
+        let mut b = Buf::with_capacity(1);
+        b.extend(&[7; 5000]);
+        b.zeroes(3);
+        b.pad(4096);
+        assert_eq!((b.len(), b[4999], b[5000], b.as_ptr() as usize % 4096), (8192, 7, 0, 0));
     }
 }
