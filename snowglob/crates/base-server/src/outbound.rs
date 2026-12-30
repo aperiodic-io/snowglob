@@ -55,6 +55,8 @@ pub struct Access {
     files: Option<String>,
     /// `None` if this server has no network (any more) or the operator took a secret away.
     rules: Mutex<(u64, Option<Effective>)>,
+    /// The policies go to the broker in one message. A session stored before that was checked may have more: it has no network.
+    fits: bool,
 }
 impl Access {
     /// For a session that asks for `wish`, or a copy of one with `parent`.
@@ -81,7 +83,7 @@ impl Access {
         };
         let secrets = rules.1.as_ref().is_some_and(|r| r.has_secrets());
         let files = parent.is_none().then(|| out.filter(|_| secrets).map_or(String::new(), |o| lock(&o.said).certificate.clone()));
-        Ok(Some(Arc::new(Access { texts, files, rules: Mutex::new(rules) })))
+        Ok(Some(Arc::new(Access { texts, files, rules: Mutex::new(rules), fits: true })))
     }
     pub fn knows(&self, out: Option<&Arc<Outbound>>, n: &Name) -> bool {
         let mut g = lock(&self.rules);
@@ -148,7 +150,11 @@ impl Access {
             let (version, r) = o.rules(&texts);
             (version, r.inspect_err(|e| say!("", "network", "snowglob: a session has no network any more: {e}")).ok())
         });
-        Some(Some(Arc::new(Access { texts, files: has.then_some(files), rules: Mutex::new(rules) })))
+        let fits = snowglob_net::proto::session_fits(&texts);
+        if !fits {
+            say!("", "network", "snowglob: a session has no network: its policies are too large for the broker");
+        }
+        Some(Some(Arc::new(Access { texts, files: has.then_some(files), rules: Mutex::new(rules), fits })))
     }
 }
 
@@ -464,19 +470,23 @@ impl Outbound {
         if g.link.is_none() {
             return Err(libc::ENETUNREACH);
         }
-        self.announce(&mut g, cell);
+        if !self.announce(&mut g, cell) {
+            return Err(libc::ENETUNREACH);
+        }
         let conn = g.open(cell.sid, Arc::downgrade(cell), to.to_string(), port, gate).ok_or(libc::EADDRNOTAVAIL)?;
         drop(g);
         self.bell.ring();
         Ok(conn)
     }
-    fn announce(&self, g: &mut Inner, cell: &Cell) {
-        let Some(a) = &cell.access else { return };
+    /// Whether the broker knows the session, now or once it has read what is queued.
+    fn announce(&self, g: &mut Inner, cell: &Cell) -> bool {
+        let Some(a) = cell.access.as_ref().filter(|a| a.fits) else { return false };
         if !std::mem::replace(&mut g.machines.entry(cell.sid).or_default().announced, true) {
             // The name alone may come again after the session was deleted.
             let label = format!("{} {:x}", cell.name, cell.sid);
             g.first.push(ToBroker::Session { id: cell.sid, label, policies: a.texts.clone() });
         }
+        true
     }
     /// True if the machine has to stop until `Msg::NetDrained`.
     #[must_use]
@@ -527,7 +537,9 @@ impl Outbound {
         if g.link.is_none() || cell.access.is_none() {
             return;
         }
-        self.announce(&mut g, cell);
+        if !self.announce(&mut g, cell) {
+            return;
+        }
         let n = &mut g.machines.entry(cell.sid).or_default().notes;
         *n += 1;
         if *n > NOTES_MAX {
@@ -1031,7 +1043,8 @@ mod tests {
         let mut fs = snowglob_fs::Fs::new();
         f(&mut fs);
         let (mut vm, mut env) = (crate::vm::Real(snowglob_crystal::Machine::new(fs, cfg)), vec![]);
-        let r = Access { texts: vec![], files: Some(certificate.into()), rules: Mutex::new((0, None)) }.furnish(&mut vm, &mut env);
+        let r =
+            Access { texts: vec![], files: Some(certificate.into()), rules: Mutex::new((0, None)), fits: true }.furnish(&mut vm, &mut env);
         (r, vm, env)
     }
     fn link(fs: &mut snowglob_fs::Fs, path: &str, to: &str) {
@@ -1402,15 +1415,33 @@ mod tests {
     fn policies_that_the_broker_cannot_take_are_refused() {
         // JSON writes each `"` of a text as two bytes.
         let big = format!("{{\"allow\":[{}]}}", vec![r#"{"host":"a.example.com"}"#; 13_000].join(","));
-        let p = Access { texts: vec![big.clone()], files: None, rules: Mutex::new((0, None)) };
+        let p = Access { texts: vec![big.clone()], files: None, rules: Mutex::new((0, None)), fits: true };
         assert!(Access::new(None, Some(&p), None).is_ok(), "one of them fits");
-        let p = Access { texts: vec![big.clone(), big.clone(), big], files: None, rules: Mutex::new((0, None)) };
+        let p = Access { texts: vec![big.clone(), big.clone(), big], files: None, rules: Mutex::new((0, None)), fits: true };
         let e = Access::new(None, Some(&p), None).err().expect("three do not");
         assert!(e.contains("too large"), "{e}");
     }
+    /// A session stored by a server that did not check the size of its policies still comes back, but without network: sent to the
+    /// broker, it would stop it, for every session, at every start.
+    #[test]
+    fn a_stored_session_too_large_for_the_broker_has_no_network() {
+        let big = "x".repeat(snowglob_net::proto::BODY_MAX);
+        for (texts, fits) in [(vec!["{}".to_string()], true), (vec![big], false)] {
+            let a = Access { texts, files: None, rules: Mutex::new((0, None)), fits: true };
+            let mut e = Enc::default();
+            Access::encode(Some(&a), &mut e);
+            let b = Access::decode(&mut Dec(&e.0), None).unwrap().expect("the session is kept");
+            assert_eq!(b.fits, fits);
+        }
+    }
     #[test]
     fn records() {
-        let a = Access { texts: vec!["{}".into(), "{\"allow\":[]}".into()], files: Some("PEM".into()), rules: Mutex::new((0, None)) };
+        let a = Access {
+            texts: vec!["{}".into(), "{\"allow\":[]}".into()],
+            files: Some("PEM".into()),
+            rules: Mutex::new((0, None)),
+            fits: true,
+        };
         for a in [None, Some(&a)] {
             let mut e = Enc::default();
             Access::encode(a, &mut e);
