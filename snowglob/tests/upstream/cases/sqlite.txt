@@ -1,0 +1,10 @@
+select1
+select2
+insert
+update
+delete
+lock
+journal1
+wal2
+wal4
+wal6

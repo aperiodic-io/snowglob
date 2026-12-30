@@ -28,7 +28,11 @@ The rules each entry refers to are those of [AGENTS.md](../../AGENTS.md):
 | 7 | Behind a proxy without a name service of its own, an image from a well-known registry follows that registry's redirects without a local check that they lead nowhere private. `SNOWGLOB_PROXY_GUARDS=1` says that the proxy refuses private addresses itself. | 1 | The operator's own network, through the operator's proxy, if a well-known registry redirected there. By reading. | Check each redirect target, not each client. |
 | 8 | Repairs whose test has no control (a switch that takes the protection away, with which the test must fail): see below. | — | Each is repaired and tested. A test without a control may not notice a fault that comes back. | A control for each. |
 
-**Repaired, but the test has no control yet** (row 8 above): none is left.
+**Repaired, but the test has no control yet** (row 8 above): guests that never rest and froze the server
+(`busy_guests_do_not_stop_time` in `crates/base-server/tests/server_sessions.rs`). Its fault, a turn that ends only when it is
+stopped, makes the test hang rather than fail, since its calls have no deadline: the control needs one first. The rows of the
+filters, the zygote and the memory model have their own planted faults or aren't repairs. Each other closed repair has a control,
+named below.
 
 S11 of the first (Landlock of the server stopped at version 3) has a control, `PK_LANDLOCK3` in `crates/dome/src/walls.rs`: a
 lock uses no more than version 3, whatever the host knows. `each_part_takes_its_own` compares what each part of a lock takes
@@ -99,32 +103,60 @@ A key's share of the log's buffer has two controls. `PK_ONEBUFFER` in `crates/st
 `a_flood_holds_up_no_other_writer` notices it, and `a_flood_that_holds_up_others_is_noticed` checks that it does. `PK_SHAREOFSESSION` in
 `crates/base-server/src/keep.rs` gives each session a share again: `many_sessions_of_one_key_hold_up_another_key_no_more_than_one` notices
 it, and `a_share_for_each_session_is_noticed` checks that it does.
+The number of a log (`wal-id`) refused when damaged, or missing beside a log that has one, has a control with two parts,
+`PK_WALID` in `crates/storage/src/wal.rs`: `damaged` takes a damaged number for none, so a new one is drawn, and `missing` reads a
+log without its number as one that never had one (both, as before the repairs). `a_damaged_number_of_the_log_is_refused_and_left_alone`
+notices the first, `review3_a_missing_number_beside_a_log_is_refused` the second; `a_log_that_loses_its_number_is_noticed` checks both.
+The room set aside for a full disk, deleted when a segment failed, has a control, `PK_LOSERESERVE` in `crates/storage/src/wal.rs`:
+what was set aside isn't given back when the segment fails. `a_segment_that_fails_gives_the_reserve_back` notices it, and
+`a_reserve_that_is_not_given_back_is_noticed` checks that it does.
+A key in a tenant's file that named another tenant has a control, `PK_FOREIGNKEY` in `crates/base-edge/src/front.rs`: every key of
+a file counts, as before. `a_key_of_another_tenant_in_a_file_does_not_count` notices it, and `a_key_counted_for_another_tenant_is_noticed`
+checks that it does.
+Tuning Postgres through a link in its sample settings has a control, `PK_PGLINK` in `crates/base-server/src/tmpl.rs`: a link is
+followed and the file it names tuned, as before. `tuning_postgres_changes_no_other_file` notices it, and
+`tuning_through_a_link_is_noticed` checks that it does.
+The console served without `--console`, and the name of the host told to strangers by its comparison, have a control with two
+parts, `PK_CONSOLE` in `crates/base-server/src/api/`: `always` serves the console also without `--console`, `host` serves a saved
+comparison as it is. `the_console_is_there_only_when_asked_for` notices both, and `a_console_that_says_too_much_is_noticed` checks
+that it does.
+What `/proc/sys/fs/protected_hardlinks` says has a control, `PK_HARDLINKS0` in `crates/crystal/src/procfs.rs`: it says 0 again
+while links are refused as with 1. `hardlinks` (against Linux) notices it, and `a_wrong_word_on_hardlinks_is_noticed` checks that it does.
+The limit of `RLIMIT_NICE`, accepted and then ignored, has a control, `PK_NICEIGNORED` in `crates/crystal/src/proc.rs`: it is
+ignored again. `nice_limit` notices it, and `an_ignored_nice_limit_is_noticed` checks that it does.
+The start line that claimed port rules its Landlock rules don't handle had no test of the line, only of the rules. Now
+`the_line_says_what_the_rules_handle` (`crates/dome/src/walls.rs`) makes rules for files alone in a child and reads the words of
+the line; its control, `PK_HANDLEDHOST`, says what the host's version could handle, as before, and
+`a_line_that_claims_walls_is_noticed` checks that the test notices it.
+Capabilities that a program dropped and that stayed in force have a control, `PK_CAPSKEPT` in `crates/crystal/src/caps.rs`:
+`capset` is answered and nothing changes. `caps_and_exec` (`caps.c` against what Linux 6.18 said) notices it, and
+`capabilities_kept_after_a_drop_are_noticed` checks that it does.
 
 ## Closed
 
 | Fault | Rule | Closed by | Test |
 |---|---|---|---|
 | One write-ahead log buffer served the whole server: a key whose sessions wrote faster than the disk delayed every other key's acknowledged writes, up to two batches of the buffer (64 MiB each), 1.2–1.4 s on a disk of 100 MB/s | 5 | a share for each key, 8 MiB of its records not yet durable, past which it waits for its own; its sessions take turns, so a share per session (review 3: ten sessions of one key, 1.37 s) is not what bounds it. Another key then waits for one key's share, one record or image it began and the batch being written: 180–210 ms there with ten sessions of a key. Each flooding key has a share of its own, and keys are made by the operator; 29 December 2026 | `a_flood_holds_up_no_other_writer` in `crates/storage/src/wal.rs`, `many_sessions_of_one_key_hold_up_another_key_no_more_than_one` in `crates/base-server/src/keep.rs`, with controls |
-| A damaged `wal-id` was replaced by a random new number, which turned hole detection off | 4 | refused and left alone, 28 December 2026 | `a_damaged_number_of_the_log_is_refused_and_left_alone` |
-| The same, when `wal-id` was missing beside a log that had one | 4 | refused when the log has marks or a witness, 28 December 2026 | `review3_a_missing_number_beside_a_log_is_refused` |
+| A damaged `wal-id` was replaced by a random new number, which turned hole detection off | 4 | refused and left alone, 28 December 2026 | `a_damaged_number_of_the_log_is_refused_and_left_alone`, with a control |
+| The same, when `wal-id` was missing beside a log that had one | 4 | refused when the log has marks or a witness, 28 December 2026 | `review3_a_missing_number_beside_a_log_is_refused`, with a control |
 | A save that failed at a stop cost every later machine its last state, including what its service had told clients | 3, 5 | each machine's save at a stop on its own, 28 December 2026 | `a_save_that_fails_at_the_stop_costs_nobody_else`, with a control |
-| The disk space set aside for a full disk was deleted when a segment couldn't be opened, renamed or recorded in its directory | 5 | given back when the segment fails at any step, 28 December 2026 | `a_segment_that_fails_gives_the_reserve_back` |
+| The disk space set aside for a full disk was deleted when a segment couldn't be opened, renamed or recorded in its directory | 5 | given back when the segment fails at any step, 28 December 2026 | `a_segment_that_fails_gives_the_reserve_back`, with a control |
 | The watchdog could ring the interrupt of the turn before, whose descriptor may by then be another lane's of the same tenant | 1 | the bell read while the turn is held, 28 December 2026 | `the_watchdog_rings_the_bell_of_the_turn_it_holds`, with a control |
-| The front counted a key in a tenant's file also when the key named another tenant | 1 | only keys that name their file's tenant count, 28 December 2026 | `a_key_of_another_tenant_in_a_file_does_not_count` |
+| The front counted a key in a tenant's file also when the key named another tenant | 1 | only keys that name their file's tenant count, 28 December 2026 | `a_key_of_another_tenant_in_a_file_does_not_count`, with a control |
 | A sign-in whose body was sent in chunks, with `Expect: 100-continue`, or larger than the front's first look was answered 411 under `--multi` | 4 | the front answers `100 Continue` once and waits up to `STRANGER_TIME` for the whole body, answers 413 when it cannot fit, and the door waits for chunked sign-ins without `Expect`; the worker reads past `MAX_HEAD` so it never sends a second `100 Continue` (and sends none on `Content-Length: 0`), 29 December 2026 | `sign_in_with_expect_100_continue_routes_and_sends_one_continue`, `sign_in_chunked_in_one_write_and_split_with_pauses`, `sign_in_too_large_gets_413_without_100_continue`, `stalled_or_dripping_sign_in_ends_at_deadline_and_frees_thread`, `normal_sign_in_and_non_sign_in_expect_are_unchanged` in `crates/base-edge/src/front.rs`; `expect_100_continue_not_sent_twice_with_full_head_or_empty_body` in `crates/base-edge/src/http.rs`; `sign_in_with_expect_and_chunks_under_multi` in `crates/base-server/tests/server_access.rs`, with a control |
-| Tuning Postgres in an image followed a symbolic or hard link from its sample settings, and wrote to the file it named | 1 | only a sample that is a file of its own is changed, 28 December 2026 | `tuning_postgres_changes_no_other_file` |
-| The console (with `--console`) told anybody who asked, without a key, the name of the host, also from a comparison that `snowglob bench --save` had written | 1 | the comparison names no host when served, and `bench --save` writes none, 28 December 2026 | `the_console_is_there_only_when_asked_for` |
+| Tuning Postgres in an image followed a symbolic or hard link from its sample settings, and wrote to the file it named | 1 | only a sample that is a file of its own is changed, 28 December 2026 | `tuning_postgres_changes_no_other_file`, with a control |
+| The console (with `--console`) told anybody who asked, without a key, the name of the host, also from a comparison that `snowglob bench --save` had written | 1 | the comparison names no host when served, and `bench --save` writes none, 28 December 2026 | `the_console_is_there_only_when_asked_for`, with a control |
 | A key revoked with `snowglob keys revoke` while the server ran came back at the server's next save | 1 | the save reads the key file again under a lock, December 2026; its test 28 December 2026 | `a_revocation_beside_the_server_stays`, with a control |
 | One customer's many machines could use up the host's memory, and Linux ended the whole server | 5 | the limits of a key and of the host, December 2026; storing leaves a slot free, 28 December 2026 | `packaging/memory.py` (50 copies of 96 MiB in a group of 1,536 MiB: the server lives, Linux ends nobody, the neighbour answers right within 1 s, whoever is refused is told why, though in 110 s only the first 10 or so commands answer and the rest still wait for memory; the control without limits fails) |
 | A crash wrote a line to the log without a limit, about 25 GB a day | 5 | `crates/glint`: five of a kind in full, then a count once a minute | `a_crash_loop_costs_a_few_lines_and_nobody_else`, `many_machines_that_crash_share_one_limit` with its control `without_the_door_many_crashes_fill_the_log` |
-| `/proc/sys/fs/protected_hardlinks` read 0 while links were refused as with 1 | 4 | it says 1, 28 December 2026 | `hardlinks` in `abi.rs`, against Linux |
+| `/proc/sys/fs/protected_hardlinks` read 0 while links were refused as with 1 | 4 | it says 1, 28 December 2026 | `hardlinks` in `abi.rs`, against Linux, with a control |
 | At its memory limit a machine ended the process that needed the page, whatever its `oom_score_adj`, also one at -1000, which Linux never chooses | 4 | the largest by size and score goes, as Linux's `oom_badness`, 29 December 2026; with every process at -1000 the one that needs the page still goes | `out_of_memory_ends_the_one_linux_chooses` in `abi.rs`, against Linux 6.18 in a memory group, with a control |
 | The zygote's filter allowed `mprotect` with `PROT_EXEC`, where the server's and the broker's refuse it | 1 | not a fault, 29 December 2026: no thread of a worker is under that filter alone. The helper's own filter (`crates/dome/stub/calls.h`) allows `mprotect` only below `VA_LIMIT` and with no rights beyond read, write and execute, and the guest's filter traps the call; the zygote's main thread runs only our code. Below `VA_LIMIT` a guest needs execute, also with write (its own compilers), so the server's limit can't apply there | `the_helper_maps_frames_for_guests_and_nothing_else` in `crates/flurry/src/native.rs`: `mprotect` of our pages, across `VA_LIMIT` or with other rights ends the process |
 | `RLIMIT_CPU`, `RLIMIT_NPROC`, `RLIMIT_MEMLOCK`, `RLIMIT_SIGPENDING`, `MADV_DONTFORK`, our own `setgroups` and `uid_map` were compared with Linux only by a prototype script | 4 | compared on the product's path, 29 December 2026: all agree; `SO_ATTACH_FILTER` is refused (`ENOPROTOOPT`) where Linux takes it, a refusal and not a yes without effect | `what_is_answered_yes_happens` in `abi.rs`, against Linux, with a control for each effect (`PK_NPROC`, `PK_CPULIMIT`, `PK_MEMLOCK`, `PK_SIGPENDING`, `PK_DONTFORK`) |
-| `setrlimit(RLIMIT_NICE)` was accepted and then ignored | 4 | it allows lowering the nice value as on Linux, 28 December 2026 | `nice_limit` in `abi.rs` |
-| The server's start line claimed port rules that its Landlock rules don't handle | 4 | the line says what the rules handle, by role, 28 December 2026 | `the_front_and_the_starter_may_do_only_their_work` |
-| The console was served on every server | 1 | only with `--console`, off by default, 28 December 2026 | the console's tests over HTTP |
-| Capabilities that a program dropped stayed in force | 4 | the kernel keeps the five sets per process | `caps.c` in `abi.rs`: 253 lines against Linux 6.18 |
+| `setrlimit(RLIMIT_NICE)` was accepted and then ignored | 4 | it allows lowering the nice value as on Linux, 28 December 2026 | `nice_limit` in `abi.rs`, with a control |
+| The server's start line claimed port rules that its Landlock rules don't handle | 4 | the line says what the rules handle, by role, 28 December 2026 | `the_line_says_what_the_rules_handle` (in `crates/dome/src/walls.rs`), with a control; `the_front_and_the_starter_may_do_only_their_work` tests the rules themselves |
+| The console was served on every server | 1 | only with `--console`, off by default, 28 December 2026 | the console's tests over HTTP; `the_console_is_there_only_when_asked_for`, with a control |
+| Capabilities that a program dropped stayed in force | 4 | the kernel keeps the five sets per process | `caps.c` in `abi.rs`: 253 lines against Linux 6.18, with a control |
 | Guests that never rest could freeze the server | 5 | timers, jobs, the stop and waiting threads end a busy guest's turn | the scheduler's tests |
 | The server's system-call filter, the zygote's and the broker's were too wide (F2, F3, F5); `/files` could follow links out of `/work` (S9); one address for every client behind a proxy, and cookies without `Secure` (S10); the console's endpoints didn't check `admin` (S6); Landlock past ABI 3 (S11); a sender after the end of TLS stopped others (second review, 8); a crash without history (second review, 6) | 1, 5 | December 2026; rerun on main 28 December 2026 | `verify/filters/run.sh` and its 35 planted faults, `server_walls.rs`, `server_access.rs`, `broker.rs`, the crash tests |
 | Memory with cheap copies, `PageMap` and `Frame` | 2, 6 | — | `fuzz/memmodel`: 71 million random operations against a model, 4 threads (passed; random with fixed seeds, no sanitizers) |
@@ -137,3 +169,10 @@ what the reference refused) went with those engines, which were removed in Decem
 - A threat model, a map of the attack surface, and a written review of each `unsafe` block.
 - Coverage-guided fuzzing of the file system, image unpacking, ELF loading, system calls, HTTP and the log's decoding.
 - `--multi` with real images under the hostile tests.
+- Points of the first outside review that the code and its tests don't decide, and that no test compares with Linux
+  (`SECURITY_REVIEW.md` §5): shifts by 32 and more given in the X register of a filter program, and strict mode with amd64's
+  numbers only (K4); `boot_id` in copies (K8); mounts on `/proc/1`, a read-only remount with writable mappings left, `dev`
+  after 2^32 mounts, `TIOCGPTPEER` with a private devpts (K9).
+- Tests in the suite for what agreed with Linux when it was run by hand on 29 December 2026 (`SECURITY_REVIEW.md` §5): closing
+  an unlinked open file under a watch on its directory (K5); `mlockall(0)`, `utimes` with bad microseconds, `ioprio`, `futex`
+  wake 0 (K8); set-id bits after refused calls (K9); `arch_prctl` with a bad address (N5).

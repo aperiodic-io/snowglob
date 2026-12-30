@@ -20,9 +20,14 @@ projects, where hardware virtualization is faster. Sleeping databases remain a f
 | A | git, pip, pytest, node | kernel, runtimes | each runs its own smoke test |
 | A | outbound network behind an explicit allowlist, off by default | kernel, server | `pip install` and `git clone` work, everything else is refused |
 | A | secrets that stay outside the machine, added to allowed requests on the host | net | a guest can use a key but never read it |
-| A | endpoint compatible with E2B's client library (to be decided) | open | its own examples run unchanged |
 | B | plugins for pytest, Vitest/Jest and any command | testkit | each test gets its own `DATABASE_URL` |
 | A B | benchmarks: `crates/crystal/examples/fork.rs`, agent loop with rewind, against containers | integration | one command reproduces them on a quiet machine |
+
+**Where a new connection to a fork stands** (29 December 2026, one host with 4 CPUs, `bench/pgconn.py`). Stock Postgres 16
+takes 1.9 to 2.8 ms for a new connection natively (p50, `trust`), since it starts a backend each time; to a fork in a machine 13.6 to
+17 ms. Per connection the machine stops about 590 times (393 system calls that our kernel answers, 144 faults on unmapped pages, 48
+on write-protected ones) at about 23 us each. Under 1 ms needs both fewer stops, as the patches of `postgres/` made in the
+RISC-V time, and cheaper ones. For a service that doesn't fork per client (`bench/syncs.py`) a new connection takes 0.34 to 0.50 ms.
 
 **What B must beat.** Postgres's own `CREATE DATABASE ... TEMPLATE` does the simple case well. Same job (10,000 rows, 50
 copies, a migration and a test in each, 4 at a time) on the same busy 4-core machine, load 11-16, so only a rough comparison:
