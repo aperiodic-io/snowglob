@@ -34,7 +34,7 @@ box() {
 }
 
 case $1 in
-  xcc) box xcc build-base ;;
+  xcc) box xcc build-base git ;;
   xpy) box xpy python3 py3-pytest py3-pytest-xdist ;;
   xpg) box xpg postgresql17 postgresql17-contrib bash ;;
   *) sed -n '2,10p' "$0" | cut -c3-; exit 2 ;;
