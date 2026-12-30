@@ -109,8 +109,8 @@ const SYS: &[(&str, &str)] = &[
     ("fs/nr_open", "65536\n"),
     ("fs/pipe-max-size", "1048576\n"),
     ("kernel/ostype", "Linux\n"),
-    ("kernel/osrelease", "6.12.0-mote\n"),
-    ("kernel/version", "#1 SMP mote\n"),
+    ("kernel/osrelease", "6.12.0-snowglob\n"),
+    ("kernel/version", "#1 SMP snowglob\n"),
     ("kernel/hostname", "?"),
     ("kernel/domainname", "(none)\n"),
     ("kernel/pid_max", "32768\n"),
@@ -888,10 +888,10 @@ impl K<'_> {
                 let l = self.m.loads(self.cpu.icount);
                 writeln!(s, "{:.2} {:.2} {:.2} {}/{} {}", l[0], l[1], l[2], self.m.runnable(), self.m.tasks.len(), self.last_pid())
             }
-            "version" => writeln!(s, "Linux version 6.12.0-mote (mote@mote) #1 SMP mote"),
+            "version" => writeln!(s, "Linux version 6.12.0-snowglob (snowglob@snowglob) #1 SMP snowglob"),
             "filesystems" => write!(s, "nodev\ttmpfs\nnodev\tproc\nnodev\tdevpts\n"),
             "mounts" => write!(s, "{}", self.m.mounts_text(self.proc(), false)),
-            "cmdline" => writeln!(s, "mote"),
+            "cmdline" => writeln!(s, "snowglob"),
             "swaps" => writeln!(s, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority"),
             // There is none.
             "diskstats" => Ok(()),
@@ -1105,7 +1105,7 @@ impl K<'_> {
     pub fn sys_uname(&mut self, at: u64) -> Res {
         let mut b = [0u8; 390];
         let host = self.hostname();
-        for (i, f) in [&b"Linux"[..], &host, b"6.12.0-mote", b"#1 SMP mote", crate::arch::NAME, b"(none)"].into_iter().enumerate() {
+        for (i, f) in [&b"Linux"[..], &host, b"6.12.0-snowglob", b"#1 SMP snowglob", crate::arch::NAME, b"(none)"].into_iter().enumerate() {
             let n = f.len().min(64);
             b[i * 65..i * 65 + n].copy_from_slice(&f[..n]);
         }

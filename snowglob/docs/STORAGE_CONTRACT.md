@@ -2,6 +2,9 @@
 
 A specification. It holds for every engine: `files`, `tree`, or what follows. Its shape in Rust is [contract.rs](../crates/storage/src/contract.rs). Where today's engines do less or something else is said at the end.
 
+**For 1.0 it is promised for `files` alone.** `tree` is experimental (the owner's decision of 30 December 2026): it is measured against this text, but what it keeps is not
+promised, it may be removed, and the server says so at the start. New work, such as fairness between tenants and limits of memory, is for `files` only.
+
 ## Words
 
 * **Page:** 4,096 bytes under a number. **State:** all of a machine at one moment, its pages and a description (bytes); it never changes. **Machine:** a number that stands for one state, or for none. A copy point is a machine that nobody runs.
@@ -98,6 +101,8 @@ Not done yet:
 * **Template files, only as we spell them.** `load_templates` in crates/base-server/src/tmpl.rs deletes every `*.tmp` in the directory and reads every name that begins with `t-`; crates/base-server/src/run.rs reads `t-` names too. They are written only as `t-{id:016x}`. Session files and the log's segments have a door that accepts their spelling alone (`files::session_of`, `wal::segment_of`); templates need the same.
 
 ## Where today's engines differ
+
+`tree` is experimental and outside of the promises for 1.0 (see the beginning).
 
 | | `files` | `tree` |
 |---|---|---|

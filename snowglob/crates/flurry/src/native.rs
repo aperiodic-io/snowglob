@@ -1184,12 +1184,18 @@ mod tests {
             println!("a batch of {n} mmap: p50 {} ns", ns[ns.len() / 2]);
         }
     }
-    /// The other half of the next test: starts confined processes until somebody ends it.
+    const FACTORY_GROUP: &str = "SNOWGLOB_TEST_FACTORY_GROUP";
+
+    /// The other half of the next test: starts confined processes until somebody ends it. It stays in its caller's process group,
+    /// so ending the test run ends the workers too.
     #[test]
     #[ignore = "one half, started by the test below"]
     fn starts_until_it_is_ended() {
-        // SAFETY: a plain system call.
-        unsafe { libc::setsid() };
+        if let Ok(want) = std::env::var(FACTORY_GROUP) {
+            // SAFETY: a plain system call.
+            let got = unsafe { libc::getpgrp() };
+            assert_eq!(want.parse::<libc::pid_t>().ok(), Some(got), "the worker factory left its caller's process group");
+        }
         println!("begins");
         loop {
             prepare(4);
@@ -1204,6 +1210,8 @@ mod tests {
         use std::io::Read;
         let mut c = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "native::tests::starts_until_it_is_ended", "--ignored", "--nocapture"])
+            // SAFETY: a plain system call.
+            .env(FACTORY_GROUP, unsafe { libc::getpgrp() }.to_string())
             .stderr(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .spawn()
@@ -1223,7 +1231,7 @@ mod tests {
             }
         }
         let ended = c.try_wait().unwrap();
-        c.kill().unwrap();
+        let _ = c.kill();
         c.wait().unwrap();
         let mut said = String::new();
         c.stderr.take().unwrap().read_to_string(&mut said).unwrap();

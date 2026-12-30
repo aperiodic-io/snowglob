@@ -101,7 +101,7 @@ fn the_start_says_what_runs_and_how_the_template_ended() {
     // It goes on, since other templates may work. But whoever waits for this one has to hear of it.
     let l = s.says(&["template default", "failed"], 10);
     assert!(l.contains("127.0.0.1:1"), "{l}");
-    s.says(&["API key: mote_"], 10);
+    s.says(&["API key: sg_"], 10);
     assert!(s.0.try_wait().unwrap().is_none());
     // The key was shown once. Next time the way to another one is.
     drop(s);

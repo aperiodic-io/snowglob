@@ -38,11 +38,13 @@ snowglob: small Linux machines that start and copy in milliseconds
   snowglob check                                 what works on this host, what is slower and what is missing
 
 Common: --slots N   --durability delta|acked|off   --expose IP
-        --store files|tree (where sessions are kept)   --store-mib N (size of a new tree, a quarter of what is free)
+        --store files|tree (where sessions are kept; tree is experimental, outside the promises for 1.0, and may be removed)
+        --store-mib N (size of a new tree, a quarter of what is free)
         --memory-mib N (per machine, 512)   --tenant-mib N (all together, 8192; with --multi for each tenant, at most half of the host's)
         --pause-mib N (the most that machines may take on the disk which stand still for want of memory; as much as is free, but for 1 GiB)
         --job-mib N (what a new session is expected to need, until some of its template have ended; it waits until there is as much)
         --image-mib N (the largest image, unpacked, 32768, with --multi or --demo 4096; 4096 at most without --data)
+        --image-in-memory-mib N (what stays in memory of an image's files, 1024 at most and by default; the rest is read when looked at)
         --disk-mib N (beyond the image, 1024)   --max-processes N (1024)   --output-kib N (per command, 8192)
         --key-memory-mib N (memory of all machines of one key, no limit)
         --memory-reserve-mib N (what stays free on the host, a tenth: 128 to 2048; 0: don't look)
@@ -109,7 +111,7 @@ fn engine() -> MakeSlot {
 /// The last commit with the engines for RISC-V programs and with `--durability replay`.
 const LAST: &str = "f9de542c";
 fn kind() -> Box<dyn Vm> {
-    let cfg = snowglob_crystal::Config { hostname: "mote".into(), mem_limit_frames: 1, max_procs: 1, seed: [0; 32], wall_ns: 0 };
+    let cfg = snowglob_crystal::Config { hostname: "snowglob".into(), mem_limit_frames: 1, max_procs: 1, seed: [0; 32], wall_ns: 0 };
     Box::new(Real(snowglob_crystal::Machine::new(snowglob_fs::Fs::new(), cfg)))
 }
 /// The default data directory, and the one of before the rename when only that one is there.
@@ -232,6 +234,12 @@ fn main() {
     // Others than the operator may ask for images there. Only one is made at a time, and it uses the disk of all.
     let shared = cmd == "serve" && a.0.iter().any(|x| matches!(x.as_str(), "--multi" | "--demo" | "--worker"));
     cfg.image_mib = a.mib("--image-mib").unwrap_or(if shared { 4096 } else { cfg.image_mib });
+    if let Some(n) = a.num::<u64>("--image-in-memory-mib") {
+        if n > snowglob_base_server::image::IN_MEMORY >> 20 {
+            die(&format!("--image-in-memory-mib may be {} at most", snowglob_base_server::image::IN_MEMORY >> 20));
+        }
+        snowglob_base_server::image::set_in_memory(n << 20);
+    }
     if let Some(n) = a.num("--max-processes") {
         cfg.max_procs = n;
     }
@@ -254,6 +262,14 @@ fn main() {
         Some("tree") => Store::Tree,
         Some(o) => die(&format!("unknown store {o}")),
     };
+    // The owner's decision of 30 December 2026: the tree is outside of what STORAGE_CONTRACT.md promises for 1.0. Workers get the
+    // switch from their front, which says it once.
+    if cfg.store == Store::Tree && !a.0.iter().any(|x| x == "--worker") {
+        eprintln!(
+            "snowglob: --store tree is experimental: not covered by the storage contract's promises for 1.0, and it may be removed; \
+             --store files, the default, is"
+        );
+    }
     cfg.store_mib = a.mib("--store-mib");
     cfg.accept_loss = a.flag("--accept-loss");
     if cfg.store == Store::Tree && cfg.durability == Durability::Off {
