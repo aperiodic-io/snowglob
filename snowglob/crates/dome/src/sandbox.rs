@@ -491,6 +491,10 @@ impl Started {
 }
 static AT_START: std::sync::OnceLock<io::Result<Started>> = std::sync::OnceLock::new();
 extern "C" fn note_start() {
+    // The control of a test (PK_NOSTARTNOTE=1): no note, as in a program that this doesn't run in.
+    if snowglob_flake::switch("PK_NOSTARTNOTE").is_ok() {
+        return;
+    }
     let _ = AT_START.set(Started::now());
 }
 /// Run by the loader before `main`, as the C library's constructors are.

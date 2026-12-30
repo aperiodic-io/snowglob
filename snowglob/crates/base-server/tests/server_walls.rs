@@ -57,7 +57,6 @@ fn the_server_and_front_reap_helpers_with_and_without_the_sandbox() {
     }
 }
 
-/// Where the kernel has no Landlock, only an explicit choice starts the server.
 /// What the server and the front opened themselves before their walls stay theirs: the clean-up that goes before the walls closes
 /// only regular files that the process was started with. It closed the server's memory of its guests (`memfd:frames`) and the
 /// front's look at the host's memory (`/proc/meminfo`, the cgroup's files), and when the number was not taken again, Rust's close
@@ -76,6 +75,33 @@ fn what_a_server_opened_itself_stays_open_behind_its_walls() {
     }
 }
 
+/// A server whose start was not noted (`Started::at_start`) doesn't know which descriptors it was started with, and so which it
+/// must shut before its walls: it doesn't start, rather than go on with one that its walls would leave open. The switch
+/// (PK_NOSTARTNOTE=1, hostile builds only) takes the note away.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "needs the feature hostile: check.sh, step controls")]
+fn a_server_that_does_not_know_what_it_was_started_with_does_not_start() {
+    for mode in ["delta", "multi"] {
+        let dir = std::env::temp_dir().join(format!("snowglob-e2e-nonote-{mode}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Command::new(fakeserve());
+        c.arg(&dir).arg(free_port().to_string()).arg(mode).env("PK_NOSTARTNOTE", "1").stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let t = Instant::now();
+        while child.try_wait().unwrap().is_none() && t.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let ran = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let o = child.wait_with_output().unwrap();
+        let e = String::from_utf8_lossy(&o.stderr).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!ran && !o.status.success() && e.contains("were not noted"), "{mode}: started without the note: {e}");
+    }
+}
+
+/// Where the kernel has no Landlock, only an explicit choice starts the server.
 #[test]
 fn no_landlock_no_server() {
     use std::os::unix::process::CommandExt;
