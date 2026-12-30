@@ -6,16 +6,18 @@ use std::io::{self, BufRead, BufReader, Read};
 
 const MAX_ZSTD_WINDOW: u64 = 128 << 20;
 
-pub fn open<'a, R: Read + Send + 'a>(raw: R) -> Result<Box<dyn Read + Send + 'a>> {
-    let mut r = BufReader::with_capacity(256 << 10, raw);
-    let mut head = [0u8; 6];
-    let n = {
-        // One fill can be short in theory; our blob readers always fill the buffer.
-        let b = r.fill_buf()?;
-        let n = b.len().min(6);
-        head[..n].copy_from_slice(&b[..n]);
-        n
-    };
+pub fn open<'a, R: Read + Send + 'a>(mut raw: R) -> Result<Box<dyn Read + Send + 'a>> {
+    // A read can give fewer bytes than there are, so read until there are enough to tell, or the end.
+    let (mut head, mut n) = ([0u8; 6], 0);
+    while n < head.len() {
+        match raw.read(&mut head[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let r = BufReader::with_capacity(256 << 10, io::Cursor::new(head).take(n as u64).chain(raw));
     let head = &head[..n];
     if head.starts_with(&[0x1f, 0x8b]) {
         return Ok(Box::new(MultiGzDecoder::new(r)));
@@ -97,6 +99,36 @@ impl<R: BufRead> Read for Zstd<R> {
                 continue;
             }
             dec.decode_blocks(&mut self.src, BlockDecodingStrategy::UptoBlocks(1)).map_err(corrupt)?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    /// Gives at most `most` bytes at a time, as a slow network or a pipe may.
+    struct Bits<'a>(&'a [u8], usize);
+    impl Read for Bits<'_> {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            let n = b.len().min(self.1);
+            self.0.read(&mut b[..n])
+        }
+    }
+    /// The kind of a layer is read from its first bytes, however few of them the first read gives.
+    #[test]
+    fn a_short_first_read_does_not_hide_the_kind() {
+        let plain = b"what the layer holds".repeat(50);
+        let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
+        gz.write_all(&plain).unwrap();
+        let gz = gz.finish().unwrap();
+        let zst = ruzstd::encoding::compress_to_vec(&plain[..], ruzstd::encoding::CompressionLevel::Fastest);
+        for (what, b) in [("gzip", &gz), ("zstd", &zst), ("plain", &plain)] {
+            for most in [1, 2, 3, 5, 6, 1 << 20] {
+                let mut out = vec![];
+                open(Bits(b, most)).unwrap().read_to_end(&mut out).unwrap();
+                assert!(out == plain, "{what} in pieces of {most}: {} bytes", out.len());
+            }
         }
     }
 }

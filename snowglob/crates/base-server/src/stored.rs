@@ -116,6 +116,9 @@ impl PageSink for Sink<'_> {
 }
 
 impl Keep for Stored {
+    fn hold_at_most(&self, bytes: usize) {
+        self.staged.hold_at_most(bytes)
+    }
     fn holding(&self, cell: &Cell, f: &mut dyn FnMut(&[u32])) -> bool {
         let Some(s) = self.session(cell) else {
             f(&[]);

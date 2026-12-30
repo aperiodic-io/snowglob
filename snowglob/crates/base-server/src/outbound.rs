@@ -70,6 +70,9 @@ impl Access {
         if texts.is_empty() {
             return Ok(None);
         }
+        if !snowglob_net::proto::session_fits(&texts) {
+            return Err("the network policies of this session and its ancestors are too large for the broker".into());
+        }
         let rules = match out.map(|o| o.rules(&texts)) {
             None => (0, None),
             // The operator took something away since; the copy has no network either, but it can be made.
@@ -191,6 +194,8 @@ struct Inner {
     machines: HashMap<u64, Machine>,
     /// What waits for all machines together, in bytes.
     waiting: usize,
+    /// Machines were stopped at the smaller limit of [`ALL_MAX`]: once all together are below it, each is looked at again.
+    crowded: bool,
     ways: BTreeMap<u64, Way>,
     /// From the broker's number to ours.
     wires: HashMap<u64, u64>,
@@ -758,11 +763,21 @@ impl Inner {
         let m = self.machines.entry(w.sid).or_default();
         if w.waiting > WAITING_MAX || m.waiting > most {
             m.clogged.insert(conn);
+            self.crowded |= most < MACHINE_MAX;
         }
         m.clogged.contains(&conn)
     }
-    /// Less waits: the machine may go on.
+    /// Less waits: the machine may go on. And when all together have less than [`ALL_MAX`] again, so may those that were stopped
+    /// because of the others, whose own waiting may not change before they go on.
     fn eased(&mut self, sid: u64) {
+        self.ease(sid);
+        if self.crowded && self.waiting <= ALL_MAX {
+            self.crowded = false;
+            let stopped: Vec<u64> = self.machines.iter().filter(|(_, m)| !m.clogged.is_empty()).map(|(sid, _)| *sid).collect();
+            stopped.into_iter().for_each(|sid| self.ease(sid));
+        }
+    }
+    fn ease(&mut self, sid: u64) {
         let most = self.most();
         let Some(m) = self.machines.get_mut(&sid).filter(|m| !m.clogged.is_empty() && m.waiting < most / 2) else { return };
         let ways = &self.ways;
@@ -1201,6 +1216,50 @@ mod tests {
         assert_eq!(all(&n), 0);
         assert!(conns.iter().all(|c| !n.too_much(*c)) && n.machines.values().all(|m| m.clogged.is_empty()));
     }
+    /// While all machines together have too much waiting, one with a little is stopped too. Once the others' waiting has gone, it
+    /// goes on, even if its own server reads nothing yet: that server may wait for it.
+    #[test]
+    fn a_machine_stopped_because_all_had_too_much_goes_on_when_they_no_longer_have() {
+        let mut n = Inner::default();
+        let slow = n.open(1000, Weak::new(), String::new(), 1, 0).unwrap();
+        n.portion(0, NOTHING);
+        // Its server reads nothing: what is under way stays, and two more chunks wait.
+        (0..UNSENT_MAX / CHUNK + 2).for_each(|_| n.put(slow, 0, data(CHUNK)));
+        for k in 0.. {
+            assert!(k < 100, "handing over does not end");
+            if n.ready.is_empty() {
+                break;
+            }
+            n.portion(0, NOTHING);
+        }
+        assert!(!n.too_much(slow));
+        // The disk stalls for many others.
+        let conns: Vec<u64> = (1..=300).map(|sid| n.open(sid, Weak::new(), String::new(), 1, 0).unwrap()).collect();
+        n.portion(0, NOTHING);
+        let mut i = 0;
+        for c in &conns {
+            while !n.too_much(*c) {
+                assert!(i < 100_000, "filling does not end");
+                i += 1;
+                n.taken(*c, 1);
+                n.put(*c, i, data(30_000));
+            }
+        }
+        assert!(n.waiting > ALL_MAX && n.too_much(slow));
+        // And catches up.
+        let mut free = vec![];
+        for k in 0.. {
+            assert!(k < 100_000, "catching up does not end: {} ready, {} KiB waiting", n.ready.len(), n.waiting >> 10);
+            conns.iter().for_each(|c| n.sent(*c, UNSENT_MAX));
+            let p = n.portion(i, NOTHING);
+            free.extend(p.free.iter().map(|f| f.0));
+            if p.out.is_empty() && n.ready.is_empty() {
+                break;
+            }
+        }
+        assert!(n.waiting == n.machines[&1000].waiting && n.waiting > 2 * CHUNK && n.waiting <= ALL_MAX, "only its own waits");
+        assert!(!n.too_much(slow) && free.contains(&slow), "stopped with {} KiB waiting", n.machines[&1000].waiting >> 10);
+    }
     #[test]
     fn a_machine_fills_only_so_much_while_the_disk_stalls() {
         let mut n = Inner::default();
@@ -1392,6 +1451,18 @@ mod tests {
             stops += stopped.len();
         }
         assert!(lost_ones > 20, "{lost_ones} {stops}");
+    }
+    /// The broker takes a session in one frame of at most 1 MiB, and ends at a larger one, for every session. Forks add their
+    /// policy to their parent's, so each may be small and all of them not.
+    #[test]
+    fn policies_that_the_broker_cannot_take_are_refused() {
+        // JSON writes each `"` of a text as two bytes.
+        let big = format!("{{\"allow\":[{}]}}", vec![r#"{"host":"a.example.com"}"#; 13_000].join(","));
+        let p = Access { texts: vec![big.clone()], files: None, rules: Mutex::new((0, None)) };
+        assert!(Access::new(None, Some(&p), None).is_ok(), "one of them fits");
+        let p = Access { texts: vec![big.clone(), big.clone(), big], files: None, rules: Mutex::new((0, None)) };
+        let e = Access::new(None, Some(&p), None).err().expect("three do not");
+        assert!(e.contains("too large"), "{e}");
     }
     #[test]
     fn records() {

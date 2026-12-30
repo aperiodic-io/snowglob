@@ -104,6 +104,8 @@ So that one machine or one team can't fill the disk for all: a machine may hold 
 `--key-stored-mib N` limits all machines of one key. Choose it so that all keys together fit on the disk. Whoever has used up their share gets 507 and the reason, nobody
 else notices. Raising it needs a restart and helps existing machines too.
 
+`--store tree` is **experimental** (the owner's decision of 30 December 2026): it is outside of what the storage contract (`docs/STORAGE_CONTRACT.md` of the source) promises for 1.0, it may be
+removed, and the server says so at the start. New work, such as fairness between tenants and limits of memory, is for `--store files`, the default, only.
 With `--store tree` the machines have a file of fixed size (`--store-mib`, a quarter of the free disk). `the store is full` means that
 file, whatever `df` says: delete machines. It cannot be enlarged yet; move to a new directory.
 What describes the files of a machine, about 40 bytes and the name for each, lies in a log of a 64th of `--store-mib`. A machine for which that is too small, 150,000 files with
