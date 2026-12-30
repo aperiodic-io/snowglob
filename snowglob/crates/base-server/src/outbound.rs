@@ -782,20 +782,23 @@ impl Inner {
     /// Less waits: the machine may go on. And when all together have less than [`ALL_MAX`] again, so may those that were stopped
     /// because of the others, whose own waiting may not change before they go on.
     fn eased(&mut self, sid: u64) {
-        self.ease(sid);
+        let most = self.most();
+        self.ease(sid, most / 2, WAITING_MAX / 4 * 3);
         if self.crowded && self.waiting <= ALL_MAX {
             self.crowded = false;
+            // Those stopped because of the others go on within their own limits: half of them would keep one with more of its own
+            // waiting stopped for good, while its server waits for it.
             let stopped: Vec<u64> = self.machines.iter().filter(|(_, m)| !m.clogged.is_empty()).map(|(sid, _)| *sid).collect();
-            stopped.into_iter().for_each(|sid| self.ease(sid));
+            stopped.into_iter().for_each(|sid| self.ease(sid, MACHINE_MAX + 1, WAITING_MAX + 1));
         }
     }
-    fn ease(&mut self, sid: u64) {
-        let most = self.most();
-        let Some(m) = self.machines.get_mut(&sid).filter(|m| !m.clogged.is_empty() && m.waiting < most / 2) else { return };
+    /// Its connections go on if the machine has less than `below` waiting, and each of them less than `each`.
+    fn ease(&mut self, sid: u64, below: usize, each: usize) {
+        let Some(m) = self.machines.get_mut(&sid).filter(|m| !m.clogged.is_empty() && m.waiting < below) else { return };
         let ways = &self.ways;
         let free = &mut self.free;
         m.clogged.retain(|c| match ways.get(c) {
-            Some(w) if w.waiting < WAITING_MAX / 4 * 3 => {
+            Some(w) if w.waiting < each => {
                 free.push((*c, w.cell.clone()));
                 false
             }
@@ -1272,6 +1275,50 @@ mod tests {
         }
         assert!(n.waiting == n.machines[&1000].waiting && n.waiting > 2 * CHUNK && n.waiting <= ALL_MAX, "only its own waits");
         assert!(!n.too_much(slow) && free.contains(&slow), "stopped with {} KiB waiting", n.machines[&1000].waiting >> 10);
+    }
+    /// The same for a machine with more of its own waiting, within its own limits (two connections of 2.5 MiB each, 5 MiB of
+    /// `MACHINE_MAX`): stopped only because of the others, it goes on when they are done, though half of its limit is less.
+    #[test]
+    fn a_machine_stopped_because_of_the_others_goes_on_within_its_own_limits() {
+        let mut n = Inner::default();
+        let slow: Vec<u64> = (0..2).map(|_| n.open(1000, Weak::new(), String::new(), 1, 0).unwrap()).collect();
+        n.portion(0, NOTHING);
+        for c in &slow {
+            (0..(UNSENT_MAX + (5 << 20) / 2) / CHUNK).for_each(|_| n.put(*c, 0, data(CHUNK)));
+        }
+        for k in 0.. {
+            assert!(k < 1000, "handing over does not end");
+            if n.ready.is_empty() {
+                break;
+            }
+            n.portion(0, NOTHING);
+        }
+        let own = n.machines[&1000].waiting;
+        assert!(own > MACHINE_MAX / 2 && own <= MACHINE_MAX && slow.iter().all(|c| !n.too_much(*c)), "{} KiB", own >> 10);
+        let conns: Vec<u64> = (1..=300).map(|sid| n.open(sid, Weak::new(), String::new(), 1, 0).unwrap()).collect();
+        n.portion(0, NOTHING);
+        let mut i = 0;
+        for c in &conns {
+            while !n.too_much(*c) {
+                assert!(i < 100_000, "filling does not end");
+                i += 1;
+                n.taken(*c, 1);
+                n.put(*c, i, data(30_000));
+            }
+        }
+        assert!(n.waiting > ALL_MAX && slow.iter().all(|c| n.too_much(*c)));
+        let mut free = vec![];
+        for k in 0.. {
+            assert!(k < 100_000, "catching up does not end");
+            conns.iter().for_each(|c| n.sent(*c, UNSENT_MAX));
+            let p = n.portion(i, NOTHING);
+            free.extend(p.free.iter().map(|f| f.0));
+            if p.out.is_empty() && n.ready.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(n.waiting, n.machines[&1000].waiting, "only its own waits");
+        assert!(slow.iter().all(|c| !n.too_much(*c) && free.contains(c)), "stopped with {} KiB waiting", n.machines[&1000].waiting >> 10);
     }
     #[test]
     fn a_machine_fills_only_so_much_while_the_disk_stalls() {
