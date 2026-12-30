@@ -67,6 +67,8 @@ shared out between keys, and one customer may have 20 of them: so with several c
 Within one team `--key-memory-mib N` limits each key. All visitors of `--demo` count as one key.
 If memory runs out all the same, because something else on the host took it, Linux ends a guest's process first, and with `--multi` the largest tenant's server; the others go on. Machines that do nothing keep their
 memory: snowglob doesn't move them to the disk yet.
+A machine whose command stood still for memory longer than 200 ms, because it waited for more or went to a file to make room, says so once in the
+log, with how long, why, and how much of it was in a file (`stood still N ms for memory`). A slow answer can then be told from a slow host.
 
 With `--network`, `DATA.network` holds a log of every connection and every refused name; the same within a minute is one line with a count ([how to read it](NETWORK.md#audit-log)). A machine that
 connects in a loop costs a few KB in a minute, one that always finds new places up to 0.7 MB, so **it grows without end** unless the rules limit it (`"audit": {"file_bytes": 67108864, "files": 20}`: 20 full files, put away in between if you like). When less than a tenth of

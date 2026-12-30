@@ -143,6 +143,11 @@ pub struct State {
     untold: Option<String>,
     size: Size,
 }
+/// A wait for memory (for more, or on the disk) this long is said in the log, once for each machine: a slow answer can then be told from a slow host.
+const LONG_WAIT: Duration = Duration::from_millis(200);
+fn tell_wait(waited: Duration, told: bool) -> bool {
+    !told && waited >= LONG_WAIT
+}
 /// For a bound of what a copy holds that the machine has replaced since: at most what it had, and at most what was made since.
 #[derive(Clone, Copy, Default)]
 struct Size {
@@ -636,6 +641,9 @@ pub struct Core {
     /// Its pages in files: one for each time that some were sent.
     away: Vec<crate::vm::Away>,
     since: Option<Instant>,
+    /// Why it stands still for memory while somebody waits for it, for more or to make room; whether a long wait was said already, for the log says it once for each machine.
+    for_memory: Option<String>,
+    told_wait: bool,
     /// When what it takes is counted again.
     count: Instant,
     pub deleted: bool,
@@ -905,6 +913,8 @@ impl Core {
             parked: false,
             away: vec![],
             since: None,
+            for_memory: None,
+            told_wait: false,
             count: Instant::now(),
             deleted: false,
             sync_seen: None,
@@ -1185,6 +1195,7 @@ impl Core {
             if cell.hold.compare_exchange(pause::GO, pause::WAIT, AcqRel, Relaxed).is_ok() {
                 self.grown = 0;
                 self.since.get_or_insert_with(Instant::now);
+                self.for_memory.get_or_insert_with(|| hub.why(cell.number));
                 hub.pause.kick();
             }
             return;
@@ -1303,6 +1314,7 @@ impl Core {
         // One that waits for a client may see its clock jump, as after any other rest.
         if cell.wanted() {
             self.since.get_or_insert_with(Instant::now);
+            self.for_memory.get_or_insert_with(|| format!("it went to a file to make room for others: {}", hub.level().why()));
         }
         // What comes back counts on whom it counted before.
         let _counted = count_on(cell.number);
@@ -1326,7 +1338,7 @@ impl Core {
         r.and(if kib == 0 { Err(std::io::ErrorKind::WouldBlock.into()) } else { Ok(kib) })
     }
     pub fn come_back(&mut self, hub: &Arc<Hub>, cell: &Arc<Cell>) {
-        cell.away_kib.store(0, Relaxed);
+        let away = cell.away_kib.swap(0, Relaxed);
         for a in std::mem::take(&mut self.away) {
             let (vm, mut a) = (&mut self.s.vm, Some(a));
             let mut fetch = |held: &[u32]| {
@@ -1339,7 +1351,18 @@ impl Core {
                 fetch(&[]);
             }
         }
+        let for_memory = self.for_memory.take();
         let Some(t) = self.since.take().map(|t| t.elapsed()).filter(|_| !self.deleted) else { return };
+        if let Some(why) = for_memory.filter(|_| tell_wait(t, self.told_wait)) {
+            self.told_wait = true;
+            say!(
+                &cell.name,
+                "memory",
+                "snowglob: {} stood still {} ms for memory ({why}); {away} KiB of it were in a file. Said once for each machine",
+                cell.name,
+                t.as_millis(),
+            );
+        }
         if let Some(f) = &mut self.fg {
             f.deadline += t;
             f.kill_at = f.kill_at.map(|k| k + t);
