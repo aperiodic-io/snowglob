@@ -923,7 +923,7 @@ impl Wal {
             f.write_all_at(&witness(self.id, pos, first), if *second { 4096 } else { 0 })?;
             f.sync_all()?;
             if new {
-                self.open_dir.sync_all()?;
+                planted(3).and_then(|_| self.open_dir.sync_all())?;
             }
             Ok::<_, io::Error>(())
         };
@@ -1664,6 +1664,24 @@ mod tests {
         fs::remove_dir_all(c).unwrap();
         w.stop();
         fs::remove_dir_all(d).unwrap();
+    }
+    /// A witness whose name may not be on the disk yet proves nothing: when the directory could not be synced after its file was made,
+    /// the next try must sync it too, not take the file that is there for one that will be found after a crash.
+    #[test]
+    fn a_witness_whose_directory_was_not_synced_is_not_taken_for_written() {
+        let d = tmp("witness-dir");
+        let w = Wal::open(&d, 0, 1).unwrap();
+        assert!(w.commit(w.append(&[1; 100])));
+        fs::remove_file(d.join(END_NAME)).unwrap();
+        // The directory can't be synced, now and on the next try.
+        PLANT.with(|p| p.set(3));
+        let first = w.note(1, w.first());
+        let again = w.note(1, w.first());
+        PLANT.with(|p| p.set(0));
+        w.stop();
+        fs::remove_dir_all(d).unwrap();
+        assert!(!first, "noted without syncing the directory of a new witness");
+        assert!(!again, "noted on the next try, though the directory of the witness was never synced");
     }
     /// The last segment can be gone as a whole, right after a crash, and with it every mark that could prove it.
     #[test]
