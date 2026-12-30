@@ -91,6 +91,12 @@ K5 of the second (inotify) has three parts. That a dropped event wakes nobody ha
 watch from 1 again after the greatest is a pure function whose test names the edges value by value
 (`numbers_of_watches_are_never_shared`); that a read which can't deliver an event loses it is what Linux does, and
 `inotify_events` compares it with Linux.
+The close of a file that was unlinked while open, under a watch on its directory (K5), the edges of K8 (`mlockall(0)`, `utimes`
+with bad microseconds, `ioprio`, `futex` wake 0), the set-id bits after refused and plain calls (K9) and `arch_prctl` with bad
+addresses (N5) agreed with Linux when they were first run by hand; now `unlinked_close`, `odd_arguments`,
+`set_id_bits_after_calls` and `arch_prctl_with_bad_addresses` in `crates/crystal/tests/abi.rs` compare them with Linux, and
+`the_edges_that_linux_answers_are_noticed` plants one fault for each (`PK_NAMELESSQUIET`, `PK_WAKEZERO`, `PK_SETIDKEPT`,
+`PK_ANYBASE`).
 I3 of the first (addresses not refused) is decided in two places: the network for the guests (`Guard::allows` in
 `crates/net/src/addr.rs`, used by `Dial::run`) and the image helper's own list (`may_reach` in `crates/mold/src/http.rs`, used by
 its resolver and by `check_for_proxy`). The decisions are pure and their tests name each address, so the faults were planted once
@@ -170,6 +176,3 @@ what the reference refused) went with those engines, which were removed in Decem
   (`SECURITY_REVIEW.md` §5): shifts by 32 and more given in the X register of a filter program, and strict mode with amd64's
   numbers only (K4); `boot_id` in copies (K8); mounts on `/proc/1`, a read-only remount with writable mappings left, `dev`
   after 2^32 mounts, `TIOCGPTPEER` with a private devpts (K9).
-- Tests in the suite for what agreed with Linux when it was run by hand on 29 December 2026 (`SECURITY_REVIEW.md` §5): closing
-  an unlinked open file under a watch on its directory (K5); `mlockall(0)`, `utimes` with bad microseconds, `ioprio`, `futex`
-  wake 0 (K8); set-id bits after refused calls (K9); `arch_prctl` with a bad address (N5).

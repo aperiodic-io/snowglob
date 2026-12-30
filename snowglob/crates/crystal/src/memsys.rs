@@ -787,7 +787,10 @@ impl K<'_> {
             }
             // WAKE, WAKE_BITSET
             1 | 10 => {
-                let n = (val as i32).max(1) as usize;
+                // The control of `odd_arguments` (abi.rs): PK_WAKEZERO=1 wakes nobody for 0, where Linux wakes one.
+                static ZERO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                let least = if *ZERO.get_or_init(|| snowglob_flurry::mem::switch("PK_WAKEZERO").is_ok()) { 0 } else { 1 };
+                let n = (val as i32).max(least) as usize;
                 let n = self.m.futex_wake(key?, n, mask) as u64;
                 if n == 0 && op & 0x80 == 0 {
                     // Who waits proves that memory is there. Otherwise look, and only now: another CPU has just written that word.

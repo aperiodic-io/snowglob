@@ -567,7 +567,10 @@ impl K<'_> {
             78 => self.sys_getdents(a[0], a[1], a[2], true),
             213 => Err(Errno::EINVAL),
             // Not an address of a program: the host would end the process that loads it.
-            158 if matches!(a[0], 0x1001 | 0x1002) && a[1] >= BASE_END => Err(Errno::EPERM),
+            // The control of `arch_prctl_with_bad_addresses` (abi.rs): PK_ANYBASE=1 takes any.
+            158 if matches!(a[0], 0x1001 | 0x1002) && a[1] >= BASE_END && snowglob_flurry::mem::switch("PK_ANYBASE").is_err() => {
+                Err(Errno::EPERM)
+            }
             158 => match a[0] {
                 0x1002 => {
                     regs!(self).x[FS] = a[1];

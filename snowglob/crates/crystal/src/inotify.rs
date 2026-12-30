@@ -179,7 +179,9 @@ impl Machine {
         match &at {
             Some((d, name)) if *d != ino => self.tell(mask, 0, dir, &[(*d, name), (ino, b"")]),
             _ => {
-                if let Some(((_, d), (name, _))) = self.nameless.iter().find(|n| n.0 .0 == ino).cloned() {
+                // The control of `unlinked_close` (abi.rs): PK_NAMELESSQUIET=1 tells the directory nothing of a file that lost its name.
+                let quiet = snowglob_flurry::mem::switch("PK_NAMELESSQUIET").is_ok();
+                if let Some(((_, d), (name, _))) = self.nameless.iter().find(|n| n.0 .0 == ino).cloned().filter(|_| !quiet) {
                     self.tell(mask | EXCL_UNLINK, 0, dir, &[(d, &name)]);
                 }
                 self.tell(mask, 0, dir, &[(ino, b"")])
