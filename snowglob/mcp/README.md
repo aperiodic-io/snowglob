@@ -6,14 +6,14 @@ Gives an agent a Linux machine that it can rewind and branch. Python 3.9+, no de
 Not published; run it from this directory.
 
 ```sh
-export SNOWGLOB_URL=http://127.0.0.1:8787 SNOWGLOB_API_KEY=mote_...
+export SNOWGLOB_URL=http://127.0.0.1:8787 SNOWGLOB_API_KEY=sg_...
 ./snowglob-mcp stdio                          # the client starts this itself
 ./snowglob-mcp http --port 8790               # prints a token if SNOWGLOB_MCP_SECRET is not set
 ```
 
 ```json
 {"mcpServers": {"snowglob": {"command": "/path/to/snowglob/mcp/snowglob-mcp", "args": ["stdio"],
-                         "env": {"SNOWGLOB_URL": "http://127.0.0.1:8787", "SNOWGLOB_API_KEY": "mote_..."}}}}
+                         "env": {"SNOWGLOB_URL": "http://127.0.0.1:8787", "SNOWGLOB_API_KEY": "sg_..."}}}}
 ```
 
 | option | |
@@ -26,7 +26,7 @@ export SNOWGLOB_URL=http://127.0.0.1:8787 SNOWGLOB_API_KEY=mote_...
 | `--allow-host`, `--allow-origin` (HTTP) | Needed behind a proxy, and for web pages. TLS is the proxy's job |
 | `--max-connections` (HTTP) | 100 per caller, and as many for all who have not shown a token yet: of those the oldest is closed for a new one. Host, origin and token are checked before a request's body is read, and one caller's bodies take 64 MiB at a time |
 
-For several callers over HTTP, set `SNOWGLOB_MCP_SECRET` (32 characters or more) and hand out `./mote-mcp token NAME --days 30`.
+For several callers over HTTP, set `SNOWGLOB_MCP_SECRET` (32 characters or more) and hand out `./snowglob-mcp token NAME --days 30`.
 Changing the secret is the only way to revoke tokens before they expire.
 
 ## Tools

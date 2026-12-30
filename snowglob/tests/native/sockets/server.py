@@ -40,7 +40,7 @@ def native(image, cmd):
     r = subprocess.run(["docker", "run", "--rm", "-i", "-u", "0", "--entrypoint", "bash", "mirror.gcr.io/" + image, "-c", cmd], capture_output=True, text=True, timeout=300); return r.stdout
 class Server:
     def __init__(s, name, image):
-        d = os.path.join(W, name); os.makedirs(d, exist_ok=True); key = subprocess.run([SNOWGLOB, "keys", "add", "t", "--data", d], capture_output=True, text=True, check=True).stdout; s.key = next(w for w in key.split() if w.startswith("mote_"))
+        d = os.path.join(W, name); os.makedirs(d, exist_ok=True); key = subprocess.run([SNOWGLOB, "keys", "add", "t", "--data", d], capture_output=True, text=True, check=True).stdout; s.key = next(w for w in key.split() if w.startswith("sg_"))
         with socket.socket() as x: x.bind(("127.0.0.1", 0)); s.port = x.getsockname()[1]
         s.log = open(d + ".log", "w"); s.p = subprocess.Popen([SNOWGLOB, "serve", "--engine", "native", "--cpus", "2", "--memory-mib", "3000", "--disk-mib", "4000", "--listen", f"127.0.0.1:{s.port}", "--data", d, "--image", image], env={**{k: os.environ[k] for k in ("PATH", "HOME", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "SSL_CERT_FILE") if k in os.environ}, "SNOWGLOB_DOCKER_MIRROR": "mirror.gcr.io"}, stdout=s.log, stderr=s.log)
         t = time.time()

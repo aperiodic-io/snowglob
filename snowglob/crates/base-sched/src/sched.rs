@@ -370,8 +370,11 @@ impl<M: Machine> Sched<M> {
     }
     /// Run something on a worker thread, without holding up the machines that are waiting.
     pub fn job(&self, j: Job) {
-        lock(&self.q).jobs.push_back(j);
+        let mut q = lock(&self.q);
+        q.jobs.push_back(j);
+        // Under the lock, as in `enqueue`: a worker counts it off under the lock, and so never before it was counted on.
         self.queued.fetch_add(1, Relaxed);
+        drop(q);
         self.cv.notify_one();
     }
     pub fn wake_at(&self, t: Instant, k: Kind, c: &Arc<M>) {
