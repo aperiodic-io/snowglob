@@ -109,7 +109,12 @@ impl Space<'_> {
             } else {
                 end
             };
-            let count = (idx + 1..end).take_while(|&i| !self.mm.pages.is_owned(i)).count();
+            // Only memory that has no frame yet. A page that is there is shared since the last snapshot, and a copy nobody writes
+            // would be stored by every durable commit. PK_AHEADSHARED=1 copies them too, the control of
+            // `writing_ahead_copies_no_shared_page`.
+            let shared_too = ahead_shared();
+            let fresh = |i: u64| shared_too || matches!(self.mm.pages.read(i, false), Ok(None));
+            let count = (idx + 1..end).take_while(|&i| !self.mm.pages.is_owned(i) && fresh(i)).count();
             let pages = &mut self.mm.pages;
             if self.mm.wrote.len() < AHEAD_MAX {
                 Arc::make_mut(&mut self.mm.wrote).extend(idx + 1..idx + 1 + count as u64);
@@ -255,4 +260,9 @@ impl Space<'_> {
         self.mm.guess.keep(later, left);
         self.note = note;
     }
+}
+
+fn ahead_shared() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| snowglob_flake::switch("PK_AHEADSHARED").is_ok_and(|v| v == "1"))
 }

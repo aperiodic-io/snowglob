@@ -1138,6 +1138,45 @@ mod tests {
         // Two in a row so far: go ahead by four.
         assert_eq!(got, [3, 4, 5, 6]);
     }
+    /// After a snapshot every page is shared. A write to one of them copies that page, and only that: copies of its neighbours would
+    /// be new frames that nobody wrote, and a durable commit would store each of them (in December 2026, 51 of the 74.7 pages of a
+    /// commit of one write). Fresh memory ahead of the write is still taken, since it would fault anyway.
+    #[test]
+    #[cfg(feature = "native")]
+    fn writing_ahead_copies_no_shared_page() {
+        let (mut mm, mut fs) = (Mm::new(), Fs::new());
+        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
+        let mut s = Space { mm: &mut mm, fs: &mut fs, max_own: 1000, note: Note::Segv };
+        for i in 0..8 {
+            assert!(s.translate(i << 12, Access::Write).is_some());
+        }
+        // As after a snapshot: none of the eight is ours alone.
+        let _snapshot = s.mm.pages.clone();
+        assert!((0..8).all(|i| !s.mm.pages.is_owned(i)));
+        assert!(s.translate(2 << 12, Access::Write).is_some());
+        let own = s.mm.pages.own_frames();
+        let mut got = vec![];
+        s.near(2 << 12, Access::Write, 32, &mut |i, _| got.push(i));
+        assert_eq!(got, [] as [u64; 0], "shared pages were copied ahead of a write");
+        assert_eq!(s.mm.pages.own_frames(), own);
+        // At the end of what is there, fresh memory is taken as before.
+        assert!(s.translate(7 << 12, Access::Write).is_some());
+        s.near(7 << 12, Access::Write, 32, &mut |i, _| got.push(i));
+        assert_eq!(got, [8, 9, 10, 11]);
+    }
+    /// The control of the test above: with the old way back, it finds the copies.
+    #[test]
+    #[cfg(feature = "native")]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn the_control_of_writing_ahead() {
+        let o = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "mm::tests::writing_ahead_copies_no_shared_page", "--nocapture"])
+            .env("PK_AHEADSHARED", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
+        assert!(!o.status.success() && said.contains("shared pages were copied ahead"), "the control noticed nothing: {said}");
+    }
     /// Two machines restored from one snapshot go different ways, so they must not share an id with
     /// each other nor with anything that ran before.
     #[test]
