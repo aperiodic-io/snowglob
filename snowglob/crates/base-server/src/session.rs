@@ -385,6 +385,17 @@ pub struct Done {
     pub garbage: Vec<State>,
 }
 
+/// How long a command may wait to begin to run, for a place to run or for the store, before it is ended without having run. Begun
+/// and run, it takes at most this and its timeout, and its clients wait for more than its timeout and less than a minute more: the
+/// SDK 60 s, MCP's sql 5 s. Waited longer, a client would be told that it failed while it runs later, and a retry would run it
+/// twice (a review of 5456a8e).
+const START_PATIENCE: Duration = Duration::from_secs(2);
+/// When a command that has not begun to run is ended: `START_PATIENCE` after it was started, and later by the time it stood still
+/// for memory, which moves its deadline too.
+fn start_by(f: &Fg) -> Instant {
+    let given = f.deadline.checked_sub(f.op.timeout).unwrap_or(f.deadline);
+    given.checked_add(START_PATIENCE).unwrap_or(f.deadline)
+}
 pub enum Msg {
     Op(Op),
     Interrupt(Arc<Chan<Out>>),
@@ -1094,6 +1105,10 @@ impl Core {
                     lock(&cell.mbox).phase = Phase::Queued;
                     return Next::Requeue;
                 }
+                // The wait for a place may have been long: a command that was to begin by now does not begin any more.
+                if self.fg.as_ref().is_some_and(|f| f.started.is_none() && Instant::now() >= start_by(f)) {
+                    continue;
+                }
             }
             let slot = slot.as_mut().unwrap();
             self.sync_clock(was_idle);
@@ -1105,6 +1120,8 @@ impl Core {
             let now = Instant::now();
             if let Some(f) = self.fg.as_mut().filter(|f| f.started.is_none()) {
                 f.started = Some(now);
+                // Its time begins now: what it waited for before, a place to run or the store, is not its own.
+                f.deadline = now.checked_add(f.op.timeout).unwrap_or(f.deadline);
                 f.summon_ns = (now - f.op.t0).as_nanos() as u64;
                 f.icount0 = before;
                 hub.stats.boot(f.summon_ns);
@@ -1430,7 +1447,8 @@ impl Core {
             hub.sched.wake_at(t + left, Kind::Later, cell);
         }
         if let Some(f) = &self.fg {
-            hub.sched.wake_at(f.kill_at.map_or(f.deadline, |k| k.min(f.deadline)), Kind::Deadline, cell);
+            let deadline = if f.started.is_some() { f.deadline } else { start_by(f) };
+            hub.sched.wake_at(f.kill_at.map_or(deadline, |k| k.min(deadline)), Kind::Deadline, cell);
         }
         let u = self.s.vm.usage();
         let old = cell.ram_kib.swap(u.ram_kib, Relaxed);
@@ -1462,6 +1480,25 @@ impl Core {
         };
         let now = Instant::now();
         let pid = f.pid as i32;
+        // Not begun yet: its own time has not begun either. Should it not begin at all, it is ended later, and said so.
+        if f.started.is_none() {
+            if now < start_by(f) {
+                return;
+            }
+            let ms = START_PATIENCE.as_millis();
+            self.input(Input::Kill { target: -pid, sig: libc::SIGKILL });
+            self.end_young();
+            if self.fg.as_ref().unwrap().marker.is_some() {
+                self.s.rpc = None;
+            }
+            return self.finish(
+                hub,
+                cell,
+                -1,
+                None,
+                Some(format!("the command did not begin to run within {ms} ms: the server is too busy")),
+            );
+        }
         if now >= f.deadline {
             let ms = f.op.timeout.as_millis();
             if debug_timeouts() {
@@ -2698,6 +2735,73 @@ impl Vm for Nothing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// One that does not begin to run within `START_PATIENCE` is ended without having run, and said so: never 124, and never
+    /// begun later than its clients wait for.
+    #[test]
+    fn a_command_that_cannot_begin_is_ended_without_running() {
+        use crate::vm::{fake::Fake, Slot};
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::default())).unwrap();
+        hub.add_template(Template::from_vm("default", Box::new(Fake::default()), vec![], "/")).unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let cell = hub.create(Some("busy"), &t, &[], Limits::default(), None, false, "owner").map_err(|e| e.1).unwrap().0;
+        let taken: Vec<_> = (0..hub.sched.slots()).map(|_| hub.sched.slot(t.affinity, false).expect("a free place")).collect();
+        let reply = Arc::new(Chan::default());
+        let kind = OpKind::Exec { cmd: "echo 42".into(), env: vec![] };
+        let timeout = Duration::from_millis(100);
+        let op = Op { kind, timeout, t0: Instant::now(), stream: false, ephemeral: false, reply: reply.clone() };
+        let t0 = Instant::now();
+        let sent = {
+            let (hub, cell) = (hub.clone(), cell.clone());
+            std::thread::spawn(move || cell.send(&hub, Msg::Op(op), Mode::Request))
+        };
+        // Nobody looks while there is no place at all: the places are given back after its patience.
+        std::thread::sleep(START_PATIENCE + Duration::from_millis(300));
+        drop(taken);
+        let got = reply.recv(Duration::from_secs(5));
+        let took = t0.elapsed();
+        sent.join().unwrap();
+        match got {
+            Some(Out::Done(d)) => {
+                assert!(d.code == -1 && d.output.is_empty(), "exit {}: {:?} {:?}", d.code, d.error, d.output);
+                assert!(d.error.is_some_and(|e| e.contains("did not begin to run")));
+            }
+            _ => panic!("no answer"),
+        }
+        assert!(took < START_PATIENCE + Duration::from_secs(1), "answered after {took:?}");
+    }
+    /// A command's time begins when it begins to run. Held back after it was started and before it ran, waiting for a place to run,
+    /// it was told "timed out" though it never ran: a soak of 3 h had two of 300 ms that the store's sync before the
+    /// start had used up (exit 124, exec_us 0).
+    #[test]
+    fn a_command_held_back_before_it_runs_is_not_timed_out() {
+        use crate::vm::{fake::Fake, Slot};
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::default())).unwrap();
+        hub.add_template(Template::from_vm("default", Box::new(Fake::default()), vec![], "/")).unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let cell = hub.create(Some("held"), &t, &[], Limits::default(), None, false, "owner").map_err(|e| e.1).unwrap().0;
+        // Every place to run is taken, as by whoever holds them for the store: the command is started, and waits to run.
+        let taken: Vec<_> = (0..hub.sched.slots()).map(|_| hub.sched.slot(t.affinity, false).expect("a free place")).collect();
+        let reply = Arc::new(Chan::default());
+        let kind = OpKind::Exec { cmd: "echo 42".into(), env: vec![] };
+        let op =
+            Op { kind, timeout: Duration::from_millis(100), t0: Instant::now(), stream: false, ephemeral: false, reply: reply.clone() };
+        let sent = {
+            let (hub, cell) = (hub.clone(), cell.clone());
+            std::thread::spawn(move || cell.send(&hub, Msg::Op(op), Mode::Request))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        drop(taken);
+        sent.join().unwrap();
+        cell.tick(&hub.sched);
+        match reply.recv(Duration::from_secs(20)) {
+            Some(Out::Done(d)) => assert!(d.code == 0 && d.output == "42\n", "exit {}: {:?} {:?}", d.code, d.error, d.output),
+            _ => panic!("no answer"),
+        }
+    }
     fn rpc_fg(room: usize) -> Fg {
         let op = Op {
             kind: OpKind::Rpc { code: None, payload: None, env: vec![] },
