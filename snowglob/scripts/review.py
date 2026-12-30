@@ -310,6 +310,8 @@ def lines_of(body):
     out, fence = [], None
     # What an HTML comment holds isn't shown, so it says nothing: taken out first, also one that isn't closed.
     body = re.sub(r"<!--.*?(?:-->|\Z)", "", body.replace("\r", ""), flags=re.S)
+    # Nor what a <script> or <style> holds: GitHub drops both when it shows a comment.
+    body = re.sub(r"<(script|style)\b[^>]*>.*?(?:</\1\s*>|\Z)", "", body, flags=re.S | re.I)
     for line in body.split("\n"):
         if m := re.match(r"\s{0,3}(`{3,}|~{3,})", line):
             if fence is None:
@@ -563,6 +565,8 @@ def self_test():
             ("a line in an HTML comment", f"<!-- cleared {h1} against {base} by review -->"),
             ("a line in an HTML comment over lines", f"<!--\ncleared {h1} against {base} by review\n-->"),
             ("a line after an HTML comment that isn't closed", f"<!-- later\n\ncleared {h1} against {base} by review\n"),
+            ("a line in a script block", f"<script>\ncleared {h1} against {base} by review\n</script>"),
+            ("a line in a style block", f"<STYLE type=\"text/css\">\ncleared {h1} against {base} by review\n</style >"),
         ]:
             ok, say = verdict(d, "main", "p", [{"user": {"login": "r"}, "author_association": "MEMBER", "body": body}])
             check(name, ok, False, say)
