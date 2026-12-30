@@ -108,6 +108,10 @@ impl Server {
     pub fn restart(&mut self) {
         self.child = Server::start(&self.dir, self.port, self.mode);
     }
+    /// The same, with something more for its command.
+    pub fn restart_with(&mut self, more: impl Fn(&mut Command)) {
+        self.child = Server::start_with(&self.dir, self.port, self.mode, more);
+    }
     pub fn client(&self) -> Client {
         Client::new(&format!("127.0.0.1:{}", self.port), &self.key).unwrap()
     }
