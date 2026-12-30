@@ -61,6 +61,9 @@ fn what_a_new_session_may_ask_for() {
     ] {
         assert_eq!(refused(Create::parse(b.as_bytes(), false)), (400, why.into()), "{b}");
     }
+    let hosts = |n: usize| format!(r#"{{"network":{{"allow":[{}]}}}}"#, vec![r#"{"host":"a.example.com"}"#; n].join(","));
+    assert!(Create::parse(hosts(2000).as_bytes(), false).is_ok(), "50 KiB");
+    assert_eq!(refused(Create::parse(hosts(3000).as_bytes(), false)), (400, "'network' is longer than 64 KiB".into()));
     assert_eq!(refused(Create::parse(br#"{"template":"t"}"#, true)).0, 403, "a demo token has the default only");
     assert!(Create::parse(br#"{"template":"default"}"#, true).is_ok());
 }
