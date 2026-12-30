@@ -337,10 +337,27 @@ fn unlinked_close() {
 fn odd_arguments() {
     against_linux("odd_args")
 }
-/// The set-id bits of a file after calls that fail, change nothing, or write (K9).
+/// The set-id bits of a file after calls that fail, change nothing, or write (K9). Beside the root path, the owner who is not
+/// root and has no CAP_FSETID: modes 6755, 2755 (group-execute set) and 2745 (group-execute clear), the writer in the file's
+/// group and not in it. The not-in-group lines need root to give the file a group the writer is not in; on a host without root
+/// they are NOT RUN, and the machine, which starts as root, answers with the modes Linux gives there.
 #[test]
 fn set_id_bits_after_calls() {
-    against_linux("setid_bits")
+    let is_root = unsafe { libc::geteuid() } == 0;
+    if !is_root {
+        not_run("owner 2745 not-in-group: needs root to set up a file owned by the writer with a group the writer is not in");
+    }
+    let new_old = [
+        ("owner 2745 not-in-group write of 1 byte: NOT RUN", "owner 2745 not-in-group write of 1 byte: 1 , mode 745"),
+        ("owner 2745 not-in-group pwrite of 1 byte: NOT RUN", "owner 2745 not-in-group pwrite of 1 byte: 1 , mode 745"),
+        ("owner 2745 not-in-group truncate to 5: NOT RUN", "owner 2745 not-in-group truncate to 5: 0 , mode 745"),
+        ("owner 2745 not-in-group ftruncate to 5: NOT RUN", "owner 2745 not-in-group ftruncate to 5: 0 , mode 745"),
+        ("owner 2745 not-in-group fallocate: NOT RUN", "owner 2745 not-in-group fallocate: 0 , mode 745"),
+        ("owner 2745 not-in-group write of 0 bytes: NOT RUN", "owner 2745 not-in-group write of 0 bytes: 0 , mode 2745"),
+        ("owner 2745 not-in-group write from a bad address: NOT RUN", "owner 2745 not-in-group write from a bad address: -1 EFAULT, mode 745"),
+        ("owner 2745 not-in-group chown to same owner: NOT RUN", "owner 2745 not-in-group chown to same owner: 0 , mode 745"),
+    ];
+    against_linux_but("setid_bits", if is_root { &[] } else { &new_old })
 }
 /// arch_prctl with bases that are no program's, and ARCH_GET_FS to an address that isn't mapped (N5). A host with five levels of page
 /// tables takes bases up to 1 << 56, so 1 << 47 and the last page below it too (a runner of CI, 30 December 2026); ours has four, as the
