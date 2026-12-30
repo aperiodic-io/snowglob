@@ -302,6 +302,11 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     // Behind the walls there are no new Unix sockets, and no new files beside this one. It listens below, when there is something to answer.
     let named = o.socket.as_ref().map(|p| Unix::new(p)).transpose()?;
     if o.sandbox {
+        // Resolve backtrace symbols before the walls go up: after them, opening /proc/self/exe is refused,
+        // and a panic would print no frames. The control of a test (SNOWGLOB_NO_PRIME=1) skips this.
+        if snowglob_flake::switch("SNOWGLOB_NO_PRIME").is_err() {
+            snowglob_glint::prime_backtrace();
+        }
         confine(&cfg, &socket_rights(o.socket.as_deref()))?;
     } else {
         reap_children();
