@@ -14,10 +14,10 @@ POSTGRES_INITDB_ARGS = "--no-sync"
 
 [[step]]
 copy = "snowglob.conf"
-to = "/etc/mote/postgresql.conf"
+to = "/etc/snowglob/postgresql.conf"
 
 [[step]]
-run = "echo \"include '/etc/mote/postgresql.conf'\" >> /usr/local/share/postgresql/postgresql.conf.sample"
+run = "echo \"include '/etc/snowglob/postgresql.conf'\" >> /usr/local/share/postgresql/postgresql.conf.sample"
 name = "use snowglob.conf"
 
 [[step]]

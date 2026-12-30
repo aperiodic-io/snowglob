@@ -43,7 +43,7 @@ pub fn put_file(fs: &mut Fs, path: &str, data: &[u8], mode: u32) {
 
 pub fn config() -> Config {
     begin();
-    Config { hostname: "mote".into(), mem_limit_frames: 512 << 8, max_procs: 256, seed: [7; 32], wall_ns: 1_750_000_000_000_000_000 }
+    Config { hostname: "snowglob".into(), mem_limit_frames: 512 << 8, max_procs: 256, seed: [7; 32], wall_ns: 1_750_000_000_000_000_000 }
 }
 
 pub fn spawn(argv: &[&str]) -> Spawn {
