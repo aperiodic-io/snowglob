@@ -29,6 +29,8 @@ include!(concat!(env!("OUT_DIR"), "/console.rs"));
 const MAX_FILE: usize = door::files::MAX_FILE;
 const MAX_TEMPLATES: usize = 32;
 const COOKIE_LIFE: u64 = 7 * 86_400;
+/// Sign-ins of one key that are kept; a newer one signs the oldest out.
+const SIGN_INS: usize = 16;
 /// Visitors with a demo key at one time.
 const DEMO_KEYS: usize = 256;
 const DEMO_LIFE: Duration = Duration::from_secs(300);
@@ -41,7 +43,9 @@ type Reply = Result<(u16, J), Fail>;
 pub struct Api {
     pub hub: Arc<Hub>,
     /// SHA-256 of a console cookie -> key id, expiry.
-    logins: Mutex<HashMap<[u8; 32], (String, u64)>>,
+    /// Of a cookie's hash: the key, until when, and the number of the sign-in, which grows.
+    logins: Mutex<HashMap<[u8; 32], (String, u64, u64)>>,
+    signed_in: AtomicU64,
     /// Name of a demo session -> id of the token that made it, and of the session: the name can be somebody else's by now.
     demo: Mutex<HashMap<String, (String, u64)>>,
     /// Id of a demo token -> where it was asked for.
@@ -109,6 +113,7 @@ impl Api {
         let a = Arc::new(Api {
             hub,
             logins: Mutex::default(),
+            signed_in: AtomicU64::new(0),
             demo: Mutex::default(),
             visitors: Mutex::default(),
             last_burst: Mutex::default(),
@@ -238,18 +243,19 @@ impl Api {
         let id = lock(&self.logins).get(&sha256(cookie.as_bytes())).filter(|l| l.1 > now_s()).map(|l| l.0.clone());
         let key = id.and_then(|id| auth.all().into_iter().find(|k| k.id == id && k.active.load(Relaxed)));
         let key = key.ok_or((401, "signed out".to_string()))?;
-        if req.method != "GET" && req.method != "HEAD" {
-            let origin = req.header("origin");
-            let ours = match &self.hub.cfg.public {
-                Some(p) => origin == Some(p),
-                // We don't know how browsers reach us, so the scheme can't be compared.
-                None => origin.is_some_and(|o| o.split_once("://").map(|(_, h)| h) == req.header("host")),
-            };
-            if !ours {
-                return fail(403, "cross-origin request refused");
-            }
+        if req.method != "GET" && req.method != "HEAD" && !self.page_is_ours(req) {
+            return fail(403, "cross-origin request refused");
         }
         Ok(key)
+    }
+    /// Whether the `Origin` of a request is one of our pages.
+    fn page_is_ours(&self, req: &Request) -> bool {
+        let origin = req.header("origin");
+        match &self.hub.cfg.public {
+            Some(p) => origin == Some(p),
+            // We don't know how browsers reach us, so the scheme can't be compared. Without a host on either side, nothing is ours.
+            None => origin.and_then(|o| o.split_once("://")).is_some_and(|(_, h)| Some(h) == req.header("host")),
+        }
     }
     /// Whose request this is, `served` being how many this connection has had before it.
     pub fn who(&self, req: &Request, served: u64) -> Result<Arc<Key>, Fail> {
@@ -365,13 +371,15 @@ impl Api {
     }
 }
 
-pub fn hostname() -> String {
+/// Which host answered, for those who compare: the same on one host, different on others. The name of the host itself is not for
+/// whoever runs code there, so it is a number made of it.
+pub fn backend_id() -> String {
     static H: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     H.get_or_init(|| {
         let mut b = [0u8; 256];
         // SAFETY: the buffer is valid and one byte longer than the length given.
         unsafe { libc::gethostname(b.as_mut_ptr().cast(), 255) };
-        String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]).into_owned()
+        hex(&sha256(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)])[..6])
     })
     .clone()
 }
