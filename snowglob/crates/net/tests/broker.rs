@@ -56,6 +56,8 @@ struct World {
     broker: Option<std::thread::JoinHandle<std::io::Result<()>>>,
     /// The disk of the audit log has no room to spare.
     short: Arc<AtomicBool>,
+    /// Making sure of a line of the audit log waits while this is set.
+    slow_disk: Arc<AtomicBool>,
 }
 impl World {
     fn new(operator: &str) -> World {
@@ -74,12 +76,19 @@ impl World {
         let ca = Ca::load_or_create(&dir).unwrap();
         let short = Arc::new(AtomicBool::new(false));
         let no = short.clone();
-        let audit = Audit::keeping(&dir.join("audit"), op.audit).unwrap().with_room(move |_| !no.load(SeqCst));
+        let slow_disk = Arc::new(AtomicBool::new(false));
+        let slow = slow_disk.clone();
+        let audit = Audit::keeping(&dir.join("audit"), op.audit).unwrap().with_room(move |_| !no.load(SeqCst)).with_sync(move |f| {
+            while slow.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            f.sync_data()
+        });
         let b = Broker::new(op, dns.clone(), audit, Some(ca), roots).unwrap();
         let (link, other) = UnixStream::pair().unwrap();
         link.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let broker = Some(std::thread::spawn(move || b.run(other)));
-        let mut w = World { link, frames: Frames::default(), dns, dir, ca: String::new(), next: 1, seen: vec![], broker, short };
+        let mut w = World { link, frames: Frames::default(), dns, dir, ca: String::new(), next: 1, seen: vec![], broker, short, slow_disk };
         let ToWorker::Hello { certificate, operator } = w.recv() else { panic!() };
         assert!(!operator.contains(KEY) && Operator::without_keys(&operator).is_ok());
         w.ca = certificate;
@@ -527,6 +536,42 @@ fn connection_and_rate_limits() {
         w.send(ToBroker::Cut { conn: c });
     }
     assert_eq!(w.open_as(3, "a.example.com", port), Err(NO_ROOM), "burst of two");
+}
+
+/// The line for a new connection is on disk before it is made. While the disk takes long for that, the connections that are
+/// there go on, also when the broker writes lines of its own.
+#[test]
+fn a_slow_disk_holds_up_only_new_connections() {
+    let (port, _) = serve(echo);
+    let mut w = World::new(&op("").replace("PORT", &port.to_string()));
+    w.dns.set("a.example.com", &[&["127.0.0.1"]]);
+    w.dns.set("b.example.com", &[&["127.0.0.1"]]);
+    w.session(1, &all(port));
+    let (c, d) = (w.open("a.example.com", port).unwrap(), w.open("a.example.com", port).unwrap());
+    w.slow_disk.store(true, SeqCst);
+    let new = (w.next, w.next += 1).0;
+    w.send(ToBroker::Open { conn: new, session: 1, host: "b.example.com".into(), port });
+    std::thread::sleep(Duration::from_millis(200));
+    // Its end has a line in the log.
+    w.send(ToBroker::Cut { conn: d });
+    let t = Instant::now();
+    w.data(c, b"ping");
+    let slow = w.slow_disk.clone();
+    let fast = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        slow.store(false, SeqCst);
+    });
+    let echoed = loop {
+        match w.recv() {
+            ToWorker::Data { conn, data } if conn == c => break data,
+            _ => {}
+        }
+    };
+    let took = t.elapsed();
+    fast.join().unwrap();
+    assert_eq!(&*echoed, b"ping");
+    assert!(took < Duration::from_secs(2), "the connection that was there waited {took:?} for the disk");
+    assert!(matches!(w.about(new), ToWorker::Opened { errno: 0, .. }), "the new one is made once the disk is done");
 }
 
 #[test]
@@ -1182,6 +1227,7 @@ fn program(dir: &std::path::Path, operator: &str) -> Program {
         seen: vec![],
         broker: Some(broker),
         short: Default::default(),
+        slow_disk: Default::default(),
     };
     std::fs::create_dir_all(&w.dir).unwrap();
     let ToWorker::Hello { certificate, .. } = w.recv() else { panic!() };

@@ -60,12 +60,19 @@ impl Dial {
                 "name": self.target.to_string(), "ip": ip.to_string(), "port": self.port,
                 "rule": self.rule, "policy": self.policy.hash(),
             }));
+            // On disk before the connection is made, and the log is let go while the disk takes its time: the broker writes to it too.
             let mut a = audit.lock().unwrap_or_else(|e| e.into_inner());
-            a.note(Instant::now(), &self.session, "open", line, &[], self.most, Sure::OnDisk).map_err(|e| match e {
+            let before = a.written();
+            a.note(Instant::now(), &self.session, "open", line, &[], self.most, Sure::Written).map_err(|e| match e {
                 No::Disk => Refused::Audit,
                 No::Many => Refused::Many,
             })?;
+            let pending = (a.written() != before).then(|| a.to_sync());
             drop(a);
+            if pending.is_some_and(|p| p.and_then(|p| p.sync()).is_err()) {
+                audit.lock().unwrap_or_else(|e| e.into_inner()).sync_failed();
+                return Err(Refused::Audit);
+            }
             let to = SocketAddr::new(*ip, self.port);
             last = match TcpStream::connect_timeout(&to, left) {
                 Ok(s) => match s.peer_addr() {
