@@ -19,6 +19,7 @@ use crate::share::PAGE;
 use crate::tmpl::{template_file, Template};
 use crate::util::lock;
 use crate::wal::{self, Dec, Enc, Log, Wal};
+use aws_lc_rs::digest::{Context, SHA256};
 use snowglob_glint::say;
 use snowglob_storage::contract::Room;
 use snowglob_storage::files;
@@ -628,7 +629,10 @@ impl Files {
         for e in std::fs::read_dir(dir)? {
             found |= e?.file_name().to_string_lossy().starts_with("s-");
         }
-        Ok(found | wal::read(dir)?.recs.iter().any(|r| r.1[0] == rec::CREATE || r.1[0] == rec::ROLL && r.1.get(2) != Some(&0)))
+        wal::read_with(dir, |_, b| {
+            found |= b[0] == rec::CREATE || b[0] == rec::ROLL && b.get(2) != Some(&0);
+        })?;
+        Ok(found)
     }
     /// The sessions of `dir`, ready to go on, and the log to go on with, if sessions are to be durable.
     pub fn recover(
@@ -640,7 +644,24 @@ impl Files {
         if snowglob_storage::tree::Tree::exists(&dir.join("store")) {
             eprintln!("snowglob: {} also has sessions kept with --store tree; they are not visible now", dir.display());
         }
-        let log = wal::read(dir)?;
+        let mut layout = None;
+        let mut foreign_error = None;
+        let mut ended = HashSet::new();
+        let mut fingerprint = Context::new(&SHA256);
+        let log = wal::read_with(dir, |lsn, b| {
+            hash_record(&mut fingerprint, lsn, b);
+            if foreign_error.is_none() {
+                if let Err(e) = foreign_record(&mut layout, b) {
+                    foreign_error = Some(e);
+                }
+            }
+            if b[0] == rec::DELETE {
+                if let Some(sid) = Dec(&b[1..]).u() {
+                    ended.insert(sid);
+                }
+            }
+        })?;
+        let fingerprint = fingerprint.finish();
         if !hub.cfg.accept_loss {
             log.whole(dir)?;
         }
@@ -654,7 +675,9 @@ impl Files {
                 log.end
             );
         }
-        foreign(&log.recs)?;
+        if let Some(e) = foreign_error {
+            return Err(e);
+        }
         if log.any {
             wal::settle(dir, &log)?;
         }
@@ -669,7 +692,6 @@ impl Files {
         let mut cells: HashMap<u64, Found> = HashMap::new();
         let mut bad = vec![];
         // A disk that didn't delete a file may not let us read it either. Nobody wants what is in it.
-        let ended = log.recs.iter().filter(|r| r.1[0] == rec::DELETE).filter_map(|r| Dec(&r.1[1..]).u()).collect::<HashSet<u64>>();
         for ((sid, gen), p) in files.into_iter().filter(|f| !ended.contains(&(f.0).0)) {
             let r = catch_unwind(AssertUnwindSafe(|| load_session(hub, &p, sid, gen, by_id)));
             match r.unwrap_or_else(|_| Err(invalid("the decoder failed"))) {
@@ -699,23 +721,114 @@ impl Files {
         // Whether a session was kept by what went into its machine, to be run again. What a checkpoint covers isn't needed any more, and a
         // crash that earlier versions noted here is in the next image.
         let mut engine = String::new();
-        for (lsn, b) in &log.recs {
-            let mut d = Dec(&b[1..]);
-            match b[0] {
-                rec::VERSION => engine = d.s().unwrap_or_default(),
-                rec::CREATE | rec::DELETE | rec::IMAGE | rec::OVER | rec::POP | rec::ROLL => {}
-                _ => {
-                    let sid = d.u().unwrap_or(0);
-                    if !ended.contains(&sid) && cells.get(&sid).is_none_or(|c| *lsn > c.0.ck_lsn.load(Relaxed)) {
-                        return Err(invalid(format!(
+        // Sessions without their template. Normally they were deleted, as the rest of the log tells.
+        let mut lost = BTreeMap::new();
+        let mut roll = BTreeMap::new();
+        // Those whose whole story is in the log, and those that were deleted.
+        let (mut made, mut dead) = (HashSet::new(), HashSet::new());
+        let mut gone = BTreeMap::new();
+        let mut deleted_files = vec![];
+        let checkpoints = cells.iter().map(|(sid, c)| (*sid, c.0.ck_lsn.load(Relaxed))).collect::<HashMap<_, _>>();
+        let mut replay_error = None;
+        let mut second_fingerprint = Context::new(&SHA256);
+        let again = {
+            let mut take = |lsn: u64, b: &[u8]| {
+                let mut d = Dec(&b[1..]);
+                if b[0] == rec::VERSION {
+                    return;
+                }
+                let Some(sid) = d.u() else { return };
+                if b[0] == rec::ROLL {
+                    let one = |d: &mut Dec| Some((d.u()?, (d.s()?, d.u()?)));
+                    roll = (0..d.u().unwrap_or(0)).map_while(|_| one(&mut d)).collect();
+                    return;
+                }
+                if b[0] == rec::CREATE {
+                    made.insert(sid);
+                    if let std::collections::hash_map::Entry::Vacant(e) = cells.entry(sid) {
+                        match catch_unwind(AssertUnwindSafe(|| hub.recreate(sid, lsn, &mut d, by_id))).unwrap_or(None) {
+                            Some(c) => {
+                                e.insert((c, vec![], Pages::default()));
+                            }
+                            None => {
+                                let mut d = Dec(&b[1..]);
+                                d.u();
+                                lost.insert(sid, (d.s().unwrap_or_default(), lsn));
+                            }
+                        }
+                    }
+                    return;
+                }
+                if b[0] == rec::DELETE {
+                    dead.insert(sid);
+                    gone.insert(sid, Gone { sid, lsn, ended: true, failed: false, _from: None });
+                    lost.remove(&sid);
+                    if let Some((c, ..)) = cells.remove(&sid) {
+                        deleted_files.extend(lock(&c.ck).file.take().map(|f| f.path));
+                    }
+                    return;
+                }
+                if b[0] == rec::OVER {
+                    return;
+                }
+                let Some((c, recs, _)) = cells.get_mut(&sid) else { return };
+                if lsn > c.ck_lsn.load(Relaxed) {
+                    c.last_lsn.store(lsn, Relaxed);
+                    if b[0] == rec::IMAGE {
+                        recs.push(b.to_vec());
+                    }
+                }
+            };
+            // The control of tests/disk/each.rs: a loss that nothing below can see, the newest image of every session is forgotten.
+            let mut forget = HashMap::new();
+            if snowglob_flake::switch("SNOWGLOB_PLANT_FORGET_LAST").is_ok() {
+                wal::read_with(dir, |lsn, b| {
+                    if b[0] == rec::IMAGE {
+                        if let Some(sid) = Dec(&b[1..]).u() {
+                            forget.insert(sid, lsn);
+                        }
+                    }
+                })?;
+            }
+            wal::read_with(dir, |lsn, b| {
+                hash_record(&mut second_fingerprint, lsn, b);
+                if replay_error.is_some() {
+                    return;
+                }
+                let mut d = Dec(&b[1..]);
+                match b[0] {
+                    rec::VERSION => engine = d.s().unwrap_or_default(),
+                    rec::CREATE | rec::DELETE | rec::IMAGE | rec::OVER | rec::POP | rec::ROLL => {}
+                    _ => {
+                        let sid = d.u().unwrap_or(0);
+                        if !ended.contains(&sid) && checkpoints.get(&sid).is_none_or(|ck| lsn > *ck) {
+                            replay_error = Some(invalid(format!(
                             "the sessions in {} were kept with --durability replay by {engine}: what went into their machines, to be run again. No \
                              version since December 2026 can do that, and their programs were for RISC-V. Nothing was changed. Go on with the version \
                              that wrote them, or start this one with another data directory",
                             dir.display()
                         )));
+                            return;
+                        }
                     }
                 }
-            }
+                if b[0] == rec::IMAGE && Dec(&b[1..]).u().is_some_and(|sid| forget.get(&sid) == Some(&lsn)) {
+                    return;
+                }
+                take(lsn, b);
+            })
+        }?;
+        let second_fingerprint = second_fingerprint.finish();
+        if !hub.cfg.accept_loss {
+            again.whole(dir)?;
+        }
+        let same = (log.end, log.known, log.any, log.cut, log.proven, log.headless)
+            == (again.end, again.known, again.any, again.cut, again.proven, again.headless);
+        if !same || fingerprint.as_ref() != second_fingerprint.as_ref() {
+            return Err(invalid(format!("the log in {} changed while it was read. Nothing was changed. Try again", dir.display())));
+        }
+        if let Some(e) = replay_error {
+            return Err(e);
         }
         for p in junk {
             std::fs::remove_file(&p)?;
@@ -724,70 +837,9 @@ impl Files {
             eprintln!("snowglob: ignoring checkpoint {}: {e}", p.display());
             let _ = std::fs::rename(&p, p.with_extension("bad"));
         }
-        // Sessions without their template. Normally they were deleted, as the rest of the log tells.
-        let mut lost = BTreeMap::new();
-        let mut roll = BTreeMap::new();
-        // Those whose whole story is in the log, and those that were deleted.
-        let (mut made, mut dead) = (HashSet::new(), HashSet::new());
-        let mut gone = BTreeMap::new();
-        let mut take = |lsn: u64, b: Vec<u8>| {
-            let mut d = Dec(&b[1..]);
-            if b[0] == rec::VERSION {
-                return;
-            }
-            let Some(sid) = d.u() else { return };
-            if b[0] == rec::ROLL {
-                let one = |d: &mut Dec| Some((d.u()?, (d.s()?, d.u()?)));
-                roll = (0..d.u().unwrap_or(0)).map_while(|_| one(&mut d)).collect();
-                return;
-            }
-            if b[0] == rec::CREATE {
-                made.insert(sid);
-                if let std::collections::hash_map::Entry::Vacant(e) = cells.entry(sid) {
-                    match catch_unwind(AssertUnwindSafe(|| hub.recreate(sid, lsn, &mut d, by_id))).unwrap_or(None) {
-                        Some(c) => {
-                            e.insert((c, vec![], Pages::default()));
-                        }
-                        None => {
-                            let mut d = Dec(&b[1..]);
-                            d.u();
-                            lost.insert(sid, (d.s().unwrap_or_default(), lsn));
-                        }
-                    }
-                }
-                return;
-            }
-            if b[0] == rec::DELETE {
-                dead.insert(sid);
-                gone.insert(sid, Gone { sid, lsn, ended: true, failed: false, _from: None });
-                lost.remove(&sid);
-                if let Some((c, ..)) = cells.remove(&sid) {
-                    let _ = lock(&c.ck).file.take().map(|f| std::fs::remove_file(f.path));
-                }
-                return;
-            }
-            if b[0] == rec::OVER {
-                return;
-            }
-            let Some((c, recs, _)) = cells.get_mut(&sid) else { return };
-            if lsn > c.ck_lsn.load(Relaxed) {
-                c.last_lsn.store(lsn, Relaxed);
-                if b[0] == rec::IMAGE {
-                    recs.push(b);
-                }
-            }
-        };
-        let mut recs = log.recs;
-        // The control of tests/disk/each.rs: a loss that nothing below can see, the newest image of every session is forgotten.
-        if snowglob_flake::switch("SNOWGLOB_PLANT_FORGET_LAST").is_ok() {
-            let mut seen = HashSet::new();
-            for i in (0..recs.len()).rev() {
-                if recs[i].1[0] == rec::IMAGE && seen.insert(Dec(&recs[i].1[1..]).u()) {
-                    recs.remove(i);
-                }
-            }
+        for p in deleted_files {
+            let _ = std::fs::remove_file(p);
         }
-        recs.into_iter().for_each(|(lsn, b)| take(lsn, b));
         let mut damaged = BTreeMap::new();
         for (sid, (name, at)) in lost {
             info.failed.push(format!("session {sid:x}: its template is missing"));
@@ -868,22 +920,25 @@ impl Files {
         Ok((cells, Some(Arc::new(files))))
     }
 }
+fn hash_record(h: &mut Context, lsn: u64, b: &[u8]) {
+    h.update(&lsn.to_le_bytes());
+    h.update(&(b.len() as u64).to_le_bytes());
+    h.update(b);
+}
+
 /// Refuse a log that is not ours, by what it says itself, before anything is changed.
-fn foreign(recs: &[(u64, Vec<u8>)]) -> io::Result<()> {
+fn foreign_record(layout: &mut Option<String>, b: &[u8]) -> io::Result<()> {
     // How the machines behind it are laid out. Versions until December 2026 didn't say, and a log that has gone on for long lost the
     // segment that did. The wall that always stands is the template of each session, which names its layout too.
-    let mut layout = None;
-    for (_, b) in recs {
-        if b[0] == rec::VERSION {
-            let mut d = Dec(&b[1..]);
-            layout = d.s().and_then(|_| d.s()).filter(|l| l != state());
-        } else if let Some(l) = &layout {
-            return Err(invalid(format!(
-                "the log was written as {l}, but this version reads {} here. Nothing was changed. Go on with the version that wrote it, \
-                 or start this one with another data directory",
-                state()
-            )));
-        }
+    if b[0] == rec::VERSION {
+        let mut d = Dec(&b[1..]);
+        *layout = d.s().and_then(|_| d.s()).filter(|l| l != state());
+    } else if let Some(l) = layout.as_ref() {
+        return Err(invalid(format!(
+            "the log was written as {l}, but this version reads {} here. Nothing was changed. Go on with the version that wrote it, \
+             or start this one with another data directory",
+            state()
+        )));
     }
     Ok(())
 }
