@@ -277,7 +277,27 @@ mod tests {
         }
         // SAFETY: each closure runs alone in a child.
         unsafe {
-            assert_eq!(child(&dir, || (effective() != 0) as i32), 0, "a capability is left");
+            // Read from outside: once confined it can't read the file in /proc itself, nor ask with capget, and a panic in the child
+            // ended it with 0, as if nothing were left.
+            let mut p = [0; 2];
+            assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
+            let pid = fork();
+            if pid == 0 {
+                let ok = enter(&dir).is_ok();
+                libc::write(p[1], [ok as u8].as_ptr().cast(), 1);
+                libc::sleep(10);
+                _exit(0);
+            }
+            let mut b = [0u8];
+            assert_eq!(libc::read(p[0], b.as_mut_ptr().cast(), 1), 1);
+            let s = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+            kill(pid, SIGKILL);
+            waitpid(pid, std::ptr::null_mut(), 0);
+            libc::close(p[0]);
+            libc::close(p[1]);
+            assert_eq!(b[0], 1, "it was confined");
+            let left = u64::from_str_radix(s.lines().find_map(|l| l.strip_prefix("CapEff:")).unwrap().trim(), 16).unwrap();
+            assert_eq!(left, 0, "a capability is left");
             assert_eq!(child(&dir, || e(socket(AF_INET, SOCK_RAW, IPPROTO_ICMP).into())), -EPERM);
             assert_eq!(child(&dir, || e(socket(AF_INET6, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMPV6).into())), -EPERM);
             // SOCK_PACKET (10), the old kind of AF_PACKET, which also needs the capability.
