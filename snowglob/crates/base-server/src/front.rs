@@ -34,7 +34,8 @@ use crate::util::{lock, random};
 pub use snowglob_base_edge::front::{tag, tenant_dir, Tenants, TAG};
 
 struct Worker {
-    link: UnixStream,
+    /// None once a split found it gone and gave its descriptors back; when it started and its row stay for `give`'s pause.
+    link: Option<UnixStream>,
     started: Instant,
     /// How many before this one ended soon after their start, one after the other.
     row: u32,
@@ -209,7 +210,7 @@ impl Front {
         let given = Arc::new(AtomicU64::new(u64::MAX));
         *lock(&slot.view) = Some(View { said, tell, since: Instant::now(), status, given, held, gone: Arc::default() });
         drop(s);
-        Ok(Worker { link, started: Instant::now(), row: 0 })
+        Ok(Worker { link: Some(link), started: Instant::now(), row: 0 })
     }
     /// All workers that are there now, but `but`.
     fn views(&self, but: Option<&str>) -> Vec<View> {
@@ -234,12 +235,30 @@ impl Front {
             return;
         }
         self.room.look_host();
-        let slots: Vec<Arc<Slot>> = lock(&self.workers).values().cloned().collect();
-        for s in slots {
-            let mut view = lock(&s.view);
-            if let Some(v) = view.take_if(|v| hear(&v.tell, &v.said, self.cap)) {
-                // Its link and its status are closed with it: a tenant that doesn't come back keeps nothing of the front's.
+        // Look at every worker on its own slot, and clear the slot of one that is gone: the link and
+        // the status file stay open otherwise until the tenant comes back, which may never happen.
+        // Every dead worker keeps three descriptors that everybody else needs. The locks are taken
+        // in the order of `give` (the worker before the view), one slot at a time. A slot whose worker `give` holds (it may wait
+        // for a start for seconds) is left for the next split, and only the link is dropped: when the worker started and how
+        // many ended so stay, for `give`'s pause.
+        {
+            let slots: Vec<Arc<Slot>> = lock(&self.workers).values().cloned().collect();
+            for slot in slots {
+                let mut w = match slot.w.try_lock() {
+                    Ok(w) => w,
+                    Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => continue,
+                };
+                let mut view = lock(&slot.view);
+                let Some(v) = view.as_ref() else { continue };
+                if !v.gone.load(Relaxed) && !hear(&v.tell, &v.said, self.cap) {
+                    continue;
+                }
                 v.gone.store(true, Relaxed);
+                *view = None;
+                if let Some(x) = &mut *w {
+                    x.link = None;
+                }
             }
         }
         let views = self.views(None);
@@ -267,7 +286,7 @@ impl Front {
         let mut row = 0;
         if let Some(x) = &mut *w {
             // Fails once the worker is gone: nobody else has the other end.
-            if send(&x.link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).is_ok() {
+            if x.link.as_ref().is_some_and(|l| send(l, &frame(CONNECTION, 0), Some(s.as_raw_fd())).is_ok()) {
                 return Ok(true);
             }
         }
@@ -304,7 +323,8 @@ impl Front {
         }
         let starter = starter.unwrap_or_else(|| lock(&self.starter));
         let x = w.insert(Worker { row, ..self.start(starter, tenant, &slot)? });
-        send(&x.link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).map(|()| true)
+        let link = x.link.as_ref().expect("a worker just started has its link");
+        send(link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).map(|()| true)
     }
     fn route(&self, s: TcpStream) {
         self.tenants.route(s, |t, s, start| self.give(t, s, start));
@@ -480,6 +500,11 @@ pub fn run(
     // As main.rs gives each worker.
     let cap = memory_arg(&args, "--tenant-mib").map_or(room.total.map_or(u64::MAX, |t| t / 2).min(8 << 20), |m| m.saturating_mul(1 << 10));
     if let Some(lax) = sandbox {
+        // Resolve backtrace symbols before the walls go up: after them, opening /proc/self/exe is refused,
+        // and a panic would print no frames. The control of a test (SNOWGLOB_NO_PRIME=1) skips this.
+        if snowglob_flake::switch("SNOWGLOB_NO_PRIME").is_err() {
+            snowglob_glint::prime_backtrace();
+        }
         confine_front(&root, lax)?;
     } else {
         crate::serve::reap_children();
@@ -775,6 +800,35 @@ mod tests {
         }
         let got = recv(&b, &mut [0; 8]).unwrap();
         assert!(got.1.is_none(), "a descriptor of six was taken");
+    }
+    /// A worker that ended soon after its start is not started again at once, however often the front splits the host meanwhile:
+    /// each start costs a recovery, and a guest may be the reason. The split that finds it gone gives back its descriptors, and
+    /// keeps when it started and how many ended so (`give`'s pause).
+    #[test]
+    fn a_worker_that_ended_waits_its_pause_also_after_a_split() {
+        let (front, worker) = UnixStream::pair().unwrap();
+        let link = front.try_clone().unwrap();
+        drop(worker);
+        let root = std::env::temp_dir().join(format!("snowglob-pause-split-{}", std::process::id()));
+        let f = Front {
+            tenants: Tenants::new(root, [0; 32]),
+            workers: Mutex::default(),
+            // Nobody answers: a start that is tried says so.
+            starter: Mutex::new(UnixStream::pair().unwrap().0),
+            room: snowglob_base_sched::room::Room::new(None),
+            cap: 1 << 30,
+        };
+        let (said, held, given) = (Arc::new(AtomicU64::new(FLOOR)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
+        let v = View { said, tell: Arc::new(front), since: Instant::now(), status: None, given, held, gone: Arc::default() };
+        let slot = Arc::new(Slot::default());
+        *lock(&slot.view) = Some(v);
+        *lock(&slot.w) = Some(Worker { link: Some(link), started: Instant::now(), row: 0 });
+        lock(&f.workers).insert("t".into(), slot);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        f.split();
+        let e = f.give("t", &s, true).unwrap_err().to_string();
+        assert_eq!(e, "the worker keeps failing", "started again at once after a split");
     }
     /// What the front sends a worker comes whole, however the kernel cuts it; a message of a kind nobody knows, a connection without
     /// its descriptor and a limit with one are passed over, and the descriptor is not kept.

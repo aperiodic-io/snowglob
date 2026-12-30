@@ -965,13 +965,13 @@ mod install_tests {
     /// What the image had there, a guest's user could change, and with it what every Node of root loads.
     #[test]
     fn our_files_replace_what_the_image_had() {
-        const AT: &str = "/etc/mote/node.js";
+        const AT: &str = "/etc/snowglob/node.js";
         let root = Cred::root();
         let mut fs = Fs::new();
         super::put(&mut fs, "/bin/sh", b"shell").unwrap();
         let sh = fs.resolve(1, b"/bin/sh", false, &root).unwrap();
-        super::mkdirs(&mut fs, "/etc/mote").unwrap();
-        let dir = fs.resolve(1, b"/etc/mote", false, &root).unwrap();
+        super::mkdirs(&mut fs, "/etc/snowglob").unwrap();
+        let dir = fs.resolve(1, b"/etc/snowglob", false, &root).unwrap();
         fs.chown(dir, Some(1000), Some(1000), &root).unwrap();
         fs.chmod(dir, 0o777, &root).unwrap();
         // Another name of a file of the image's, open to everybody.
@@ -999,7 +999,7 @@ mod install_tests {
         super::mkdirs(&mut fs, "/etc").unwrap();
         super::mkdirs(&mut fs, "/tmp").unwrap();
         let etc = fs.resolve(1, b"/etc", false, &root).unwrap();
-        fs.symlink(etc, b"mote", b"/tmp", &root).unwrap();
+        fs.symlink(etc, b"snowglob", b"/tmp", &root).unwrap();
         assert!(super::install(&mut fs, AT, b"ours").is_err());
         assert!(fs.resolve(1, b"/tmp/node.js", false, &root).is_err());
     }

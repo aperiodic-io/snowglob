@@ -182,6 +182,16 @@ pub fn absorb<'a>(body: &'a [u8], pages: &mut Pages) -> Option<&'a [u8]> {
 
 /// Files of an image that has more than so many bytes stay on the disk. Smaller ones are in memory, as copies of them start fastest.
 pub const IN_MEMORY: u64 = 1 << 30;
+static IN_MEMORY_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(IN_MEMORY);
+/// What stays in memory of an image's files, bytes: `IN_MEMORY`, unless the operator said less (`--image-in-memory-mib`). With many
+/// tenants, each with its own template, the files are most of what an idle one holds, and a first command reads few of them.
+pub fn in_memory() -> u64 {
+    IN_MEMORY_NOW.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// Set once, at the start, before any image is read. More than `IN_MEMORY` is not taken.
+pub fn set_in_memory(bytes: u64) {
+    IN_MEMORY_NOW.store(bytes.min(IN_MEMORY), std::sync::atomic::Ordering::Relaxed);
+}
 
 /// Bytes free on the disk that `p` is on.
 pub fn free(p: &Path) -> io::Result<u64> {
@@ -272,7 +282,7 @@ pub mod disk {
     impl Unpacked {
         pub fn begin(&self, fetch: u64, compressed: u64) -> Result<(), String> {
             // How large it will be nobody says; hardly ever is it smaller than compressed.
-            let twice = if compressed > IN_MEMORY { 2 * compressed + LEAVE } else { 0 };
+            let twice = if compressed > in_memory() { 2 * compressed + LEAVE } else { 0 };
             self.room(fetch.saturating_add(twice))
         }
         pub fn put(&self, b: &[u8]) -> Result<Vec<Frame>, String> {
@@ -388,7 +398,7 @@ impl ImageFile {
     /// As `load`, for whoever wants nothing else. The pages of a large one stay where they are until somebody looks.
     pub fn read(path: &Path) -> io::Result<(Vec<u8>, Pages)> {
         #[cfg(feature = "native")]
-        if std::fs::metadata(path)?.len() > IN_MEMORY {
+        if std::fs::metadata(path)?.len() > in_memory() {
             return disk::read(path);
         }
         ImageFile::load(path).map(|(_, meta, pages)| (meta, pages))

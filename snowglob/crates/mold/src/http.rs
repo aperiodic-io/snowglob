@@ -116,7 +116,7 @@ impl Http {
                 .timeout_connect(Some(Duration::from_secs(20)))
                 .timeout_recv_response(Some(Duration::from_secs(60)))
                 .timeout_per_read(Some(Duration::from_secs(60)))
-                .user_agent("mote-oci/0.1")
+                .user_agent("snowglob-oci/0.1")
                 .build();
             let inner = DefaultResolver::default();
             Agent::with_parts(cfg, DefaultConnector::default(), Guard { inner, allow_private: policy.allow_private || !guard })
