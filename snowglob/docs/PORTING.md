@@ -16,7 +16,7 @@ hosts; it is gone, and with it every test on such a host.
 | script | checks |
 |---|---|
 | `snowglob check` | whether this host can run guests, what is slower or limited here |
-| `scripts/restricted.sh BINARY` | no root, no capabilities, small address space, few descriptors, no W+X memory, no /proc, Docker's seccomp profile |
+| `scripts/restricted.sh BINARY` | no root, no capabilities, small address space, few descriptors, no W+X memory, no /proc, Docker's seccomp profile. **Not in this tree yet**: `check.sh full` says NOT RUN for it |
 | `scripts/ordering.sh` | memory ordering of page reference counts, exhaustively, under the C11 model |
 | `scripts/check.sh full` | all of these and each test suite |
 

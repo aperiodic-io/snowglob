@@ -4,7 +4,8 @@
 //!   (a) no frame that it can reach is free, or was free since it was mapped (since the process was taken, for one prepared in
 //!       advance, or since our kernel last kept the page: it compares frames by number then, and one that came back to the same
 //!       place needs no command);
-//!   (b) a frame that somebody may write is mapped by nobody else, but for shared mappings within one machine;
+//!   (b) a frame that somebody may write is mapped by nobody else, but for shared mappings within one machine; a child of a fork
+//!       holds its parent's frames from the fork on, before it maps them at its first faults (`forked`);
 //!   (c) no right to write is older than the last copy of its machine: the copy has the same frame, mapped or not;
 //!   (d) no frame that it can reach waits for its contents from the disk: it would read zeros, and nobody would know;
 //!   (e) an address space that takes a process prepared in advance has the pages that are mapped there. Our kernel compares its own list for this.
@@ -40,6 +41,8 @@ struct Process {
     look: HashSet<u32>,
     /// Pages mapped before their contents had come.
     cold: Vec<u64>,
+    /// Frames that a child holds since a fork of this process, and when that was.
+    forked: HashMap<u32, u64>,
 }
 /// Who has a frame, each entry once for each time, and how many of them may write.
 #[derive(Default)]
@@ -179,6 +182,21 @@ pub fn begin(p: i32, ops: &[Op]) {
         }
     }
 }
+/// Our kernel made a child's address space from that of `p`, which runs here: from now on the child holds these frames, though it maps
+/// them only at its first faults, when `p` may long have written there and stopped. So it is judged at `p`: a right to write that `p`
+/// kept across the fork, on one of them, breaks (b) when `p` runs next, whoever ran meanwhile. Rights given after the fork are not
+/// judged by this: a page that our kernel copied, or that the child no longer has. Until 30 December 2026 the book saw the two only
+/// when the child had mapped the page and one of them ran again, and with guests built by glibc 2.43 the child often ended first.
+pub fn forked(p: i32, frames: impl IntoIterator<Item = u32>) {
+    if !on() {
+        return;
+    }
+    let mut b = book();
+    b.now += 1;
+    let now = b.now;
+    let q = b.all.entry(p).or_default();
+    q.forked.extend(frames.into_iter().map(|f| (f, now)));
+}
 /// It has carried them out.
 pub fn end(p: i32) {
     if !on() {
@@ -259,6 +277,15 @@ pub fn enter(p: i32, machine: usize) {
     let found = cold.iter().find_map(|i| q.pages.get(i).filter(|e| super::arena::is_cold(e.frame)).map(|e| (*i, e.frame)));
     if let Some((i, f)) = found {
         b.wrong(format!("(d): process {p} runs and can read page {i}, frame {f}, whose contents have not come"));
+    }
+    let forked = std::mem::take(&mut b.all.get_mut(&p).unwrap().forked);
+    let kept = |e: &Entry| e.write && forked.get(&e.frame).is_some_and(|&at| e.since <= at) && !b.shared.contains(&e.frame);
+    if let Some((i, e)) = b.all[&p].pages.iter().find(|(_, e)| kept(e)) {
+        let why = format!(
+            "(b): process {p} runs and may write page {i}, frame {}, which a child holds since a fork; the right is from before it",
+            e.frame
+        );
+        b.wrong(why);
     }
     let q = b.all.get_mut(&p).unwrap();
     let look = std::mem::take(&mut q.look);

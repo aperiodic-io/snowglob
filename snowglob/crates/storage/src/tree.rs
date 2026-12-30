@@ -422,6 +422,8 @@ struct Mem {
     /// No log that can be seen has a higher number.
     above: u64,
 }
+/// Pages copied for one write at once, unless less was given (`Tree::hold_at_most`).
+const COPY_PAGES: u64 = 1024;
 pub struct Tree {
     dir: PathBuf,
     /// Each write durable on return; and without that, for several at once.
@@ -441,6 +443,10 @@ pub struct Tree {
     trouble: Mutex<(u32, Option<Instant>, String)>,
     pub written: AtomicU64,
     pub flushes: AtomicU64,
+    /// The most bytes of pages copied for one write at once.
+    pub copied_at_once: AtomicU64,
+    /// Pages copied for one write at once, at most: see `hold_at_most`.
+    part: AtomicU64,
 }
 
 struct Rd<'a>(&'a [u8]);
@@ -1156,6 +1162,8 @@ impl Tree {
             trouble: Mutex::default(),
             written: AtomicU64::new(0),
             flushes: AtomicU64::new(0),
+            copied_at_once: AtomicU64::new(0),
+            part: AtomicU64::new(COPY_PAGES),
         };
         Ok(Found { tree: Arc::new(t), young: young.into_iter().flat_map(|y| y.1).collect(), at, hole, last, mark, torn })
     }
@@ -1386,12 +1394,12 @@ impl Tree {
     /// Write pages to these blocks and make them durable, with one flush however scattered they are.
     fn contents(&self, runs: &[(u64, u64)], pages: &[&Page]) -> io::Result<()> {
         // No more than this is copied at a time.
-        const PART: u64 = 1024;
+        let part = self.part.load(Relaxed);
         let mut rest = pages;
         let mut parts: Vec<(&[&Page], u64)> = vec![];
         for &(from, n) in runs {
-            for at in (from..from + n).step_by(PART as usize) {
-                let (a, b) = rest.split_at((from + n - at).min(PART) as usize);
+            for at in (from..from + n).step_by(part as usize) {
+                let (a, b) = rest.split_at((from + n - at).min(part) as usize);
                 rest = b;
                 parts.push((a, at * PG as u64));
             }
@@ -1401,7 +1409,8 @@ impl Tree {
             pages.iter().for_each(|p| b.extend(&p[..]));
         };
         let all = || {
-            let mut b = Buf::with_capacity(pages.len().min(PART as usize) * PG);
+            let mut b = Buf::with_capacity(pages.len().min(part as usize) * PG);
+            self.copied_at_once.fetch_max(b.capacity() as u64, Relaxed);
             if let [(p, at)] = parts[..] {
                 copy(&mut b, p);
                 return self.data.write_all_at(&b, at);
@@ -1598,6 +1607,11 @@ impl Tree {
         heads.iter().map(|(m, s)| (*m, count(s))).collect()
     }
     /// The end: SUPER says how far everything went when this returns, and nobody writes to it any more. A disk that fails is tried once.
+    /// No more than about so many bytes of pages are copied for one write at once (`Log::hold_at_most`): what a server behind a front
+    /// is given is its part of the host. At least 16 pages, at most `COPY_PAGES`.
+    pub fn hold_at_most(&self, bytes: usize) {
+        self.part.store(((bytes / PG) as u64).clamp(16, COPY_PAGES), Relaxed);
+    }
     pub fn rest(&self) {
         if let Some(w) = self.writer.lock().unwrap_or_else(|e| e.into_inner()).take() {
             self.notes.want().end = true;

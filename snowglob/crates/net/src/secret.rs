@@ -116,12 +116,18 @@ impl Secret {
         }
         let mut needles: Vec<Zeroizing<Vec<u8>>> = Vec::new();
         // Some leave out what base64 ends with.
-        for n in [key, sent.trim_end_matches('=')] {
+        // And some write it URL-safe.
+        let safe = sent.trim_end_matches('=').replace('+', "-").replace('/', "_");
+        for n in [key, sent.trim_end_matches('='), &safe] {
             if !needles.iter().any(|x| ***x == *n.as_bytes()) {
                 needles.push(Zeroizing::new(n.into()));
             }
         }
         Ok(Secret { name: e.name, host, port, header, value: Zeroizing::new(value), needles, methods, paths: e.paths })
+    }
+    /// Whether only some methods or paths may carry the key.
+    pub(crate) fn ruled(&self) -> bool {
+        self.methods.is_some() || self.paths.is_some()
     }
     /// Whether a request may carry the key. `target` is the request target, starting with a slash.
     pub(crate) fn permits(&self, method: &str, target: &str) -> Result<(), &'static str> {
