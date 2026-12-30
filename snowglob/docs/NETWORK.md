@@ -232,7 +232,8 @@ Enforced in the broker, but for the questions to the DNS server: the worker answ
 
 The broker also limits what the worker, which runs guests, can make it keep: 100,000 sessions, and 64 MiB of labels and policies of all
 sessions together. What is beyond has no network, and the server's log says why (`the broker refuses a session`). While 4 MiB of answers
-wait for the worker, the broker reads nothing from it.
+wait for the worker, the broker reads nothing from it. It makes 256 connections at once, and one session has at most 64 of those
+whatever its limits, so that the tenant's other sessions keep room.
 
 | limit | field | default per session |
 |---|---|---|

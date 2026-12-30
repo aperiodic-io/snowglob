@@ -342,10 +342,11 @@ impl Files {
     }
     /// Page-delta logging: the whole machine as metadata plus the pages that changed.
     fn log_image(&self, cell: &Cell, core: &Core) -> u64 {
+        // Before the locks that a checkpoint waits for, `cell.ck` and `order`: who waits for its share holds up nobody else
+        // (who_waits_for_its_share_holds_up_no_checkpoint). The turn ends after the place.
+        let _turn = self.wal.my_turn(share_of(cell));
         let mut ck = lock(&cell.ck);
         let base = cell.template.vm();
-        // Before the lock that a checkpoint waits for: who waits for its share holds up nobody else. The turn ends after the place.
-        let _turn = self.wal.my_turn(share_of(cell));
         let _g = self.order.read().unwrap_or_else(|e| e.into_inner());
         // The state before is needed for a checkpoint if this one does not fit. Without one there is no way but to take it.
         let must = ck.last.is_empty();
@@ -1163,6 +1164,69 @@ mod tests {
         let is = lock(&cell.core).s.vm.read_file("/f", 1 << 20).unwrap();
         assert!([1, 3].contains(&is[0]) && is[4096] == 2, "{} {}", is[0], is[4096]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// A session whose key waits for its share of the log holds no lock that others wait for. The thread for checkpoints, which is one
+    /// for all keys, and whoever takes memory back look at `cell.ck`: while it was held across `my_turn` they waited, up to `PATIENCE`,
+    /// for the disk to take the flood of another key.
+    #[test]
+    fn who_waits_for_its_share_holds_up_no_checkpoint() {
+        use crate::vm::{fake::Fake, Slot};
+        use std::sync::atomic::AtomicBool;
+        let dir = std::env::temp_dir().join(format!("snowglob-turn-ck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "flood").map_err(|e| e.1).unwrap().0;
+        let w = Wal::open(&dir, 0, 64 << 20).unwrap();
+        // A slow disk, once the flood is placed: 1.5 s for each write.
+        let slow = Arc::new(AtomicBool::new(false));
+        let s2 = slow.clone();
+        w.set_hook(move || {
+            if s2.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+        });
+        let files = Arc::new(Files {
+            dir: dir.clone(),
+            wal: w.clone(),
+            segment_bytes: 64 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        });
+        slow.store(true, SeqCst);
+        // The disk is busy with a write: what comes now waits behind it.
+        w.append(&[rec::OVER]);
+        std::thread::sleep(Duration::from_millis(100));
+        // More than its share of the key's records are not durable yet.
+        for _ in 0..10 {
+            let b = vec![rec::OVER; 1 << 20];
+            let lsn = w.append(&b);
+            w.placed(share_of(&cell), lsn, b.len() as u64);
+        }
+        let image = {
+            let (files, cell) = (files.clone(), cell.clone());
+            std::thread::spawn(move || {
+                let core = lock(&cell.core);
+                files.log_image(&cell, &core)
+            })
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let t0 = Instant::now();
+        files.holding(&cell, &mut |_| {});
+        let waited = t0.elapsed();
+        slow.store(false, SeqCst);
+        image.join().unwrap();
+        w.stop();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(waited < Duration::from_millis(500), "a look at the session's pages waited {waited:?} while it waited for its share");
     }
     /// What a start reads from the log for a machine is counted on the key of the machine, as what it reads from its file is
     /// (`load_session`): else, after a crash, a key could hold more memory than its limit, and nobody would be blamed for it.
