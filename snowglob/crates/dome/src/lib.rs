@@ -9,6 +9,8 @@ pub mod foreign;
 mod not_run;
 #[cfg(test)]
 mod others;
+#[cfg(test)]
+mod testwait;
 pub mod sandbox;
 #[cfg(feature = "native")]
 pub mod stub;

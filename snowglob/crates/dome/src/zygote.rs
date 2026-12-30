@@ -122,13 +122,14 @@ mod tests {
             let (link, pid) = start(&fds).expect("the control: without the fault the zygote starts");
             drop(link);
             // SAFETY: our own child, not yet waited for.
-            unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+            unsafe {
+                crate::testwait::wait_pid(pid, "the control zygote of a_host_without_processes_refuses_the_zygote", crate::testwait::DEADLINE);
+            }
             let me = std::env::current_exe().unwrap();
-            let o = std::process::Command::new(me)
-                .args(["--exact", "zygote::tests::a_host_without_processes_refuses_the_zygote", "--test-threads=1", "--nocapture"])
-                .env(ALONE, "1")
-                .output()
-                .unwrap();
+            let mut c = std::process::Command::new(me);
+            c.args(["--exact", "zygote::tests::a_host_without_processes_refuses_the_zygote", "--test-threads=1", "--nocapture"])
+                .env(ALONE, "1");
+            let o = crate::testwait::run_with_deadline(&mut c, "the fault run of a_host_without_processes_refuses_the_zygote", crate::testwait::DEADLINE);
             let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
             assert!(o.status.success() && out.contains("1 passed"), "with the fault:\n{out}");
             return;

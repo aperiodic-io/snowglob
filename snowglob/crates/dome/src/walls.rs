@@ -234,11 +234,19 @@ mod tests {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 
+    /// The walls tests fork without the alone run of the sandbox tests: they take the file lock instead, so no
+    /// two of them run at once and a copy made by `fork` never waits for a lock that another test's thread holds.
+    /// The lock is shared with the broker tests, which fork in the same process.
+    fn serial() -> crate::testwait::Serial {
+        crate::testwait::Serial::take("dome-forks", crate::testwait::DEADLINE)
+    }
+
     /// The start line says what the rules that were made handle (`handled_words`), not what the host's version could: rules for files
     /// alone leave every port open, and the line must say so, or an operator believes in walls that aren't there (a review of 6c0e5b46).
     /// The control: rules for files and both kinds of port say "no port", from version 4 on.
     #[test]
     fn the_line_says_what_the_rules_handle() {
+        let _s = serial();
         if version() == 0 {
             return crate::not_run::not_run("this kernel has no Landlock");
         }
@@ -250,6 +258,7 @@ mod tests {
                 assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
                 let pid = fork();
                 if pid == 0 {
+                    alarm(300);
                     let lock = Lock { files: Some(&files), listen, connect, others: false };
                     let w = if lock.close().is_ok() { handled_words(handled()) } else { "failed".into() };
                     libc::write(p[1], w.as_ptr().cast(), w.len());
@@ -259,7 +268,7 @@ mod tests {
                 let mut b = vec![0u8; 4096];
                 let n = libc::read(p[0], b.as_mut_ptr().cast(), b.len()).max(0) as usize;
                 libc::close(p[0]);
-                libc::waitpid(pid, std::ptr::null_mut(), 0);
+                crate::testwait::wait_pid(pid, "the child of the_line_says_what_the_rules_handle", crate::testwait::DEADLINE);
                 String::from_utf8_lossy(&b[..n]).into_owned()
             }
         };
@@ -274,12 +283,14 @@ mod tests {
     #[test]
     #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
     fn a_line_that_claims_walls_is_noticed() {
+        let _s = serial();
         let run = |fault: bool| {
             let mut c = std::process::Command::new(std::env::current_exe().unwrap());
             if fault {
                 c.env("PK_HANDLEDHOST", "1");
             }
-            let out = c.args(["--exact", "walls::tests::the_line_says_what_the_rules_handle"]).output().unwrap();
+            c.args(["--exact", "walls::tests::the_line_says_what_the_rules_handle"]);
+            let out = crate::testwait::run_with_deadline(&mut c, "the control run of a_line_that_claims_walls_is_noticed", crate::testwait::DEADLINE);
             let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
             (out.status.success() && text.contains("1 passed"), text.contains("rules for files alone"))
         };
@@ -300,6 +311,7 @@ mod tests {
             let me = getpid();
             let pid = fork();
             if pid == 0 {
+                alarm(300);
                 if lock.close().is_err() {
                     _exit(99);
                 }
@@ -317,8 +329,7 @@ mod tests {
                 ];
                 _exit(refused.iter().enumerate().map(|(i, r)| (*r as i32) << i).sum());
             }
-            let mut st = 0;
-            waitpid(pid, &mut st, 0);
+            let st = crate::testwait::wait_pid(pid, "the child of walls::tests::tried", crate::testwait::DEADLINE);
             assert!(WIFEXITED(st), "{st}");
             WEXITSTATUS(st)
         }
@@ -326,6 +337,7 @@ mod tests {
     /// Each part of a lock takes away its own and nothing else, as far as the host knows it.
     #[test]
     fn each_part_takes_its_own() {
+        let _s = serial();
         let v = version();
         if v < 6 {
             crate::not_run::not_run("Landlock knows all of this from Linux 6.12 on; what is older is shown as far as it goes");
@@ -355,6 +367,7 @@ mod tests {
     #[test]
     #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
     fn a_lock_that_stops_at_version_3_is_noticed() {
+        let _s = serial();
         if version() < 4 {
             return crate::not_run::not_run("this host's Landlock is version 3 or older, so nothing past it can be left unused");
         }
@@ -363,7 +376,8 @@ mod tests {
             if fault {
                 c.env("PK_LANDLOCK3", "1");
             }
-            let out = c.args(["--exact", "walls::tests::each_part_takes_its_own"]).output().unwrap();
+            c.args(["--exact", "walls::tests::each_part_takes_its_own"]);
+            let out = crate::testwait::run_with_deadline(&mut c, "the control run of a_lock_that_stops_at_version_3_is_noticed", crate::testwait::DEADLINE);
             let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
             (out.status.success() && text.contains("1 passed"), text.contains("a lock took less than the host knows"))
         };
@@ -374,6 +388,7 @@ mod tests {
     /// (found in review: a lock without TRUNCATE passed every other test).
     #[test]
     fn a_file_outside_is_not_emptied() {
+        let _s = serial();
         if version() < 3 {
             return crate::not_run::not_run("Landlock knows emptying a file from version 3 on");
         }
@@ -388,14 +403,13 @@ mod tests {
         let st = unsafe {
             let pid = fork();
             if pid == 0 {
+                alarm(300);
                 if lock.close().is_err() {
                     _exit(99);
                 }
                 _exit(i32::from(truncate(path.as_ptr(), 0) == 0));
             }
-            let mut st = 0;
-            waitpid(pid, &mut st, 0);
-            st
+            crate::testwait::wait_pid(pid, "the child of a_file_outside_is_not_emptied", crate::testwait::DEADLINE)
         };
         let kept = std::fs::read_to_string(&out).unwrap();
         let _ = (std::fs::remove_dir_all(dir), std::fs::remove_file(out));
@@ -404,6 +418,7 @@ mod tests {
     /// A server and a broker may live under several locks; the host allows 16 one in another and says so then.
     #[test]
     fn a_lock_that_cannot_be_closed_is_an_error() {
+        let _s = serial();
         if version() == 0 {
             return crate::not_run::not_run("this kernel has no Landlock");
         }
@@ -413,13 +428,12 @@ mod tests {
         let st = unsafe {
             let pid = fork();
             if pid == 0 {
+                alarm(300);
                 let lock = Lock { files: Some(&files), ..Lock::default() };
                 let n = (0..20).take_while(|_| lock.close().is_ok()).count();
                 _exit(n as i32);
             }
-            let mut st = 0;
-            waitpid(pid, &mut st, 0);
-            st
+            crate::testwait::wait_pid(pid, "the child of a_lock_that_cannot_be_closed_is_an_error", crate::testwait::DEADLINE)
         };
         assert!(WIFEXITED(st) && (1..=16).contains(&WEXITSTATUS(st)), "{st}");
     }

@@ -170,15 +170,19 @@ mod tests {
     fn child(dir: &Path, f: impl FnOnce() -> i32) -> i32 {
         forked(|| if enter(dir).is_ok() { f() } else { 99 })
     }
+    /// The broker tests fork without the alone run of the sandbox tests: they take the file lock instead, so no
+    /// two of them run at once and a copy made by `fork` never waits for a lock that another test's thread holds.
     fn forked(f: impl FnOnce() -> i32) -> i32 {
+        let _serial = crate::testwait::Serial::take("dome-forks", crate::testwait::DEADLINE);
         // SAFETY: the child has one thread and ends without returning to the test harness.
         unsafe {
             let pid = fork();
             if pid == 0 {
+                // One that hangs ends with SIGALRM, and the parent's wait below has its own deadline.
+                alarm(300);
                 _exit(f());
             }
-            let mut st = 0;
-            waitpid(pid, &mut st, 0);
+            let st = crate::testwait::wait_pid(pid, "the child of a broker test", crate::testwait::DEADLINE);
             if WIFSIGNALED(st) {
                 WTERMSIG(st)
             } else {
