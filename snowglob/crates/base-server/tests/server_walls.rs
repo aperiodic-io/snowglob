@@ -57,7 +57,6 @@ fn the_server_and_front_reap_helpers_with_and_without_the_sandbox() {
     }
 }
 
-/// Where the kernel has no Landlock, only an explicit choice starts the server.
 /// What the server and the front opened themselves before their walls stay theirs: the clean-up that goes before the walls closes
 /// only regular files that the process was started with. It closed the server's memory of its guests (`memfd:frames`) and the
 /// front's look at the host's memory (`/proc/meminfo`, the cgroup's files), and when the number was not taken again, Rust's close
@@ -76,6 +75,7 @@ fn what_a_server_opened_itself_stays_open_behind_its_walls() {
     }
 }
 
+/// Where the kernel has no Landlock, only an explicit choice starts the server.
 #[test]
 fn no_landlock_no_server() {
     use std::os::unix::process::CommandExt;
