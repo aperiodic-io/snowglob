@@ -48,31 +48,39 @@ pub fn keys_of(data: &Path, tenant: &str) -> PathBuf {
     }
 }
 /// A key file that an older version kept beside a tenant's data goes to `keys_of` once: written whole there first, then taken away here.
-/// A crash between the two leaves both, and the new one counts.
+/// A crash between the two leaves both, and the new one counts. It runs before the front is confined, with the rights of the whole
+/// server, on files that a tenant's process may have made: no link is followed, and only a plain file of a key file's size is read.
 pub fn move_keys(data: &Path, tenant: &str) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let (old, new) = (data.join("keys.json"), keys_of(data, tenant));
     if old == new || new.symlink_metadata().is_ok() {
         return Ok(());
     }
-    let b = match std::fs::read(&old) {
-        Ok(b) => b,
+    let f = match std::fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&old) {
+        Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
+    let m = f.metadata()?;
+    if !m.is_file() || m.len() > KEYS_MAX {
+        return Err(io::Error::other(format!("{} is not a key file", old.display())));
+    }
+    let mut b = Vec::new();
+    f.take(KEYS_MAX + 1).read_to_end(&mut b)?;
     let dir = new.parent().ok_or_else(|| io::Error::other("a key file without a directory"))?;
     std::fs::create_dir_all(dir)?;
     let tmp = new.with_extension("moving");
-    let mut f = std::fs::File::options().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    f.write_all(&b)?;
-    f.sync_all()?;
+    // What a crash left, or what somebody put there: a link is taken away, not followed.
+    let _ = std::fs::remove_file(&tmp);
+    let mut t = std::fs::File::options().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW).mode(0o600).open(&tmp)?;
+    t.write_all(&b)?;
+    t.sync_all()?;
     std::fs::rename(&tmp, &new)?;
     std::fs::File::open(dir)?.sync_all()?;
     std::fs::remove_file(&old)?;
     let _ = std::fs::remove_file(old.with_extension("lock"));
     Ok(())
 }
-
 /// What a worker reads from its link before anything else, and a cookie ends with.
 pub const TAG: usize = 64;
 /// The proof that we have named this tenant, for as long as this front runs.
@@ -394,6 +402,22 @@ mod tests {
         std::fs::write(d.join("keys.json"), "stale").unwrap();
         move_keys(&d, "acme").unwrap();
         assert_eq!(std::fs::read_to_string(keys_of(&d, "acme")).unwrap(), "older");
+        // A link that a tenant's process put where its key file was is not followed by the front, which may still read everything.
+        let (e, secret) = (tenant_dir(&root, "bolt"), root.join("secret"));
+        std::fs::create_dir_all(&e).unwrap();
+        std::fs::write(&secret, "another tenant's").unwrap();
+        std::os::unix::fs::symlink(&secret, e.join("keys.json")).unwrap();
+        assert!(move_keys(&e, "bolt").is_err());
+        assert!(!keys_of(&e, "bolt").exists(), "what the link pointed at was copied where the tenant may read it");
+        // Nor one at the name it writes first.
+        let c = tenant_dir(&root, "cove");
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(c.join("keys.json"), "cove's").unwrap();
+        std::fs::create_dir_all(keys_of(&c, "cove").parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&secret, keys_of(&c, "cove").with_extension("moving")).unwrap();
+        move_keys(&c, "cove").unwrap();
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "another tenant's", "written through a link");
+        assert_eq!(std::fs::read_to_string(keys_of(&c, "cove")).unwrap(), "cove's");
         let _ = std::fs::remove_dir_all(&root);
     }
     fn tenants(name: &str, n: usize) -> PathBuf {

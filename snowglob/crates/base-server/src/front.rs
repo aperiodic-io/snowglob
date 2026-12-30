@@ -432,7 +432,10 @@ pub fn run(
     std::fs::create_dir_all(snowglob_base_edge::front::keys_dir(&root))?;
     for e in std::fs::read_dir(root.join("tenants"))?.flatten() {
         if let Some(t) = e.file_name().to_str().filter(|t| snowglob_base_edge::api::valid_name(t)) {
-            snowglob_base_edge::front::move_keys(&tenant_dir(&root, t), t)?;
+            // One tenant's files keep nobody else from being served.
+            if let Err(e) = snowglob_base_edge::front::move_keys(&tenant_dir(&root, t), t) {
+                say!(t, "keys", "snowglob: tenant {t}: its key file stays where it was: {e}");
+            }
         }
     }
     // Workers must know the port, so that no rule opens it to guests.
