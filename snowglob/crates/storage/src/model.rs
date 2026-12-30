@@ -699,6 +699,40 @@ mod tests {
             let _ = fs::remove_dir_all(d);
         }
     }
+    /// A rename onto a name whose own create has not ended yet: create s, create w, rename w to s, unlink s, then the open of w ends
+    /// before that of s. On the disk neither name is left: the rename took the place of s, and the unlink took what the rename left.
+    /// The unlink waits for the open that made s as well, not only for the one of w.
+    #[test]
+    fn an_unlink_after_a_rename_onto_a_name_still_opening_is_not_lost() {
+        let dir = std::env::temp_dir().join(format!("snowglob-model-onto-{}", std::process::id()));
+        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
+        for d in [&dir, &base] {
+            let _ = fs::remove_dir_all(d);
+            fs::create_dir_all(d).unwrap();
+        }
+        let disk = Disk::new(Path::new("unused"), &dir, &base);
+        let (w, s) = (dir.join("w").to_str().unwrap().to_string(), dir.join("s").to_str().unwrap().to_string());
+        let mut b = vec![];
+        let cs = note(&mut b, 4, 8, 0, s.len() as u64, s.as_bytes());
+        let cw = note(&mut b, 4, 7, 0, w.len() as u64, w.as_bytes());
+        let mut body = Vec::new();
+        body.extend_from_slice(w.as_bytes());
+        body.extend_from_slice(s.as_bytes());
+        let r = note(&mut b, 5, 0, w.len() as u64, s.len() as u64, &body);
+        done(&mut b, r);
+        let u = note(&mut b, 6, 0, 0, s.len() as u64, s.as_bytes());
+        done(&mut b, u);
+        done(&mut b, cw);
+        done(&mut b, cs);
+        disk.f.write_all_at(&b, PG).unwrap();
+        disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
+        disk.model().unwrap().after(Lost::Nothing, &after);
+        assert!(!after.join("w").exists() && !after.join("s").exists(), "the model keeps a name that was unlinked");
+        drop(disk);
+        for d in [&dir, &base, &after] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
     /// A flush of the directory noted while a rename is deferred with a create covers the rename: the real rename was already done.
     /// The new name itself is not covered until the open ends (a_flush_before_the_open_ends_does_not_keep_the_name).
     #[test]
