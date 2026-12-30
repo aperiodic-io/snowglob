@@ -374,6 +374,8 @@ pub struct Wal {
     segs: Mutex<BTreeMap<u64, PathBuf>>,
     /// The log doesn't need what is before this position.
     given_up: AtomicU64,
+    /// The file of the witness was made, and its directory not synced since: whatever it holds may be gone after a crash.
+    dir_owed: AtomicBool,
     /// What the second witness says, see `END_NAME`.
     noted: AtomicU64,
     /// Which of its two places is next.
@@ -614,6 +616,7 @@ impl Wal {
             low: AtomicBool::new(false),
             segs: Mutex::new(segs),
             given_up: AtomicU64::new(0),
+            dir_owed: AtomicBool::new(false),
             noted: AtomicU64::new(end),
             second: Mutex::default(),
             syncs: AtomicU64::new(0),
@@ -918,12 +921,17 @@ impl Wal {
         let pos = pos.max(self.noted.load(Acquire));
         let p = self.dir.join(END_NAME);
         let write = || {
-            let new = !p.exists();
+            // Made now, or made by a try whose sync of the directory failed: until one succeeds, the name may not be on the disk.
+            let new = !p.exists() || self.dir_owed.load(Acquire);
+            if new {
+                self.dir_owed.store(true, Release);
+            }
             let f = File::options().write(true).create(true).truncate(false).mode(0o600).open(&p)?;
             f.write_all_at(&witness(self.id, pos, first), if *second { 4096 } else { 0 })?;
             f.sync_all()?;
             if new {
                 planted(3).and_then(|_| self.open_dir.sync_all())?;
+                self.dir_owed.store(false, Release);
             }
             Ok::<_, io::Error>(())
         };
