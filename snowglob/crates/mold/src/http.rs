@@ -282,8 +282,9 @@ fn may_reach(ip: IpAddr) -> bool {
     reach(ip, is_own)
 }
 fn reach(ip: IpAddr, own: impl Fn(IpAddr) -> bool) -> bool {
-    let inside = if let IpAddr::V6(a) = ip { inside(a) } else { None };
-    is_public(ip) && !own(ip) && !inside.is_some_and(|a| own(a.into()))
+    // The address a packet goes to, and the one a tunnel takes it on to, if any.
+    let (plain, carried) = (snowglob_seal::addr::plain(ip), snowglob_seal::addr::carried(snowglob_seal::addr::plain(ip)));
+    is_public(ip) && !own(ip) && !own(plain) && !carried.is_some_and(|a| own(a.into()))
 }
 
 /// Whether `ip` belongs to this host, public or not: what listens there may take a connection from here for a trusted one.
@@ -309,58 +310,42 @@ fn is_own(ip: IpAddr) -> bool {
 const EAFNOSUPPORT: i32 = 97;
 const EADDRNOTAVAIL: i32 = 99;
 
-/// Whether `ip` is globally routable unicast.
+/// Whether `ip` is an address of the internet: the broker's rules for a guest that permits nothing (`snowglob_seal::addr`).
 pub fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(a) => public4(a),
-        IpAddr::V6(a) => public6(a),
-    }
-}
-
-fn public4(a: Ipv4Addr) -> bool {
-    let o = a.octets();
-    !(o[0] == 0
-        || a.is_private()
-        || a.is_loopback()
-        || a.is_link_local()
-        || a.is_documentation()
-        || o[0] == 100 && o[1] & 0xc0 == 64 // carrier NAT, also used for cloud metadata
-        || o[..3] == [192, 0, 0]
-        || o[..3] == [192, 88, 99]
-        || o == [168, 63, 129, 16] // public by its number, but on Azure the host's own services
-        || o[0] == 198 && o[1] & 0xfe == 18
-        || o[0] >= 224)
-}
-
-/// The IPv4 address that a packet for this one ends at, if it names one.
-fn inside(a: Ipv6Addr) -> Option<Ipv4Addr> {
-    let s = a.segments();
-    let v4 = |hi: u16, lo: u16| Some(Ipv4Addr::from(((hi as u32) << 16) | lo as u32));
-    match s {
-        [0, 0, 0, 0, 0, 0xffff, hi, lo] => v4(hi, lo),         // mapped
-        [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] => v4(hi, lo),      // NAT64
-        [0x2002, hi, lo, ..] => v4(hi, lo),                    // 6to4
-        [_, _, _, _, 0 | 0x200, 0x5efe, hi, lo] => v4(hi, lo), // ISATAP
-        _ => None,
-    }
-}
-fn public6(a: Ipv6Addr) -> bool {
-    let s = a.segments();
-    if inside(a).is_some_and(|a| !public4(a)) {
-        return false;
-    }
-    // Those that only wrap one, in blocks which aren't global unicast.
-    if s[..6] == [0, 0, 0, 0, 0, 0xffff] || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-        return true;
-    }
-    // Global unicast is 2000::/3, minus Teredo and other special blocks in 2001::/23 and documentation.
-    s[0] & 0xe000 == 0x2000 && !(s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0xdb8)) && s[0] != 0x3fff
+    snowglob_seal::addr::public(ip)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A pull and a guest's connection are judged alike: an address that the broker refuses to a guest is not one a pull may go to,
+    /// whatever form it takes. One checker for both (snowglob_seal::addr): two disagreed on 6to4, ISATAP's other identifiers and
+    /// the block of documentation.
+    #[test]
+    fn a_pull_and_a_guest_are_judged_alike() {
+        let broker = snowglob_seal::addr::Guard::default();
+        for a in [
+            "8.8.8.8",
+            "10.0.0.1",
+            "2606:4700::1111",
+            "2002:808:808::1",
+            "2002:a9fe:a9fe::1",
+            "2606:4700::5efe:10.0.0.1",
+            "2606:4700::100:5efe:10.0.0.1",
+            "2606:4700::300:5efe:a9fe:a9fe",
+            "2001:0:102:304::5601:5601",
+            "::ffff:0:10.0.0.1",
+            "::10.0.0.1",
+            "64:ff9b::8.8.8.8",
+            "64:ff9b::10.0.0.1",
+            "3fff::1",
+            "fd00:ec2::254",
+        ] {
+            let ip: IpAddr = a.parse().unwrap();
+            assert_eq!(is_public(ip), broker.allows(ip, 443, &[]), "{a}");
+        }
+    }
     #[test]
     fn address_classes() {
         for a in [
@@ -442,10 +427,12 @@ mod tests {
             ["8.7.6.5", "::ffff:8.7.6.5", "64:ff9b::8.7.6.5", "2002:807:605::1", "2a00:1::5efe:8.7.6.5", "2a00:1::200:5efe:8.7.6.5"]
                 .map(|a| (a, true))
                 .into_iter()
-                .chain(["8.7.6.4", "64:ff9b::8.7.6.4", "2002:807:604::1", "2a00:1::807:605"].map(|a| (a, false)))
+                .chain(["8.7.6.4", "64:ff9b::8.7.6.4", "2a00:1::5efe:8.7.6.4", "2a00:1::807:605"].map(|a| (a, false)))
         {
             assert_eq!(reach(a.parse().unwrap(), |a| a == IpAddr::from([8, 7, 6, 5])), !ours, "{a}");
         }
+        // 6to4 is reached by no pull, as by no guest, whatever it carries (`a_pull_and_a_guest_are_judged_alike`).
+        assert!(!reach("2002:807:604::1".parse().unwrap(), |_| false));
     }
 
     #[test]

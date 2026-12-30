@@ -3,6 +3,7 @@
 //! Overflow checks stay on in release builds (the workspace's Cargo.toml), so an arithmetic slip is a panic, not a wrong value. The
 //! proofs about these files run with `verify/edges/kani.py`. See [README.md](../README.md).
 #![forbid(unsafe_code)]
+pub mod addr;
 pub mod calls;
 pub mod errno;
 pub mod guest;
