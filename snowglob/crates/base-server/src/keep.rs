@@ -815,7 +815,10 @@ impl Files {
         crate::util::crew("start", hub.sched.slots(), |_| loop {
             crate::sandbox::guest_thread();
             let Some((cell, recs, pages)) = lock(&work).pop() else { return };
-            let r = catch_unwind(AssertUnwindSafe(|| newest(cell, recs, pages)));
+            // SNOWGLOB_PLANT_OPEN_FAILS=NAME, for tests: that session's records can't be taken at this start, as with a fault of the
+            // decoder that a later version repairs.
+            let planted = snowglob_flake::switch("SNOWGLOB_PLANT_OPEN_FAILS").is_ok_and(|n| n == cell.name);
+            let r = if planted { Ok(Err("planted".into())) } else { catch_unwind(AssertUnwindSafe(|| newest(cell, recs, pages))) };
             if let Err(e) = r.unwrap_or_else(|_| Err("the machine crashed".into())) {
                 lock(&failed).push((cell.sid, e));
             }
