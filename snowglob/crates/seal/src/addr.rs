@@ -59,7 +59,7 @@ pub fn plain(ip: IpAddr) -> IpAddr {
 /// The IPv4 address that an IPv6 one carries to a tunnel of this host or to a relay, which sends it on there: 6to4
 /// (`2002:WWXX:YYZZ::/48`), ISATAP (an interface `::5efe:a.b.c.d` or `::200:5efe:a.b.c.d` under any prefix) and the client of
 /// Teredo (`2001::/32`, its address turned round). Such an address is two: what it is, and where it may end.
-fn carried(ip: IpAddr) -> Option<Ipv4Addr> {
+pub fn carried(ip: IpAddr) -> Option<Ipv4Addr> {
     let IpAddr::V6(a) = ip else { return None };
     let (s, low) = (a.segments(), u128::from(a) as u32);
     match s {
@@ -111,6 +111,11 @@ const GLOBAL_V6: Cidr = v6([0x2000, 0, 0, 0, 0, 0, 0, 0], 3);
 /// Loopback, all of it, whether or not an interface has the address.
 fn this_host(ip: IpAddr) -> bool {
     plain(ip).is_loopback()
+}
+
+/// Whether it is an address of the internet, for one who permits nothing: neither private nor this host, in whatever form.
+pub fn public(ip: IpAddr) -> bool {
+    Guard::default().allows(ip, 0, &[])
 }
 
 /// Whether no configuration opens it, nor what it carries to a tunnel.

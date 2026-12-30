@@ -848,6 +848,7 @@ dependencies = [
  "sha2",
  "snowglob-flake",
  "snowglob-fs",
+ "snowglob-seal",
  "ureq",
 ]
 
