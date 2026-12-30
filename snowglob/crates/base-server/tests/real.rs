@@ -2529,10 +2529,15 @@ fn tenants_have_their_own_rules() {
         if st != 200 {
             return format!("{st} {}", String::from_utf8_lossy(&b));
         }
-        let code = format!(
-            "{}\ntry: print(sys.say(sys.c('{name}.example.com'), 'I am {i}'))\nexcept OSError as e: print(type(e).__name__)",
-            helpers(out)
-        );
+        // Start the machine and define the helpers first, as connections_do_not_fork_or_go_back does: the answer is the signal that
+        // the machine is ready, so the network test below does not ask in the same call that starts the machine, which under load
+        // is what made the combined call fail with PermissionError (issue #77).
+        let (st, b) =
+            c.call("POST", "/v1/sessions/s/rpc", snowglob_base_server::obj! {"code" => helpers(out)}.to_string().as_bytes()).unwrap();
+        if st != 200 {
+            return format!("{st} {}", String::from_utf8_lossy(&b));
+        }
+        let code = format!("try: print(sys.say(sys.c('{name}.example.com'), 'I am {i}'))\nexcept OSError as e: print(type(e).__name__)");
         let (_, b) = c.call("POST", "/v1/sessions/s/rpc", snowglob_base_server::obj! {"code" => code}.to_string().as_bytes()).unwrap();
         J::parse(&b).unwrap().get("result").get("output").str().unwrap_or("?").into()
     };
