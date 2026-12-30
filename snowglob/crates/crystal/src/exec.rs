@@ -296,10 +296,15 @@ impl Machine {
                 mm.insert(Vma { start: at, end: at + PAGE, ino: 0, off: 0, shm: 0, prot, flags: VDSO }, &mut self.fs)?;
             }
             mm.show(VDSO_VA >> 12, vdso().clone());
-            if cfg!(feature = "native") {
-                let ino = self.clock_file()?;
+            // Without it (no memory for its page), the vDSO asks our kernel: vvar says so.
+            if let Some((ino, new)) = if cfg!(feature = "native") { self.clock_file() } else { None } {
                 let v = Vma { start: CLOCK_VA, end: CLOCK_VA + PAGE, ino, off: 0, shm: 0, prot: R | WR, flags: SHARED | MAYWRITE | VDSO };
-                mm.insert(v, &mut self.fs)?;
+                let done = mm.insert(v, &mut self.fs);
+                // From here on the mapping holds a new one.
+                if new {
+                    self.fs.decref(ino);
+                }
+                done?;
             }
             mm.show(VVAR_VA >> 12, vvar(self.wall_off, mm));
         }
@@ -374,27 +379,36 @@ impl Machine {
 }
 
 impl Machine {
-    /// The file of the clock page that all processes of this machine share. The machine holds it, so that its number stays its own; a
-    /// copy that was read back finds it in a process that maps it, else makes another.
-    fn clock_file(&mut self) -> Result<Ino, Errno> {
+    /// The file of the clock page that all processes of this machine share. Their mappings hold it, nothing else: once nobody maps it,
+    /// it is gone, and the next program gets another. Its page is there from the start, so that writing it needs no memory later.
+    /// True: a new one, which the caller holds until it is mapped.
+    fn clock_file(&mut self) -> Option<(Ino, bool)> {
         if let Some(ino) = self.clock_ino() {
-            return Ok(ino);
+            return Some((ino, false));
         }
-        let ino = self.fs.anon_inode(true)?;
+        let ino = self.fs.anon_inode(true).ok()?;
         self.fs.incref(ino);
-        if let Err(e) = self.fs.truncate(ino, PAGE) {
+        if self.fs.truncate(ino, PAGE).and_then(|_| self.fs.page_ptr(ino, 0)).is_err() {
             self.fs.decref(ino);
-            return Err(e);
+            return None;
         }
         self.clock_ino = ino;
-        Ok(ino)
+        Some((ino, true))
     }
+    /// Only a page of the vDSO's kind at `CLOCK_VA` says which file it is: a number that was ours may belong to another file since.
     pub(crate) fn clock_ino(&mut self) -> Option<Ino> {
-        if self.clock_ino == 0 {
-            let found = self.mms.iter().find_map(|(_, mm)| mm.find(CLOCK_VA).filter(|v| v.flags & VDSO != 0 && v.ino != 0).map(|v| v.ino));
-            self.clock_ino = found?;
+        let ours = |m: &Machine, ino: Ino| {
+            m.mms.iter().any(|(_, mm)| mm.find(CLOCK_VA).is_some_and(|v| v.flags & VDSO != 0 && v.start == CLOCK_VA && v.ino == ino))
+        };
+        if self.clock_ino != 0 && ours(self, self.clock_ino) {
+            return Some(self.clock_ino);
         }
-        Some(self.clock_ino)
+        let found = self
+            .mms
+            .iter()
+            .find_map(|(_, mm)| mm.find(CLOCK_VA).filter(|v| v.flags & VDSO != 0 && v.start == CLOCK_VA && v.ino != 0).map(|v| v.ino));
+        self.clock_ino = found.unwrap_or(0);
+        found
     }
     /// Where the host sees the word that the processes share for their clock: the most that any of them read, in ns of the machine's
     /// monotonic clock. Any process may have written anything there.

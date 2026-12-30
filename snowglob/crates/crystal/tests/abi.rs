@@ -1677,3 +1677,39 @@ fn a_send_buffer_is_told_as_it_is_given() {
         assert!(told <= 2 * took + 4096, "a buffer told larger than it is given: {line}");
     }
 }
+
+/// The page that all processes of a machine share for their clock (vdso/amd64.c) is held by their mappings. A copy that was read back
+/// finds it in a process that maps it, else makes another; one that nobody maps any more is gone, and nothing else is ever taken for it.
+/// From the reviews of #149: it was held by the machine as well, so each copy read back without a process that mapped it kept one more.
+#[test]
+fn a_copy_finds_its_clock_page_or_makes_one_and_keeps_none_more() {
+    let Some(bin) = build("clockpage") else { return };
+    let (mut m, mut cpu) = (machine(&bin), cpus());
+    m.spawn(spawn(&["/t", "hold"])).unwrap();
+    let mut out = run_for(&mut cpu, &mut m, 100_000_000);
+    let mut n = reload(&m);
+    out.extend(run_for(&mut cpu, &mut n, 5_000_000_000));
+    assert!(n.processes().is_empty(), "{}", String::from_utf8_lossy(&out));
+    let mut files = vec![];
+    for _ in 0..4 {
+        n.spawn(spawn(&["/t"])).unwrap();
+        out.extend(run_for(&mut cpu, &mut n, 5_000_000_000));
+        n = reload(&n);
+        files.push(n.usage().fs_inodes);
+    }
+    let out = String::from_utf8_lossy(&out);
+    assert_eq!(out.matches("ok clockpage").count(), 5, "{out}");
+    assert!(files.windows(2).all(|w| w[1] <= w[0]), "files after each program and copy: {files:?}");
+}
+/// With the memory for files used up, a program still has the clock page and may write it: it took its memory when it was made.
+#[test]
+fn the_clock_page_needs_no_memory_once_files_have_all() {
+    let Some(bin) = build("clockpage") else { return };
+    let mut fs = Fs::new();
+    put_file(&mut fs, "/t", &std::fs::read(&bin).unwrap(), 0o755);
+    let (mut m, mut cpu) = (Machine::new(fs, Config { mem_limit_frames: 8192, ..config() }), cpus());
+    m.spawn(spawn(&["/t", "fill"])).unwrap();
+    let out = run_for(&mut cpu, &mut m, 20_000_000_000);
+    let out = String::from_utf8_lossy(&out);
+    assert!(out.contains("filled") && out.contains("ok clockpage") && !out.contains("ended with"), "{out}");
+}
