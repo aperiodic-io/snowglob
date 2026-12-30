@@ -454,6 +454,13 @@ impl Hub {
     }
     /// Reading the files of a large image takes memory too, and is charged to nobody. It ends before the limit, at which all others would be
     /// stopped: only machines of large images notice. `Room` ends it earlier where the host has less.
+    /// What the front gives this server, KiB, a part of the host: its memory, and of that what waits for the disk.
+    pub fn give(&self, kib: u64) {
+        self.given.store(kib, Relaxed);
+        if let Some(k) = self.keep() {
+            k.hold_at_most(waiting(kib));
+        }
+    }
     fn most_read(&self) -> u64 {
         (self.cfg.tenant_kib / 8 * 7).saturating_sub(self.sockets())
     }
@@ -915,9 +922,23 @@ impl Hub {
     }
 }
 
+/// Bytes that may wait in memory for the disk, of a part of `kib`: a sixteenth, as two batches of it may be there, the one that is
+/// written and the next.
+fn waiting(kib: u64) -> usize {
+    usize::try_from(kib.saturating_mul(1 << 10) / 16).unwrap_or(usize::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With eight tenants in 1.5 GiB a part is 150 MiB, and 9 MiB of it may wait: two batches are an eighth.
+    #[test]
+    fn what_may_wait_is_a_sixteenth_of_the_part() {
+        assert_eq!(waiting(150 << 10), (150 << 20) / 16);
+        // Nothing given, as without a front: as large as it gets, and the log takes no more than its own `BUFFER`.
+        assert!(waiting(u64::MAX) >= 64 << 20);
+    }
 
     /// The advice is what an operator follows: a search for another processor doesn't help against another version.
     #[test]

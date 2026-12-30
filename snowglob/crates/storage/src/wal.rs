@@ -25,7 +25,7 @@ use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -248,6 +248,9 @@ pub trait Log: for<'a> crate::contract::Place<(), &'a [u8]> {
     fn full(&self) -> Option<String>;
     /// The server is about to end: `append` never waits any more.
     fn ending(&self);
+    /// No more than about so many bytes wait in memory for the disk, at most `BUFFER`: what a server behind a front is given is its part
+    /// of the host, and what waits is in it too.
+    fn hold_at_most(&self, _bytes: usize) {}
     /// Before `who` (a key: the server passes its number) places records: it waits while another of its own places, and while too much
     /// of what it placed is not durable yet. Its turn ends when the answer is dropped, after its records are placed.
     fn my_turn(&self, _who: u64) -> Turn {
@@ -273,6 +276,9 @@ impl Log for Wal {
     fn ending(&self) {
         lock(&self.st).ending = true;
         self.done.notify_all();
+    }
+    fn hold_at_most(&self, bytes: usize) {
+        Wal::hold_at_most(self, bytes)
     }
     fn my_turn(&self, who: u64) -> Turn {
         // The control of a test (PK_ONEBUFFER=1): one buffer for all, without a share for each, as before.
@@ -318,7 +324,7 @@ impl crate::contract::Place<(), &[u8]> for Wal {
     }
     fn has_room(&self) -> bool {
         let g = lock(&self.st);
-        g.buf.len() <= BUFFER || g.ending
+        g.buf.len() <= self.most() || g.ending
     }
     /// Under one lock: nobody fills the room between the two.
     fn place(&self, _: (), body: &[u8]) -> u64 {
@@ -350,6 +356,8 @@ pub struct Wal {
     seg_bytes: u64,
     id: u64,
     st: Mutex<State>,
+    /// What may wait in memory, `BUFFER` at most: see `Log::hold_at_most`.
+    most: AtomicUsize,
     work: Condvar,
     done: Condvar,
     durable: AtomicU64,
@@ -566,6 +574,7 @@ impl Wal {
             seg_bytes,
             id,
             st: Mutex::new(State { end, from: Some(from), ..Default::default() }),
+            most: AtomicUsize::new(BUFFER),
             work: Condvar::new(),
             done: Condvar::new(),
             durable: AtomicU64::new(end),
@@ -589,6 +598,19 @@ impl Wal {
         let me = w.clone();
         std::thread::Builder::new().name("wal".into()).spawn(move || me.flusher(first, end))?;
         Ok(w)
+    }
+    /// As `Log::hold_at_most`. At least 1 MiB, or writes would hardly ever come in batches.
+    pub fn hold_at_most(&self, bytes: usize) {
+        self.most.store(bytes.clamp(1 << 20, BUFFER), Relaxed);
+        self.done.notify_all();
+    }
+    /// The control of a test (PK_WHOLEBUFFER=1): `BUFFER`, whatever it was given, as before.
+    fn most(&self) -> usize {
+        static WHOLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        match *WHOLE.get_or_init(|| snowglob_flake::switch("PK_WHOLEBUFFER").is_ok()) {
+            true => BUFFER,
+            false => self.most.load(Relaxed),
+        }
     }
     pub fn set_hook(&self, f: impl Fn() + Send + 'static) {
         *lock(&self.hook) = Some(Box::new(f));
@@ -793,7 +815,7 @@ impl Wal {
     }
     fn with_room(&self) -> MutexGuard<'_, State> {
         let mut g = lock(&self.st);
-        while g.buf.len() > BUFFER && !g.ending {
+        while g.buf.len() > self.most() && !g.ending {
             g.want = g.end;
             self.work.notify_one();
             g = self.done.wait(g).unwrap_or_else(|e| e.into_inner());
@@ -1107,6 +1129,54 @@ mod tests {
     /// How long another writer may wait while a key floods, on the disk of 100 MB/s that the hook makes: the key's share and one of its
     /// records (9 MiB), and a batch of as much, are 180 ms; the rest is for a busy host. Without the share it is 1.1 s and more.
     pub const FLOOD_LIMIT: Duration = Duration::from_millis(500);
+    /// Behind a front a tenant's server has a part of the host, 150 MiB with eight tenants in 1.5 GiB, and the log's buffer of 64 MiB
+    /// (two, while one is written) was not in it: under memory.py's attack the workers held 100 MiB of it beside their machines' memory,
+    /// and Linux ended one (30 December 2026). Given less, no more waits.
+    #[test]
+    fn no_more_waits_in_memory_than_it_was_given() {
+        let _alone = lock(&FLOODS);
+        let d = tmp("given");
+        let w = Wal::open(&d, 0, 64 << 20).unwrap();
+        w.hold_at_most(4 << 20);
+        // A slow disk: 10 ms for each write.
+        w.set_hook(|| std::thread::sleep(Duration::from_millis(10)));
+        let over = Arc::new(AtomicBool::new(false));
+        let flood = {
+            let (w, over) = (w.clone(), over.clone());
+            std::thread::spawn(move || {
+                while !over.load(SeqCst) {
+                    w.append(&[7u8; 128 << 10]);
+                }
+            })
+        };
+        let (mut most, t) = (0, std::time::Instant::now());
+        while t.elapsed() < Duration::from_millis(600) {
+            most = most.max(lock(&w.st).buf.len());
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        over.store(true, SeqCst);
+        flood.join().unwrap();
+        w.stop();
+        fs::remove_dir_all(&d).unwrap();
+        assert!(most > 1 << 20, "the control: it flooded, {most} bytes waited");
+        assert!(most <= (4 << 20) + (128 << 10), "{} KiB waited in memory, with 4 MiB given", most >> 10);
+    }
+    /// The control of the test above: with the whole buffer, whatever was given (PK_WHOLEBUFFER=1), as before, it notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn more_in_memory_than_was_given_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_WHOLEBUFFER", "1");
+            }
+            let out = c.args(["--exact", "wal::tests::no_more_waits_in_memory_than_it_was_given"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("waited in memory, with 4 MiB given"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
+    }
     #[test]
     fn a_flood_holds_up_no_other_writer() {
         let _alone = lock(&FLOODS);
