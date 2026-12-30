@@ -471,8 +471,12 @@ fn a_session_whose_file_is_lost_says_so() {
             assert_eq!((raw(&s, "GET", "/a", "").0, raw(&s, "POST", "", "{\"session_id\":\"a\"}").0), (409, 409));
             assert!(raw(&s, "GET", "", "").1.contains("\"damaged\":[\"a\"]"));
             assert!(exec(&mut s.client(), "b", "cat /work/f").unwrap().1.starts_with("0,"));
-            // It is still known when the log was cut again.
-            others(&s);
+            // It is still known after as much again was written: the log is not cut past `a` any more, since a damaged session's
+            // files are left alone, and so is what completes them (a_damaged_session_keeps_what_the_log_has_of_it).
+            for i in 0..200 {
+                exec(&mut s.client(), "b", &format!("append /work/g {i},")).unwrap();
+            }
+            raw(&s, "POST", "/b/park", "");
             s.crash();
         }
         // What can be done, each tried with the same damaged directory.
@@ -515,6 +519,153 @@ fn a_session_whose_file_is_lost_says_so() {
         }
         let _ = std::fs::remove_dir_all(all);
     }
+}
+
+/// A session that a start finds damaged keeps what the log has of it. One read of its file was stale (all zeros), so the start refuses
+/// it and leaves the file alone under another name. Until 30 December 2026 the log was cut past it anyway, since only sessions that run
+/// held the log: when the file came back (put back by hand, or its new name lost with the power), the session opened without what it
+/// had been told was stored after the file. Found by each.rs (Stale, a read of a checkpoint).
+#[test]
+fn a_damaged_session_keeps_what_the_log_has_of_it() {
+    if really("delta") == "tree" {
+        return super::does_not_apply("the store has no such files");
+    }
+    let mut s = Server::new("damaged-log", "delta");
+    let raw = |s: &Server, m: &str, p: &str| s.client().call(m, &format!("/v1/sessions{p}"), b"").unwrap().0;
+    let files = |s: &Server| {
+        let mut l: Vec<_> = std::fs::read_dir(&s.dir).unwrap().flatten().map(|e| e.path()).collect();
+        l.retain(|p| p.file_name().unwrap().to_str().unwrap().starts_with("s-"));
+        l
+    };
+    let segments = |s: &Server| {
+        let l = std::fs::read_dir(&s.dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap());
+        l.filter(|n| n.starts_with("wal-0")).min().unwrap()
+    };
+    // Another session writes until the log is cut past `past`, or `most` times: how often it wrote.
+    let others = |s: &Server, past: &str, most: u64| {
+        let t0 = Instant::now();
+        for i in 0..most {
+            assert!(t0.elapsed() < Duration::from_secs(120), "too slow");
+            exec(&mut s.client(), "b", &format!("append /work/f {i},")).unwrap();
+            if i % 50 == 0 {
+                raw(s, "POST", "/b/park");
+                if *segments(s) > *past {
+                    return i;
+                }
+            }
+        }
+        most
+    };
+    exec(&mut s.client(), "a", "append /work/f one,").unwrap();
+    raw(&s, "POST", "/a/park");
+    let t0 = Instant::now();
+    while files(&s).is_empty() {
+        assert!(t0.elapsed() < Duration::from_secs(20), "it is never stored");
+    }
+    let file = files(&s).remove(0);
+    // Nothing of `a` from before its file is in the log any more.
+    let now = {
+        let l = std::fs::read_dir(&s.dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap());
+        l.filter(|n| n.starts_with("wal-0")).max().unwrap()
+    };
+    let took = others(&s, &now, 100_000);
+    assert!(took < 100_000, "the log is never cut");
+    // Told, and in the log only.
+    exec(&mut s.client(), "a", "append /work/f two,").unwrap();
+    s.crash();
+    let newest = {
+        let l = std::fs::read_dir(&s.dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap());
+        l.filter(|n| n.starts_with("wal-0")).max().unwrap()
+    };
+    let kept = std::fs::read(&file).unwrap();
+    // As a stale read gives it: zeros.
+    std::fs::write(&file, vec![0; kept.len()]).unwrap();
+    s.restart();
+    assert!(exec(&mut s.client(), "a", "cat /work/f").is_err_and(|e| e.to_string().contains("damaged")), "{}", log_of(&s.dir));
+    // As much again, and more: so far the log would be cut beyond where `two` was, if `a` didn't hold it.
+    others(&s, &newest, 3 * took + 100);
+    s.crash();
+    // The file is there again as it was, under its name.
+    for p in files(&s).into_iter().filter(|p| p.with_extension("") == file.with_extension("")) {
+        std::fs::remove_file(p).unwrap();
+    }
+    std::fs::write(&file, &kept).unwrap();
+    s.restart();
+    let now = exec(&mut s.client(), "a", "cat /work/f").map(|r| r.1).map_err(|e| e.to_string());
+    assert!(
+        now.as_deref() == Ok("one,two,") || now.as_ref().is_err_and(|e| e.contains("damaged")),
+        "the session opened without what it was told was stored: {now:?}"
+    );
+    assert_eq!(now.as_deref(), Ok("one,two,"), "its file is back, and the log still has the rest");
+}
+
+/// The same for a session whose file is read but whose records can't be taken at a start (planted: as with a fault of the decoder that a
+/// later version repairs). Its records after the file complete it: each image adds the pages it changed. The log must keep all of them,
+/// not only those from its last record on, or the session opens without some of what it was told was stored.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "needs the feature hostile: check.sh, step controls")]
+fn a_session_that_fails_to_open_keeps_what_completes_its_file() {
+    if really("delta") == "tree" {
+        return super::does_not_apply("the store has no such files");
+    }
+    let mut s = Server::new("fails-to-open", "delta");
+    let raw = |s: &Server, m: &str, p: &str| s.client().call(m, &format!("/v1/sessions{p}"), b"").unwrap().0;
+    let segments = |s: &Server| -> Vec<String> {
+        let mut l: Vec<_> = std::fs::read_dir(&s.dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        l.retain(|n| n.starts_with("wal-0"));
+        l.sort();
+        l
+    };
+    let files =
+        |s: &Server| std::fs::read_dir(&s.dir).unwrap().flatten().filter(|e| e.file_name().to_str().unwrap().starts_with("s-")).count();
+    // Another session writes until the oldest segment is past `past`, or `most` times: how often it wrote.
+    let others = |s: &Server, past: &str, most: u64| {
+        let t0 = Instant::now();
+        for i in 0..most {
+            assert!(t0.elapsed() < Duration::from_secs(180), "too slow");
+            exec(&mut s.client(), "b", &format!("append /work/f {i},")).unwrap();
+            if i % 50 == 0 {
+                raw(s, "POST", "/b/park");
+                if *segments(s)[0] > *past {
+                    return i;
+                }
+            }
+        }
+        most
+    };
+    exec(&mut s.client(), "a", "append /work/f one,").unwrap();
+    raw(&s, "POST", "/a/park");
+    let t0 = Instant::now();
+    while files(&s) == 0 {
+        assert!(t0.elapsed() < Duration::from_secs(20), "it is never stored");
+    }
+    // After the file, in the log only: `two` in one segment, `three` in a later one.
+    exec(&mut s.client(), "a", "append /work/f two,").unwrap();
+    let two = segments(&s).last().unwrap().clone();
+    let t0 = Instant::now();
+    let mut i = 0;
+    while *segments(&s).last().unwrap() == two {
+        assert!(t0.elapsed() < Duration::from_secs(120), "the log never gets a new segment");
+        exec(&mut s.client(), "b", &format!("append /work/f {i},")).unwrap();
+        i += 1;
+    }
+    exec(&mut s.client(), "a", "append /work/f three,").unwrap();
+    s.crash();
+    s.restart_with(|c| {
+        c.env("SNOWGLOB_PLANT_OPEN_FAILS", "a");
+    });
+    assert!(exec(&mut s.client(), "a", "cat /work/f").is_err_and(|e| e.to_string().contains("damaged")), "{}", log_of(&s.dir));
+    // So much that the segment of `two` would go, if `a` didn't hold it.
+    others(&s, &two, 20_000);
+    s.crash();
+    // Its records can be taken again.
+    s.restart();
+    let now = exec(&mut s.client(), "a", "cat /work/f").map(|r| r.1).map_err(|e| e.to_string());
+    assert!(
+        now.as_deref() == Ok("one,two,three,") || now.as_ref().is_err_and(|e| e.contains("damaged")),
+        "the session opened without some of what it was told was stored: {now:?}"
+    );
+    assert_eq!(now.as_deref(), Ok("one,two,three,"), "its records are back, and the log still has all of them");
 }
 
 /// The same with `--store tree`: contents that only one session has, or the copy that it is based on, can't be read. Its name stays taken, nothing

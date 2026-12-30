@@ -3,6 +3,12 @@
 Found by use and not fixed. Security problems are in [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) instead. Each entry says what happens, how to reproduce it, and on which commit;
 where no second reproduction is recorded, start by reproducing. Remove an entry when its fix is pushed.
 
+## Store `tree` is experimental (30 December 2026, by decision)
+
+The owner's decision of 30 December 2026: `--store tree` is outside of what [STORAGE_CONTRACT.md](STORAGE_CONTRACT.md) promises for 1.0 and may be
+removed. The server says so at the start, and `--help` says it. Its entries below stay open; new work, such as fairness between tenants and limits of
+memory, is for `--store files` only. Test: `the_tree_store_says_it_is_experimental` in `crates/base-server/tests/server_store.rs`.
+
 ## Differences from Linux that the upstream suites found (29 December 2026, main 4e64370, open)
 
 `tests/upstream/run.py` runs the same tests natively and in snowglob. Each case below passes natively and fails in snowglob. None of them answers
@@ -33,25 +39,6 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
   * **A private page copied before its file was cut** stays readable, where Linux sends `SIGBUS`: `MMapDeathTest.TruncateAfterCOWBreak`.
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
-
-## The book misses a fork that leaves the right to write, with guests built by glibc 2.43 (29 December 2026, open)
-
-The controls "control, a fork leaves the right to write, 1 CPUs" and "..., 4 CPUs" of `tests/native/test.sh` (part book, `PK_NOCOW=1`)
-want the book (`crates/flake/src/book.rs`, rule (b)) to name the planted fault. With the test programs built by gcc 15.2 and glibc 2.43,
-as on GitHub's ubuntu-latest (Ubuntu 26.04), the guest often ends first with "stack smashing detected", about 10 ms after it starts, and
-the book has said nothing: on the runners in 4 of 11 runs on 1 CPU and in 1 of 11 on 4 CPUs; here in 4 of 8 seeds on 1 CPU and the same 4
-on 4 CPUs (10668463, 222155544, 2 and 5 of 10668463, 222155544, 2, 4, 5, 6, 7, 8). The check that fires is glibc's own (built with
-`-fno-stack-protector` the program ends the same way). Built by gcc 13.3 and glibc 2.39 it is caught in every seed tried (30 of 30, also
-under load and on one host CPU). So the fault is noticed, by the guest, but not by the book, which these controls ask for.
-
-Why: the book knows that a frame is shared only from the helper's commands. A fork's child maps the parent's frame only at its first
-fault, after the parent has written there with the right it kept; the book compares the two only when one of them enters again, and
-here the child ends and the parent waits. A repair would tell the book at the fork that the child holds the parent's frames from then
-on. Until then `tests/native/runner.sh` names both lines "not judged on this runner" in the PR job; every other line of the part must
-pass, the book's four other controls among them. Both are judged every night instead, by the job `book-fork` of
-`.github/workflows/night.yml`: the same runner and kernel, with `reads` built by glibc 2.39 (`ubuntu:24.04`), and both lines must pass. To reproduce: build `tests/native/guest/reads.c` with `gcc -O2 -static -w reads.c -o reads26 -lpthread`
-in `ubuntu:26.04`, copy it to `xcc:/usr/local/bin/reads26`, and run `PK_BOOK=1 PK_NOCOW=1 pk run $R 1 -- reads26 2 10668463` (or `$R 4`)
-from `tests/native`.
 
 ## `F_SETOWN_EX` and `F_GETOWN_EX` are refused, and with them glibc's `F_GETOWN` (29 December 2026, main 0bf8889, open)
 
