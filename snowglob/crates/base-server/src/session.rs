@@ -585,6 +585,8 @@ pub struct Cell {
     pub away_kib: AtomicU64,
 }
 
+/// The longest line that follows the end marker of an RPC: an exit code, a space and a working directory of at most PATH_MAX.
+const END_LINE: usize = 16 + 4096;
 struct Fg {
     pid: Pid,
     /// RPC: end marker expected on stderr.
@@ -2502,15 +2504,20 @@ impl Fg {
         if let (true, Some(m)) = (err, &self.marker) {
             // Normally the marker arrives in one piece at the end of the data.
             if let Some(at) = b.windows(m.len()).position(|w| w == m) {
-                let Some(e) = b[at..].iter().position(|c| *c == b'\n') else {
-                    self.tail[1] = b;
-                    return None;
-                };
-                let line = &b[at + m.len()..at + e];
-                let sp = line.iter().position(|c| *c == b' ').unwrap_or(line.len());
-                let code = std::str::from_utf8(&line[..sp]).ok().and_then(|c| c.parse().ok()).unwrap_or(1);
-                done = Some((code, line.get(sp + 1..).unwrap_or(b"/").to_vec()));
-                b.truncate(at);
+                match b[at..].iter().position(|c| *c == b'\n') {
+                    Some(e) => {
+                        let line = &b[at + m.len()..at + e];
+                        let sp = line.iter().position(|c| *c == b' ').unwrap_or(line.len());
+                        let code = std::str::from_utf8(&line[..sp]).ok().and_then(|c| c.parse().ok()).unwrap_or(1);
+                        done = Some((code, line.get(sp + 1..).unwrap_or(b"/").to_vec()));
+                        b.truncate(at);
+                    }
+                    // The rest of the line comes with the next piece: hold back only the line, as long as it can be ours
+                    // (worker.py writes the code and the working directory); what comes before it is output now.
+                    None if b.len() - at <= m.len() + END_LINE => self.tail[1] = b.split_off(at),
+                    // Longer than any end of a call: output like the rest, within the room of the request.
+                    None => {}
+                }
             } else if let Some(at) = b.iter().rposition(|c| *c == 0).filter(|at| m.starts_with(&b[*at..])) {
                 self.tail[1] = b.split_off(at);
             }
@@ -2679,6 +2686,71 @@ impl Vm for Nothing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn rpc_fg(room: usize) -> Fg {
+        let op = Op {
+            kind: OpKind::Rpc { code: None, payload: None, env: vec![] },
+            timeout: Duration::from_secs(60),
+            t0: Instant::now(),
+            stream: false,
+            ephemeral: false,
+            reply: Arc::default(),
+        };
+        Fg {
+            pid: 1,
+            marker: Some(b"\0abcdef0123456789 ".to_vec()),
+            op,
+            call_env: vec![],
+            out: vec![],
+            tail: Default::default(),
+            stdin: vec![],
+            deadline: Instant::now(),
+            started: None,
+            summon_ns: 0,
+            icount0: 0,
+            pace: vec![],
+            kill_at: None,
+            young: 1,
+            interrupted: false,
+            room,
+            cut: false,
+        }
+    }
+    /// What an RPC writes to stderr is held back only as long as it may be the end of the call: the marker and the line our
+    /// worker writes after it. A line that begins like the marker and goes on without end is output like any other, within
+    /// --output-kib, and not kept in memory whole.
+    #[test]
+    fn a_marker_without_an_end_is_not_kept_whole() {
+        let mut f = rpc_fg(1 << 10);
+        assert!(f.output(true, b"before \0abcdef0123456789 ", 0).is_none());
+        for _ in 0..100 {
+            assert!(f.output(true, &[b'x'; 64 << 10], 0).is_none());
+        }
+        let held = f.tail[1].len();
+        assert!(held <= 8 << 10, "{held} bytes held back on stderr");
+        assert_eq!(f.out.len(), 1 << 10, "output beyond --output-kib");
+        assert!(f.cut);
+    }
+    /// The end of an RPC is found, in one piece and in two, and what came before it is output.
+    #[test]
+    fn the_end_of_a_call_is_found() {
+        let mut f = rpc_fg(1 << 10);
+        assert_eq!(f.output(true, b"oops\n\0abcdef0123456789 3 /work\n", 0), Some((3, b"/work".to_vec())));
+        assert_eq!(f.out, b"oops\n");
+        let mut f = rpc_fg(1 << 10);
+        assert!(f.output(true, b"oops\n\0abcdef0123456789 0 /tm", 0).is_none());
+        assert_eq!(f.output(true, b"p\n", 0), Some((0, b"/tmp".to_vec())));
+        assert_eq!(f.out, b"oops\n");
+    }
+    /// After a line that only began like the end, the real end is still found.
+    #[test]
+    fn the_end_after_a_false_one_is_found() {
+        let mut f = rpc_fg(1 << 10);
+        let mut fake = b"\0abcdef0123456789 ".to_vec();
+        fake.extend_from_slice(&[b'x'; 8 << 10]);
+        assert!(f.output(true, &fake, 0).is_none());
+        assert_eq!(f.output(true, b"\0abcdef0123456789 0 /\n", 0), Some((0, b"/".to_vec())));
+        assert!(f.tail[1].is_empty());
+    }
     #[test]
     fn host_clients_are_not_local_to_the_guest() {
         for (a, want) in [
