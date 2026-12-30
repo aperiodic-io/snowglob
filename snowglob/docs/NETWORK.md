@@ -150,7 +150,8 @@ nothing opens (`169.254.169.254` and its like) and the port where snowglob itsel
 What is ours is asked anew for each connection. In a container that is the container's own address: the machine around it counts as any private host, blocked
 unless a range opens it. A range of `permit_private` inside 127/8 is an error at the start.
 
-IPv4 inside IPv6 (::ffff:0:0/96 and 64:ff9b::/96) is judged as the IPv4 address; other embedded forms are blocked.
+IPv4 inside IPv6 (::ffff:0:0/96 and 64:ff9b::/96) is judged as the IPv4 address; other embedded forms are blocked. The NAT64 prefix for local use, 64:ff9b:1::/48, is one that nothing opens, `::/0` included: where its IPv4 address is depends on the
+length of prefix the translator was given.
 
 ## What the guest sees
 
