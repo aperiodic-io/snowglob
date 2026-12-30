@@ -259,10 +259,11 @@ pub fn settle() {
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures r matches Some(p) ==> all.has(p)))]
 fn dig(all: &Places) -> Option<Place> {
     let mut g = GRAVE.lock().unwrap();
-    // The oldest are at the front, and one look at a few is enough.
-    let few = if all.next == MOST { g.len() } else { g.len().min(4) };
+    // Every entry is looked at, not only the first few: one whose process is slow to die must not
+    // stop the places behind it from being taken back. Each kept entry holds its process' bell
+    // descriptor open, so entries that are never looked at accumulate until no descriptor is left.
     let ours = |p: &Place| (p.at[CTL] as usize).wrapping_sub(all.at[CTL] as usize) < MOST * part_len(CTL);
-    let i = (0..few).find(|&i| ours(&g[i].0) && gone(&g[i].1, 0))?;
+    let i = (0..g.len()).find(|&i| ours(&g[i].0) && gone(&g[i].1, 0))?;
     Some(g.remove(i).0)
 }
 /// Wait a little for a process to end. `false`: none is ending.
@@ -539,6 +540,35 @@ mod tests {
         child.wait().unwrap();
         assert_eq!(all.take().map(|c| c.begin().number()), Some(n));
         assert!(dig(&all).is_none(), "the same place twice");
+    }
+    /// A place behind others whose processes still live is taken back once its own is gone. With the old bound of four
+    /// entries looked at, the gone one behind four living ones was never found, and its bell descriptor stayed open until
+    /// every place had been given out (`all.next == MOST`): the control plants that bound and must find the descriptor kept.
+    #[test]
+    fn a_gone_place_behind_living_ones_is_taken_back() {
+        let (mut all, _files) = Places::new();
+        // Five places whose processes are buried; the first four still live, the fifth is gone.
+        let mut children = vec![];
+        for i in 0..5 {
+            let p = all.take().unwrap().begin();
+            let mut child = std::process::Command::new("sleep").arg("60").stdin(std::process::Stdio::piped()).spawn().unwrap();
+            let fd = OwnedFd::from(child.stdin.take().unwrap());
+            if i == 4 {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+            bury(p, fd, Weight::default());
+            children.push(child);
+        }
+        // Not every place was given out: the old bound looked at four entries only and found none.
+        assert!(all.next < MOST);
+        let taken = dig(&all).expect("the fifth place, whose process is gone, behind four that live");
+        assert_eq!(taken.number(), 4);
+        assert!(dig(&all).is_none(), "the four that still live are not taken");
+        for mut c in children {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
     #[test]
     #[should_panic(expected = "outside of a place")]

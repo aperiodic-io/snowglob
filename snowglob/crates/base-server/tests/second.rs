@@ -22,7 +22,7 @@ fn put_file(fs: &mut snowglob_fs::Fs, dir: &str, name: &str, data: &[u8]) {
     fs.write_at(i, 0, data).unwrap();
 }
 fn config() -> Config {
-    Config { hostname: "mote".into(), mem_limit_frames: 512 << 8, max_procs: 256, seed: [7; 32], wall_ns: 1_750_000_000_000_000_000 }
+    Config { hostname: "snowglob".into(), mem_limit_frames: 512 << 8, max_procs: 256, seed: [7; 32], wall_ns: 1_750_000_000_000_000_000 }
 }
 fn spawn(argv: &[&str]) -> Spawn {
     let argv = argv.iter().map(|s| s.as_bytes().to_vec()).collect();

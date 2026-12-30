@@ -473,7 +473,7 @@ impl<S: Read + Write> Conn<S> {
             return Ok(None);
         }
         let begun = Instant::now();
-        let mut chunks = Chunks::default();
+        let (mut chunks, mut asked) = (Chunks::default(), false);
         loop {
             let done = match h.framing {
                 Framing::Len(n) => {
@@ -499,7 +499,11 @@ impl<S: Read + Write> Conn<S> {
             if done {
                 break;
             }
-            known = known || gate(&req, self.served).is_ok();
+            // Its answer depends on the head, which stays.
+            if !known && !asked {
+                asked = true;
+                known = gate(&req, self.served).is_ok();
+            }
             if !known && CROWDED.load(Relaxed) {
                 return Err(Bad(503, "too many requests at once"));
             }
@@ -670,6 +674,8 @@ struct Queue {
     clients: VecDeque<Client>,
     idle: usize,
     wanted: usize,
+    /// Threads that run or are to be started.
+    threads: usize,
 }
 type Run = dyn Fn(Client, Strict) -> Option<Client> + Send + Sync;
 impl Pool {
@@ -681,8 +687,19 @@ impl Pool {
         start: fn() -> Strict,
         run: impl Fn(Client, Strict) -> Option<Client> + Send + Sync + 'static,
     ) -> std::io::Result<Arc<Pool>> {
+        Pool::new_named("http", max, waiting, start, run)
+    }
+    /// The same, with its threads called `name`.
+    pub fn new_named(
+        name: &str,
+        max: usize,
+        waiting: usize,
+        start: fn() -> Strict,
+        run: impl Fn(Client, Strict) -> Option<Client> + Send + Sync + 'static,
+    ) -> std::io::Result<Arc<Pool>> {
+        let name = name.to_string();
         let p = Arc::new(Pool {
-            q: Mutex::new(Queue { wanted: 8, ..Default::default() }),
+            q: Mutex::new(Queue { wanted: 8.min(max), threads: 8.min(max), ..Default::default() }),
             cv: Condvar::new(),
             more: Condvar::new(),
             live: AtomicUsize::new(0),
@@ -700,7 +717,7 @@ impl Pool {
                 q.wanted -= 1;
                 drop(q);
                 let (p, run) = (g.clone(), run.clone());
-                let r = std::thread::Builder::new().name("http".into()).stack_size(2 << 20).spawn(move || p.work(&*run, start()));
+                let r = std::thread::Builder::new().name(name.clone()).stack_size(2 << 20).spawn(move || p.work(&*run, start()));
                 if r.is_err() {
                     // The client waits for a thread that exists, or for this one: there may be none.
                     std::thread::sleep(Duration::from_millis(20));
@@ -738,8 +755,9 @@ impl Pool {
         CROWDED.store((self.live.fetch_add(1, Relaxed) + 1) * 2 > self.max, Relaxed);
         let mut q = lock(&self.q);
         q.clients.push_back(c);
-        if q.clients.len() > q.idle {
-            q.wanted += 1;
+        // With `max` threads, one of them comes back for it: no more clients than that are let in.
+        if q.clients.len() > q.idle && q.threads < self.max {
+            (q.wanted, q.threads) = (q.wanted + 1, q.threads + 1);
             self.more.notify_one();
         }
         drop(q);
@@ -927,6 +945,25 @@ mod tests {
         String::from_utf8_lossy(&c.s.out).into_owned()
     }
 
+    /// Whether a request may send more is the same for all of its body: its head says. So it is asked once, not for each piece.
+    #[test]
+    fn the_gate_is_asked_once_for_a_body() {
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        fn stranger(_: &Request, _: u64) -> Result<(), (u16, String)> {
+            ASKED.fetch_add(1, Relaxed);
+            Err((401, "who are you".into()))
+        }
+        for body in ["x".repeat(1000), "x".repeat(FREE_BODY)] {
+            ASKED.store(0, Relaxed);
+            let t = format!("PUT /a HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            let mut c = conn(Fake { input: t.into_bytes(), at: 0, step: 1, out: vec![], room: usize::MAX }, Default::default());
+            converse(&mut c, &stranger, &|r, c: &mut Conn<Fake>| c.reply(200, "t", &[], format!("[{}]", r.body.len()).as_bytes()));
+            let out = String::from_utf8_lossy(&c.s.out).into_owned();
+            assert!(out.ends_with(&format!("[{}]", body.len())), "{} bytes: {}", body.len(), out.lines().next().unwrap_or(""));
+            let n = ASKED.load(Relaxed);
+            assert!(n <= 1, "asked {n} times for {} bytes", body.len());
+        }
+    }
     #[test]
     fn framing_does_not_depend_on_segmentation() {
         let t = b"GET /a%20b?x=1 HTTP/1.1\r\nHost: x\r\n\r\nPOST /c HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcPUT /d HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5;x=y\r\nhello\r\n0\r\n\r\nGET /e HTTP/1.0\r\n\r\nGET /never HTTP/1.1\r\n\r\n";

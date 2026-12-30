@@ -25,7 +25,7 @@ FAULTS = [
     ("a log that is too short is taken", "if pos < pick.at && !accept_loss {", "if false && pos < pick.at {", TREE),
     ("contents that SUPER speaks for may be gone", "let (mut end, mut sure) = (u64::MAX, pick.mark);", "let (mut end, mut sure) = (u64::MAX, 0);", TREE),
     ("END is not written", "let _ = write(&self.end, \"end\", &end_note(&n), 0);", "", TREE),
-    ("END is not read", "reached(&c, read_end(dir), last.mark)", "reached(&c, None, last.mark)", TREE),
+    ("END is not read", "reached(&c, read_end(dir).filter(|e| e.mark <= HIGHEST), last.mark)", "reached(&c, None, last.mark)", TREE),
     ("END runs ahead of the disk", "            let b = batch(g.nonce, pos, &recs);\n            drop(g);",
      "            let b = batch(g.nonce, pos, &recs);\n            let n = Note { at: pos + b.len() as u64, ..g.note() };\n"
      "            let _ = write(&self.notes.end, \"end\", &end_note(&n), 0);\n            drop(g);", POWER),

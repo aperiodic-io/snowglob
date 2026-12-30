@@ -54,7 +54,7 @@ fn images_that_docker_saved() {
     assert!(!Command::new(SNOWGLOB).args(["pull", "local:old", "--data"]).arg(&dir).output().unwrap().status.success());
     // A template from it.
     let (port, key) = (45123.to_string(), run(Command::new(SNOWGLOB).args(["keys", "add", "t", "--data"]).arg(&dir)));
-    let key = key.split_whitespace().find(|w| w.starts_with("mote_")).unwrap().to_string();
+    let key = key.split_whitespace().find(|w| w.starts_with("sg_")).unwrap().to_string();
     let mut s = Command::new(SNOWGLOB)
         .args(["serve", "--listen", &format!("127.0.0.1:{port}"), "--image", "local:unpacked", "--data"])
         .arg(&dir)
