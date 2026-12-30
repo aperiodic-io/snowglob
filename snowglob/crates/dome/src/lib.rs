@@ -12,6 +12,8 @@ mod others;
 pub mod sandbox;
 #[cfg(feature = "native")]
 pub mod stub;
+#[cfg(test)]
+mod testwait;
 pub mod walls;
 #[cfg(feature = "native")]
 pub mod zygote;

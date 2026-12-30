@@ -102,6 +102,10 @@ impl<R: Read> Reader<R> {
                     b'K' => long_link = Some(until_nul(&data).to_vec()),
                     b'x' => pax.merge(&data)?,
                     _ => {
+                        // Each entry after them carries a copy of what they say.
+                        if self.global_bytes + size > MAX_PAX {
+                            return Err(bad("global pax headers together are larger than 1 MiB"));
+                        }
                         self.global.merge(&data)?;
                         self.global_bytes += size;
                         // A per-file header seen earlier would win, but `g` always comes first.
@@ -428,6 +432,39 @@ mod tests {
                 }
             }
         }
+    }
+    /// A global header says something for every entry after it, so each entry carries a copy. What they say together is bounded as one
+    /// header is, or a small layer of many of them would be held, and copied, many times over.
+    #[test]
+    fn global_headers_together_are_bounded() {
+        let record = |name: &str, n: usize| {
+            let body = format!(" SCHILY.xattr.user.{name}={}\n", "v".repeat(n));
+            let mut len = body.len() + 1;
+            while format!("{len}{body}").len() != len {
+                len += 1;
+            }
+            format!("{len}{body}").into_bytes()
+        };
+        let layer = |globals: &[Vec<u8>]| {
+            let mut out = vec![];
+            for (i, g) in globals.iter().map(|g| (header(b"g", b'g', g.len()), g)).enumerate() {
+                let (mut h, d) = g;
+                seal(&mut h);
+                out.extend_from_slice(&h);
+                out.extend_from_slice(d);
+                out.resize(out.len().next_multiple_of(512), 0);
+                let mut f = header(format!("f{i}").as_bytes(), b'0', 0);
+                seal(&mut f);
+                out.extend_from_slice(&f);
+            }
+            out.resize(out.len() + 1024, 0);
+            out
+        };
+        let (ok, e) = all(&layer(&[record("a", 400 << 10), record("b", 400 << 10)]), 1 << 20);
+        assert_eq!((ok.len(), e), (2, None), "800 KiB together");
+        let (ok, e) = all(&layer(&[record("a", 600 << 10), record("b", 600 << 10)]), 1 << 20);
+        assert_eq!(ok.len(), 1);
+        assert!(e.as_deref().is_some_and(|e| e.contains("global")), "{e:?}");
     }
     /// Whatever is in a layer: no panic, no more than there is, and the same however the bytes arrive.
     #[test]

@@ -179,5 +179,39 @@ fn what_the_book_notices() {
         assert_eq!(stops(|| enter(2, 7)), !lost, "right taken away: {lost}");
         gone(2);
     }
+    // A fork: the child holds the frames of 2 from now on, though it maps none of them yet. 2 runs next, as a parent does: with the right to
+    // write that it had before the fork (PK_NOCOW, docs/KNOWN_ISSUES.md), or without it as our kernel takes it (protected), or with one
+    // given after the fork (a page our kernel copied, or that the child no longer has); on a frame the child doesn't hold; on a shared one.
+    for (protected, again, held, meant, wrong) in [
+        (false, false, true, false, true),
+        (true, false, true, false, false),
+        (true, true, true, false, false),
+        (false, false, false, false, false),
+        (false, false, true, true, false),
+    ] {
+        let f = Frame::zeroed();
+        if meant {
+            shared(f.ptr());
+        }
+        run(2, &[map(1, &f, true)]);
+        enter(2, 7);
+        leave(2);
+        let other = Frame::zeroed();
+        forked(2, [if held { f.index() } else { other.index() }]);
+        if protected {
+            run(2, &[[10, 1 << 12, 4096, 1, 0, 0, 0, 0]]);
+        }
+        if again {
+            run(2, &[[10, 1 << 12, 4096, 3, 0, 0, 0, 0]]);
+        }
+        let what = format!("protected {protected}, written again {again}, held {held}, shared {meant}");
+        assert_eq!(stops(|| enter(2, 7)), wrong, "{what}");
+        leave(2);
+        // Judged once, at the first entry after the fork.
+        assert!(!stops(|| enter(2, 7)), "{what}, the second time");
+        leave(2);
+        gone(2);
+        drop(other);
+    }
     assert!(is_empty());
 }

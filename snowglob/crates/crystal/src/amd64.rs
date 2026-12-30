@@ -414,7 +414,7 @@ pub fn put_owner(s: &Stat, mode: u32, mut w: impl FnMut(usize, &[u8])) {
 pub fn cpuinfo(n: usize) -> String {
     let flags = "fpu tsc cx8 cmov mmx fxsr sse sse2 syscall nx lm constant_tsc pni ssse3 cx16 sse4_1 sse4_2 popcnt avx avx2";
     let one = |i| {
-        let id = format!("processor\t: {i}\nvendor_id\t: GenuineIntel\nmodel name\t: mote\n");
+        let id = format!("processor\t: {i}\nvendor_id\t: GenuineIntel\nmodel name\t: snowglob\n");
         format!("{id}physical id\t: 0\nsiblings\t: {n}\ncore id\t\t: {i}\ncpu cores\t: {n}\nflags\t\t: {flags}\n\n")
     };
     (0..n).map(one).collect()

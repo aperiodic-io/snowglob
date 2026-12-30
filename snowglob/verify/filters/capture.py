@@ -191,7 +191,7 @@ def run(multi):
     env = {"PATH": os.environ["PATH"], "HOME": str(w)}
     # Without `--multi` there are no tenants.
     add = subprocess.run([snowglob, "keys", "add", "x", "--data", str(data), *(["--tenant", "one"] if multi else [])], env=env, capture_output=True, text=True, check=True).stdout
-    key = re.search(r"mote_\w+|[\w-]{24,}", add)[0]
+    key = re.search(r"(?:sg|mote)_\w+|[\w-]{24,}", add)[0]
     registry = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
     registry.daemon_threads, registry.asked, registry.over = True, threading.Event(), threading.Event()
     threading.Thread(target=registry.serve_forever, daemon=True).start()
