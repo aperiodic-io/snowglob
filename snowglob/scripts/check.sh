@@ -284,8 +284,8 @@ memory() { # one customer against the memory of all, in a control group as the h
     # And with many tenants, if the front doesn't split the host among them (crates/base-sched/src/split.rs). Ends processes in two runs of two.
     cargo build --locked -j "$J" --release --target-dir target/hostile -p snowglob-base-server --features hostile --bin snowglob || return 1
     # It must fail for that reason, not for another.
-    if ! PK_NOSPLIT=1 packaging/memory.py target/hostile/release/snowglob --multi --tenants 8 --machines 48 --times 2 | tee /dev/stderr |
-        grep -q "Linux had to end nobody .*FAILED"; then
+    if ! grep -q "Linux had to end nobody .*FAILED" < <(PK_NOSPLIT=1 packaging/memory.py target/hostile/release/snowglob --multi --tenants 8 \
+        --machines 48 --times 2 | tee /dev/stderr); then
         echo "the control of the split did not fail: Linux ended nobody"
         rc=1
     fi
@@ -355,7 +355,7 @@ for s in ${only//,/ } ${skip//,/ }; do
         if listed "$only" "$s" || [ -z "$(git ls-files "$s" "*/$s")" ]; then echo "check: no file '$s' to skip" >&2; exit 2; fi
         continue ;;
     esac
-    printf '%s\n' "${names[@]}" | grep -qxF -- "$s" || { echo "check: no step '$s' in mode $mode (see --list)" >&2; exit 2; }
+    grep -qxF -- "$s" < <(printf '%s\n' "${names[@]}") || { echo "check: no step '$s' in mode $mode (see --list)" >&2; exit 2; }
 done
 
 # ---- scheduler ---------------------------------------------------------------------------------

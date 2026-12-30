@@ -137,7 +137,7 @@ block() {
 }
 wait_for() { # seconds, command...: until its output has the words $want
     local n=$1; shift
-    for _ in $(seq $((n * 5))); do "$@" 2>&1 | grep -qF "$want" && return; sleep 0.2; done
+    for _ in $(seq $((n * 5))); do grep -qF "$want" < <("$@" 2>&1) && return; sleep 0.2; done
     "$@"; echo "waited $n s for: $want"; return 1
 }
 
