@@ -666,6 +666,37 @@ mod tests {
             let _ = fs::remove_dir_all(d);
         }
     }
+    /// The same window, with the new name of a deferred rename unlinked before the open ends: create w, rename w to s, unlink s. On
+    /// the disk neither name is left. The unlink must come after the rename it undoes, not before the create.
+    #[test]
+    fn an_unlink_of_a_name_renamed_before_the_open_ends_is_not_lost() {
+        let dir = std::env::temp_dir().join(format!("snowglob-model-chain-{}", std::process::id()));
+        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
+        for d in [&dir, &base] {
+            let _ = fs::remove_dir_all(d);
+            fs::create_dir_all(d).unwrap();
+        }
+        let disk = Disk::new(Path::new("unused"), &dir, &base);
+        let (w, s) = (dir.join("w").to_str().unwrap().to_string(), dir.join("s").to_str().unwrap().to_string());
+        let mut b = vec![];
+        let a = note(&mut b, 4, 7, 0, w.len() as u64, w.as_bytes());
+        let mut body = Vec::new();
+        body.extend_from_slice(w.as_bytes());
+        body.extend_from_slice(s.as_bytes());
+        let r = note(&mut b, 5, 0, w.len() as u64, s.len() as u64, &body);
+        done(&mut b, r);
+        let u = note(&mut b, 6, 0, 0, s.len() as u64, s.as_bytes());
+        done(&mut b, u);
+        done(&mut b, a);
+        disk.f.write_all_at(&b, PG).unwrap();
+        disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
+        disk.model().unwrap().after(Lost::Nothing, &after);
+        assert!(!after.join("w").exists() && !after.join("s").exists(), "the model keeps a name that was unlinked");
+        drop(disk);
+        for d in [&dir, &base, &after] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
     /// A flush of the directory noted while a rename is deferred with a create covers the rename: the real rename was already done.
     /// The new name itself is not covered until the open ends (a_flush_before_the_open_ends_does_not_keep_the_name).
     #[test]
