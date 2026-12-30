@@ -819,7 +819,7 @@ pub fn pull(
 ) -> Result<snowglob_mold::Image, String> {
     let req = request(image, auth, known, size_mib, room_mib, data)?;
     let r = pulled(&req).map_err(|e| match (e, snowglob_mold::Reference::parse(image)) {
-        (e @ snowglob_mold::Error::Policy(_), Ok(r)) if !req.net.allow_private => {
+        (e @ snowglob_mold::Error::Policy(_), Ok(r)) if !req.net.allow_private && !req.net.private_origins.contains(&r.registry) => {
             format!("{e}. If {0} is a registry you trust, the operator allows it with: snowglob registry add {0}", r.registry)
         }
         (e, _) => said(e, size_mib, data),

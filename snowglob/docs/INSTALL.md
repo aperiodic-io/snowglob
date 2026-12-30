@@ -162,7 +162,9 @@ docker save myteam/app:1 | ./snowglob image load -            # or: ./snowglob i
   `"size_mib": 8192`. While a template is made it needs twice the unpacked size and the layers on the disk of the data directory.
 
 **A registry of your own** is named once, by whoever runs the server. Until then snowglob refuses to visit private addresses,
-because clients choose the images. The password or token comes from standard input:
+because clients choose the images. Only the hosts you add may be at such addresses: where a registry sends a pull, to its
+blobs or its token server, is judged as any other place, unless you add that host too. The password or token comes from
+standard input:
 
 <!-- try: registry -->
 ```sh
