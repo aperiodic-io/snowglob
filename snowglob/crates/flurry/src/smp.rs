@@ -706,6 +706,8 @@ pub struct Smp<M: System> {
     /// Threads of the host that wait for the lock.
     host_waits: AtomicU32,
     lost: AtomicBool,
+    /// It was lost as a page of its image could not be read within the memory limit.
+    for_memory: AtomicBool,
     /// The machine comes with every call of `Cpus::run`, whose caller is CPU 0.
     hosted: bool,
     /// A CPU crashed: nobody goes on with the machine.
@@ -808,6 +810,7 @@ impl<M: System> Smp<M> {
             st: UnsafeCell::new(st),
             host_waits: AtomicU32::new(0),
             lost: Default::default(),
+            for_memory: Default::default(),
             hosted,
             wrecked: Default::default(),
             busy: Default::default(),
@@ -1143,6 +1146,10 @@ impl<M: System> Smp<M> {
             return false;
         }
         st.quit = true;
+        #[cfg(feature = "native")]
+        if snowglob_flake::cold::take_full() {
+            self.for_memory.store(true, Relaxed);
+        }
         self.lost.store(true, Relaxed);
         // Also what the same turn at the lock has just put there for the host.
         drop(st.m.events());
@@ -1150,6 +1157,13 @@ impl<M: System> Smp<M> {
         self.bells.iter().for_each(Bell::ring);
         self.host.ring();
         true
+    }
+    /// Why it was lost, for whoever is told: the words of `Hub` for memory, if that was it.
+    fn why_lost(&self) -> &'static str {
+        match self.for_memory.load(Relaxed) {
+            true => "out of memory of this server: a page of its image is on the disk, and the memory limit was reached while it waited for room",
+            false => "a page of the machine could not be read",
+        }
     }
     /// The machine has ended because something of it could not be read.
     pub fn lost(&self) -> bool {
@@ -1357,6 +1371,9 @@ impl<M: System> Smp<M> {
         behind: &mut Behind,
         leave: bool,
     ) -> Next {
+        // Only the lock of this machine is held here: a page of an image may wait for room at the limit (`cold::set_patience`).
+        #[cfg(feature = "native")]
+        let _guest = snowglob_flake::cold::Guest::enter();
         Self::tick(st);
         st.idle &= !(1 << i);
         if st.keeper.is_some_and(|k| k.0 == i) {
@@ -1682,7 +1699,7 @@ impl<M: System> Smp<M> {
                 self.section(st, 0, &mut me, &mut regs, std::mem::take(&mut stopped), &mut behind, false)
             };
             if self.unread(st) || self.lost() {
-                resume_unwind(Box::new("a page of the machine could not be read"));
+                resume_unwind(Box::new(self.why_lost()));
             }
             match &next {
                 Next::Enter(r, _) => {

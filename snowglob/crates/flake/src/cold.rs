@@ -50,6 +50,62 @@ pub fn set_most(frames: usize) {
     MOST.store(frames, Relaxed);
 }
 
+/// How long a thread that runs a guest waits at the limit for room before a page of an image counts as unreadable, ms. 0: not at all.
+/// The server sets it: behind a front the limit grows in steps, as a tenant holds more, and a burst of reads would end the machine
+/// before the next step. Others, who may hold locks of more than one machine, never wait.
+pub fn set_patience(ms: u64) {
+    PATIENCE.store(ms, Relaxed);
+}
+static PATIENCE: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// How many `Guest`s this thread holds, and whether it gave a page up for memory.
+    static GUEST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// While it lives, this thread runs a guest, with no lock of more than its machine: it may wait at the limit (`set_patience`).
+pub struct Guest(std::marker::PhantomData<*const ()>);
+impl Guest {
+    pub fn enter() -> Guest {
+        // What a thread gave up before it ran a guest is not this guest's (review 3): a hub thread that is CPU 0 of a machine.
+        if GUEST.with(|g| g.replace(g.get() + 1)) == 0 {
+            FULL.with(|f| f.set(false));
+        }
+        Guest(std::marker::PhantomData)
+    }
+}
+impl Drop for Guest {
+    fn drop(&mut self) {
+        GUEST.with(|g| g.set(g.get() - 1));
+    }
+}
+/// Whether this thread gave a page up since it last asked, as the limit was reached: the machine ends for want of memory, and says so.
+pub fn take_full() -> bool {
+    FULL.with(|f| f.replace(false))
+}
+/// At the limit, with a page of an image to read: whether there is room before patience ends. Only a guest waits, and without a lock of
+/// ours or a claim of the page: who wants the same one meanwhile, perhaps a thread with locks of more than one machine, reads it or
+/// gives up at once, as without patience (review 3).
+fn room_comes(full: impl Fn() -> bool) -> bool {
+    if !may_wait() {
+        return false;
+    }
+    let ms = PATIENCE.load(Relaxed);
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    while std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        if !full() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether this thread runs a guest and may wait at the limit.
+fn may_wait() -> bool {
+    static NO: OnceLock<bool> = OnceLock::new();
+    // The control of a test (PK_NOREADWAIT=1): given up at once, as before.
+    PATIENCE.load(Relaxed) > 0 && GUEST.with(|g| g.get()) > 0 && !*NO.get_or_init(|| crate::switch("PK_NOREADWAIT").is_ok())
+}
 fn bits() -> &'static [AtomicU64] {
     static B: OnceLock<Vec<AtomicU64>> = OnceLock::new();
     // Zeroes from the host: only what is used costs memory.
@@ -101,19 +157,33 @@ impl Drop for Here<'_> {
 /// Reads it in. An error: it is as it was, and has no memory.
 #[cold]
 pub(super) fn warm(i: u32) -> Result<(), Unread> {
-    let mut w = ON_ITS_WAY.lock().unwrap_or_else(|e| e.into_inner());
-    while w.contains(&i) {
-        w = ARRIVED.wait(w).unwrap_or_else(|e| e.into_inner());
-    }
-    // Perhaps somebody else was first. If they could not read it, we try ourselves, and are told as well.
-    let place = find(&open(i), i);
-    let Some((from, key)) = place else { return Ok(()) };
-    w.push(i);
-    drop(w);
+    let mut waited = false;
+    let (from, key, full) = loop {
+        let mut w = ON_ITS_WAY.lock().unwrap_or_else(|e| e.into_inner());
+        while w.contains(&i) {
+            w = ARRIVED.wait(w).unwrap_or_else(|e| e.into_inner());
+        }
+        // Perhaps somebody else was first. If they could not read it, we try ourselves, and are told as well.
+        let place = find(&open(i), i);
+        let Some((from, key)) = place else { return Ok(()) };
+        let at_limit = || from.of().is_none() && super::resident() >= MOST.load(Relaxed);
+        // A guest waits for room once, before it claims the page, and then looks again from the start: meanwhile another may have
+        // read it, and where it was is then no more.
+        if !waited && at_limit() && may_wait() {
+            drop(w);
+            waited = true;
+            room_comes(at_limit);
+            continue;
+        }
+        w.push(i);
+        drop(w);
+        let full = at_limit();
+        break (from, key, full);
+    };
     let one = [i];
     let here = Here(&one);
-    let full = from.of().is_none() && super::resident() >= MOST.load(Relaxed);
     if full {
+        FULL.with(|f| f.set(true));
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| eprintln!("snowglob: the memory limit is reached: pages of images that are on the disk are not read any more"));
     }

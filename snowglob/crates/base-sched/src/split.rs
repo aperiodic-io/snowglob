@@ -41,8 +41,11 @@ pub fn budget(total: u64, reserve: u64, front: u64, left: Option<u64>, said: &[u
 /// (`--tenant-mib`); the budget is filled from the smallest wish up: whoever asks for no more than an even part gets it, and those who
 /// ask for more share the rest evenly. So a tenant that holds little can always have a little more, and when the budget is used up
 /// those that hold the most get less than they hold, and give back by their own judgement, as room.rs has it.
-pub fn limits(budget: u64, said: &[u64], cap: u64, grow: u64) -> Vec<u64> {
-    let want: Vec<u64> = said.iter().map(|&s| s.min(cap).saturating_add(grow).min(cap)).collect();
+/// `floor`: what admission promised each (`admits`), which reading pages of an image needs before a worker holds anything.
+pub fn limits(budget: u64, said: &[u64], cap: u64, grow: u64, floor: u64) -> Vec<u64> {
+    // Whoever asks for less than the floor gets it all the same: from the smallest up, each gets the floor while the rest of the
+    // budget is at least the floor for each that is left, as admission kept it.
+    let want: Vec<u64> = said.iter().map(|&s| s.min(cap).saturating_add(grow).max(floor).min(cap)).collect();
     let mut order: Vec<usize> = (0..want.len()).collect();
     order.sort_by_key(|&i| want[i]);
     let (mut left, mut out) = (budget, vec![0; want.len()]);
@@ -86,12 +89,31 @@ mod tests {
             let cap = 1 + rnd(4096 * MIB);
             let said: Vec<u64> = (0..n).map(|_| if rnd(10) == 0 { u64::MAX - rnd(9) } else { rnd(2 * cap) }).collect();
             let (b, grow) = (rnd(8192 * MIB), rnd(128 * MIB));
-            let l = limits(b, &said, cap, grow);
+            let l = limits(b, &said, cap, grow, 0);
             assert!(l.iter().sum::<u64>() <= b, "{b} {said:?} {cap}: {l:?}");
             for (l, s) in l.iter().zip(&said) {
                 let want = s.min(&cap).saturating_add(grow).min(cap);
                 assert!(*l <= want && (want > b / n as u64 || *l == want), "{b} {said:?} {cap} {grow}: {l} of {want}");
             }
+        }
+    }
+    /// Admission let each in only if each could have the floor: so each gets it, whatever it holds or says, taken from the headroom of
+    /// others, and the limits together stay within the budget. A new tenant holds almost nothing, and was given 64 MiB, of which the
+    /// pages of its image could have 20 while its template was made: it was never made (30 December 2026).
+    #[test]
+    fn whoever_was_let_in_gets_the_floor() {
+        let mut rnd = rnd();
+        for _ in 0..100_000 {
+            let n = 1 + rnd(20) as usize;
+            let cap = 1 + rnd(4096 * MIB);
+            let floor = rnd(cap);
+            let said: Vec<u64> = (0..n).map(|_| if rnd(10) == 0 { u64::MAX - rnd(9) } else { rnd(2 * cap) }).collect();
+            let grow = rnd(128 * MIB);
+            let b = floor * n as u64 + rnd(4096 * MIB);
+            assert!(admits(b, n - 1, floor));
+            let l = limits(b, &said, cap, grow, floor);
+            assert!(l.iter().sum::<u64>() <= b, "{b} {said:?} {cap}: {l:?}");
+            assert!(l.iter().all(|&x| x >= floor), "floor {floor} of {b} for {n}, {said:?} {cap} {grow}: {l:?}");
         }
     }
     /// Six that fill all and a neighbour that holds little: the neighbour gets what it asks for, and the six share the rest, less than
@@ -102,7 +124,7 @@ mod tests {
         let mut said = vec![200 * MIB; 6];
         said.push(130 * MIB);
         let b = 1368 * MIB;
-        let l = limits(b, &said, cap, grow);
+        let l = limits(b, &said, cap, grow, 0);
         assert_eq!(l[6], 194 * MIB);
         assert!(l[..6].iter().all(|&x| x.abs_diff(l[0]) <= 1 && x < 200 * MIB), "{l:?}");
         assert!(l.iter().sum::<u64>() <= b);
@@ -118,7 +140,7 @@ mod tests {
         for left in [None, Some(400 * MIB), Some(0), Some(u64::MAX)] {
             let lb = budget(total, reserve, front, left, &liar, cap);
             assert!(lb <= total - reserve - front, "{left:?}: {lb}");
-            assert!(limits(lb, &liar, cap, 64 * MIB).iter().sum::<u64>() <= lb);
+            assert!(limits(lb, &liar, cap, 64 * MIB, 0).iter().sum::<u64>() <= lb);
         }
         assert_eq!(budget(total, reserve, front, Some(100 * MIB), &honest, cap), 9 * 120 * MIB);
         assert_eq!(budget(total, reserve, front, Some(1500 * MIB), &honest, cap), total - reserve - front);

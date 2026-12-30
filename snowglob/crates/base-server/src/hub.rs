@@ -381,7 +381,13 @@ impl Hub {
                 }
             }
         })?;
-        hub.room.start(hub.most_read())?;
+        // Behind a front the limit grows in steps as this tenant holds more: a guest that reads pages of an image waits for the next one.
+        #[cfg(feature = "native")]
+        if hub.cfg.behind_front {
+            snowglob_flake::cold::set_patience(READ_PATIENCE_MS);
+        }
+        let h = Arc::downgrade(&hub);
+        hub.room.start(move || h.upgrade().map_or(0, |h| h.most_read()))?;
         hub.net.start(&hub)?;
         if let Some(o) = &hub.cfg.outbound {
             o.start(&hub)?;
@@ -462,7 +468,7 @@ impl Hub {
     /// Reading the files of a large image takes memory too, and is charged to nobody. It ends before the limit, at which all others would be
     /// stopped: only machines of large images notice. `Room` ends it earlier where the host has less.
     fn most_read(&self) -> u64 {
-        (self.cfg.tenant_kib / 8 * 7).saturating_sub(self.sockets())
+        read_most(self.cfg.tenant_kib, self.given.load(Relaxed), self.sockets())
     }
     /// Buffers of the host's kernel for connections of one tenant: 96 to the outside and 96 to services, up to 1 MiB each.
     fn sockets(&self) -> u64 {
@@ -814,7 +820,10 @@ impl Hub {
         }
         g.remove(&cell.name);
         drop(g);
-        if cell.durable {
+        // The control of a crash without its record (PK_CRASHNOREC=record) leaves the file too: without a durable record of the
+        // deletion nothing may be erased, and erasing it all the same hid the missing record from the check after a restart.
+        let planted = snowglob_flake::switch("PK_CRASHNOREC").is_ok_and(|h| h == "record");
+        if cell.durable && !planted {
             let c = cell.clone();
             self.defer(move |h| h.erase(&c));
         }
@@ -922,6 +931,21 @@ impl Hub {
     }
 }
 
+/// How long a guest waits at the limit for room for a page of an image, behind a front: the front gives more every 20 ms as a tenant holds
+/// more, and `Room` looks every second.
+const READ_PATIENCE_MS: u64 = 3000;
+/// KiB in frames up to which the files of a large image may be read, less the host kernel's buffers for connections: 7/8 of the limit,
+/// so that it ends before the limit at which all others would be stopped. Behind a front the limit is what the front gives, a part of the
+/// host, which changes: with `--tenant-mib` alone 8 tenants of 1.5 GiB could each read 672 MiB of pages that count on nobody. That part
+/// is the whole of it: it is at least the floor (`split::limits`), and grows only as this tenant holds more.
+fn read_most(tenant: u64, given: u64, sockets: u64) -> u64 {
+    match given < tenant {
+        true => given,
+        false => tenant / 8 * 7,
+    }
+    .saturating_sub(sockets)
+}
+
 /// Bytes that may wait in memory for the disk, of a part of `kib`: a sixteenth, as two batches of it may be there, the one that is
 /// written and the next.
 fn waiting(kib: u64) -> usize {
@@ -932,6 +956,14 @@ fn waiting(kib: u64) -> usize {
 mod tests {
     use super::*;
 
+    /// A worker reads no more pages of images than its part, which the front gives; without a front, 7/8 of its limit.
+    #[test]
+    fn pages_of_images_stay_within_what_the_front_gives() {
+        assert_eq!(read_most(768 << 10, 150 << 10, 0), 150 << 10);
+        assert_eq!(read_most(768 << 10, 150 << 10, 192 << 10), 0);
+        assert_eq!(read_most(8 << 20, u64::MAX, 0), 7 << 20);
+        assert_eq!(read_most(100 << 10, 1 << 40, 0), (100 << 10) / 8 * 7);
+    }
     /// With eight tenants in 1.5 GiB a part is 150 MiB, and 9 MiB of it may wait: two batches are an eighth.
     #[test]
     fn what_may_wait_is_a_sixteenth_of_the_part() {
