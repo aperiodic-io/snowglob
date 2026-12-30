@@ -1097,3 +1097,19 @@ fn tenants_have_their_own_processes() {
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(exec(&mut connect(&kb), "same", "cat /work/f").unwrap().1, "from-bolt");
 }
+/// Keys that an older version kept in the tenant's directory, where the front could read the tenant's data too, count after the
+/// server is started again: it moves them apart (`keys_of`) before the front is confined, and nothing is left beside the data.
+#[test]
+fn keys_kept_beside_a_tenants_data_count_after_a_start() {
+    let mut s = Server::new("older-keys", "multi");
+    let k = tenant(&s, "acme");
+    s.crash();
+    let d = snowglob_base_server::front::tenant_dir(&s.dir, "acme");
+    let new = snowglob_base_edge::front::keys_of(&d, "acme");
+    std::fs::rename(&new, d.join("keys.json")).unwrap();
+    std::fs::remove_dir_all(new.parent().unwrap()).unwrap();
+    s.restart();
+    let ask = |k: &str| get(s.port, "/v1/sessions", &format!("Authorization: Bearer {k}\r\n"));
+    assert!(ask(&k).starts_with("HTTP/1.1 200 "), "the key of an older version");
+    assert!(new.is_file() && !d.join("keys.json").exists(), "the key file is apart from the tenant's data");
+}

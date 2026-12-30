@@ -394,8 +394,10 @@ to the console does not. Closed idle connections are normal: open a new one.
 
 ## Several tenants
 
-`snowglob serve --multi` runs one process per tenant, each with its own directory, keys, log and limits, below
-`DATA/tenants/<name>`. `snowglob keys --tenant NAME add LABEL` makes a key; a running server notices it.
+`snowglob serve --multi` runs one process per tenant, each with its own directory, log and limits, below
+`DATA/tenants/<name>`, and its keys apart from them, in `DATA/keys/<name>`: the front, which finds the tenant of a key, may read
+those and nothing of the tenants' data. A key file that an older version kept in the tenant's directory is moved there when the
+server starts. `snowglob keys --tenant NAME add LABEL` makes a key; a running server notices it.
 Run by root, it goes on as the owner of `DATA`, so the files stay the server's.
 A connection belongs to the tenant of its first request. A key of another tenant on the same connection
 gets 421; repeat the request on a new connection.

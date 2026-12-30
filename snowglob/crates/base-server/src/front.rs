@@ -400,9 +400,13 @@ pub(crate) fn ourselves() -> Vec<PathBuf> {
 pub(crate) fn confine_front(root: &Path, lax: bool) -> io::Result<()> {
     // Its servers are older, so it can't end them: it has no call for that anyway.
     crate::sandbox::only_our_own();
-    // It looks for keys there and writes nothing. That it can read the rest of the tenants' directories too is no use to it: Landlock knows
-    // no rule for all files of one name.
-    crate::serve::restrict(crate::sandbox::Role::Front, &[], &[&root.join("tenants")], &[], lax)
+    // It looks for keys there and writes nothing. Only there: a tenant's keys are apart from its data (`keys_of`).
+    // The control of a test (PK_FRONTDATA=1): the whole of the tenants' directories, data and all, as before.
+    let keys = match snowglob_flake::switch("PK_FRONTDATA").is_ok() {
+        true => root.join("tenants"),
+        false => snowglob_base_edge::front::keys_dir(root),
+    };
+    crate::serve::restrict(crate::sandbox::Role::Front, &[], &[&keys], &[], lax)
 }
 
 /// The number after `name` among the arguments for workers.
@@ -424,6 +428,13 @@ pub fn run(
         eprintln!("snowglob: {}", crate::check::NO_SCOPE);
     }
     std::fs::create_dir_all(root.join("tenants"))?;
+    // Keys that an older version kept beside a tenant's data go apart from it, while we may still read and write both.
+    std::fs::create_dir_all(snowglob_base_edge::front::keys_dir(&root))?;
+    for e in std::fs::read_dir(root.join("tenants"))?.flatten() {
+        if let Some(t) = e.file_name().to_str().filter(|t| snowglob_base_edge::api::valid_name(t)) {
+            snowglob_base_edge::front::move_keys(&tenant_dir(&root, t), t)?;
+        }
+    }
     // Workers must know the port, so that no rule opens it to guests.
     let l = crate::serve::listen(listen)?;
     args.extend(["--listen".into(), l.local_addr()?.to_string()]);
@@ -697,6 +708,16 @@ mod tests {
     }
     /// The front listens to anybody, and the starter to the front. Each gets by with less than a server: the front writes nothing and reaches
     /// nobody, and the starter runs our program and no other, least of all one that lies among the operator's rules.
+    /// The control of the test below: with the rule of before (PK_FRONTDATA=1), the front reads a tenant's data, and the test notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_front_that_reads_the_tenants_data_is_noticed() {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "front::tests::the_front_and_the_starter_may_do_only_their_work", "--nocapture", "--test-threads=1"]);
+        let o = c.env("PK_FRONTDATA", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && said.contains("the front reads a tenant's data"), "{said}");
+    }
     #[test]
     fn the_front_and_the_starter_may_do_only_their_work() {
         if !alone_here("the_front_and_the_starter_may_do_only_their_work") {
@@ -709,10 +730,14 @@ mod tests {
         for d in [&tenant, &net, &root.join("network/acme")] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let (keys, log) = (tenant.join("keys.json"), root.join("network/acme/log"));
+        let (keys, log) = (snowglob_base_edge::front::keys_of(&tenant, "acme"), root.join("network/acme/log"));
+        std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
         let tool = net.join("tool");
         std::fs::write(&keys, "{}").unwrap();
         std::fs::write(&log, "names that a guest asked for").unwrap();
+        // What a tenant keeps beside its keys: its sessions, templates and log.
+        let data = tenant.join("sessions.log");
+        std::fs::write(&data, "what a tenant's machines wrote").unwrap();
         std::fs::copy("/bin/false", &tool).unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -731,11 +756,13 @@ mod tests {
             };
             false
         };
-        let front: [(&str, i32, Try, bool); 7] = [
+        let front: [(&str, i32, Try, bool); 9] = [
             ("reads the keys", 1, &|| read(&keys), true),
-            ("lists the tenants", 1, &|| std::fs::read_dir(root.join("tenants")).is_ok(), true),
+            ("reads a tenant's data", 1, &|| read(&data), false),
+            ("lists the tenants' keys", 1, &|| std::fs::read_dir(snowglob_base_edge::front::keys_dir(&root)).is_ok(), true),
+            ("lists the tenants' data", 1, &|| std::fs::read_dir(root.join("tenants")).is_ok(), false),
             ("writes a key file", 1, &|| std::fs::File::options().append(true).open(&keys).is_ok(), false),
-            ("makes a file", 1, &|| std::fs::write(tenant.join("new"), "").is_ok(), false),
+            ("makes a file", 1, &|| std::fs::write(keys.with_file_name("new"), "").is_ok(), false),
             ("deletes a file", 1, &|| std::fs::remove_file(&keys).is_ok(), false),
             ("reads a broker's log", 1, &|| read(&log), false),
             ("connects to a service", 4, &|| std::net::TcpStream::connect(to).is_ok(), false),

@@ -31,6 +31,47 @@ const SLOW: &[u8] = b"HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConne
 pub fn tenant_dir(root: &Path, tenant: &str) -> PathBuf {
     root.join("tenants").join(tenant)
 }
+/// Where a tenant's keys are below the data directory of a server with several tenants: a directory of their own, apart from its data,
+/// so that the front, which reads the keys of all tenants, can read nothing else of theirs. Landlock knows no rule for all files of one
+/// name, and tenants come and go while the front runs, so only a directory for all of them can be given to it.
+pub fn keys_dir(root: &Path) -> PathBuf {
+    root.join("keys")
+}
+/// The key file of the server whose data is in `data`: in `keys_dir` for a tenant's (`tenant_dir`), beside its data otherwise.
+pub fn keys_of(data: &Path, tenant: &str) -> PathBuf {
+    match (data.file_name(), data.parent()) {
+        (Some(n), Some(t)) if n == tenant && t.file_name().is_some_and(|t| t == "tenants") => match t.parent() {
+            Some(root) => keys_dir(root).join(tenant).join("keys.json"),
+            None => data.join("keys.json"),
+        },
+        _ => data.join("keys.json"),
+    }
+}
+/// A key file that an older version kept beside a tenant's data goes to `keys_of` once: written whole there first, then taken away here.
+/// A crash between the two leaves both, and the new one counts.
+pub fn move_keys(data: &Path, tenant: &str) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (old, new) = (data.join("keys.json"), keys_of(data, tenant));
+    if old == new || new.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    let b = match std::fs::read(&old) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let dir = new.parent().ok_or_else(|| io::Error::other("a key file without a directory"))?;
+    std::fs::create_dir_all(dir)?;
+    let tmp = new.with_extension("moving");
+    let mut f = std::fs::File::options().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    f.write_all(&b)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, &new)?;
+    std::fs::File::open(dir)?.sync_all()?;
+    std::fs::remove_file(&old)?;
+    let _ = std::fs::remove_file(old.with_extension("lock"));
+    Ok(())
+}
 
 /// What a worker reads from its link before anything else, and a cookie ends with.
 pub const TAG: usize = 64;
@@ -87,8 +128,10 @@ impl Keys {
         self.looked.fetch_add(1, Relaxed);
         // Before the first look at the file: what others saw until here can't be newer.
         let times = lock(&self.known).times.get(tenant).copied().unwrap_or(0);
-        let f = tenant_dir(&self.root, tenant).join("keys.json");
-        let now = std::fs::symlink_metadata(&f).ok().filter(|m| m.is_file()).and_then(|m| mark_of(&m));
+        let f = keys_dir(&self.root).join(tenant).join("keys.json");
+        // A tenant whose directory was taken away is gone, with its keys, which are kept apart from it (`keys_of`).
+        let there = std::fs::symlink_metadata(tenant_dir(&self.root, tenant)).is_ok_and(|m| m.is_dir());
+        let now = std::fs::symlink_metadata(&f).ok().filter(|m| there && m.is_file()).and_then(|m| mark_of(&m));
         if lock(&self.known).files.get(tenant).map(|f| &f.0) == now.as_ref() {
             return None;
         }
@@ -140,7 +183,7 @@ impl Keys {
         if t < *due {
             return;
         }
-        for e in std::fs::read_dir(self.root.join("tenants")).into_iter().flatten().flatten() {
+        for e in std::fs::read_dir(keys_dir(&self.root)).into_iter().flatten().flatten() {
             if let Some(n) = e.file_name().to_str().filter(|n| crate::api::valid_name(n)) {
                 self.read(n);
             }
@@ -332,14 +375,36 @@ mod tests {
     use super::*;
     use crate::http::first;
     /// `n` tenants with a key file each, below a directory of its own.
+    /// A tenant's keys are apart from its data, and a key file of an older version, beside the data, goes there once, whole.
+    #[test]
+    fn a_tenants_keys_are_apart_from_its_data() {
+        let root = std::env::temp_dir().join(format!("snowglob-front-apart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let d = tenant_dir(&root, "acme");
+        assert_eq!(keys_of(&d, "acme"), root.join("keys/acme/keys.json"));
+        // A server of one tenant, and a directory that is not that tenant's, keep the file beside the data.
+        assert_eq!(keys_of(&root, "local"), root.join("keys.json"));
+        assert_eq!(keys_of(&d, "other"), d.join("keys.json"));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("keys.json"), "older").unwrap();
+        move_keys(&d, "acme").unwrap();
+        assert_eq!(std::fs::read_to_string(keys_of(&d, "acme")).unwrap(), "older");
+        assert!(!d.join("keys.json").exists(), "the old file stays beside the data");
+        // Once there, a file beside the data (a crash after the copy) is not taken over the one that counts.
+        std::fs::write(d.join("keys.json"), "stale").unwrap();
+        move_keys(&d, "acme").unwrap();
+        assert_eq!(std::fs::read_to_string(keys_of(&d, "acme")).unwrap(), "older");
+        let _ = std::fs::remove_dir_all(&root);
+    }
     fn tenants(name: &str, n: usize) -> PathBuf {
         let root = std::env::temp_dir().join(format!("snowglob-front-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for i in 0..n {
-            let d = tenant_dir(&root, &format!("t{i}"));
+            let (t, d) = (format!("t{i}"), tenant_dir(&root, &format!("t{i}")));
+            std::fs::create_dir_all(keys_of(&d, &t).parent().unwrap()).unwrap();
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(
-                d.join("keys.json"),
+                keys_of(&d, &t),
                 format!(
                     "{{\"keys\":[{{\"sha256\":\"{}\",\"active\":true,\"tenant\":\"t{i}\"}}]}}",
                     hex(&sha256(format!("mote_{i:048x}").as_bytes()))
@@ -353,7 +418,7 @@ mod tests {
     #[test]
     fn an_old_look_brings_no_revoked_key_back() {
         let root = tenants("old-look", 1);
-        let (k, file) = (Keys::new(root.clone()), tenant_dir(&root, "t0").join("keys.json"));
+        let (k, file) = (Keys::new(root.clone()), keys_of(&tenant_dir(&root, "t0"), "t0"));
         let key = format!("mote_{:048x}", 0);
         for known in [false, true] {
             if known {
@@ -397,7 +462,7 @@ mod tests {
         assert!(all(before) <= 2000);
         // Those that are good are known, also without a name in them, and end with their file.
         assert_eq!(k.tenant_of(&format!("mote_{:048x}", 17)).as_deref(), Some("t17"));
-        std::fs::remove_file(tenant_dir(&root, "t17").join("keys.json")).unwrap();
+        std::fs::remove_file(keys_of(&tenant_dir(&root, "t17"), "t17")).unwrap();
         assert_eq!(k.tenant_of(&format!("mote_{:048x}", 17)), None);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -405,7 +470,7 @@ mod tests {
     #[test]
     fn only_a_plain_key_file_of_a_sensible_size_counts() {
         let root = tenants("plain", 2);
-        let (mine, other) = (tenant_dir(&root, "t0").join("keys.json"), tenant_dir(&root, "t1").join("keys.json"));
+        let (mine, other) = (keys_of(&tenant_dir(&root, "t0"), "t0"), keys_of(&tenant_dir(&root, "t1"), "t1"));
         std::fs::remove_file(&mine).unwrap();
         std::os::unix::fs::symlink(&other, &mine).unwrap();
         let k = Keys::new(root.clone());
@@ -430,7 +495,7 @@ mod tests {
     #[test]
     fn a_key_of_another_tenant_in_a_file_does_not_count() {
         let root = tenants("copied", 2);
-        let (mine, other) = (tenant_dir(&root, "t0").join("keys.json"), tenant_dir(&root, "t1").join("keys.json"));
+        let (mine, other) = (keys_of(&tenant_dir(&root, "t0"), "t0"), keys_of(&tenant_dir(&root, "t1"), "t1"));
         std::fs::write(&mine, std::fs::read(&other).unwrap()).unwrap();
         let k = Keys::new(root.clone());
         k.read("t0");
@@ -459,7 +524,7 @@ mod tests {
     #[test]
     fn a_key_that_names_its_tenant_goes_only_there() {
         let root = tenants("named", 2);
-        let mine = tenant_dir(&root, "t0").join("keys.json");
+        let mine = keys_of(&tenant_dir(&root, "t0"), "t0");
         let (named, plain) = (format!("mote_t1_{:048x}", 5), format!("mote_{:048x}", 6));
         let line = |k: &str| format!("{{\"sha256\":\"{}\",\"active\":true,\"tenant\":\"t0\"}}", hex(&sha256(k.as_bytes())));
         std::fs::write(&mine, format!("{{\"keys\":[{},{}]}}", line(&named), line(&plain))).unwrap();

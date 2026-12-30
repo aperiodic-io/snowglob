@@ -287,7 +287,13 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     let named = o.socket.as_ref().map(|p| Unix::new(p)).transpose()?;
     if o.sandbox {
         let dir = o.socket.as_ref().and_then(|p| p.parent()).map(PathBuf::from);
-        confine(&cfg, &dir.into_iter().collect::<Vec<_>>())?;
+        // A tenant's keys are apart from its data (`keys_of`), and it writes them.
+        let keys = cfg.data.as_deref().zip(o.worker.as_deref()).map(|(d, t)| snowglob_base_edge::front::keys_of(d, t));
+        let keys = keys.and_then(|k| k.parent().map(PathBuf::from)).filter(|k| Some(&**k) != cfg.data.as_deref());
+        if let Some(k) = &keys {
+            std::fs::create_dir_all(k)?;
+        }
+        confine(&cfg, &dir.into_iter().chain(keys).collect::<Vec<_>>())?;
     } else {
         reap_children();
     }
