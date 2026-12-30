@@ -9,7 +9,14 @@ mod log;
 /// Kill the server at random moments while clients write; everything acknowledged must be there
 /// afterwards, in order, with at most the one write in flight on top.
 fn crash_loop(name: &str, mode: &'static str, rounds: u32) {
-    let mut s = Server::new(name, mode);
+    crash_loop_looking(name, mode, rounds, &[], |_, _| ());
+}
+/// The same, with these variables for each server, and `look` sees the data directory after each restart.
+fn crash_loop_looking(name: &str, mode: &'static str, rounds: u32, env: &[(&str, &str)], mut look: impl FnMut(u32, &std::path::Path)) {
+    let more = |c: &mut std::process::Command| {
+        c.envs(env.iter().copied());
+    };
+    let mut s = Server::new_with(name, mode, more);
     const N: usize = 3;
     let acked: Vec<Arc<Mutex<u32>>> = (0..N).map(|_| Arc::default()).collect();
     let mut total = 0;
@@ -37,7 +44,7 @@ fn crash_loop(name: &str, mode: &'static str, rounds: u32) {
         std::thread::sleep(Duration::from_millis(20 + r[0] as u64));
         s.crash();
         ts.into_iter().for_each(|t| t.join().unwrap());
-        s.restart();
+        s.restart_with(more);
         let mut c = s.client();
         for (i, a) in acked.iter().enumerate() {
             let (_, got) = exec(&mut c, &format!("s{i}"), "cat /work/f").unwrap();
@@ -52,6 +59,7 @@ fn crash_loop(name: &str, mode: &'static str, rounds: u32) {
             );
             *a = got.len() as u32;
         }
+        look(round, &s.dir);
         total = acked.iter().map(|a| *a.lock().unwrap()).sum();
     }
     // A loop that never wrote anything would prove nothing.
@@ -75,6 +83,48 @@ fn kill_9_loses_nothing_delta() {
 #[test]
 fn kill_9_loses_nothing_acked() {
     crash_loop("acked", "acked", rounds());
+}
+/// The bytes of the log in `dir`, and where its oldest segment begins.
+fn wal_of(dir: &std::path::Path) -> (u64, u64) {
+    let segs: Vec<(u64, u64)> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let at = u64::from_str_radix(e.file_name().to_str()?.strip_prefix("wal-")?, 16).ok()?;
+            Some((at, e.metadata().map_or(0, |m| m.len())))
+        })
+        .collect();
+    (segs.iter().map(|s| s.1).sum(), segs.iter().map(|s| s.0).min().unwrap_or(0))
+}
+/// A server that is killed again and again, each time within a second of its start, must still cut its log. Before, the log was cut
+/// only after a second, and in a loop of 1000 kills it grew to 8.3 GB, which every start read into memory: each start took longer and
+/// more memory than the one before.
+#[test]
+fn a_server_killed_again_and_again_cuts_its_log() {
+    if let Err(e) = log_after_kills("acked-cut", &[]) {
+        panic!("{e}");
+    }
+}
+/// The control: with the first cut a second after the start, as before, the log grows.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_server_that_cuts_late_is_noticed() {
+    let e = log_after_kills("acked-late", &[("PK_CUTLATE", "1")]).expect_err("the control found nothing");
+    assert!(e.contains("the log grows from kill to kill"), "{e}");
+}
+/// 40 kills in acked mode, or SNOWGLOB_CRASH_ROUNDS if more. Each round adds some MiB to the log (6.5 on average in December 2026):
+/// in the second half its oldest segment must have moved, and the log stays below 16 MiB. Before, it began at 0 for ever and was at
+/// 254 MiB after the 40th start; with a cut at most every 20 ms in the first seconds, 1.2 to 5.6 MiB on average and 17 at most in
+/// 200 kills; as now, 0.6 on average and 2.7 at most.
+fn log_after_kills(name: &str, env: &[(&str, &str)]) -> Result<(), String> {
+    let (mut logs, n) = (vec![], rounds().max(40) as usize);
+    crash_loop_looking(name, "acked", n as u32, env, |_, dir| logs.push(wal_of(dir)));
+    let kib: Vec<u64> = logs.iter().map(|l| l.0 >> 10).collect();
+    eprintln!("{name}: log after each start, KiB: {kib:?}");
+    if logs[n / 2..].iter().all(|l| l.1 == logs[n / 2 - 1].1) || logs.iter().any(|l| l.0 > 16 << 20) {
+        return Err(format!("the log grows from kill to kill: {kib:?} KiB, the oldest at {:#x}", logs[n - 1].1));
+    }
+    Ok(())
 }
 #[test]
 fn kill_9_loses_nothing_delta_pages_kept() {
