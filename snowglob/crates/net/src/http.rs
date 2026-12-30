@@ -181,8 +181,8 @@ impl Request {
                 // Two parts of an answer could each hold a part of the key.
                 "range" | "if-range" | "request-range" => {}
                 n if n.starts_with("proxy-") => {}
-                // With these, some servers take another method or path than the one that was allowed.
-                "x-http-method-override" | "x-method-override" | "x-http-method" | "x-original-url" | "x-rewrite-url" if ruled => {
+                // With these, some servers take another method or path than the one that was allowed. Some read `_` as `-`.
+                n if ruled && OVERRIDES.contains(&&*n.replace('_', "-")) => {
                     return Err(Deny(403, "header that changes the method or path"));
                 }
                 // Some servers read `_` as `-`, and take whichever comes first.
@@ -484,6 +484,9 @@ pub fn reply(status: u16, why: &str) -> Vec<u8> {
         .into_bytes()
 }
 
+/// Headers by which some servers take another method or path than the request line's.
+const OVERRIDES: &[&str] = &["x-http-method-override", "x-method-override", "x-http-method", "x-original-url", "x-rewrite-url"];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,6 +624,9 @@ mod tests {
             "X-HTTP-Method: DELETE",
             "X-Original-URL: /v1/keys",
             "X-Rewrite-URL: /v1/keys",
+            // Servers that make variables of headers (CGI, Rack, PHP) read `_` as `-`.
+            "X_HTTP_Method_Override: DELETE",
+            "X_Original_URL: /v1/keys",
         ] {
             let q = format!("POST /v1/chat HTTP/1.1\r\nHost: api.example.com\r\n{h}\r\n\r\n");
             assert_eq!(go(&sec, &q).unwrap_err().0, 403, "{h}");

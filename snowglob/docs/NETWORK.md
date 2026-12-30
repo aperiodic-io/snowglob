@@ -333,7 +333,7 @@ guest ══ TLS, certificate from the tenant's own CA ══▶ broker ══ T
 | Ask for a placeholder to be filled in elsewhere, such as in a body stored under the guest's account | there is no substitution: one fixed header, nowhere else |
 | Request smuggling past `methods` and `paths` | the request is parsed strictly and *written anew*; both lengths, bare LF, folded lines, odd chunking are refused; one request per upstream connection |
 | Path tricks (`/v1/x/../admin`, `%2e`, `//`) | refused whenever `paths` is set |
-| Headers with which some servers take another method or path (`X-HTTP-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`) | refused whenever `methods` or `paths` is set |
+| Headers with which some servers take another method or path (`X-HTTP-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`, also with `_` for `-`) | refused whenever `methods` or `paths` is set |
 | Name the header in `Connection:` so that a proxy drops it, or send a look-alike (`X_Api_Key`) | hop-by-hop headers and look-alikes are removed |
 | Switch protocols (`Upgrade`, WebSocket) to leave the checked format | refused |
 | Session cookies as a second credential | `Set-Cookie` removed |
