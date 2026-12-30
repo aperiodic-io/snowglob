@@ -2,7 +2,8 @@
 # `./smoke.py` runs them on qemu-user or mote; see README.md.
 # `run` is given to `sh -c` in the image; `argv` replaces it for images without a shell.
 # `root` names an entry of roots.toml. `task = true`: part of the traced workloads of the demand matrix,
-# `software` is its row there.
+# `software` is its row there. `server_image` (linux/amd64): `smoke.py --on server` runs the test through the real server, in a
+# session of that image; `server_wheels` are downloaded by the host into /wheels first. In the night job `smoke`.
 
 [[test]]
 id = "python-basic"
@@ -93,6 +94,8 @@ expect = '''
 
 [[test]]
 id = "pip-install"
+server_image = "python:3.12-slim"
+server_wheels = ["six==1.17.0"]
 software = "pip install"
 root = "pysci"
 task = true
@@ -113,6 +116,7 @@ expect = '''
 
 [[test]]
 id = "node"
+server_image = "node:24-slim"
 software = "Node"
 root = "node"
 task = true
@@ -143,6 +147,7 @@ riscv64 1,2,3
 
 [[test]]
 id = "npm-install"
+server_image = "node:24-slim"
 software = "npm install"
 root = "node"
 task = true
@@ -322,6 +327,7 @@ musl
 
 [[test]]
 id = "git"
+server_image = "buildpack-deps:trixie-scm"
 software = "git"
 root = "bpd"
 task = true
@@ -827,4 +833,32 @@ run = '''script -qc "test -t 1 && stty -echo && stty -a | grep -oE 'speed [0-9]+
 expect = '''
 speed 38400
 -echo 
+'''
+
+[[test]]
+id = "pytest"
+software = "pytest"
+server_image = "python:3.12-slim"
+server_wheels = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.1"]
+run = '''
+pip install --quiet --no-index --find-links /wheels --target /tmp/t --root-user-action ignore --disable-pip-version-check pytest
+mkdir /tmp/p && cd /tmp/p && cat > test_a.py <<'P'
+import subprocess, pytest
+@pytest.fixture
+def f(tmp_path):
+    (tmp_path / "x").write_text("x")
+    return tmp_path / "x"
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_square(n):
+    assert n * n == n ** 2
+def test_fixture(f):
+    assert f.read_text() == "x" and subprocess.check_output(["cat", str(f)]) == b"x"
+@pytest.mark.xfail(strict=True)
+def test_known():
+    assert 0
+P
+PYTHONPATH=/tmp/t python3 -m pytest -q -p no:cacheprovider > o; r=$?
+tail -1 o | cut -d' ' -f1-4; exit $r'''
+expect = '''
+4 passed, 1 xfailed
 '''
