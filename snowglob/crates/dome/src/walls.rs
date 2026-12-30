@@ -255,7 +255,7 @@ mod tests {
             let (mut p, files) = ([0i32; 2], [(dir.as_path(), CHANGE)]);
             // SAFETY: a pipe, and a child that writes to it and ends without returning to the harness.
             unsafe {
-                assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
+                assert_eq!(libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC), 0);
                 let pid = fork();
                 if pid == 0 {
                     alarm(300);

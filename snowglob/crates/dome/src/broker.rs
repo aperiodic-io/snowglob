@@ -284,7 +284,7 @@ mod tests {
             // Read from outside: once confined it can't read the file in /proc itself, nor ask with capget, and a panic in the child
             // ended it with 0, as if nothing were left.
             let mut p = [0; 2];
-            assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
+            assert_eq!(libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC), 0);
             let pid = fork();
             if pid == 0 {
                 let ok = enter(&dir).is_ok();
