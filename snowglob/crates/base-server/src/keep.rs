@@ -827,7 +827,9 @@ impl Files {
         for (sid, why) in failed.into_inner().unwrap() {
             let c = &cells[&sid].0;
             info.failed.push(format!("session {}: {why}", c.name));
-            damaged.insert(c.name.clone(), Damaged { sid, at: c.last_lsn.load(Relaxed), why });
+            // Its file is stored up to `ck_lsn`, and the log holds the rest from there: it must still be there when this session opens
+            // (a_session_that_fails_to_open_keeps_what_completes_its_file). Its last record would let the log go that the newest image needs.
+            damaged.insert(c.name.clone(), Damaged { sid, at: c.ck_lsn.load(Relaxed), why });
             if !hub.cfg.accept_loss {
                 cells.remove(&sid);
             }
