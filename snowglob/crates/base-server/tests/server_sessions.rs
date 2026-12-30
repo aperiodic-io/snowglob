@@ -548,7 +548,7 @@ fn slow_strangers_hold_up_nobody() {
             let d = snowglob_base_server::front::tenant_dir(&s.dir, "acme");
             std::fs::create_dir_all(&d).unwrap();
             let a = Auth::open(Some(&d), "acme", Limits { rps: 1e9, burst: 1e9, in_flight: 100, max_keys: 10 }).unwrap();
-            s.key = a.add("test", false, None).0;
+            s.key = a.add_with("test", false, true, None).0;
             a.save().unwrap();
             std::thread::sleep(Duration::from_millis(150));
         }

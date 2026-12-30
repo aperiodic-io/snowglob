@@ -37,8 +37,8 @@ Unknown paths under `/api` and `/v1` give a JSON 404. Times end in `_us` or `_ns
 | `GET .../status` | | `{ok, session_id, cwd, status:Status}` |
 | `GET /v1/disk` | | who holds what on the server's disk, the largest first: `{ok, keys:[{key_id, stored_kib, limit_kib}], sessions:[{session_id, key_id, stored_kib, alone_kib, limit_kib}], copy_points:[{stored_kib, alone_kib, used_by}], store}`. `alone_kib` is what nobody else has: deleting that session frees it. A copy point is the state that forks share, and stays as long as one of them. `store` is `{used_kib, size_kib}` with `--store tree`, otherwise null. It looks at every page, so don't ask every second |
 | `GET /v1/templates`, `GET /v1/templates/:name` | | `{ok, templates:[Template]}`, `{ok, template:Template}` |
-| `POST /v1/templates` | `{name, image, size_mib?, memory_mib?, max_processes?, auth?:{username,password}, force_rebuild?, samples?}` | 202 (or 200 if ready) `{ok, template}` |
-| `DELETE /v1/templates/:name` | | `{ok, deleted}` |
+| `POST /v1/templates` | `{name, image, size_mib?, memory_mib?, max_processes?, auth?:{username,password}, force_rebuild?, samples?}` | 202 (or 200 if ready) `{ok, template}`. Only for a key that may manage (403 otherwise; see the console's keys) |
+| `DELETE /v1/templates/:name` | | `{ok, deleted}`. Only for a key that may manage |
 
 `image` is a reference like `docker run` takes, or `local:NAME` for an image that the operator loaded on the server: `snowglob image load FILE` takes the
 archives of `docker save` and `podman save`, OCI layouts packed or not, and `-` for the standard input (`docker save app | snowglob image load - --data DIR`).
@@ -300,13 +300,15 @@ don't exist; `/v1` is the same either way.
 
 First run prints an admin token (also stored hashed); `snowglob keys admin LABEL` makes another. There is no external sign-in.
 
+A key **may manage** its tenant, or not. One that may signs in here, sees the tenant's keys, and builds and deletes templates; making and revoking keys also needs the admin token. Admin tokens may. Other keys may only if they were made so: `"manage": true` in `POST keys`, or `snowglob keys manager LABEL`; `snowglob keys add LABEL` and `POST keys` without it make keys that may not, which do everything else as before (sessions, commands, files, the list of templates) and get 403 here and for template changes. Keys in a key file from before this existed may, until the operator writes `"manage": false` into their entry.
+
 | method and path | body | reply |
 |---|---|---|
-| `POST login` | `{token}` | `{ok}` and an `HttpOnly` cookie, `Secure` too if `Origin` or `X-Forwarded-Proto` says that the browser came over https. An API key works as well as the admin token, but makes and revokes no keys |
+| `POST login` | `{token}` | `{ok}` and an `HttpOnly` cookie, `Secure` too if `Origin` or `X-Forwarded-Proto` says that the browser came over https. An API key that may manage works as well as the admin token, but makes and revokes no keys; one that may not gets 403 |
 | `POST logout` | | `{ok}` |
 | `GET me` (no auth) | | `{authenticated:false}` or `{authenticated:true, user:{name, tenant_id, tier:"local", limits:{rate_limit_rps, burst_capacity, max_in_flight, max_active_keys}}}` |
-| `GET keys` | | `{keys:[{key_id, prefix, label, active, rate_limit_rps, max_in_flight, requests_total, created_unix}]}` |
-| `POST keys` | `{label}` | `{api_key, key_id}`; the key is shown once. Admin token only, else 403: a key that was lost must end when it is revoked |
+| `GET keys` | | `{keys:[{key_id, prefix, label, active, rate_limit_rps, max_in_flight, requests_total, created_unix}]}`. Only for a key that may manage |
+| `POST keys` | `{label, manage?}` | `{api_key, key_id}`; the key is shown once. It may manage only with `"manage": true`. Admin token only, else 403: a key that was lost must end when it is revoked |
 | `DELETE keys/:id` | | `{ok}`. Admin token only, else 403 |
 | `GET usage` | | `{usage:{requests_total, errors_total, rate_limited_total, active_keys, avg_summon_us, avg_exec_us, avg_wal_us, avg_summon_ns, undeleted}}`. `undeleted` counts deleted sessions of which a file is still there because the disk refuses to delete it; the server goes on trying, and they don't come back; with the native engine also `places_unwiped`, places for guest processes whose memory the host would not give back yet: above 0 for long, it is short of memory |
 | `GET sessions`, `DELETE sessions/:id` | | as `/v1` |

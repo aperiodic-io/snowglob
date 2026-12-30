@@ -20,6 +20,9 @@ impl Api {
                     // No pause: it would hold a thread that others need, and a key has 192 random bits. Nobody guesses one.
                     return Some(fail(401, "that is not a valid token"));
                 };
+                if let Err(e) = manager(&key) {
+                    return Some(Err(e));
+                }
                 let cookie = format!("{}~{}~{}", key.tenant, hex(&random::<32>()), hub.cfg.tag);
                 lock(&self.logins).insert(sha256(cookie.as_bytes()), (key.id.clone(), now_s() + COOKIE_LIFE));
                 let v = format!(
@@ -101,7 +104,7 @@ impl Api {
         }
         let mine = |k: &&Arc<Key>| k.tenant == key.tenant && k.expires_unix.is_none();
         Some(match k {
-            Console::Keys => {
+            Console::Keys => manager(&key).map(|_| {
                 let all = hub.auth.all();
                 let keys = all.iter().filter(mine).filter(|k| !k.admin).map(|k| {
                     obj! {
@@ -110,19 +113,20 @@ impl Api {
                         "requests_total" => k.requests.load(Relaxed), "created_unix" => k.created_unix,
                     }
                 });
-                Ok((200, obj! {"keys" => keys.collect::<Vec<_>>()}))
-            }
-            Console::MakeKey => door::console::key_label(&req.body).and_then(|label| {
+                (200, obj! {"keys" => keys.collect::<Vec<_>>()})
+            }),
+            Console::MakeKey => door::console::key_ask(&req.body).and_then(|(label, manage)| {
                 operator(&key)?;
+                manager(&key)?;
                 let live = hub.auth.all().iter().filter(mine).filter(|k| !k.admin && k.active.load(Relaxed)).count();
                 if live >= hub.auth.limits.max_keys {
                     return fail(409, format!("limit of {} active keys reached", hub.auth.limits.max_keys));
                 }
-                let made = self.on_clerk(move |h| h.auth.make(&label, false));
+                let made = self.on_clerk(move |h| h.auth.make_with(&label, false, manage));
                 let (secret, k) = made.map_err(|e| (507, format!("cannot save the key: {e}")))?;
                 Ok((200, obj! {"api_key" => secret, "key_id" => k.id.as_str()}))
             }),
-            Console::RevokeKey(id) => operator(&key).and_then(|_| {
+            Console::RevokeKey(id) => operator(&key).and_then(|_| manager(&key)).and_then(|_| {
                 let all = hub.auth.all();
                 let k = all.iter().filter(mine).find(|k| k.id == id && !k.admin).cloned().ok_or((404, "no such key".to_string()))?;
                 // At once, whether it can be stored or not.
@@ -152,7 +156,7 @@ impl Api {
             Console::Stats => Ok((200, self.stats())),
             Console::Sessions => self.listing(),
             Console::DeleteSession(n) => self.delete_session(n).map(|_| (200, obj! {"deleted" => n})),
-            Console::Templates(t) => self.templates(t, req),
+            Console::Templates(t) => template_change(&t, &key).and_then(|_| self.templates(t, req)),
             Console::Playground => door::console::playground(&req.body).and_then(|p| self.playground(p, &key, t0)),
             Console::Burst => door::console::burst(&req.body, self.hub.cfg.burst_max).and_then(|n| self.burst(n, &key)),
             // Open, and answered above.

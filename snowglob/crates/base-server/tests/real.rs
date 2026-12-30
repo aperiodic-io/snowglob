@@ -160,7 +160,7 @@ fn key(dir: &std::path::Path) -> String {
 }
 fn key_of(dir: &std::path::Path, tenant: &str) -> String {
     let a = Auth::open(Some(dir), tenant, Limits { rps: 1e6, burst: 1e6, in_flight: 64, max_keys: 5 }).unwrap();
-    let key = a.add("t", false, None).0;
+    let key = a.add_with("t", false, true, None).0;
     a.save().unwrap();
     key
 }

@@ -60,6 +60,21 @@ fn operator(k: &Key) -> Result<(), Fail> {
         fail(403, "only an admin token makes and revokes keys; `snowglob keys admin LABEL` makes one")
     }
 }
+/// Keys and templates of a tenant, and its console, are for keys that may manage it.
+fn manager(k: &Key) -> Result<(), Fail> {
+    if k.may_manage() {
+        Ok(())
+    } else {
+        fail(403, "this key may not manage its tenant: sign-in, keys and templates are for keys made with \"manage\"")
+    }
+}
+/// Building and deleting templates manages the tenant; listing and reading them doesn't.
+fn template_change(t: &Templates, k: &Key) -> Result<(), Fail> {
+    match t {
+        Templates::Delete(_) | Templates::DeleteDefault | Templates::Build => manager(k),
+        Templates::List | Templates::Get(_) | Templates::NotAllowed => Ok(()),
+    }
+}
 /// Whether the browser came over https, which ends at a proxy: the operator says so, or the page's address, or the proxy. Who lies harms only
 /// themselves.
 fn secure(r: &Request, public: Option<&str>) -> &'static str {

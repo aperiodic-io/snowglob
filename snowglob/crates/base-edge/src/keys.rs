@@ -25,6 +25,9 @@ pub struct Key {
     pub tenant: String,
     pub active: AtomicBool,
     pub admin: bool,
+    /// It may manage its tenant: sign in to the console, and see, make and revoke keys and build and delete templates as far as its
+    /// other rights go. Admin keys may; new keys don't unless they are made so; keys of a file from before this existed do.
+    manage: AtomicBool,
     /// Demo keys expire and only reach `demo-` sessions.
     pub expires_unix: Option<u64>,
     pub created_unix: u64,
@@ -45,6 +48,10 @@ impl Key {
             Some(_) => "demo",
             None => &self.id,
         }
+    }
+    /// Whether it may manage its tenant now: the operator can change it in the key file.
+    pub fn may_manage(&self) -> bool {
+        self.manage.load(Relaxed)
     }
     /// Good for nothing from now on, in this process.
     pub fn end(&self) {
@@ -135,8 +142,11 @@ impl Keys {
             if tenant != self.tenant {
                 continue;
             }
+            // Keys from before this field keep what they could do.
+            let manage = k.get("admin").bool() || !matches!(k.get("manage"), J::Bool(false));
             if let Some(o) = old.iter().find(|o| o.id == id) {
                 o.active.store(k.get("active").bool() && !o.ended.load(Relaxed), Relaxed);
+                o.manage.store(manage, Relaxed);
                 v.push(o.clone());
                 continue;
             }
@@ -150,6 +160,7 @@ impl Keys {
                 label: s("label")?,
                 active: AtomicBool::new(k.get("active").bool()),
                 admin: k.get("admin").bool(),
+                manage: AtomicBool::new(manage),
                 expires_unix: None,
                 created_unix: k.get("created").u64().unwrap_or(0),
                 requests: AtomicU64::new(k.get("requests").u64().unwrap_or(0)),
@@ -167,8 +178,13 @@ impl Keys {
     pub fn all(&self) -> Vec<Arc<Key>> {
         self.keys.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
-    /// New key, in memory; the secret is returned once and never stored. `make` stores it too, `save` whatever was added.
+    /// New key, in memory; the secret is returned once and never stored. `make` stores it too, `save` whatever was added. It may
+    /// manage if it is an admin key.
     pub fn add(&self, label: &str, admin: bool, ttl: Option<(Duration, Limits)>) -> (String, Arc<Key>) {
+        self.add_with(label, admin, admin, ttl)
+    }
+    /// The same, saying whether it may manage. An admin key always may.
+    pub fn add_with(&self, label: &str, admin: bool, manage: bool, ttl: Option<(Duration, Limits)>) -> (String, Arc<Key>) {
         let limits = ttl.map_or(self.limits, |t| t.1);
         let whose = if self.tenant == "local" { String::new() } else { format!("{}_", self.tenant) };
         let secret = format!("{}_{whose}{}", if admin { "mote_admin" } else { "mote" }, hex(&random::<24>()));
@@ -180,6 +196,8 @@ impl Keys {
             tenant: self.tenant.clone(),
             active: AtomicBool::new(true),
             admin,
+            // Demo keys never.
+            manage: AtomicBool::new((admin || manage) && ttl.is_none()),
             expires_unix: ttl.map(|t| now_s().saturating_add(t.0.as_secs())),
             created_unix: now_s(),
             requests: AtomicU64::new(0),
@@ -202,7 +220,7 @@ impl Keys {
             .map(|k| {
                 obj! {
                     "id" => k.id.as_str(), "sha256" => hex(&k.hash), "prefix" => k.prefix.as_str(),
-                    "label" => k.label.as_str(), "tenant" => k.tenant.as_str(), "admin" => k.admin,
+                    "label" => k.label.as_str(), "tenant" => k.tenant.as_str(), "admin" => k.admin, "manage" => k.may_manage(),
                     "active" => k.active.load(Relaxed), "requests" => k.requests.load(Relaxed), "created" => k.created_unix,
                 }
             })
