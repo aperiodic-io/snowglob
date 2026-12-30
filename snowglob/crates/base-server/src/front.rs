@@ -576,14 +576,18 @@ mod tests {
         assert_eq!(said.load(Relaxed), 0);
     }
     /// A worker that is there and says it holds nothing is still taken at no less than what Linux shows of it, as `split::worth` has
-    /// it, and gets a limit like any other.
+    /// it, and gets a limit like any other. What Linux shows is read once, and the front reads that same text from a file: this
+    /// process' memory changes between two reads while other tests run (on a runner 9484 KiB, then 9404, 30 December 2026).
     #[test]
     fn review3_a_worker_that_says_nothing_is_taken_at_what_linux_shows() {
         let (front, worker) = UnixStream::pair().unwrap();
         (&worker).write_all(&0u64.to_le_bytes()).unwrap();
         let own = std::fs::read_to_string("/proc/self/status").unwrap();
         let measured = snowglob_base_sched::split::measured(&own).unwrap();
+        assert!(measured > 0, "Linux shows memory of this process");
         let root = std::env::temp_dir().join(format!("snowglob-review3-says-nothing-{}", std::process::id()));
+        let shown = root.with_extension("status");
+        std::fs::write(&shown, &own).unwrap();
         let f = Front {
             tenants: Tenants::new(root, [0; 32]),
             workers: Mutex::default(),
@@ -591,7 +595,8 @@ mod tests {
             room: snowglob_base_sched::room::Room::new(None),
             cap: 1 << 30,
         };
-        let status = Some(Arc::new(std::fs::File::open("/proc/self/status").unwrap()));
+        let status = Some(Arc::new(std::fs::File::open(&shown).unwrap()));
+        std::fs::remove_file(&shown).unwrap();
         let (said, held, given) = (Arc::new(AtomicU64::new(FLOOR)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
         let v = View { said, tell: Arc::new(front), since: Instant::now(), status, given, held, gone: Arc::default() };
         let slot = Arc::new(Slot::default());
