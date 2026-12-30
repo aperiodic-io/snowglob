@@ -17,6 +17,8 @@ name: ci
 # what is still running for it, and every job is skipped. A draft runs lint alone (the owner's rule: CI only where needed, not
 # on drafts): its other jobs are skipped. Marking it ready runs everything once, newer than the draft's skipped checks, and each
 # push to a ready pull request runs everything again.
+# A pull request that touches what users call (sdk/, mcp/, the console, testkit/) also runs clients, their own tests and
+# linters without a real server (the runs against one stay at night); it gates nothing, for it is not a required check.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, closed]
@@ -51,6 +53,10 @@ jobs:
       docs: "${{ steps.scope.outputs.docs }}"
       again: "${{ steps.night.outputs.again }}"
       engine: "${{ steps.engine.outputs.engine }}"
+      sdk: "${{ steps.clients.outputs.sdk }}"
+      mcp: "${{ steps.clients.outputs.mcp }}"
+      console: "${{ steps.clients.outputs.console }}"
+      testkit: "${{ steps.clients.outputs.testkit }}"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { persist-credentials: false, fetch-depth: 2 }
@@ -79,6 +85,21 @@ jobs:
           else
             echo "scope: no crate, test or Cargo file changed: no dogfood" >&2; echo engine=no
           fi >> "$GITHUB_OUTPUT"
+      # The packages users call: each yes where the change has a path under it (sdk/, mcp/, console/, testkit/), so that
+      # the clients job runs only for them and each of its steps only for the packages touched. A diff that can't be read
+      # says yes to all four, as the engine step does: a broken diff must never skip a check that should have run.
+      - name: The clients touched?
+        id: clients
+        if: github.event_name == 'pull_request'
+        run: |
+          if ! paths=$(git diff --name-only HEAD^1 HEAD); then
+            printf 'sdk=yes\nmcp=yes\nconsole=yes\ntestkit=yes\n' >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          touched=$(printf '%s\n' "$paths" | grep -oE '^snowglob/(sdk|mcp|console|testkit)/' | cut -d/ -f2 | sort -u | paste -sd' ' -)
+          echo "scope: clients touched: ${touched:-none}" >&2
+          for p in sdk mcp console testkit; do
+            case " $touched " in *" $p "*) echo "$p=yes" ;; *) echo "$p=no" ;; esac
+          done >> "$GITHUB_OUTPUT"
   # Everything that needs no guest: formatting, clippy, scripts, links, licences, the lists of places
   # and sums. No condition on the fork: the runners are GitHub's, anybody's pull request runs.
   lint:
@@ -137,6 +158,89 @@ jobs:
       # Docs alone: the checks of text, which need no toolchain.
       - if: needs.scope.outputs.docs == 'yes'
         run: scripts/check.sh fast --only links,places,sums,switches,cheats
+
+  # The packages users call (sdk/, mcp/, the console, testkit/): their own unit tests and linters, without a real
+  # server (the runs against one stay at night, night.yml). One job on one runner, for a pull request that is ready
+  # and touches them (scope, above); each step runs only for the packages the change touches. An empty output, a scope
+  # that failed, reads as yes (as dogfood reads engine != 'no'): a failed scope must never skip a check. Not a required check:
+  # the owner decides that. Tools are pinned: the actions by SHA, Python and Node by release line, the pip tools in
+  # packaging/public-ci/clients-requirements.txt, the npm packages by sdk/typescript's lock file (testkit/ keeps no
+  # lock file, see its .gitignore), and the pip and npm caches are keyed on those files. Postgres comes with the
+  # ubuntu-latest image, where mcp's Sql tests and testkit's tests find it (/usr/lib/postgresql/*/bin); without it
+  # they fail aloud, not silently.
+  clients:
+    needs: scope
+    if: >-
+      ${{ github.event_name == 'pull_request' && !cancelled() && github.event.action != 'closed'
+      && needs.scope.outputs.docs != 'yes' && github.event.pull_request.draft != true
+      && (needs.scope.outputs.sdk != 'no' || needs.scope.outputs.mcp != 'no'
+      || needs.scope.outputs.console != 'no' || needs.scope.outputs.testkit != 'no') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ needs.scope.outputs.sdk != 'no' || needs.scope.outputs.mcp != 'no' || needs.scope.outputs.testkit != 'no' }}
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: snowglob/packaging/public-ci/clients-requirements.txt
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ needs.scope.outputs.sdk != 'no' || needs.scope.outputs.console != 'no' || needs.scope.outputs.testkit != 'no' }}
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            snowglob/sdk/typescript/package-lock.json
+            snowglob/testkit/js/package.json
+      - name: The Python tools, pinned
+        if: ${{ needs.scope.outputs.sdk != 'no' || needs.scope.outputs.mcp != 'no' || needs.scope.outputs.testkit != 'no' }}
+        run: python3 -m pip install -r packaging/public-ci/clients-requirements.txt
+      - name: sdk/python, installed
+        if: ${{ needs.scope.outputs.sdk != 'no' || needs.scope.outputs.testkit != 'no' }}
+        run: python3 -m pip install -e sdk/python
+      - name: testkit/python, installed
+        if: ${{ needs.scope.outputs.testkit != 'no' }}
+        run: python3 -m pip install -e testkit/python
+      - name: "sdk/python: mypy and pytest"
+        if: ${{ needs.scope.outputs.sdk != 'no' }}
+        run: (cd sdk/python && python3 -m mypy && python3 -m pytest tests -q)
+      - name: "mcp: mypy and the tests"
+        if: ${{ needs.scope.outputs.mcp != 'no' }}
+        run: |
+          (cd mcp && python3 -m mypy)
+          python3 mcp/tests/run.py
+      - name: "sdk/conformance: the suite against the fake server"
+        if: ${{ needs.scope.outputs.sdk != 'no' }}
+        run: python3 sdk/conformance/run.py
+      - name: "sdk/typescript: the build"
+        if: ${{ needs.scope.outputs.sdk != 'no' || needs.scope.outputs.testkit != 'no' }}
+        run: (cd sdk/typescript && npm ci --no-audit --no-fund && node build.mjs)
+      - name: "sdk/typescript: the tests"
+        if: ${{ needs.scope.outputs.sdk != 'no' }}
+        run: (cd sdk/typescript && npm test)
+      - name: The console's JS, syntax
+        if: ${{ needs.scope.outputs.console != 'no' }}
+        run: |
+          # node --check on a .js file that has import/export retries as a module and can pass a broken file (seen
+          # on Node 22.24); read on stdin as a module, it catches it. theme.js is a classic script: the module goal
+          # is the stricter reading, which fails loudly rather than passing silently.
+          for f in console/js/*.js; do echo "check $f"; node --input-type=module --check < "$f"; done
+          for f in console/dev/*.cjs console/dev/*.mjs; do echo "check $f"; node --check "$f"; done
+      - name: testkit/js, installed
+        if: ${{ needs.scope.outputs.testkit != 'no' }}
+        run: (cd testkit/js && npm install --no-audit --no-fund)
+      - name: "testkit/python: mypy and pytest, as check.sh runs them"
+        if: ${{ needs.scope.outputs.testkit != 'no' }}
+        run: (cd testkit/python && python3 -m mypy src && python3 -m pytest -q -n 4 -p no:cacheprovider)
+      - name: "testkit/js: the types and the tests, as check.sh runs them"
+        if: ${{ needs.scope.outputs.testkit != 'no' }}
+        run: (cd testkit/js && node_modules/.bin/tsc -p test/types && npm test --silent)
 
   # All suites of the workspace, in release as shipped, in three shards side by side, by measured time (packaging/public-ci/crates.sh:
   # base-server; crystal; the rest), and the controls beside them. Only what the change can break, as scripts/affected.py of the base
