@@ -104,6 +104,8 @@ So that one machine or one team can't fill the disk for all: a machine may hold 
 `--key-stored-mib N` limits all machines of one key. Choose it so that all keys together fit on the disk. Whoever has used up their share gets 507 and the reason, nobody
 else notices. Raising it needs a restart and helps existing machines too.
 
+`--store tree` is **experimental** (the owner's decision of 30 December 2026): it is outside of what the storage contract (`docs/STORAGE_CONTRACT.md` of the source) promises for 1.0, it may be
+removed, and the server says so at the start. New work, such as fairness between tenants and limits of memory, is for `--store files`, the default, only.
 With `--store tree` the machines have a file of fixed size (`--store-mib`, a quarter of the free disk). `the store is full` means that
 file, whatever `df` says: delete machines. It cannot be enlarged yet; move to a new directory.
 What describes the files of a machine, about 40 bytes and the name for each, lies in a log of a 64th of `--store-mib`. A machine for which that is too small, 150,000 files with
@@ -138,7 +140,7 @@ with the ending `.bad`. Before you restart a server that hangs, please save the 
 
 ## Keys and access
 
-* `snowglob keys add LABEL`, `list`, `revoke ID`, each with `--data DATA` and as the same user. New keys count at once, revoked ones within 1 s. With `--multi` a new key names its tenant (`mote_acme_...`), which is how the front finds it; older keys go on as they are. A key file that you put there by hand counts after 100 ms, with thousands of tenants after some seconds; one larger than 16 MiB doesn't count at all, and the log says so.
+* `snowglob keys add LABEL`, `manager LABEL`, `admin LABEL`, `list`, `revoke ID`, each with `--data DATA` and as the same user. A key from `add` does the work of its tenant (sessions, commands, files) but may not manage it: no console sign-in, no keys, no building or deleting of templates. One from `manager` may, and so may admin tokens; `list` says which is which. A key that was in the key file before keys could manage may, until you write `"manage": false` into its entry there (or `true` to let another key manage); it counts like a new key, within 1 s. New keys count at once, revoked ones within 1 s. With `--multi` a new key names its tenant (`sg_acme_...`; until 1.0 one made before 30 December 2026, `mote_acme_...`, too), which is how the front finds it; older keys go on as they are. A key file that you put there by hand counts after 100 ms, with thousands of tenants after some seconds; one larger than 16 MiB doesn't count at all, and the log says so.
 * A lost key can't be shown again. Make another one. The admin token is a key as well.
 * The server speaks plain HTTP and listens on this host only. For others put a proxy with TLS before it. All clients then have the proxy's
   address, so let it take in whole requests before it passes them on (nginx does by default) and limit connections there.

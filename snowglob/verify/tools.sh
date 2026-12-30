@@ -53,8 +53,8 @@ z = zipfile.ZipFile(sys.argv[1])
 open(sys.argv[2], "wb").write(z.read(next(n for n in z.namelist() if n.endswith("/bin/z3"))))
 PY
     chmod +x "$s/z3"
-    (cd "$s" && cargo build --release --locked)
-    (cd "$s" && RUSTC_BOOTSTRAP=1 RUST_MIN_STACK=20971520 VERUS_IN_VARGO=1 VERUS_Z3_PATH=$s/z3 \
+    (cd "$s" && cargo +$VERUS_RUST build --release --locked)
+    (cd "$s" && RUSTUP_TOOLCHAIN=$VERUS_RUST RUSTC_BOOTSTRAP=1 RUST_MIN_STACK=20971520 VERUS_IN_VARGO=1 VERUS_Z3_PATH=$s/z3 \
         LD_LIBRARY_PATH=$(rustc +$VERUS_RUST --print sysroot)/lib target-verus/release/vstd_build target-verus/release --release)
     # The libc of the product (Cargo.lock).
     curl -sSfL -o "$work/libc" https://static.crates.io/crates/libc/libc-0.2.192.crate
@@ -65,10 +65,10 @@ PY
 kani() {
     curl -sSfL -o "$work/crate" "https://static.crates.io/crates/kani-verifier/kani-verifier-$KANI.crate"
     is "$work/crate" $KANI_CRATE
-    cargo install -q --locked --root "$to/kani" kani-verifier@$KANI
+    env -u RUSTUP_TOOLCHAIN cargo install -q --locked --root "$to/kani" kani-verifier@$KANI
     curl -sSfL -o "$work/kani.tar.gz" "https://github.com/model-checking/kani/releases/download/kani-$KANI/kani-$KANI-x86_64-unknown-linux-gnu.tar.gz"
     is "$work/kani.tar.gz" $KANI_BUNDLE
-    KANI_HOME=$to/kani/home "$to/kani/bin/cargo-kani" setup --use-local-bundle "$work/kani.tar.gz"
+    env -u RUSTUP_TOOLCHAIN KANI_HOME=$to/kani/home "$to/kani/bin/cargo-kani" setup --use-local-bundle "$work/kani.tar.gz"
 }
 [ $# -gt 0 ] || set -- tlc verus kani
 for t; do

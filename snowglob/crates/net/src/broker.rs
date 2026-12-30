@@ -33,6 +33,8 @@ pub const SESSIONS_MAX: usize = 100_000;
 pub const TEXTS_MAX: usize = 64 << 20;
 const HELLO: Duration = Duration::from_secs(10);
 const DIALS_MAX: usize = 256;
+/// Of those, what one session may have; the others of the tenant keep room. The default limits of a session allow fewer.
+const DIALS_ONE: usize = DIALS_MAX / 4;
 
 pub struct Broker {
     op: Arc<Operator>,
@@ -100,6 +102,8 @@ struct Session {
     text: usize,
     policy: Effective,
     usage: Usage,
+    /// Connections that are being made.
+    dials: usize,
 }
 struct Conn {
     session: u64,
@@ -135,7 +139,8 @@ impl Conn {
         self.gone && !matches!(self.filter, Filter::Http(_))
     }
 }
-type Dialed = (u64, Result<(TcpStream, IpAddr), Refused>);
+/// The connection, its session, and what came of it.
+type Dialed = (u64, u64, Result<(TcpStream, IpAddr), Refused>);
 
 struct Loop {
     b: Broker,
@@ -194,8 +199,8 @@ impl Loop {
             if fds[1].revents != 0 {
                 while self.wake.read(&mut buf).is_ok_and(|n| n > 0) {}
             }
-            while let Ok((id, r)) = self.rx.try_recv() {
-                self.dialed(id, r);
+            while let Ok((id, session, r)) = self.rx.try_recv() {
+                self.dialed(id, session, r);
             }
             for (id, f) in ids.iter().zip(&fds[2..]) {
                 if f.revents != 0 {
@@ -356,7 +361,7 @@ impl Loop {
         self.b.ledger.restore(Some(&label), &mut usage, now);
         self.labels.insert(label.clone());
         self.texts += text;
-        self.sessions.insert(id, Session { label, text, policy, usage });
+        self.sessions.insert(id, Session { label, text, policy, usage, dials: 0 });
         Ok(())
     }
     fn open(&mut self, conn: u64, session: u64, host: &str, port: u16) -> Result<(), Refused> {
@@ -372,7 +377,7 @@ impl Loop {
             Err(_) => Target::Name(Name::parse(host.as_bytes()).ok_or(Refused::NotAllowed)?),
         };
         let d = s.policy.decide(&target, port)?;
-        if !s.usage.may_open(now) || !self.total.may_open(now) || self.dials >= DIALS_MAX {
+        if !s.usage.may_open(now) || !self.total.may_open(now) || self.dials >= DIALS_MAX || s.dials >= DIALS_ONE {
             return Err(Refused::Limit);
         }
         if matches!(d.mode, Mode::Secret { clear: false, .. }) && self.b.ca.is_none() {
@@ -392,11 +397,12 @@ impl Loop {
         let (tx, waker, resolver, audit) = (self.tx.clone(), self.waker.clone(), self.b.resolver.clone(), self.b.audit.clone());
         let t = std::thread::Builder::new().name("dial".into()).stack_size(256 << 10).spawn(move || {
             let r = dial.run(&*resolver, &audit);
-            let _ = tx.send((conn, r));
+            let _ = tx.send((conn, session, r));
             let _ = (&*waker).write(&[1]);
         });
         t.map_err(|_| Refused::Limit)?;
         self.dials += 1;
+        s.dials += 1;
         s.usage.opened();
         self.total.opened();
         let c = Conn {
@@ -423,8 +429,12 @@ impl Loop {
         self.conns.insert(conn, c);
         Ok(())
     }
-    fn dialed(&mut self, id: u64, r: Result<(TcpStream, IpAddr), Refused>) {
+    fn dialed(&mut self, id: u64, session: u64, r: Result<(TcpStream, IpAddr), Refused>) {
         self.dials -= 1;
+        // Also if it ended in the meantime: a session of the same number would have one less.
+        if let Some(s) = self.sessions.get_mut(&session) {
+            s.dials = s.dials.saturating_sub(1);
+        }
         // If the guest gave up in the meantime, `r` closes the socket here.
         let Some(c) = self.conns.get_mut(&id) else {
             if let Ok((s, _)) = r {

@@ -34,7 +34,8 @@ use crate::util::{lock, random};
 pub use snowglob_base_edge::front::{tag, tenant_dir, Tenants, TAG};
 
 struct Worker {
-    link: UnixStream,
+    /// None once a split found it gone and gave its descriptors back; when it started and its row stay for `give`'s pause.
+    link: Option<UnixStream>,
     started: Instant,
     /// How many before this one ended soon after their start, one after the other.
     row: u32,
@@ -197,7 +198,7 @@ impl Front {
         let (said, held, tell) = (Arc::new(AtomicU64::new(floor)), Arc::new(AtomicU64::new(floor)), Arc::new(link.try_clone()?));
         let given = Arc::new(AtomicU64::new(u64::MAX));
         *lock(&slot.view) = Some(View { said, tell, since: Instant::now(), status, given, held, gone: Arc::default() });
-        Ok(Worker { link, started: Instant::now(), row: 0 })
+        Ok(Worker { link: Some(link), started: Instant::now(), row: 0 })
     }
     /// All workers that are there now, but `but`.
     fn views(&self, but: Option<&str>) -> Vec<View> {
@@ -222,9 +223,30 @@ impl Front {
             return;
         }
         self.room.look_host();
-        for v in self.views(None) {
-            if hear(&v.tell, &v.said, self.cap) {
+        // Look at every worker on its own slot, and clear the slot of one that is gone: the link and
+        // the status file stay open otherwise until the tenant comes back, which may never happen.
+        // Every dead worker keeps three descriptors that everybody else needs. The locks are taken
+        // in the order of `give` (the worker before the view), one slot at a time. A slot whose worker `give` holds (it may wait
+        // for a start for seconds) is left for the next split, and only the link is dropped: when the worker started and how
+        // many ended so stay, for `give`'s pause.
+        {
+            let slots: Vec<Arc<Slot>> = lock(&self.workers).values().cloned().collect();
+            for slot in slots {
+                let mut w = match slot.w.try_lock() {
+                    Ok(w) => w,
+                    Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => continue,
+                };
+                let mut view = lock(&slot.view);
+                let Some(v) = view.as_ref() else { continue };
+                if !v.gone.load(Relaxed) && !hear(&v.tell, &v.said, self.cap) {
+                    continue;
+                }
                 v.gone.store(true, Relaxed);
+                *view = None;
+                if let Some(x) = &mut *w {
+                    x.link = None;
+                }
             }
         }
         let views = self.views(None);
@@ -246,7 +268,7 @@ impl Front {
         let mut row = 0;
         if let Some(x) = &mut *w {
             // Fails once the worker is gone: nobody else has the other end.
-            if send(&x.link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).is_ok() {
+            if x.link.as_ref().is_some_and(|l| send(l, &frame(CONNECTION, 0), Some(s.as_raw_fd())).is_ok()) {
                 return Ok(true);
             }
         }
@@ -279,7 +301,8 @@ impl Front {
             ));
         }
         let x = w.insert(Worker { row, ..self.start(tenant, &slot)? });
-        send(&x.link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).map(|()| true)
+        let link = x.link.as_ref().expect("a worker just started has its link");
+        send(link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).map(|()| true)
     }
     fn route(&self, s: TcpStream) {
         self.tenants.route(s, |t, s, start| self.give(t, s, start));
@@ -400,9 +423,13 @@ pub(crate) fn ourselves() -> Vec<PathBuf> {
 pub(crate) fn confine_front(root: &Path, lax: bool) -> io::Result<()> {
     // Its servers are older, so it can't end them: it has no call for that anyway.
     crate::sandbox::only_our_own();
-    // It looks for keys there and writes nothing. That it can read the rest of the tenants' directories too is no use to it: Landlock knows
-    // no rule for all files of one name.
-    crate::serve::restrict(crate::sandbox::Role::Front, &[], &[&root.join("tenants")], &[], lax)
+    // It looks for keys there and writes nothing. Only there: a tenant's keys are apart from its data (`keys_of`).
+    // The control of a test (PK_FRONTDATA=1): the whole of the tenants' directories, data and all, as before.
+    let keys = match snowglob_flake::switch("PK_FRONTDATA").is_ok() {
+        true => root.join("tenants"),
+        false => snowglob_base_edge::front::keys_dir(root),
+    };
+    crate::serve::restrict(crate::sandbox::Role::Front, &[], &[&keys], &[], lax)
 }
 
 /// The number after `name` among the arguments for workers.
@@ -424,6 +451,18 @@ pub fn run(
         eprintln!("snowglob: {}", crate::check::NO_SCOPE);
     }
     std::fs::create_dir_all(root.join("tenants"))?;
+    // Keys that an older version kept beside a tenant's data go apart from it, while we may still read and write both.
+    std::fs::create_dir_all(snowglob_base_edge::front::keys_dir(&root))?;
+    // The keys of a tenant that was taken away go with it, before anybody may make one of the same name.
+    snowglob_base_edge::front::sweep_keys(&root);
+    for e in std::fs::read_dir(root.join("tenants"))?.flatten() {
+        if let Some(t) = e.file_name().to_str().filter(|t| snowglob_base_edge::api::valid_name(t)) {
+            // One tenant's files keep nobody else from being served.
+            if let Err(e) = snowglob_base_edge::front::move_keys(&tenant_dir(&root, t), t) {
+                say!(t, "keys", "snowglob: tenant {t}: its key file stays where it was: {e}");
+            }
+        }
+    }
     // Workers must know the port, so that no rule opens it to guests.
     let l = crate::serve::listen(listen)?;
     args.extend(["--listen".into(), l.local_addr()?.to_string()]);
@@ -611,6 +650,35 @@ mod tests {
         let (h, g) = (v.held.load(Relaxed), v.given.load(Relaxed));
         assert!(h >= measured && g < u64::MAX, "Linux shows {measured} KiB of it; taken at {h}, given {g}");
     }
+    /// A worker that ended soon after its start is not started again at once, however often the front splits the host meanwhile:
+    /// each start costs a recovery, and a guest may be the reason. The split that finds it gone gives back its descriptors, and
+    /// keeps when it started and how many ended so (`give`'s pause).
+    #[test]
+    fn a_worker_that_ended_waits_its_pause_also_after_a_split() {
+        let (front, worker) = UnixStream::pair().unwrap();
+        let link = front.try_clone().unwrap();
+        drop(worker);
+        let root = std::env::temp_dir().join(format!("snowglob-pause-split-{}", std::process::id()));
+        let f = Front {
+            tenants: Tenants::new(root, [0; 32]),
+            workers: Mutex::default(),
+            // Nobody answers: a start that is tried says so.
+            starter: Mutex::new(UnixStream::pair().unwrap().0),
+            room: snowglob_base_sched::room::Room::new(None),
+            cap: 1 << 30,
+        };
+        let (said, held, given) = (Arc::new(AtomicU64::new(FLOOR)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
+        let v = View { said, tell: Arc::new(front), since: Instant::now(), status: None, given, held, gone: Arc::default() };
+        let slot = Arc::new(Slot::default());
+        *lock(&slot.view) = Some(v);
+        *lock(&slot.w) = Some(Worker { link: Some(link), started: Instant::now(), row: 0 });
+        lock(&f.workers).insert("t".into(), slot);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        f.split();
+        let e = f.give("t", &s, true).unwrap_err().to_string();
+        assert_eq!(e, "the worker keeps failing", "started again at once after a split");
+    }
     /// What the front sends a worker comes whole, however the kernel cuts it; a message of a kind nobody knows, a connection without
     /// its descriptor and a limit with one are passed over, and the descriptor is not kept.
     #[test]
@@ -702,6 +770,16 @@ mod tests {
     }
     /// The front listens to anybody, and the starter to the front. Each gets by with less than a server: the front writes nothing and reaches
     /// nobody, and the starter runs our program and no other, least of all one that lies among the operator's rules.
+    /// The control of the test below: with the rule of before (PK_FRONTDATA=1), the front reads a tenant's data, and the test notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_front_that_reads_the_tenants_data_is_noticed() {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "front::tests::the_front_and_the_starter_may_do_only_their_work", "--nocapture", "--test-threads=1"]);
+        let o = c.env("PK_FRONTDATA", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && said.contains("the front reads a tenant's data"), "{said}");
+    }
     #[test]
     fn the_front_and_the_starter_may_do_only_their_work() {
         if !alone_here("the_front_and_the_starter_may_do_only_their_work") {
@@ -714,10 +792,14 @@ mod tests {
         for d in [&tenant, &net, &root.join("network/acme")] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let (keys, log) = (tenant.join("keys.json"), root.join("network/acme/log"));
+        let (keys, log) = (snowglob_base_edge::front::keys_of(&tenant, "acme"), root.join("network/acme/log"));
+        std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
         let tool = net.join("tool");
         std::fs::write(&keys, "{}").unwrap();
         std::fs::write(&log, "names that a guest asked for").unwrap();
+        // What a tenant keeps beside its keys: its sessions, templates and log.
+        let data = tenant.join("sessions.log");
+        std::fs::write(&data, "what a tenant's machines wrote").unwrap();
         std::fs::copy("/bin/false", &tool).unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -736,11 +818,13 @@ mod tests {
             };
             false
         };
-        let front: [(&str, i32, Try, bool); 7] = [
+        let front: [(&str, i32, Try, bool); 9] = [
             ("reads the keys", 1, &|| read(&keys), true),
-            ("lists the tenants", 1, &|| std::fs::read_dir(root.join("tenants")).is_ok(), true),
+            ("reads a tenant's data", 1, &|| read(&data), false),
+            ("lists the tenants' keys", 1, &|| std::fs::read_dir(snowglob_base_edge::front::keys_dir(&root)).is_ok(), true),
+            ("lists the tenants' data", 1, &|| std::fs::read_dir(root.join("tenants")).is_ok(), false),
             ("writes a key file", 1, &|| std::fs::File::options().append(true).open(&keys).is_ok(), false),
-            ("makes a file", 1, &|| std::fs::write(tenant.join("new"), "").is_ok(), false),
+            ("makes a file", 1, &|| std::fs::write(keys.with_file_name("new"), "").is_ok(), false),
             ("deletes a file", 1, &|| std::fs::remove_file(&keys).is_ok(), false),
             ("reads a broker's log", 1, &|| read(&log), false),
             ("connects to a service", 4, &|| std::net::TcpStream::connect(to).is_ok(), false),

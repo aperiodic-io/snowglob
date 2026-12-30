@@ -25,6 +25,9 @@ pub struct Key {
     pub tenant: String,
     pub active: AtomicBool,
     pub admin: bool,
+    /// It may manage its tenant: sign in to the console, and see, make and revoke keys and build and delete templates as far as its
+    /// other rights go. Admin keys may; new keys don't unless they are made so; keys of a file from before this existed do.
+    manage: AtomicBool,
     /// Demo keys expire and only reach `demo-` sessions.
     pub expires_unix: Option<u64>,
     pub created_unix: u64,
@@ -45,6 +48,10 @@ impl Key {
             Some(_) => "demo",
             None => &self.id,
         }
+    }
+    /// Whether it may manage its tenant now: the operator can change it in the key file.
+    pub fn may_manage(&self) -> bool {
+        self.manage.load(Relaxed)
     }
     /// Good for nothing from now on, in this process.
     pub fn end(&self) {
@@ -83,7 +90,11 @@ struct Looks {
 /// So many wait for a look at a time. Others hear at once that their key is unknown; a new one is known at the latest with the next regular look.
 const WAITING: usize = 4;
 
-/// Whose key this may be by its own words, and whether it can't be anybody else's. A new key names its tenant (`mote_TENANT_...`), so that the
+/// How a key begins: `sg_` and `sg_admin_` since 30 December 2026. Keys made before begin with `mote_` and `mote_admin_`, the project's
+/// earlier name; they are read until 1.0. A key is found by the hash of all of it, so the beginning only says whose it may be.
+pub const PREFIXES: [&str; 4] = ["sg_", "sg_admin_", "mote_", "mote_admin_"];
+
+/// Whose key this may be by its own words, and whether it can't be anybody else's. A new key names its tenant (`sg_TENANT_...`), so that the
 /// front of a server with several finds it in one file. It proves nothing: only the hash in that file does. Keys of a server with one tenant
 /// and those made before December 2026 have no name in them.
 pub fn tenants_in(secret: &str) -> (Vec<&str>, bool) {
@@ -92,7 +103,7 @@ pub fn tenants_in(secret: &str) -> (Vec<&str>, bool) {
         (random.len() == 48 && random.bytes().all(|c| c.is_ascii_hexdigit()) && valid_name(t)).then_some(t)
     };
     // `admin` in it can also be the name of a tenant, or the beginning of one.
-    let mut all: Vec<&str> = ["mote_", "mote_admin_"].into_iter().filter_map(name).collect();
+    let mut all: Vec<&str> = PREFIXES.into_iter().filter_map(name).collect();
     let sure = !all.is_empty() && all != ["admin"];
     if !sure {
         all.push("local");
@@ -135,8 +146,11 @@ impl Keys {
             if tenant != self.tenant {
                 continue;
             }
+            // Keys from before this field keep what they could do.
+            let manage = k.get("admin").bool() || !matches!(k.get("manage"), J::Bool(false));
             if let Some(o) = old.iter().find(|o| o.id == id) {
                 o.active.store(k.get("active").bool() && !o.ended.load(Relaxed), Relaxed);
+                o.manage.store(manage, Relaxed);
                 v.push(o.clone());
                 continue;
             }
@@ -150,6 +164,7 @@ impl Keys {
                 label: s("label")?,
                 active: AtomicBool::new(k.get("active").bool()),
                 admin: k.get("admin").bool(),
+                manage: AtomicBool::new(manage),
                 expires_unix: None,
                 created_unix: k.get("created").u64().unwrap_or(0),
                 requests: AtomicU64::new(k.get("requests").u64().unwrap_or(0)),
@@ -167,11 +182,16 @@ impl Keys {
     pub fn all(&self) -> Vec<Arc<Key>> {
         self.keys.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
-    /// New key, in memory; the secret is returned once and never stored. `make` stores it too, `save` whatever was added.
+    /// New key, in memory; the secret is returned once and never stored. `make` stores it too, `save` whatever was added. It may
+    /// manage if it is an admin key.
     pub fn add(&self, label: &str, admin: bool, ttl: Option<(Duration, Limits)>) -> (String, Arc<Key>) {
+        self.add_with(label, admin, admin, ttl)
+    }
+    /// The same, saying whether it may manage. An admin key always may.
+    pub fn add_with(&self, label: &str, admin: bool, manage: bool, ttl: Option<(Duration, Limits)>) -> (String, Arc<Key>) {
         let limits = ttl.map_or(self.limits, |t| t.1);
         let whose = if self.tenant == "local" { String::new() } else { format!("{}_", self.tenant) };
-        let secret = format!("{}_{whose}{}", if admin { "mote_admin" } else { "mote" }, hex(&random::<24>()));
+        let secret = format!("{}_{whose}{}", if admin { "sg_admin" } else { "sg" }, hex(&random::<24>()));
         let k = Arc::new(Key {
             id: format!("key_{}", hex(&random::<6>())),
             hash: sha256(secret.as_bytes()),
@@ -180,6 +200,8 @@ impl Keys {
             tenant: self.tenant.clone(),
             active: AtomicBool::new(true),
             admin,
+            // Demo keys never.
+            manage: AtomicBool::new((admin || manage) && ttl.is_none()),
             expires_unix: ttl.map(|t| now_s().saturating_add(t.0.as_secs())),
             created_unix: now_s(),
             requests: AtomicU64::new(0),
@@ -202,7 +224,7 @@ impl Keys {
             .map(|k| {
                 obj! {
                     "id" => k.id.as_str(), "sha256" => hex(&k.hash), "prefix" => k.prefix.as_str(),
-                    "label" => k.label.as_str(), "tenant" => k.tenant.as_str(), "admin" => k.admin,
+                    "label" => k.label.as_str(), "tenant" => k.tenant.as_str(), "admin" => k.admin, "manage" => k.may_manage(),
                     "active" => k.active.load(Relaxed), "requests" => k.requests.load(Relaxed), "created" => k.created_unix,
                 }
             })
@@ -306,7 +328,7 @@ mod tests {
         let (mut secrets, mut ids) = (std::collections::HashSet::new(), std::collections::HashSet::new());
         for _ in 0..200 {
             let (s, key) = k.add("t", false, None);
-            let random = s.strip_prefix("mote_acme_").expect("whose it is");
+            let random = s.strip_prefix("sg_acme_").expect("whose it is");
             assert!(random.len() == 48 && random.bytes().all(|c| c.is_ascii_hexdigit()), "{s}");
             assert_eq!(tenants_in(&s).0, ["acme"]);
             assert!(secrets.insert(s) && ids.insert(key.id.clone()));

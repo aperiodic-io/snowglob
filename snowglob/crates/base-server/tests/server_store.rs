@@ -364,6 +364,43 @@ fn what_is_gone_is_refused_with_a_word() {
         assert!(!dir.exists(), "{a:?}");
     }
 }
+/// `--store tree` is experimental, outside of what the storage contract promises for 1.0 (the owner's decision of 30 December 2026):
+/// whoever starts it is told so at the start, and `--help` says it. The control: with `--store files` and without `--store`, it is not
+/// said.
+#[test]
+fn the_tree_store_says_it_is_experimental() {
+    let dir = std::env::temp_dir().join(format!("snowglob-tree-says-{}", std::process::id()));
+    let warn = "experimental: not covered by the storage contract's promises for 1.0";
+    // Also when an assertion fails: a store left behind holds its disk.
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _gone = Gone(dir.clone());
+    for (store, said) in [(Some("tree"), true), (Some("files"), false), (None, false)] {
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = dir.join("data");
+        let mut c = Command::new("timeout");
+        c.args(["3", env!("CARGO_BIN_EXE_snowglob"), "serve", "--listen", "127.0.0.1:0", "--data", data.to_str().unwrap()]);
+        if let Some(s) = store {
+            c.args(["--store", s]);
+        }
+        // A tree takes a quarter of the free disk unless told otherwise.
+        if store == Some("tree") {
+            c.args(["--store-mib", "64"]);
+        }
+        let o = c.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &dir).output().unwrap();
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(e.contains(warn) && e.contains("--store tree"), said, "{store:?}: {:?} {e}", o.status);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let o = Command::new(env!("CARGO_BIN_EXE_snowglob")).arg("--help").output().unwrap();
+    let help = String::from_utf8_lossy(&o.stdout);
+    let line = help.lines().find(|l| l.contains("--store files|tree")).unwrap_or_default();
+    assert!(line.contains("tree is experimental"), "--help: {line:?}");
+}
 /// `--durability replay` kept what went into a machine and ran it again. No engine can do that any more, so such a directory is refused by
 /// name and left alone: ignoring its records would lose what was acknowledged. The control: without them it is read.
 #[test]
@@ -517,6 +554,109 @@ fn a_page_log_of_another_layout_is_refused() {
         }
     }
 }
+
+#[test]
+fn a_long_log_is_opened_without_being_held_in_memory() {
+    if really("delta") == "tree" {
+        return does_not_apply("the store has no such log");
+    }
+    if let Err(e) = long_log_open_memory("long-log-open", false) {
+        panic!("{e}");
+    }
+}
+
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn opening_a_whole_long_log_is_noticed() {
+    if really("delta") == "tree" {
+        return does_not_apply("the store has no such log");
+    }
+    let e = long_log_open_memory("long-log-open-control", true).expect_err("the control found nothing");
+    assert!(e.contains("peak RSS"), "{e}");
+}
+
+/// How much more memory a start takes for a long log than the same server takes for a short one. The peak of the whole process is
+/// not the measure: it depends on the machine (allocator, kernel, huge pages), 13 MiB here and 40 MiB on CI's runners for the
+/// same build, while what recovery holds is the difference. Half of the log is the bound: one segment and its records at a time
+/// stay far below it (1.5 MiB more here), the whole log held at once (the control) is all of it more (66 MiB here).
+fn long_log_open_memory(name: &str, whole: bool) -> Result<(), String> {
+    let mut s = Server::new(name, "delta");
+    assert_eq!(exec(&mut s.client(), "a", "append /work/f preserved").unwrap().0, 0);
+    s.crash();
+    let start = |s: &Server| {
+        Server::start_with(&s.dir, s.port, "delta", |c| {
+            if whole {
+                c.env("PK_WALWHOLE", "1");
+            }
+        })
+    };
+    let peak_of = |s: &Server| {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", s.child.id())).unwrap();
+        status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap().trim().trim_end_matches(" kB").parse::<u64>().unwrap()
+    };
+    // The same server, the same session, a short log.
+    s.child = start(&s);
+    let short = peak_of(&s);
+    s.crash();
+    pad_log(&s, 128);
+    let bytes: u64 = std::fs::read_dir(&s.dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_str().and_then(wal::segment_of).is_some())
+        .map(|e| e.metadata().map_or(0, |m| m.len()))
+        .sum();
+    assert!(bytes >= 64 << 20, "only {bytes} bytes of log");
+    let opened = Instant::now();
+    s.child = start(&s);
+    let open_ms = opened.elapsed().as_secs_f64() * 1000.0;
+    let peak = peak_of(&s);
+    eprintln!("{name}: {bytes} bytes of log, open {open_ms:.1} ms, peak RSS {peak} KiB, {short} KiB with a short log");
+    if peak > short + bytes / 2 / 1024 {
+        return Err(format!("peak RSS {peak} KiB to open {bytes} bytes of log, {short} KiB with a short one"));
+    }
+    assert_eq!(exec(&mut s.client(), "a", "cat /work/f").unwrap().1, "preserved");
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_log_that_changes_between_recovery_reads_is_refused() {
+    if really("delta") == "tree" {
+        return does_not_apply("the store has no such log");
+    }
+    let mut s = Server::new("long-log-change", "delta");
+    assert_eq!(exec(&mut s.client(), "a", "append /work/f preserved").unwrap().0, 0);
+    s.crash();
+    pad_log(&s, 1);
+    let before = log_files(&s);
+    let o = Command::new("timeout")
+        .arg("3")
+        .arg(Server::binary())
+        .arg(&s.dir)
+        .arg(s.port.to_string())
+        .arg("delta")
+        .env("PK_WALCHANGE", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && o.status.code() != Some(124) && text.contains("changed while it was read"), "{text}");
+    assert!(before == log_files(&s), "the log changed: {text}");
+}
+
+fn pad_log(s: &Server, records: usize) {
+    let end = wal::scan(&s.dir, |_, _| ()).unwrap();
+    let w = wal::Wal::open(&s.dir, end, 64 << 10).unwrap();
+    let mut e = wal::Enc(vec![rec::OVER]);
+    e.u(0);
+    e.0.resize(512 << 10, 0);
+    for _ in 0..records {
+        let last = w.append(&e.0);
+        assert!(w.commit(last));
+    }
+    w.stop();
+    drop(w);
+}
+
 fn log_files(s: &Server) -> Vec<(std::ffi::OsString, Vec<u8>)> {
     let l = std::fs::read_dir(&s.dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("wal-"));
     let mut l: Vec<_> = l.map(|e| (e.file_name(), std::fs::read(e.path()).unwrap())).collect();

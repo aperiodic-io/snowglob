@@ -548,7 +548,7 @@ fn slow_strangers_hold_up_nobody() {
             let d = snowglob_base_server::front::tenant_dir(&s.dir, "acme");
             std::fs::create_dir_all(&d).unwrap();
             let a = Auth::open(Some(&d), "acme", Limits { rps: 1e9, burst: 1e9, in_flight: 100, max_keys: 10 }).unwrap();
-            s.key = a.add("test", false, None).0;
+            s.key = a.add_with("test", false, true, None).0;
             a.save().unwrap();
             std::thread::sleep(Duration::from_millis(150));
         }
@@ -746,4 +746,27 @@ fn four_copies_of_a_machine_at_rest_begin_at_once() {
         let waited = r.get("summon_us").u64().unwrap();
         assert!(waited < 1_500_000, "{n} waited {} ms for memory that it shares with its parent", waited / 1000);
     }
+}
+
+/// With timeouts explained (SNOWGLOB_DEBUG_TIMEOUTS), the explanation runs a copy of the machine, for which it needs a worker's slot.
+/// Guests that never rest hold all of them; when their time is up together, each one's explanation waited for a slot that another
+/// one held, for ever. The requests are answered, and the server goes on.
+#[test]
+fn timeouts_that_are_explained_together_end() {
+    let s = Server::new_with("explained", "delta", |c| _ = c.env("SNOWGLOB_DEBUG_TIMEOUTS", "1"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    for i in 0..2 {
+        let (tx, port, key) = (tx.clone(), s.port, s.key.clone());
+        std::thread::spawn(move || {
+            let mut c = Client::new(&format!("127.0.0.1:{port}"), &key).unwrap();
+            let q = b"{\"command\":\"spin\",\"create_if_missing\":true,\"timeout_ms\":2000}";
+            let r = c.call("POST", &format!("/v1/sessions/spin{i}/exec"), q).map(|r| String::from_utf8_lossy(&r.1).into_owned());
+            let _ = tx.send(r);
+        });
+    }
+    for _ in 0..2 {
+        let r = rx.recv_timeout(Duration::from_secs(90)).expect("a request that timed out was never answered");
+        assert!(r.as_ref().is_ok_and(|r| r.contains("\"exit_code\":124")), "{r:?}");
+    }
+    assert_eq!(exec(&mut s.client(), "after", "echo still").unwrap().1.trim(), "still");
 }

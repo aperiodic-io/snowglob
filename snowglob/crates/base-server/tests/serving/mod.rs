@@ -44,7 +44,8 @@ impl Server {
         std::fs::create_dir_all(&dir).unwrap();
         let l = Limits { rps: 1e9, burst: 1e9, in_flight: 1000, max_keys: 10 };
         let a = Auth::open(Some(&dir), "local", l).unwrap();
-        let key = a.add("test", false, None).0;
+        // The operator's: it may manage the tenant, sign in to the console, see its keys and build templates.
+        let key = a.add_with("test", false, true, None).0;
         a.save().unwrap();
         let port = free_port();
         let child = Server::start_with(&dir, port, mode, more);
@@ -285,7 +286,7 @@ pub fn tenant(s: &Server, t: &str) -> String {
     let d = snowglob_base_server::front::tenant_dir(&s.dir, t);
     std::fs::create_dir_all(&d).unwrap();
     let a = Auth::open(Some(&d), t, LIMITS).unwrap();
-    let k = a.add("test", false, None).0;
+    let k = a.add_with("test", false, true, None).0;
     a.save().unwrap();
     std::thread::sleep(Duration::from_millis(150));
     k

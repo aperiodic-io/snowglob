@@ -104,7 +104,7 @@ pub fn restrict(
     // State that is made the first time it is asked for, with calls that the threads which run guests or read clients won't have
     // (`sandbox::guest_thread`): made now, for the whole process.
     crate::util::spin_budget();
-    crate::api::hostname();
+    crate::api::backend_id();
     let ca = std::env::var_os("SSL_CERT_FILE").map(PathBuf::from);
     // Read while every file still may be: a helper that fetches an image gets them from us (`pull::fetch`).
     snowglob_mold::operator_roots();
@@ -292,14 +292,21 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         if snowglob_flake::switch("SNOWGLOB_NO_PRIME").is_err() {
             snowglob_glint::prime_backtrace();
         }
-        confine(&cfg, &dir.into_iter().collect::<Vec<_>>())?;
+        // A tenant's keys are apart from its data (`keys_of`), and it writes them.
+        let keys = cfg.data.as_deref().zip(o.worker.as_deref()).map(|(d, t)| snowglob_base_edge::front::keys_of(d, t));
+        let keys = keys.and_then(|k| k.parent().map(PathBuf::from)).filter(|k| Some(&**k) != cfg.data.as_deref());
+        if let Some(k) = &keys {
+            std::fs::create_dir_all(k)?;
+        }
+        confine(&cfg, &dir.into_iter().chain(keys).collect::<Vec<_>>())?;
     } else {
         reap_children();
     }
     let auth = Auth::open(cfg.data.as_deref(), o.worker.as_deref().unwrap_or("local"), o.limits)?;
     let first = auth.all().is_empty().then(|| {
         let a = auth.add("admin", true, None).0;
-        let k = auth.add("first run", false, None).0;
+        // The operator's own, for everything that a newcomer does: also templates and the console.
+        let k = auth.add_with("first run", false, true, None).0;
         (a, k)
     });
     // Otherwise nothing has changed, and a full disk must not keep the server from starting.

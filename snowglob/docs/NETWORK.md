@@ -84,7 +84,8 @@ The operator's file, readable by the broker and not writable by the worker, sets
 
 A session asks for a policy of the same form when it is created (`"network"` in `POST /v1/sessions` or in the template), without `deny`,
 `permit_private`, `permit_host` or secret values. What applies is the **intersection** of the two, for hosts, ports and limits. Forks and branches inherit it
-and can only narrow it. The guest can neither see nor change it.
+and can only narrow it. The guest can neither see nor change it. A policy is at most 64 KiB of JSON; a session whose policies, its ancestors'
+included, would not fit in one message to the broker (1 MiB) is refused with 400.
 
 * Names are compared as lower-case ASCII (A-labels) without the trailing dot. Unicode, empty labels, and names that look like addresses
   (`127.1`, `0x7f000001`) are refused when the policy is loaded and again when a guest asks. No regular expressions.
@@ -150,7 +151,8 @@ nothing opens (`169.254.169.254` and its like) and the port where snowglob itsel
 What is ours is asked anew for each connection. In a container that is the container's own address: the machine around it counts as any private host, blocked
 unless a range opens it. A range of `permit_private` inside 127/8 is an error at the start.
 
-IPv4 inside IPv6 (::ffff:0:0/96 and 64:ff9b::/96) is judged as the IPv4 address; other embedded forms are blocked.
+IPv4 inside IPv6 (::ffff:0:0/96 and 64:ff9b::/96) is judged as the IPv4 address; other embedded forms are blocked. The NAT64 prefix for local use, 64:ff9b:1::/48, is one that nothing opens, `::/0` included: where its IPv4 address is depends on the
+length of prefix the translator was given.
 
 ## What the guest sees
 
@@ -230,7 +232,8 @@ Enforced in the broker, but for the questions to the DNS server: the worker answ
 
 The broker also limits what the worker, which runs guests, can make it keep: 100,000 sessions, and 64 MiB of labels and policies of all
 sessions together. What is beyond has no network, and the server's log says why (`the broker refuses a session`). While 4 MiB of answers
-wait for the worker, the broker reads nothing from it.
+wait for the worker, the broker reads nothing from it. It makes 256 connections at once, and one session has at most 64 of those
+whatever its limits, so that the tenant's other sessions keep room.
 
 | limit | field | default per session |
 |---|---|---|
@@ -283,7 +286,7 @@ environment, snapshots, forks or logs, and not in the worker.
 "secrets": [{
   "name": "openai",
   "host": "api.openai.com",             // exact name, no wildcard
-  "file": "/etc/mote/secrets/openai",      // never inline
+  "file": "/etc/snowglob/secrets/openai",      // never inline
   "header": "authorization",
   "format": "Bearer {}",                 // or "basic": "x-access-token" for git over HTTPS
   "port": 443,                          // the default
@@ -307,7 +310,7 @@ guest ══ TLS, certificate from the tenant's own CA ══▶ broker ══ T
   through untouched and is not readable for us.
 * The broker checks the server's certificate itself, because the guest no longer can. It never sends a secret without TLS or to an unverified server.
 * Only HTTP/1.1. A client that insists on HTTP/2 (gRPC) or pins certificates fails; it does not fall back to something weaker.
-* The guest has to trust the CA. The server writes the image's own roots and it to `/etc/ssl/certs/mote.pem` (not through a link either) and sets the variables that tools with a bundle of their own read: `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
+* The guest has to trust the CA. The server writes the image's own roots and it to `/etc/ssl/certs/snowglob.pem` (not through a link either) and sets the variables that tools with a bundle of their own read: `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
   `CURL_CA_BUNDLE`, `PIP_CERT`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, `AWS_CA_BUNDLE`, `DENO_CERT`. Java keystores are not covered.
 * **Without a CA:** the guest uses `http://api.openai.com/...`. The unencrypted part never leaves the host; the broker speaks TLS to the server as above. This suits
   any client with a configurable base URL.
@@ -327,12 +330,13 @@ guest ══ TLS, certificate from the tenant's own CA ══▶ broker ══ T
 | attack | answer |
 |---|---|
 | Use the key for something else on the host: delete data, spend money, **create another key and read it in the reply** | `methods` and `paths`, and above all a key with few rights. *We cannot recognise a minted token.* Never store a key that can make keys |
-| Make the host repeat the header (debug endpoints, `TRACE`, error pages) | `TRACE` refused; heads and bodies of responses are searched for the key and for what was sent, across chunks and packets, each character plain or as `%2F`, `%2f`, `\/`, `\u002f`, `\x2f`, `\57`, `&#47;`, `&#x2f;` or `&amp;`, with zeros in front, or written so twice (`%252F`); the connection is cut when it appears. What can't be searched (compressed, a part, unknown framing) doesn't pass. A net with holes: a host that encodes it otherwise (base64, reversed) or shows it in two answers gets past. An answer that pauses after what could be the start of the key arrives without these few bytes until it goes on: who controls the host and the time could tell a start that way. Do not store keys for hosts that echo requests |
+| Make the host repeat the header (debug endpoints, `TRACE`, error pages) | `TRACE` refused; heads and bodies of responses are searched for the key and for what was sent, across chunks and packets, each character plain or as `%2F`, `%2f`, `\/`, `\u002f`, `\x2f`, `\57`, `&#47;`, `&#x2f;` or `&amp;` (also `&AMP;`), with zeros in front, or written so twice (`%252F`); for `basic`, also its base64 in the URL-safe alphabet; the connection is cut when it appears. What can't be searched (compressed, a part, unknown framing) doesn't pass. A net with holes: a host that encodes it otherwise (base64, reversed) or shows it in two answers gets past. An answer that pauses after what could be the start of the key arrives without these few bytes until it goes on: who controls the host and the time could tell a start that way. Do not store keys for hosts that echo requests |
 | Send the key elsewhere: redirect, `Host` header, absolute URL, other server name | added only on connections the broker opened to that verified host, with exactly that `Host`; a redirect is a new connection without the key |
 | Get DNS to point the name at another server | the certificate check fails, and nothing is sent |
 | Ask for a placeholder to be filled in elsewhere, such as in a body stored under the guest's account | there is no substitution: one fixed header, nowhere else |
 | Request smuggling past `methods` and `paths` | the request is parsed strictly and *written anew*; both lengths, bare LF, folded lines, odd chunking are refused; one request per upstream connection |
 | Path tricks (`/v1/x/../admin`, `%2e`, `//`) | refused whenever `paths` is set |
+| Headers with which some servers take another method or path (`X-HTTP-Method-Override`, `X-Original-URL`, `X-Rewrite-URL`, also with `_` for `-`) | refused whenever `methods` or `paths` is set |
 | Name the header in `Connection:` so that a proxy drops it, or send a look-alike (`X_Api_Key`) | hop-by-hop headers and look-alikes are removed |
 | Switch protocols (`Upgrade`, WebSocket) to leave the checked format | refused |
 | Session cookies as a second credential | `Set-Cookie` removed |
