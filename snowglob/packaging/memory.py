@@ -97,6 +97,28 @@ class Group:
                 time.sleep(0.05)
 
 
+def stalls():
+    """What Linux's pressure counters say so far, in µs: how long some task (or all) waited for the CPU, memory or the disk."""
+    out = {}
+    for r in ("cpu", "memory", "io"):
+        try:
+            for l in Path(f"/proc/pressure/{r}").read_text().splitlines():
+                out[f"{r} {l.split()[0]}"] = int(l.rsplit("total=", 1)[1])
+        except (OSError, IndexError, ValueError):
+            pass
+    return out
+
+
+def slow(took, before, log, seen):
+    """An answer that took long says what else waited meanwhile, so that a slow host can be told from a server that held it up."""
+    after = stalls()
+    waits = ", ".join(f"{k} {(after[k] - before.get(k, 0)) // 1000} ms" for k in after) or "no /proc/pressure"
+    lines = [x for x in log.splitlines() if " ms for memory " in x]
+    print(f"memory: an answer of the neighbour took {took * 1000:.0f} ms. Stalls of the host in it: {waits}; "
+          f"lines on machines that stood still for memory: {len(lines) - seen}" + "".join(f"\nmemory:   {x[:200]}" for x in lines[seen:][-3:]), flush=True)
+    return len(lines)
+
+
 def key(data, tenant):
     more = ["--tenant", tenant] if a.multi else []
     return subprocess.run([a.snowglob, "keys", "add", tenant, "--data", data, *more], check=True, capture_output=True, text=True).stdout.split()[0]
@@ -215,8 +237,9 @@ with tempfile.TemporaryDirectory() as data:
         threads = [threading.Thread(target=attack, args=(i,), daemon=True) for i in range(a.machines)]
         [t.start() for t in threads]
         answers, slowest, wrong, counts, most, t0 = 0, 0, Counter(), [], 0, time.time()
+        told, seen = 0, 0
         while time.time() - t0 < a.seconds:
-            t = time.time()
+            t, before = time.time(), stalls()
             try:
                 r = n.exec("cat /work/f /work/count; python3 -c 'print(len(bytes(4<<20)))'", timeout=10)
                 mine, count, size = (r.output.split() + ["", "", ""])[:3]
@@ -226,7 +249,10 @@ with tempfile.TemporaryDirectory() as data:
                 answers += 1
             except Exception as x:
                 wrong[f"{type(x).__name__}: {x}"[:140]] += 1
-            slowest, most = max(slowest, time.time() - t), max(most, group.used())
+            took = time.time() - t
+            if took > 0.5 and told < 5:
+                told, seen = told + 1, slow(took, before, said(), seen)
+            slowest, most = max(slowest, took), max(most, group.used())
             time.sleep(0.05)
         over.set()
         # A machine that waits for memory is ended with the reason only after a minute if nobody makes room (HTTP_API.md, "Memory"),
@@ -242,6 +268,10 @@ with tempfile.TemporaryDirectory() as data:
               f"the neighbour: {answers} answers, slowest {slowest * 1000:.0f} ms", flush=True)
         for w, k in why.most_common(6):
             print(f"memory:   the attacker, {k} times: {w}")
+        # Counted by the beginning of its reason, as reasons are cut at 100 characters: commands that ran and were ended because their tenant
+        # had no more room. Not judged: with many tenants a tenant's part can be too small for one such command (docs/OPERATING.md).
+        ended = sum(k for w, k in why.items() if w.startswith("out of memory of this server"))
+        print(f"memory:   the attacker's commands ended while they ran: {ended}")
         say("the server lives", alive)
         say("of several attackers, more than one was let in", len(es) > 1 or a.tenants == 1, f"{len(es)} of {a.tenants}")
         say("every command of the neighbour was right", not wrong, dict(wrong) or "")

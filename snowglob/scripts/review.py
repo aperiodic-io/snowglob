@@ -20,7 +20,9 @@ It counts for the head it names, and for a later head when the key of merge-base
 rebase, a merge of main, a test under tests/ or a doc added later keeps it; a change in src, also in a `mod tests` block, needs
 a new line. An old head that can't be fetched is named, and a new line is needed.
 
-Only comments by the repository's OWNER, MEMBER or COLLABORATOR count (author_association): anybody can comment here.
+Only comments by a person (user.type User; a bot or an app clears nothing) who may write to the repository count (its
+permission admin, maintain or write, asked of the API for each login): anybody can comment here. A comment's author_association isn't asked: the workflow's token reads a member whose
+membership is private as CONTRIBUTOR.
 
     review.py --repo OWNER/NAME --pr N       in CI: GITHUB_TOKEN; prints the verdict, exit 1 if review is missing
     review.py --repo OWNER/NAME --pr N --status URL
@@ -35,10 +37,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
 import urllib.request
 
 REVIEWED = ("dome", "flake", "flurry", "crystal", "fs", "storage", "net")
-TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
+WRITERS = {"admin", "maintain", "write"}
 # A clearance is a line of its own, of full hashes; not in a quote (a line that begins with >), a code block or an indented one.
 LINE = re.compile(r"[ \t]{0,3}cleared ([0-9a-f]{40}) against ([0-9a-f]{40}) by review[ \t]*")
 WORKSPACE = ("snowglob/Cargo.toml", "snowglob/Cargo.lock")
@@ -324,16 +328,33 @@ def lines_of(body):
     return out
 
 
-def clearances(comments):
-    """(head, base, who) of each line in a trusted comment; and what was left out, and why."""
+def writers(ask):
+    """Whether a login may write to the repository, from ask(login): the API's answer to
+    repos/{repo}/collaborators/{login}/permission, or None where it has none (404). Asked once for each login."""
+    known = {}
+
+    def may(login):
+        if login not in known:
+            a = ask(login) or {}
+            known[login] = a.get("role_name") in WRITERS or a.get("permission") in ("admin", "write")
+        return known[login]
+    return may
+
+
+def clearances(comments, may):
+    """(head, base, who) of each line in a comment of a writer (may); and what was left out, and why."""
     found, ignored = [], []
     for c in comments:
-        who, assoc = (c.get("user") or {}).get("login", "?"), c.get("author_association", "NONE")
+        user = c.get("user") or {}
+        who = user.get("login")
         lines = lines_of(c.get("body") or "")
         if not lines:
             continue
-        if assoc not in TRUSTED:
-            ignored.append(f"a line by {who} ({assoc}): only the owner, members and collaborators clear")
+        if user.get("type") != "User":  # a bot or an app: whatever it may write, it clears nothing, and isn't asked
+            ignored.append(f"a line by {who or '?'} ({user.get('type')}): only a person clears")
+            continue
+        if not who or not may(who):
+            ignored.append(f"a line by {who or '?'}: only who may write to the repository (admin, maintain, write) clears")
             continue
         found += [(h, b, who) for h, b in lines]
     return found, ignored
@@ -348,7 +369,7 @@ def resolve(cwd, sha, fetch):
     return full.strip() if full else None
 
 
-def verdict(cwd, main, head, comments, fetch=None):
+def verdict(cwd, main, head, comments, may, fetch=None):
     """(passed, lines to print)."""
     head = git(cwd, "rev-parse", head).strip()
     base = git(cwd, "merge-base", main, head).strip()
@@ -357,7 +378,7 @@ def verdict(cwd, main, head, comments, fetch=None):
         return True, ["review: nothing in this pull request needs review"]
     say = ["review: these need review:"] + [f"  {w}: {', '.join(f)}" for w, f in need]
     want = key(cwd, base, head)
-    found, ignored = clearances(comments)
+    found, ignored = clearances(comments, may)
     say += [f"  ignored: {i}" for i in ignored]
     for h, b, who in found:
         hf, bf = resolve(cwd, h, fetch), resolve(cwd, b, fetch)
@@ -396,7 +417,14 @@ def ci(repo, pr, status=None):
         git(cwd, "fetch", "-q", "--no-tags", "origin", sha, ok=True)
     # The pull request's commits are only read here (diff, patch-id), never run: this runs main's script on main's checkout.
     git(cwd, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{p['base']['ref']}:refs/review/base", f"+refs/pull/{pr}/head:refs/review/head")
-    passed, say = verdict(cwd, "refs/review/base", head, comments, fetch)
+    def ask(login):
+        try:
+            return api(f"repos/{repo}/collaborators/{urllib.parse.quote(login, safe='')}/permission", token)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:  # not a user here; any other answer stops the check, and no status is posted
+                return None
+            raise
+    passed, say = verdict(cwd, "refs/review/base", head, comments, writers(ask), fetch)
     print("\n".join(say))
     if status is None:
         return 0 if passed else 1
@@ -472,6 +500,21 @@ def self_test():
     else:
         print("NOT RUN: review.yml: not in this tree")
 
+    # The API's answers, made up: what repos/{repo}/collaborators/{login}/permission says of each login; None is a 404.
+    answers = {"r": {"permission": "write", "role_name": "write"}, "x": {"permission": "write", "role_name": "write"},
+               "an-admin": {"permission": "admin", "role_name": "admin"},
+               "a-maintainer": {"permission": "write", "role_name": "maintain"},
+               "a-writer": {"permission": "write", "role_name": "write"},
+               "a-triager": {"permission": "read", "role_name": "triage"},
+               "a-reader": {"permission": "read", "role_name": "read"},
+               "nobody": {"permission": "none", "role_name": "none"}}
+    asked = []
+
+    def ask(login):
+        asked.append(login)
+        return answers.get(login)
+    V = lambda *a, **k: verdict(*a, writers(ask), **k)
+
     with tempfile.TemporaryDirectory() as d:
         run = lambda *a: git(d, *a)
         run("init", "-q", "-b", "main")
@@ -493,13 +536,13 @@ def self_test():
         write("snowglob/crates/flake/src/lib.rs", "pub fn f() {\n    work();\n}\n", "flake")
         write("snowglob/docs/A.md", "a\n", "docs")
         base = run("rev-parse", "main").strip()
-        by = lambda h, b, a="MEMBER", who="r": {"user": {"login": who}, "author_association": a, "body": f"Looked at it.\n\ncleared {h} against {b} by review\n"}
+        by = lambda h, b, a="MEMBER", who="r": {"user": {"login": who, "type": "User"}, "author_association": a, "body": f"Looked at it.\n\ncleared {h} against {b} by review\n"}
 
         def case(name, branch, edits, want, comments=(), fetch=None):
             run("checkout", "-q", "-B", branch, base)
             for path, text, mode in edits:
                 write(path, text, name, mode)
-            ok, say = verdict(d, "main", branch, list(comments), fetch)
+            ok, say = V(d, "main", branch, list(comments), fetch)
             check(name, ok, want, say)
             return run("rev-parse", "HEAD").strip()
 
@@ -548,13 +591,30 @@ def self_test():
         case("a binary file in a crate", "t9", [("snowglob/crates/net/src/x.bin", "\0\1\2", "w")], False)
 
         h1 = case("product code of net, no line", "p", [(lib, "pub fn b() {}\n", "a")], False)
-        for a in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER"):
-            ok, say = verdict(d, "main", "p", [by(h1, base, a, "stranger")])
-            check(f"a line by a stranger ({a})", ok, False, say)
-        for a in sorted(TRUSTED):
-            ok, say = verdict(d, "main", "p", [by(h1, base, a)])
-            check(f"a line by a {a.lower()}", ok, True, say)
-        ok, say = verdict(d, "main", "p", [{"user": {"login": "x"}, "author_association": "MEMBER", "body": f"cleared {h1} by review"}])
+        for who, want in [("an-admin", True), ("a-maintainer", True), ("a-writer", True), ("a-triager", False),
+                          ("a-reader", False), ("nobody", False), ("a-stranger-the-api-doesnt-know", False)]:
+            ok, say = V(d, "main", "p", [by(h1, base, "NONE", who)])
+            check(f"a line by {who}", ok, want, say)
+        # The association is not asked: a member whose membership is private reads as CONTRIBUTOR to the workflow's token.
+        ok, say = V(d, "main", "p", [by(h1, base, "CONTRIBUTOR", "a-writer")])
+        check("a line by a writer the comment calls CONTRIBUTOR", ok, True, say)
+        ok, say = V(d, "main", "p", [by(h1, base, "MEMBER", "a-reader")])
+        check("a line by a reader the comment calls MEMBER", ok, False, say)
+        ok, say = V(d, "main", "p", [{"user": None, "author_association": "OWNER", "body": f"cleared {h1} against {base} by review"}])
+        check("a line by no user", ok, False, say)
+        asked.clear()
+        for kind in ("Bot", "Organization", None):
+            ok, say = V(d, "main", "p", [{"user": {"login": "a-writer", "type": kind}, "body": f"cleared {h1} against {base} by review"}])
+            check(f"a line by a writer of type {kind}", (ok, asked), (False, []), say)
+        ok, say = verdict(d, "main", "p", [by(h1, base, "NONE", "a-reader"), by(h1, base, "NONE", "a-reader"),
+                                           {"user": {"login": "a-writer", "type": "User"}, "body": "no line, so not asked"}, by(h1, base, "NONE", "a-writer")], writers(ask))
+        check("each login is asked once, and only with a line", (ok, asked), (True, ["a-reader", "a-writer"]), say)
+        try:
+            verdict(d, "main", "p", [by(h1, base, "MEMBER", "a-writer")], writers(lambda login: 1 / 0))
+            check("an API that fails stops the check", "a verdict", "an error")
+        except ZeroDivisionError:
+            check("an API that fails stops the check", "an error", "an error")
+        ok, say = V(d, "main", "p", [{"user": {"login": "x", "type": "User"}, "author_association": "MEMBER", "body": f"cleared {h1} by review"}])
         check("a line without a base", ok, False, say)
         for name, body in [
             ("a line in a quote", f"> cleared {h1} against {base} by review"),
@@ -568,7 +628,7 @@ def self_test():
             ("a line in a script block", f"<script>\ncleared {h1} against {base} by review\n</script>"),
             ("a line in a style block", f"<STYLE type=\"text/css\">\ncleared {h1} against {base} by review\n</style >"),
         ]:
-            ok, say = verdict(d, "main", "p", [{"user": {"login": "r"}, "author_association": "MEMBER", "body": body}])
+            ok, say = V(d, "main", "p", [{"user": {"login": "r", "type": "User"}, "author_association": "MEMBER", "body": body}])
             check(name, ok, False, say)
         check("what is missing can't be pasted as a line", any(re.search(r"cleared [0-9a-f]+ against", s) for s in say), False, say)
 
@@ -577,29 +637,29 @@ def self_test():
         write("snowglob/crates/fs/src/lib.rs", "pub fn c() {}\n", "main moves")
         run("checkout", "-q", "-B", "p2", "main")
         run("cherry-pick", h1)
-        ok, say = verdict(d, "main", "p2", [by(h1, base)])
+        ok, say = V(d, "main", "p2", [by(h1, base)])
         check("rebased onto a moved main, the old line", ok, True, say)
         run("checkout", "-q", "-B", "p3", h1)
         run("merge", "-q", "--no-edit", "main")
-        ok, say = verdict(d, "main", "p3", [by(h1, base)])
+        ok, say = V(d, "main", "p3", [by(h1, base)])
         check("main merged in, the old line", ok, True, say)
         merged = run("rev-parse", "HEAD").strip()
-        ok, say = verdict(d, "main", "p3", [])
+        ok, say = V(d, "main", "p3", [])
         check("main merged in needs no more than the change itself", any("resolution" in s for s in say), False, say)
         write("snowglob/crates/net/tests/v.rs", "#[test] fn v() {}\n", "a test after the line")
         write("snowglob/crates/net/README.md", "more\n", "a doc after the line")
-        ok, say = verdict(d, "main", "p3", [by(h1, base)])
+        ok, say = V(d, "main", "p3", [by(h1, base)])
         check("a test under tests/ and a doc after the line keep it", ok, True, say)
         run("reset", "-q", "--hard", merged)
         write(lib, open(os.path.join(d, lib)).read().replace("fn t() {", "fn t() { let y = 2;"), "mod tests after the line", "w")
-        ok, say = verdict(d, "main", "p3", [by(h1, base)])
+        ok, say = V(d, "main", "p3", [by(h1, base)])
         check("a change in mod tests after the line needs a new one", ok, False, say)
         run("reset", "-q", "--hard", merged)
         write("snowglob/Cargo.lock", "# changed\n", "the workspace after the line")
-        ok, say = verdict(d, "main", "p3", [by(h1, base)])
+        ok, say = V(d, "main", "p3", [by(h1, base)])
         check("a change of Cargo.lock after the line needs a new one", ok, False, say)
         write(lib, "pub fn d() {}\n", "more product")
-        ok, say = verdict(d, "main", "p3", [by(h1, base)])
+        ok, say = V(d, "main", "p3", [by(h1, base)])
         check("a change of the code after the line", ok, False, say)
 
         # A merge whose resolution adds code of its own: that needs review, though neither side had it.
@@ -611,14 +671,14 @@ def self_test():
             f.write("pub fn sneaked() {}\n")
         run("add", "-A")
         run("commit", "-q", "-m", "merge main")
-        ok, say = verdict(d, "main", "m", [])
+        ok, say = V(d, "main", "m", [])
         check("code slipped into a merge's resolution", ok, False, say)
 
         # Old heads that can't be fetched.
-        ok, say = verdict(d, "main", "p", [by("ab" * 20, base)], fetch=lambda sha: None)
+        ok, say = V(d, "main", "p", [by("ab" * 20, base)], fetch=lambda sha: None)
         check("an old head that can't be fetched", ok, False, say)
         check("  ... and it says so", any("can't be fetched" in s for s in say), True, say)
-        ok, say = verdict(d, "main", "p", [by("ab" * 20, base), by(h1, base)], fetch=lambda sha: None)
+        ok, say = V(d, "main", "p", [by("ab" * 20, base), by(h1, base)], fetch=lambda sha: None)
         check("an unfetchable line and a good one", ok, True, say)
 
     # The brace scanner on its own.

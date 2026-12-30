@@ -1341,6 +1341,7 @@ fn shell_python_history_and_recovery() {
 }
 
 /// Machines that together need several times the memory there is take turns, and each gives the right answer and is told the right time.
+/// One that stood still for memory longer than 200 ms, while its command waited, says so in the server's log, once, and why: a slow answer can then be told from a slow host.
 /// Control: SNOWGLOB_NO_PAUSE=1 (some are ended). SNOWGLOB_NO_LINE=1 is part of the test: else they would wait before they begin.
 #[test]
 #[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA: check.sh, step controls"]
@@ -1351,7 +1352,7 @@ fn more_than_fits_waits_on_the_disk() {
     let Some(dir) = data("pause") else { return };
     let (key, port) = (key(&dir), port());
     let mut c = Command::new(SNOWGLOB);
-    c.env("SNOWGLOB_NO_LINE", "1");
+    c.env("SNOWGLOB_NO_LINE", "1").stderr(std::fs::File::create(dir.join("err")).unwrap());
     let s = serve_by(c, &dir, port, &key, &["--tenant-mib", "300", "--memory-mib", "1024", "--durability", "off"]);
     let run = |n: &str| -> (J, i64) {
         // Memory of its own, several processes, and a program that only waits.
@@ -1380,6 +1381,14 @@ fn more_than_fits_waits_on_the_disk() {
     });
     assert!(t.elapsed() > Duration::from_secs(4), "nobody had to wait");
     assert_eq!(s.sh("alone", "echo fine"), "fine\n");
+    let log = std::fs::read_to_string(dir.join("err")).unwrap();
+    let waited: Vec<&str> = log.lines().filter(|l| l.contains(" ms for memory")).collect();
+    assert!(!waited.is_empty(), "nobody said that it waited for memory: {log}");
+    for l in &waited {
+        let name = l.split_whitespace().nth(1).unwrap_or("");
+        assert_eq!(waited.iter().filter(|w| w.split_whitespace().nth(1) == Some(name)).count(), 1, "said more than once: {l}");
+        assert!(l.contains("limit") || l.contains("memory of"), "without the reason: {l}");
+    }
 }
 
 /// Jobs that have ended still have their files in memory until somebody deletes them. Those who wait need that room, and it is there: what is over
@@ -3031,4 +3040,47 @@ fn the_files_of_an_image_can_stay_on_the_disk() {
     let again = live();
     assert!(again < 40, "after a start: {again} MiB of frames");
     assert_eq!(s.sh("c", "python3 -c 'import json, sqlite3; print(json.dumps([1]))'"), "[1]\n");
+}
+
+/// Building a template frees frames that keep their memory: they were never given back, as that only begins at 64 MiB of them, and
+/// stayed the server's for good, 37 MiB of the 107 MiB of an idle server with python:3.12-alpine (30 December 2026), with each tenant's
+/// process of `--multi` paying them again. Afterwards an idle server holds its live frames and little more.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn an_idle_server_holds_its_live_frames_and_little_more() {
+    idle_frames(false);
+}
+/// The control of the test above: PK_NOTPLTRIM=1 keeps those frames, and it notices.
+#[test]
+#[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA: check.sh, step controls"]
+fn frames_kept_after_a_template_are_noticed() {
+    if !switches() {
+        return;
+    }
+    idle_frames(true);
+}
+fn idle_frames(kept: bool) {
+    let Some(dir) = data(if kept { "trim-kept" } else { "trim" }) else { return };
+    let (key, port) = (key(&dir), port());
+    let mut c = Command::new(SNOWGLOB);
+    if kept {
+        c.env("PK_NOTPLTRIM", "1");
+    }
+    let s = serve_by(c, &dir, port, &key, &["--console"]);
+    std::thread::sleep(Duration::from_secs(2));
+    let mut c = Client::new(&format!("127.0.0.1:{port}"), &key).unwrap();
+    let (st, b) = c.call("GET", "/api/console/stats", b"").unwrap();
+    let j = J::parse(&b).unwrap();
+    assert_eq!(st, 200, "{j}");
+    let live = j.get("live_frames_kib").u64().unwrap();
+    let status = std::fs::read_to_string(format!("/proc/{}/status", s.0.id())).unwrap();
+    let shared: u64 =
+        status.lines().find_map(|l| l.strip_prefix("RssShmem:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok()).unwrap();
+    let over = shared.saturating_sub(live);
+    eprintln!("an idle server: {} MiB of live frames, {} MiB of frames with memory", live >> 10, shared >> 10);
+    if kept {
+        assert!(over > 16 << 10, "the control: only {} MiB beyond the live frames", over >> 10);
+    } else {
+        assert!(over <= 8 << 10, "{} MiB of frames with memory beyond the {} MiB live ones", over >> 10, live >> 10);
+    }
 }

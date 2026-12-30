@@ -279,6 +279,16 @@ impl Template {
     }
 }
 
+/// Building a template frees frames that keep their memory, and they would stay the server's for good: they are given back only from 64 MiB of
+/// them on, and building one leaves less (37 MiB of 107 for python:3.12-alpine), each tenant's process paying them again. The next machine
+/// takes its frames from the host instead, which costs nothing measurable (exec-cost.py, 30 December 2026). PK_NOTPLTRIM=1, the control: kept.
+fn give_back_after_building() {
+    #[cfg(feature = "native")]
+    if snowglob_flake::switch("PK_NOTPLTRIM").is_err() {
+        snowglob_flake::trim_all(0, usize::MAX);
+    }
+}
+
 #[derive(Clone)]
 pub struct Entry {
     pub image: Option<String>,
@@ -357,6 +367,7 @@ impl Hub {
         let mut g = lock(&self.templates);
         let old = g.get(&t.name).filter(|e| e.t.is_some()).cloned();
         g.insert(t.name.clone(), Entry::ready(t.clone()));
+        give_back_after_building();
         let Err(m) = file.and_then(|()| self.save_catalog(&g)) else {
             t.listed.store(true, Release);
             return Ok(t);

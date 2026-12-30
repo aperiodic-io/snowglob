@@ -564,7 +564,19 @@ impl K<'_> {
                 let e = std::mem::take(&mut self.opt_mut(id)?.err);
                 int(e)
             }
-            (SOCKET, 7) => int(if tcp && s.opt(l, n).is_none() { 16384 } else { s.sndbuf() as i32 }),
+            // What is given, not what was asked: a stream holds no more than ours (`buf_cap`), a message socket of AF_UNIX no more
+            // than its own limit. Linux too tells the size it set, not the one asked for.
+            (SOCKET, 7) => {
+                let set = if tcp && s.opt(l, n).is_none() { 16384 } else { s.sndbuf() };
+                let given = if s.ty == STREAM {
+                    self.m.buf_cap()
+                } else if s.family == UNIX {
+                    self.m.unix_sndbuf(s)
+                } else {
+                    set
+                };
+                int(set.min(given) as i32)
+            }
             (SOCKET, 8) => int(if tcp && s.opt(l, n).is_none() { 131072 } else { s.rcvbuf() as i32 }),
             (SOCKET, 13) => [int(s.opt(1, 13).unwrap_or(0)), int(s.opt(1, LINGER_TIME).unwrap_or(0))].concat(),
             (SOCKET, 16 | 34) if matches!(s.family, INET | INET6) => return Err(Errno::ENOTSUP),

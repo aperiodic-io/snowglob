@@ -326,6 +326,50 @@ fn with_dropped_events_counted_the_difference_is_noticed() {
     assert_eq!(run(false), (true, false), "without the fault");
     assert_eq!(run(true), (false, true), "with it");
 }
+/// A file in a watched directory that is unlinked while open: the deletion, then its close under the old name, also with two
+/// descriptors of which the second closes last (K5 of the second outside review).
+#[test]
+fn unlinked_close() {
+    against_linux("unlinked_close")
+}
+/// Arguments at the edge: mlockall(0), utimes with a million microseconds or -1, ioprio, FUTEX_WAKE with 0 (K8).
+#[test]
+fn odd_arguments() {
+    against_linux("odd_args")
+}
+/// The set-id bits of a file after calls that fail, change nothing, or write (K9).
+#[test]
+fn set_id_bits_after_calls() {
+    against_linux("setid_bits")
+}
+/// arch_prctl with bases that are no program's, and ARCH_GET_FS to an address that isn't mapped (N5).
+#[test]
+fn arch_prctl_with_bad_addresses() {
+    against_linux("arch_prctl_bad")
+}
+/// The controls of the four tests above, each with a fault of its own planted: the comparison with Linux notices it.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn the_edges_that_linux_answers_are_noticed() {
+    let run = |test: &str, fault: Option<&str>| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if let Some(f) = fault {
+            c.env(f, "1");
+        }
+        let out = c.args(["--exact", test]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        out.status.success() && text.contains("1 passed")
+    };
+    for (test, fault) in [
+        ("unlinked_close", "PK_NAMELESSQUIET"),
+        ("odd_arguments", "PK_WAKEZERO"),
+        ("set_id_bits_after_calls", "PK_SETIDKEPT"),
+        ("arch_prctl_with_bad_addresses", "PK_ANYBASE"),
+    ] {
+        assert!(run(test, None), "{test} without the fault");
+        assert!(!run(test, Some(fault)), "{test} with {fault}");
+    }
+}
 /// `writev` to an eventfd adds one number for each place, and refuses a number in two pieces.
 #[test]
 fn eventfd_places() {
@@ -1578,4 +1622,26 @@ fn maps_are_shown_to_who_may_look() {
     let mut vm = Vm::new(machine(&bin));
     let status = vm.exec(Spawn { uid: 1000, gid: 1000, ..spawn(&["/t"]) });
     assert_eq!((status, String::from_utf8_lossy(&vm.out).as_ref()), (0, "before: 1\nopened anew: 0\nafter: 0\n"));
+}
+/// What upstream suites found different from Linux (tests/upstream), reduced: the errno of mmap when every bit is set, the count of
+/// getdents64 above an int, and getdents64 on O_PATH.
+#[test]
+fn upstream_suites_differences_are_gone() {
+    against_linux("abi_upstream")
+}
+/// SO_SNDBUF says what is given, not what was asked: a stream takes at least half of it before EAGAIN (Linux doubles a size that is set,
+/// for its overhead), before and after a larger one is asked for. A larger one than ours isn't given (tests/upstream: gVisor's
+/// IncreasedSocketSendBufUnblocksWrites), and then it isn't told either.
+#[test]
+fn a_send_buffer_is_told_as_it_is_given() {
+    let Some(bin) = build("sndbuf") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let status = vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    assert_eq!(status, 0, "{out}");
+    for line in out.lines() {
+        let n: Vec<u64> = line.split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect();
+        let (told, took) = (n[n.len() - 2], n[n.len() - 1]);
+        assert!(told <= 2 * took + 4096, "a buffer told larger than it is given: {line}");
+    }
 }
