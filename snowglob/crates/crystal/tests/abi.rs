@@ -1579,3 +1579,25 @@ fn maps_are_shown_to_who_may_look() {
     let status = vm.exec(Spawn { uid: 1000, gid: 1000, ..spawn(&["/t"]) });
     assert_eq!((status, String::from_utf8_lossy(&vm.out).as_ref()), (0, "before: 1\nopened anew: 0\nafter: 0\n"));
 }
+/// What upstream suites found different from Linux (tests/upstream), reduced: the errno of mmap when every bit is set, the count of
+/// getdents64 above an int, and getdents64 on O_PATH.
+#[test]
+fn upstream_suites_differences_are_gone() {
+    against_linux("abi_upstream")
+}
+/// SO_SNDBUF says what is given, not what was asked: a stream takes at least half of it before EAGAIN (Linux doubles a size that is set,
+/// for its overhead), before and after a larger one is asked for. A larger one than ours isn't given (tests/upstream: gVisor's
+/// IncreasedSocketSendBufUnblocksWrites), and then it isn't told either.
+#[test]
+fn a_send_buffer_is_told_as_it_is_given() {
+    let Some(bin) = build("sndbuf") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let status = vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    assert_eq!(status, 0, "{out}");
+    for line in out.lines() {
+        let n: Vec<u64> = line.split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect();
+        let (told, took) = (n[n.len() - 2], n[n.len() - 1]);
+        assert!(told <= 2 * took + 4096, "a buffer told larger than it is given: {line}");
+    }
+}
