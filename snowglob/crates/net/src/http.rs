@@ -135,6 +135,7 @@ impl Request {
         self.line = Some(Line { method: method.into(), path: path.chars().take(200).collect() });
         self.secret.permits(method, target).map_err(|w| Deny(403, w))?;
 
+        let ruled = self.secret.ruled();
         let mut keep = Vec::new();
         let (mut host, mut length, mut chunked, mut hop) = (None, None, false, Vec::new());
         for l in lines {
@@ -180,6 +181,10 @@ impl Request {
                 // Two parts of an answer could each hold a part of the key.
                 "range" | "if-range" | "request-range" => {}
                 n if n.starts_with("proxy-") => {}
+                // With these, some servers take another method or path than the one that was allowed.
+                "x-http-method-override" | "x-method-override" | "x-http-method" | "x-original-url" | "x-rewrite-url" if ruled => {
+                    return Err(Deny(403, "header that changes the method or path"));
+                }
                 // Some servers read `_` as `-`, and take whichever comes first.
                 n if n.replace('_', "-") == self.secret.header.replace('_', "-") => {}
                 _ => keep.push((name, value)),
@@ -609,6 +614,18 @@ mod tests {
         {
             assert_eq!(r(m, p).unwrap_err().0, 403, "{m} {p}");
         }
+        // Headers by which some servers take another method or path than the request line's.
+        for h in [
+            "X-HTTP-Method-Override: DELETE",
+            "X-Method-Override: DELETE",
+            "X-HTTP-Method: DELETE",
+            "X-Original-URL: /v1/keys",
+            "X-Rewrite-URL: /v1/keys",
+        ] {
+            let q = format!("POST /v1/chat HTTP/1.1\r\nHost: api.example.com\r\n{h}\r\n\r\n");
+            assert_eq!(go(&sec, &q).unwrap_err().0, 403, "{h}");
+            assert!(go(&s(""), &q).is_ok(), "{h} without rules");
+        }
         let long = format!("GET / HTTP/1.1\r\nHost: api.example.com\r\nX: {}", "a".repeat(HEAD_MAX));
         assert_eq!(run(&s(""), long.as_bytes(), 4096), Err(Deny(431, "request head too large")));
         let many = format!("GET / HTTP/1.1\r\nHost: api.example.com\r\n{}\r\n", "a: b\r\n".repeat(101));
@@ -633,11 +650,14 @@ mod tests {
     #[test]
     fn a_repeated_key_never_gets_through() {
         let b = s(r#","basic":"me""#);
+        // Its base64 has a `+`, which URL-safe base64 writes as `-`.
+        let u = s(r#","basic":"x~~""#);
         let sent = b.value.strip_prefix("Basic ").unwrap().to_string();
         for (sec, leak) in [
             (s(""), "sk-0123456789".to_string()),
             (b.clone(), sent.clone()),
             (b.clone(), sent.replace('=', "%3D")),
+            (u.clone(), u.value.strip_prefix("Basic ").unwrap().replace('+', "-").replace('/', "_")),
             (b, "sk-0123456789".into()),
         ] {
             for text in

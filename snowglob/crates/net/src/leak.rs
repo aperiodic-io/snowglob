@@ -1,5 +1,5 @@
 //! Finds a key in bytes that come in pieces, however its characters are written: as they are, `%2F`, `\/`, `\u002f`, `\u{2f}`, `\x2f`,
-//! `\57`, `&#47;`, `&#x2F;`, `&amp;`, with zeros in front, and any of these written once more, as `%252F`. A server that shows what it was sent writes it in one of these ways, depending on what into.
+//! `\57`, `&#47;`, `&#x2F;`, `&amp;` or `&AMP;`, with zeros in front, and any of these written once more, as `%252F`. A server that shows what it was sent writes it in one of these ways, depending on what into.
 //!
 //! No list of these is complete. Base64 of the key, for one, is not found, nor a key that is shown in two answers.
 use zeroize::Zeroizing;
@@ -179,7 +179,7 @@ fn ways(b: &[u8], mut f: impl FnMut(u8, usize)) -> bool {
                         f(*c, i + name.len());
                     }
                 }
-                if !b[i..].starts_with(b"amp;") {
+                if !amp(&b[i..]) {
                     return NAMES.iter().any(|(name, _)| cut(i, name));
                 }
                 i += 4;
@@ -188,8 +188,16 @@ fn ways(b: &[u8], mut f: impl FnMut(u8, usize)) -> bool {
         _ => false,
     }
 }
+/// Whether `b` begins with the name of `&`, in either case that HTML knows.
+fn amp(b: &[u8]) -> bool {
+    b.starts_with(b"amp;") || b.starts_with(b"AMP;")
+}
 const NAMES: &[(&[u8], u8)] = &[
     (b"amp;", b'&'),
+    (b"AMP;", b'&'),
+    (b"LT;", b'<'),
+    (b"GT;", b'>'),
+    (b"QUOT;", b'"'),
     (b"lt;", b'<'),
     (b"gt;", b'>'),
     (b"quot;", b'"'),
@@ -203,19 +211,29 @@ const NAMES: &[(&[u8], u8)] = &[
     (b"percnt;", b'%'),
     (b"bsol;", b'\\'),
 ];
-/// A number that begins with so many zeros that we don't see its end. It has no other purpose than to hide what it is.
+/// A number that begins with so many zeros that we don't see its end, or so many `&amp;` that we don't see the number. It has
+/// no other purpose than to hide what it is.
 fn endless(b: &[u8]) -> bool {
     let Some(b) = b.get(..LONGEST) else { return false };
     let mut i = 1;
-    match b[0] {
+    let base = match b[0] {
         b'&' => {
-            while b[i..].starts_with(b"amp;") {
+            while amp(&b[i..]) {
                 i += 4;
+            }
+            if i > 1 && (b"amp;".starts_with(&b[i..]) || b"AMP;".starts_with(&b[i..])) {
+                return true;
             }
             if !b[i..].starts_with(b"#") {
                 return false;
             }
-            i += if matches!(b.get(i + 1), Some(b'x' | b'X')) { 2 } else { 1 };
+            let x = matches!(b.get(i + 1), Some(b'x' | b'X'));
+            i += 1 + x as usize;
+            if x {
+                16
+            } else {
+                10
+            }
         }
         b'\\' => {
             i += b[i..].iter().take_while(|c| **c == b'\\').count();
@@ -223,11 +241,13 @@ fn endless(b: &[u8]) -> bool {
                 return false;
             }
             i += 2;
+            16
         }
         _ => return false,
-    }
-    // So few of them can also be the rest of what is long for another reason.
-    b.len() - i > 8 && b[i..].iter().all(|c| *c == b'0')
+    };
+    // Zeros, and maybe the start of the number after them, up to the end of what we read. So few of them can also be the rest of
+    // what is long for another reason.
+    b.len() - i > 8 && b[i] == b'0' && b[i..].iter().all(|c| (*c as char).is_digit(base))
 }
 
 #[cfg(test)]
@@ -332,6 +352,12 @@ mod tests {
                 format!("\\u{{{}2f}}", z(n)),
             ]);
         }
+        // Wherever the zeros end, also where the digits after them are cut by the end of what one look reads.
+        for n in 0..3 * LONGEST {
+            forms.extend([format!("&#{}47;", z(n)), format!("&#x{}2f;", z(n)), format!("&amp;#{}47;", z(n)), format!("\\u{{{}2f}}", z(n))]);
+        }
+        // Names that HTML also knows in capitals.
+        forms.extend(["&AMP;#47;", "&amp;AMP;#x2f;"].map(String::from));
         for f in &forms {
             let text = format!("x a{f}z y");
             for step in [1, 7, 4096, 100_000] {
