@@ -270,7 +270,7 @@ with tempfile.TemporaryDirectory() as data:
             print(f"memory:   the attacker, {k} times: {w}")
         # Counted by the beginning of its reason, as reasons are cut at 100 characters: commands that ran and were ended because their tenant
         # had no more room. Not judged: with many tenants a tenant's part can be too small for one such command (docs/OPERATING.md).
-        ended = sum(k for w, k in why.items() if w.startswith("out of memory of this server"))
+        ended = sum(k for w, k in why.items() if "out of memory of this server" in w)
         print(f"memory:   the attacker's commands ended while they ran: {ended}")
         say("the server lives", alive)
         say("of several attackers, more than one was let in", len(es) > 1 or a.tenants == 1, f"{len(es)} of {a.tenants}")
