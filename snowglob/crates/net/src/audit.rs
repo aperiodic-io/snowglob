@@ -34,8 +34,25 @@ pub struct Audit {
     unclean: bool,
     /// Whether the disk has room to spare, when that was looked at, and how.
     room: (bool, Option<Instant>, Room),
+    /// How a line is made sure of: `sync_data`, unless a test has the disk slow.
+    sync: SyncFn,
+    /// The lines before this one are on disk.
+    synced: u64,
 }
 type Room = Box<dyn Fn(&File) -> bool + Send>;
+type SyncFn = std::sync::Arc<dyn Fn(&File) -> io::Result<()> + Send + Sync>;
+/// See [`Audit::to_sync`].
+pub struct Pending {
+    f: File,
+    how: SyncFn,
+    /// What is on disk once it is done: see [`Audit::synced_to`].
+    pub upto: u64,
+}
+impl Pending {
+    pub fn sync(self) -> io::Result<()> {
+        (self.how)(&self.f)
+    }
+}
 /// What a session did since `since`.
 struct Window {
     since: Instant,
@@ -126,6 +143,8 @@ impl Audit {
             stuck: false,
             unclean: false,
             room: (true, None, Box::new(has_room)),
+            sync: std::sync::Arc::new(File::sync_data),
+            synced: 0,
         };
         match a.reopen() {
             Ok(last) => a.unclean = last.is_some_and(|l| l != "stop"),
@@ -140,6 +159,30 @@ impl Audit {
     /// For tests: who says whether the disk has room.
     pub fn with_room(mut self, f: impl Fn(&File) -> bool + Send + 'static) -> Audit {
         self.room = (true, None, Box::new(f));
+        self
+    }
+    /// Whether a line was written that is not known to be on disk: maybe the one that what was just noted is counted in, which another
+    /// is making sure of just now.
+    pub fn unsure(&self) -> bool {
+        self.synced < self.seq
+    }
+    /// What makes the lines written so far sure, to be done after letting go of the log: others need not wait for the disk too.
+    pub fn to_sync(&self) -> io::Result<Pending> {
+        let f = self.file.as_ref().ok_or(io::ErrorKind::NotFound)?.try_clone()?;
+        Ok(Pending { f, how: self.sync.clone(), upto: self.seq })
+    }
+    /// The lines before `upto` are on disk.
+    pub fn synced_to(&mut self, upto: u64) {
+        self.synced = self.synced.max(upto);
+    }
+    /// That could not be done: as after a line that could not be written.
+    pub fn sync_failed(&mut self) {
+        self.file = None;
+        self.stuck = true;
+    }
+    /// For tests: how lines are made sure of, in place of `sync_data`.
+    pub fn with_sync(mut self, f: impl Fn(&File) -> io::Result<()> + Send + Sync + 'static) -> Audit {
+        self.sync = std::sync::Arc::new(f);
         self
     }
     /// Note what a session did. The first of its kind gets its line at once. Those with the same `fields` in the time after it are
@@ -293,6 +336,7 @@ impl Audit {
     fn rotate(&mut self) -> io::Result<()> {
         let Some(f) = self.file.take() else { return Ok(()) };
         f.sync_all()?;
+        self.synced_to(self.seq);
         std::fs::rename(&self.path, full_name(&self.path, self.seq))?;
         self.reopen()?;
         File::open(self.path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))?.sync_all()?;
@@ -341,13 +385,16 @@ impl Audit {
         let h = hash(&line);
         line.push(b'\n');
         let f = self.file.as_mut().ok_or(io::ErrorKind::NotFound)?;
-        if let Err(e) = f.write_all(&line).and_then(|_| if sync { f.sync_data() } else { Ok(()) }) {
+        if let Err(e) = f.write_all(&line).and_then(|_| if sync { (self.sync)(f) } else { Ok(()) }) {
             self.file = None;
             return Err(e);
         }
         self.prev = h;
         self.seq += 1;
         self.len += line.len() as u64;
+        if sync {
+            self.synced_to(self.seq);
+        }
         Ok(())
     }
 }
@@ -428,6 +475,8 @@ pub(crate) fn full() -> Audit {
         stuck: false,
         unclean: false,
         room: (true, None, Box::new(|_| true)),
+        sync: std::sync::Arc::new(File::sync_data),
+        synced: 0,
     }
 }
 

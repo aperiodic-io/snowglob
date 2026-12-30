@@ -33,6 +33,8 @@ snowglob/docs/*                               none
 snowglob/bench/*                              none
 snowglob/compat/*                             none
 snowglob/fuzz/*                               none
+snowglob/sdk/*                                none
+snowglob/mcp/*                                none
 snowglob/testkit/*                            none
 snowglob/README.md                            none
 AGENTS.md                                 none

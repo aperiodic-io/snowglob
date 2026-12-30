@@ -1,0 +1,9 @@
+# The Python tools of the clients job of .github/workflows/ci.yml, pinned to the versions its runs used on
+# 30 December 2026; the job's pip cache is keyed on this file. What each is for:
+#   pytest, pytest-xdist  sdk/python's tests, testkit/python's tests (check.sh runs them with -n 4)
+#   mypy                  the linter sdk/python, mcp and testkit/python each configure in their pyproject.toml
+#   psycopg[binary]       testkit/python's tests (test_kit.py); mcp's Sql tests shell out to psql instead
+pytest==9.2.0
+pytest-xdist==3.9.0
+mypy==2.5.0
+psycopg[binary]==3.3.11

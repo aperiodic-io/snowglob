@@ -429,6 +429,35 @@ pub struct Found {
     last: Option<(PathBuf, u64, Vec<u8>)>,
 }
 pub fn read(dir: &Path) -> io::Result<Found> {
+    let mut recs = Vec::new();
+    let mut l = read_inner(dir, |end, b| recs.push((end, b.to_vec())))?;
+    l.recs = recs;
+    Ok(l)
+}
+
+pub fn read_with(dir: &Path, mut f: impl FnMut(u64, &[u8])) -> io::Result<Found> {
+    if snowglob_flake::switch("PK_WALWHOLE").is_ok() {
+        let mut l = read(dir)?;
+        for (end, b) in &l.recs {
+            f(*end, b);
+        }
+        l.recs = Vec::new();
+        return Ok(l);
+    }
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    let changed = snowglob_flake::switch("PK_WALCHANGE").is_ok() && READS.fetch_add(1, Relaxed) > 0;
+    read_inner(dir, |end, b| {
+        if changed && b.len() > 4096 {
+            let mut b = b.to_vec();
+            *b.last_mut().unwrap() ^= 1;
+            f(end, &b);
+        } else {
+            f(end, b);
+        }
+    })
+}
+
+fn read_inner(dir: &Path, mut f: impl FnMut(u64, &[u8])) -> io::Result<Found> {
     let (segs, id) = (segments(dir)?, read_id(dir)?);
     // A log that was given a number has its marks, and a second witness soon. Without the number it would get a new one, and then
     // segments of another log or a hole would pass as its own. A crash can't lose it: it is written before the first segment.
@@ -476,7 +505,7 @@ pub fn read(dir: &Path) -> io::Result<Found> {
             at += HEADER + body.len();
             l.end = start + at as u64;
             if body[0] != MARK {
-                l.recs.push((l.end, body.to_vec()));
+                f(l.end, body);
             }
         }
         if at > 0 {

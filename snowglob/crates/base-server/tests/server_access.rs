@@ -925,7 +925,7 @@ fn a_page_from_another_scheme_is_another_page() {
         let home = if mode == "multi" { snowglob_base_server::front::tenant_dir(&dir, "local") } else { dir.clone() };
         std::fs::create_dir_all(&home).unwrap();
         let a = Auth::open(Some(&home), "local", LIMITS).unwrap();
-        let key = a.add("test", false, None).0;
+        let key = a.add_with("test", false, true, None).0;
         a.save().unwrap();
         let port = free_port();
         let child = Server::start_with(&dir, port, mode, |c| _ = c.envs(public.map(|p| ("FAKE_PUBLIC", p))));
@@ -1023,7 +1023,7 @@ fn tenants_have_their_own_processes() {
         let d = snowglob_base_server::front::tenant_dir(&s.dir, t);
         std::fs::create_dir_all(&d).unwrap();
         let a = Auth::open(Some(&d), t, Limits { rps: 1e9, burst: 1e9, in_flight: 100, max_keys: 10 }).unwrap();
-        let k = a.add("test", false, None).0;
+        let k = a.add_with("test", false, true, None).0;
         a.save().unwrap();
         k
     };
@@ -1100,6 +1100,91 @@ fn tenants_have_their_own_processes() {
     s.restart();
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(exec(&mut connect(&kb), "same", "cat /work/f").unwrap().1, "from-bolt");
+}
+/// Keys that an older version kept in the tenant's directory, where the front could read the tenant's data too, count after the
+/// server is started again: it moves them apart (`keys_of`) before the front is confined, and nothing is left beside the data.
+#[test]
+fn keys_kept_beside_a_tenants_data_count_after_a_start() {
+    let mut s = Server::new("older-keys", "multi");
+    let k = tenant(&s, "acme");
+    s.crash();
+    let d = snowglob_base_server::front::tenant_dir(&s.dir, "acme");
+    let new = snowglob_base_edge::front::keys_of(&d, "acme");
+    std::fs::rename(&new, d.join("keys.json")).unwrap();
+    std::fs::remove_dir_all(new.parent().unwrap()).unwrap();
+    s.restart();
+    let ask = |k: &str| get(s.port, "/v1/sessions", &format!("Authorization: Bearer {k}\r\n"));
+    assert!(ask(&k).starts_with("HTTP/1.1 200 "), "the key of an older version");
+    assert!(new.is_file() && !d.join("keys.json").exists(), "the key file is apart from the tenant's data");
+}
+
+/// What a key may do in its tenant. Its work always: sessions, commands, files, the list of templates. The console, the keys and the
+/// building and deleting of templates only if it may manage: a key made as an admin key may, another one only if it was made so.
+#[test]
+fn only_a_key_that_may_manage_signs_in_and_manages() {
+    let s = Server::new("manage", "off");
+    let host = format!("127.0.0.1:{}", s.port);
+    let a = Auth::open(Some(&s.dir), "local", LIMITS).unwrap();
+    let plain = a.add("plain", false, None).0;
+    let admin = a.add("operator", true, None).0;
+    a.save().unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    let token = |k: &str| format!("{{\"token\":\"{k}\"}}");
+    let refused = |r: Result<String, String>| r.is_err_and(|r| r.starts_with("HTTP/1.1 403 "));
+    assert!(refused(sign_in(s.port, &token(&plain))), "a plain key signs in");
+    assert!(sign_in(s.port, &token(&s.key)).is_ok() && sign_in(s.port, &token(&admin)).is_ok());
+
+    let (mut p, mut m) = (Client::new(&host, &plain).unwrap(), s.client());
+    assert_eq!(exec(&mut p, "mine", "echo it works").unwrap().1.trim(), "it works");
+    assert_eq!(p.call("GET", "/v1/templates", b"").unwrap().0, 200);
+    for (method, path, body) in [
+        ("GET", "/api/console/keys", ""),
+        ("POST", "/api/console/keys", "{\"label\":\"x\"}"),
+        ("DELETE", "/v1/templates/none", ""),
+        ("DELETE", "/api/console/templates/none", ""),
+    ] {
+        assert_eq!(p.call(method, path, body.as_bytes()).unwrap().0, 403, "a plain key: {method} {path}");
+    }
+    assert_eq!(m.call("GET", "/api/console/keys", b"").unwrap().0, 200);
+    assert_eq!(m.call("DELETE", "/v1/templates/none", b"").unwrap().0, 404, "a managing key gets as far as the template");
+
+    // An admin key makes keys that manage nothing, unless it asks for it.
+    let mut o = Client::new(&host, &admin).unwrap();
+    let mut made = |b: &str| {
+        let (st, b) = o.call("POST", "/api/console/keys", b.as_bytes()).unwrap();
+        (st, J::parse(&b).unwrap().get("api_key").str().unwrap_or("").to_string())
+    };
+    let (st, k) = made("{\"label\":\"a\"}");
+    assert!(st == 200 && refused(sign_in(s.port, &token(&k))), "{st}");
+    let (st, k) = made("{\"label\":\"b\",\"manage\":true}");
+    assert!(st == 200 && sign_in(s.port, &token(&k)).is_ok(), "{st}");
+    assert_eq!(made("{\"label\":\"c\",\"manage\":\"yes\"}").0, 400);
+}
+
+/// A key of a file from before keys could manage, and that says nothing about it, keeps what it could do; the operator takes it away
+/// by writing `"manage": false` there.
+#[test]
+fn an_older_key_keeps_its_rights_until_the_operator_changes_them() {
+    let s = Server::new("manage-old", "off");
+    let a = Auth::open(Some(&s.dir), "local", LIMITS).unwrap();
+    let old = a.add("old", false, None).0;
+    a.save().unwrap();
+    let file = s.dir.join("keys.json");
+    let was = std::fs::read_to_string(&file).unwrap();
+    assert!(was.contains("\"manage\":false"), "{was}");
+    // As a server from before wrote it.
+    std::fs::write(&file, was.replace(",\"manage\":false", "").replace(",\"manage\":true", "")).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    let token = format!("{{\"token\":\"{old}\"}}");
+    assert!(sign_in(s.port, &token).is_ok(), "an older key lost the console");
+    let mut c = Client::new(&format!("127.0.0.1:{}", s.port), &old).unwrap();
+    assert_eq!(c.call("GET", "/api/console/keys", b"").unwrap().0, 200);
+    // The operator takes it away.
+    let now = std::fs::read_to_string(&file).unwrap();
+    let at = now[..now.find(&old[..old.len() - 40]).unwrap()].rfind('{').unwrap() + 1;
+    std::fs::write(&file, format!("{}\"manage\":false,{}", &now[..at], &now[at..])).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(sign_in(s.port, &token).is_err_and(|r| r.starts_with("HTTP/1.1 403 ")));
 }
 
 /// Signing in and out, from a page: only from ours. Without `--public-url` that is a page from the host that the request names, and
