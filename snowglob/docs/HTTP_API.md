@@ -46,7 +46,7 @@ Everybody who uses this data directory can use loaded images; with `--multi` eac
 
 `size_mib` is the most that the unpacked image may have: 32 to 32768, 2048 if it is missing. The operator sets the upper end with `--image-mib`;
 with `--multi` and with `--demo` it is 4096 unless that option says more, and
-without a data directory it is 4096. The files of an image with more than 1 GiB stay on the server's disk and
+without a data directory it is 4096. The files of an image with more than 1 GiB (or what `--image-in-memory-mib` says) stay on the server's disk and
 are read when a machine first looks at them. While its template is made such an image needs its unpacked size twice, and its layers, in the data directory;
 without that room the template fails and says so. What was read stays in memory until the template is deleted. Once the server has used seven eighths of
 `--tenant-mib`, a machine that wants more of such an image is rolled back (`"error":"the machine crashed and was rolled back: a page of the machine could not

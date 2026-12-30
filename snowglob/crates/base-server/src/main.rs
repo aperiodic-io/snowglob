@@ -43,6 +43,7 @@ Common: --slots N   --durability delta|acked|off   --expose IP
         --pause-mib N (the most that machines may take on the disk which stand still for want of memory; as much as is free, but for 1 GiB)
         --job-mib N (what a new session is expected to need, until some of its template have ended; it waits until there is as much)
         --image-mib N (the largest image, unpacked, 32768, with --multi or --demo 4096; 4096 at most without --data)
+        --image-in-memory-mib N (what stays in memory of an image's files, 1024 at most and by default; the rest is read when looked at)
         --disk-mib N (beyond the image, 1024)   --max-processes N (1024)   --output-kib N (per command, 8192)
         --key-memory-mib N (memory of all machines of one key, no limit)
         --memory-reserve-mib N (what stays free on the host, a tenth: 128 to 2048; 0: don't look)
@@ -221,6 +222,12 @@ fn main() {
     // Others than the operator may ask for images there. Only one is made at a time, and it uses the disk of all.
     let shared = cmd == "serve" && a.0.iter().any(|x| matches!(x.as_str(), "--multi" | "--demo" | "--worker"));
     cfg.image_mib = a.num("--image-mib").unwrap_or(if shared { 4096 } else { cfg.image_mib });
+    if let Some(n) = a.num::<u64>("--image-in-memory-mib") {
+        if n > snowglob_base_server::image::IN_MEMORY >> 20 {
+            die(&format!("--image-in-memory-mib may be {} at most", snowglob_base_server::image::IN_MEMORY >> 20));
+        }
+        snowglob_base_server::image::set_in_memory(n << 20);
+    }
     if let Some(n) = a.num("--max-processes") {
         cfg.max_procs = n;
     }
