@@ -12,7 +12,7 @@ impl Api {
                     Err(e) => return Some(Err(e)),
                 };
                 // Another page may not sign somebody in either. Programs send no `Origin`.
-                if hub.cfg.public.as_deref().is_some_and(|p| req.header("origin").is_some_and(|o| o != p)) {
+                if req.header("origin").is_some() && !self.page_is_ours(req) {
                     return Some(fail(403, "cross-origin request refused"));
                 }
                 let key = token.and_then(|t| hub.auth.lookup(&t)).filter(|k| k.expires_unix.is_none());
@@ -21,7 +21,14 @@ impl Api {
                     return Some(fail(401, "that is not a valid token"));
                 };
                 let cookie = format!("{}~{}~{}", key.tenant, hex(&random::<32>()), hub.cfg.tag);
-                lock(&self.logins).insert(sha256(cookie.as_bytes()), (key.id.clone(), now_s() + COOKIE_LIFE));
+                let (mut l, now) = (lock(&self.logins), now_s());
+                let mut mine: Vec<_> = l.iter().filter(|(_, v)| v.0 == key.id).map(|(h, v)| (v.2, *h)).collect();
+                mine.sort_unstable();
+                for (_, h) in &mine[..mine.len().saturating_sub(SIGN_INS - 1)] {
+                    l.remove(h);
+                }
+                l.insert(sha256(cookie.as_bytes()), (key.id.clone(), now + COOKIE_LIFE, self.signed_in.fetch_add(1, Relaxed)));
+                drop(l);
                 let v = format!(
                     "{COOKIE}={cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age={COOKIE_LIFE}{}",
                     secure(req, hub.cfg.public.as_deref())
@@ -32,6 +39,9 @@ impl Api {
             Console::Logout => {
                 if let Err(e) = door::nothing(&req.body) {
                     return Some(Err(e));
+                }
+                if req.header("origin").is_some() && !self.page_is_ours(req) {
+                    return Some(fail(403, "cross-origin request refused"));
                 }
                 if let Some(Shown::Cookie(v)) = shown(req) {
                     lock(&self.logins).remove(&sha256(v.as_bytes()));
@@ -191,7 +201,7 @@ impl Api {
         };
         let (d, wal) = self.run(&cell, Call { kind, timeout: Duration::from_secs(10) }, ephemeral, t0)?;
         let mut j = obj! {
-            "session_id" => name, "backend_id" => hostname(), "output" => d.output.as_str(), "exit_code" => d.code,
+            "session_id" => name, "backend_id" => backend_id(), "output" => d.output.as_str(), "exit_code" => d.code,
             "summon_us" => d.summon_ns as f64 / 1e3, "exec_us" => d.exec_ns as f64 / 1e3, "wal_sync_us" => wal as f64 / 1e3,
             "summon_ns" => d.summon_ns, "exec_ns" => d.exec_ns,
         };
@@ -228,7 +238,7 @@ impl Api {
             obj! {
                 "count" => n, "failed" => n - r.summon.len(), "wall_us" => r.wall.as_nanos() as f64 / 1e3,
                 "samples_us" => us(&r.summon), "samples_ns" => J::Arr(r.summon.iter().map(|x| J::from(*x)).collect()),
-                "done_us" => us(&r.done), "hosts" => obj! {hostname() => r.summon.len()},
+                "done_us" => us(&r.done), "hosts" => obj! {backend_id() => r.summon.len()},
                 "summon_us" => pct(1e3), "summon_ns" => pct(1.0),
             },
         ))
