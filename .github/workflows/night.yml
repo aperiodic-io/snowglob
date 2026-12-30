@@ -37,7 +37,7 @@ jobs:
         run: |
           . /etc/os-release && echo "image: $PRETTY_NAME"
           echo "kernel: $(uname -r)"; nproc; free -m
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/snowglob-verify
           key: verify-tools-${{ hashFiles('snowglob/verify/tools.sh') }}
@@ -60,7 +60,7 @@ jobs:
           rc=0; python3 -I verify/pages/run.py || rc=$?
           [ $rc = 77 ] && { echo "pages/run.py: NOT RUN (TLC is not installed)"; exit 0; }
           exit $rc
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/snowglob-verify
           key: verify-tools-${{ hashFiles('snowglob/verify/tools.sh') }}
@@ -82,7 +82,7 @@ jobs:
       - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with: { workspaces: snowglob, cache-on-failure: true, save-if: "true" }
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: snowglob/target/real-data
           key: real-images-${{ github.sha }}
@@ -97,7 +97,7 @@ jobs:
               sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 100m cargo test --locked --release -p snowglob-base-server --test real -- --include-ignored --show-output --test-threads=1' || rc=$?
           sudo chown -R "$(id -u):$(id -g)" target 2> /dev/null || true
           echo "exit $rc"; exit $rc
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: snowglob/target/real-data
           key: real-images-${{ github.sha }}
@@ -310,7 +310,7 @@ jobs:
           sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
           for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
           sudo sh tests/native/guest/setup.sh
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: last-night
         with:
           path: snowglob/target/last-night-sha
@@ -339,7 +339,7 @@ jobs:
         run: |
           mkdir -p target/last-night-sha
           git rev-parse HEAD > target/last-night-sha/sha
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: snowglob/target/last-night-sha
           key: night-sha-${{ github.sha }}
