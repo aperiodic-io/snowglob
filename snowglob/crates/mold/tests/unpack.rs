@@ -193,7 +193,9 @@ fn malformed_archives() {
     assert!(apply(&[pax(b"6 a=b\n")]).is_ok());
 }
 
-/// Mutated and random archives: any result is fine, a panic or hang is not.
+/// Mutated and random archives: any result is fine, a panic or hang is not. SNOWGLOB_MOLD_FUZZ sets the rounds (20,000 by default),
+/// SNOWGLOB_MOLD_SEED the seed of the random numbers: the same seed makes the same archives, so a longer run needs more rounds or
+/// other seeds, not the same run again.
 #[test]
 fn fuzz() {
     let seed = T::new()
@@ -207,7 +209,10 @@ fn fuzz() {
         .file(".wh.h", b"")
         .raw(header(b"c", b'3', 0, b"", 0, (1, 1), 1), b"")
         .end();
-    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let rounds = std::env::var("SNOWGLOB_MOLD_FUZZ").map_or(20_000, |v| v.parse().expect("SNOWGLOB_MOLD_FUZZ: a number"));
+    let mut x = std::env::var("SNOWGLOB_MOLD_SEED").map_or(0x9e37_79b9_7f4a_7c15u64, |v| v.parse().expect("SNOWGLOB_MOLD_SEED: a number"));
+    eprintln!("SNOWGLOB_MOLD_SEED={x} SNOWGLOB_MOLD_FUZZ={rounds}");
+    assert_ne!(x, 0, "xorshift stays at 0");
     let mut rnd = move || {
         x ^= x << 13;
         x ^= x >> 7;
@@ -215,7 +220,7 @@ fn fuzz() {
         x as usize
     };
     let mut fine = 0;
-    for _ in 0..20_000 {
+    for _ in 0..rounds {
         let mut d = seed.clone();
         for _ in 0..1 + rnd() % 4 {
             let i = rnd() % d.len();
@@ -236,7 +241,7 @@ fn fuzz() {
         fine += apply(&[d]).is_ok() as u32;
     }
     assert!(fine > 100, "mutations never survive: {fine}");
-    for _ in 0..2_000 {
+    for _ in 0..rounds / 10 {
         let d: Vec<u8> = (0..1536).map(|_| rnd() as u8).collect();
         let mut r = tar::Reader::new(&d[..]);
         while let Ok(Some(_)) = r.next_entry() {}
