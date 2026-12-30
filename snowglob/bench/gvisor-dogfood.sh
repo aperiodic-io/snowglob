@@ -70,9 +70,16 @@ shards)
         (
             t0=$(now); rc=0
             # shellcheck disable=SC2086 # the shard is words
-            cargo test --locked --no-fail-fast $s > /tmp/shard-$i.log 2>&1 || rc=$?
+            # A shard that hangs ends at SHARD_LIMIT seconds (bare takes under 3 minutes), so that one hang leaves the rest of
+            # the round and the next ones; it says which tests were still running and how its log ends.
+            timeout -k 10 "${SHARD_LIMIT:-1200}" cargo test --locked --no-fail-fast $s > /tmp/shard-$i.log 2>&1 || rc=$?
             echo "bench: shard $i, exit $rc, $(since "$t0") s, $(grep -c '^test result: ok' /tmp/shard-$i.log) programs passed"
             grep -E '^test .* FAILED$' /tmp/shard-$i.log | head -5 | sed "s/^/bench: shard $i failed: /"
+            if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+                echo "bench: shard $i hung, ended after ${SHARD_LIMIT:-1200} s"
+                grep -E 'has been running for over|^     Running ' /tmp/shard-$i.log | tail -4 | sed "s/^/bench: shard $i hung: /"
+                tail -3 /tmp/shard-$i.log | sed "s/^/bench: shard $i hung, log ends: /"
+            fi
         ) &
     done < /bench/shards
     wait
