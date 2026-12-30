@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
-"""review.py: whether a pull request has the review it needs, for the CI job `review`.
+"""review.py: whether a pull request has the review it needs, for the CI check `review` (.github/workflows/review.yml).
 
-A clearance covers the pull request's net change, not a commit: its key is the patch-id (`git patch-id --stable`) of
-`git diff <merge-base with main>..<head>`, which is what the squash puts on main. A reviewer clears it with a comment on the
+What needs review: product code of the crates in REVIEWED (snowglob/crates/<crate>/...), as not_product() tells it from the
+rest: a path with a `tests` directory below the crate, a .md file, a change whose lines are all blank or `//` comments, and in
+src/*.rs the lines of a `#[cfg(test)] mod tests { }` block, the lines that only bind a switch, comments that name PK_, and a
+whole planted block that the change adds. What can't be judged (binary, not UTF-8, braces that can't be followed) needs review.
+The pull request is judged as one diff, merge-base with main..head; each merge commit in it also by its resolution alone, against
+git's own merge of its two parents.
+
+A clearance covers the pull request's net change in the reviewed part, not a commit. A reviewer clears it with a comment on the
 pull request that holds the line
 
     cleared <head> against <base> by review
 
-A line for an older head H, against B, counts for the current head when the patch-id of merge-base(H, B)..H is the current
-one: merging main in or rebasing keeps the clearance, a change of the pull request's own code needs a new line. An old head
-that can't be fetched is named, and a new line is needed.
+It counts for the head it names, and for a later head when the key of merge-base(head, base)..head is the same: the patch-id
+(`git patch-id --stable`) of the net diff in the files of REVIEWED that are under no `tests` directory and aren't .md. So a
+rebase, a merge of main, a test under tests/ or a doc added later keeps it; a change in src, also in a `mod tests` block, needs
+a new line. An old head that can't be fetched is named, and a new line is needed.
 
-Only comments by the repository's OWNER, MEMBER or COLLABORATOR count (author_association); anybody can comment on a public
-repository. Which changes need review at all: needs_review(), below. When none does, the check passes without a line.
+Only comments by the repository's OWNER, MEMBER or COLLABORATOR count (author_association): anybody can comment here.
 
     review.py --repo OWNER/NAME --pr N       in CI: GITHUB_TOKEN; prints the verdict, exit 1 if review is missing
     review.py --repo OWNER/NAME --pr N --status URL
                                              the same, and posts it as the commit status `review` on the pull request's head,
                                              with URL (the run) as its link; exit 0 unless the status can't be posted
-    review.py --self-test                    the rules on made-up repositories and comments
+    review.py --self-test                    the rules on made-up repositories and comments, and that the workflow runs
+                                             nothing of the pull request
 """
 import json
 import os
@@ -28,65 +35,225 @@ import sys
 import tempfile
 import urllib.request
 
+REVIEWED = ("dome", "flake", "flurry", "crystal", "fs", "storage", "net")
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 LINE = re.compile(r"\bcleared ([0-9a-f]{7,40}) against ([0-9a-f]{7,40}) by review\b")
-# Product code that a guest can reach: whoever writes it doesn't clear it (CONTRIBUTING.md, Security).
-REVIEWED = ("dome", "flake", "flurry", "crystal", "fs", "storage", "net")
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+# The reviewed part, as pathspecs: the key of a clearance is the net diff in it.
+KEY_PATHS = [f"snowglob/crates/{c}/" for c in REVIEWED] + [":(exclude,glob)snowglob/crates/*/**/tests/**", ":(exclude,glob)**/*.md"]
+
+SWITCH = re.compile(r"""let\s+(?:_|[a-z_][a-z0-9_]*)\s*(?::\s*[A-Za-z]+\s*)?=\s*(?:[\w:]+::)?(?:switch|var|var_os)\("PK_[A-Z0-9_]+"\)"""
+                    r"""(?:\.(?:is_ok|is_err|is_some|is_none)\(\))?\s*;""")
+RAW = re.compile(r'b?r(?P<h>#*)"')
+CHAR = re.compile(r"b?'(\\u\{[0-9a-fA-F]+\}|\\.|[^\\'\n])'")
+TESTS = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+tests\s*\{")
+READS = r'(?:[\w:]+::)?(?:switch|env::var|env::var_os|var|var_os)\("PK_[A-Z0-9_]+"\)\.(?:is_ok|is_some)\(\)'
+VALUE = r'!?[A-Za-z_][\w.]*(?:\.is_[a-z_]+\(\))?'
+TERM = rf'{VALUE}(?: (?:==|!=|<=|>=|<|>) (?:{VALUE}|[0-9][0-9_]*))?'
+PLANT_IF = re.compile(rf"\s*if (?:{TERM} && )*{READS}(?: && {TERM})* \{{\s*$")
 
 
-def git(cwd, *args, ok=False):
-    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+def git(cwd, *args, ok=False, raw=False):
+    p = subprocess.run(["git", "-C", cwd, *args], capture_output=True)
     if p.returncode and not ok:
-        raise RuntimeError(f"git {' '.join(args)}: {p.stderr.strip()}")
-    return p.stdout if not p.returncode else None
+        raise RuntimeError(f"git {' '.join(args)}: {p.stderr.decode(errors='replace').strip()}")
+    if p.returncode:
+        return None
+    return p.stdout if raw else p.stdout.decode(errors="replace")
 
 
-def needs_review(path, removed, added):
-    """Whether a change of this file, with these lines taken out and put in, needs review."""
-    m = re.match(r"snowglob/crates/([^/]+)/(.*)", path)
-    if not m or m.group(1) not in REVIEWED:
-        return False
-    rest = m.group(2)
-    if rest.startswith(("tests/", "benches/", "examples/")) or rest.endswith(".md"):
-        return False
-    if path.endswith(".rs"):
-        code = [l.strip() for l in removed + added]
-        if all(not l or l.startswith("//") for l in code):
-            return False  # comments and blank lines only
-    return True
-
-
-def changed(cwd, a, b):
-    """{path: (removed, added)} of a..b."""
-    out, path = {}, None
-    for l in git(cwd, "diff", "--no-color", "--no-renames", "-U0", f"{a}..{b}").splitlines():
-        if l.startswith("diff --git "):
-            path = l.split(" b/", 1)[1]
-            out[path] = ([], [])
-        elif l.startswith("---") or l.startswith("+++"):
+# Which lines are code: braces that strings, raw strings, characters and comments don't count in.
+def braces(text):
+    i, n, stack, pairs, other = 0, len(text), [], {}, []
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+        elif text.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif text.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            if depth:
+                return None
+        elif (m := RAW.match(text, i)) and not (i and (text[i - 1].isalnum() or text[i - 1] == "_")):
+            end = text.find('"' + m["h"], m.end())
+            if end < 0:
+                return None
+            j = end + 1 + len(m["h"])
+        elif c == '"' or text.startswith('b"', i):
+            j = i + (2 if c == "b" else 1)
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                return None
+            j += 1
+        elif (c == "'" or text.startswith("b'", i)) and (m := CHAR.match(text, i)):
+            j = m.end()
+        else:
+            if c == "{":
+                stack.append(i)
+            elif c == "}":
+                if not stack:
+                    return None
+                pairs[stack.pop()] = i
+            i += 1
             continue
-        elif l.startswith("-") and path:
-            out[path][0].append(l[1:])
-        elif l.startswith("+") and path:
-            out[path][1].append(l[1:])
+        other.append((i, j))
+        i = j
+    return None if stack else (pairs, other)
+
+
+def test_spans(text):
+    """The lines (first, last) of each `#[cfg(test)] mod tests { }`; none if the braces can't be followed."""
+    b = braces(text)
+    if b is None:
+        return []
+    pairs, other = b
+    spans = []
+    for m in TESTS.finditer(text):
+        if any(a <= m.start() < z for a, z in other) or m.end() - 1 not in pairs:
+            continue
+        spans.append((text.count("\n", 0, m.start()) + 1, text.count("\n", 0, pairs[m.end() - 1]) + 1))
+    return spans
+
+
+def plant_blocks(text, added):
+    """The lines (first, last) of each planted block that the change adds whole: `if ...switch("PK_X").is_ok() {` to its `}`."""
+    b = braces(text)
+    if b is None:
+        return []
+    pairs, _ = b
+    lines, starts, at = text.split("\n"), [], 0
+    for line in lines:
+        starts.append(at)
+        at += len(line) + 1
+    out = []
+    for n in sorted(added):
+        if n > len(lines) or not PLANT_IF.fullmatch(lines[n - 1]):
+            continue
+        close = pairs.get(starts[n - 1] + lines[n - 1].rindex("{"))
+        if close is None:
+            continue
+        end = text.count("\n", 0, close) + 1
+        if lines[end - 1].strip() == "}" and all(k in added for k in range(n, end + 1)):
+            top = n
+            while top - 1 in added and lines[top - 2].strip().startswith("//"):
+                top -= 1
+            out.append((top, end))
     return out
 
 
+def remark(line):
+    s = line.strip()
+    return not s or s.startswith("//")
+
+
+def plant(line):
+    s = line.strip()
+    return bool(SWITCH.fullmatch(s)) or (s.startswith("//") and "PK_" in s)
+
+
+def blob(cwd, rev, path):
+    """The file at rev: "" if it isn't there, None if it isn't UTF-8."""
+    b = git(cwd, "cat-file", "blob", f"{rev}:{path}", ok=True, raw=True)
+    if b is None:
+        return ""
+    try:
+        return b.decode()
+    except UnicodeDecodeError:
+        return None
+
+
+def changed_lines(cwd, old, new, path):
+    """(taken out, put in), each [(line number, text)]; None for a binary change."""
+    d = git(cwd, "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv", old, new, "--", path)
+    if re.search(r"^Binary files ", d, re.M) or "GIT binary patch" in d:
+        return None
+    gone, came, a, b = [], [], 0, 0
+    for line in d.splitlines():
+        if m := re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", line):
+            a, b = int(m[1]), int(m[2])
+        elif line.startswith(("---", "+++")) and not a and not b:
+            continue
+        elif line.startswith("-"):
+            gone.append((a, line[1:]))
+            a += 1
+        elif line.startswith("+"):
+            came.append((b, line[1:]))
+            b += 1
+    return gone, came
+
+
+def crate_of(path):
+    p = path.split("/")
+    return p[2] if len(p) >= 4 and p[:2] == ["snowglob", "crates"] and p[2] in REVIEWED else None
+
+
+def not_product(cwd, path, old, new):
+    p = path.split("/")
+    if len(p) < 4 or p[:2] != ["snowglob", "crates"]:
+        return False
+    if "tests" in p[3:-1] or path.endswith(".md"):
+        return True
+    before, after = blob(cwd, old, path), blob(cwd, new, path)
+    lines = changed_lines(cwd, old, new, path)
+    if before is None or after is None or lines is None:
+        return False
+    if all(remark(line) for part in lines for _, line in part):
+        return True
+    if p[3] != "src" or not path.endswith(".rs"):
+        return False
+    for text, part, blocks in ((before, lines[0], []), (after, lines[1], plant_blocks(after, {n for n, _ in lines[1]}))):
+        spans = test_spans(text) + blocks
+        for n, line in part:
+            if not (any(a <= n <= z for a, z in spans) or plant(line)):
+                return False
+    return True
+
+
+def basis(cwd, c):
+    """What a commit is judged against: its parent; for a merge, git's own merge of its two parents, so that only its
+    resolution counts; for a root, the empty tree."""
+    ps = git(cwd, "rev-list", "--parents", "-n1", c).split()[1:]
+    if not ps:
+        return EMPTY_TREE
+    if len(ps) == 2:
+        r = subprocess.run(["git", "-C", cwd, "merge-tree", "--write-tree", ps[0], ps[1]], capture_output=True, text=True)
+        if r.returncode in (0, 1) and r.stdout.split():
+            return r.stdout.split()[0]
+    return ps[0]
+
+
+def review_files(cwd, old, new):
+    files = git(cwd, "diff", "--name-only", "--no-renames", "-z", old, new).split("\0")
+    return sorted(f for f in files if f and crate_of(f) and not not_product(cwd, f, old, new))
+
+
 def what_needs(cwd, base, head):
-    """The commits of base..head (without merges) that need review, with the files why."""
+    """[(what, files)] that need review: the net change base..head, and the resolution of each merge commit in it."""
     need = []
-    for c in git(cwd, "rev-list", "--no-merges", "--reverse", f"{base}..{head}").split():
-        files = [p for p, (r, a) in changed(cwd, f"{c}^", c).items() if needs_review(p, r, a)]
+    files = review_files(cwd, base, head)
+    if files:
+        need.append(("the net change", files))
+    for c in git(cwd, "rev-list", "--merges", f"{base}..{head}").split():
+        files = review_files(cwd, basis(cwd, c), c)
         if files:
-            need.append((c, files))
+            need.append((f"the resolution of merge {c[:12]}", files))
     return need
 
 
-def patch_id(cwd, a, b):
-    diff = git(cwd, "diff", "--no-color", f"{a}..{b}")
+def key(cwd, a, b):
+    """The patch-id of the net diff a..b in the reviewed part; None if it changes nothing there."""
+    diff = git(cwd, "diff", "--no-color", "--no-ext-diff", "--no-textconv", f"{a}..{b}", "--", *KEY_PATHS)
     if not diff:
         return None
-    p = subprocess.run(["git", "patch-id", "--stable"], cwd=cwd, input=diff, capture_output=True, text=True, check=True)
+    p = subprocess.run(["git", "-C", cwd, "patch-id", "--stable"], input=diff, capture_output=True, text=True, check=True)
     return p.stdout.split()[0] if p.stdout.strip() else None
 
 
@@ -116,12 +283,13 @@ def resolve(cwd, sha, fetch):
 
 def verdict(cwd, main, head, comments, fetch=None):
     """(passed, lines to print)."""
+    head = git(cwd, "rev-parse", head).strip()
     base = git(cwd, "merge-base", main, head).strip()
     need = what_needs(cwd, base, head)
     if not need:
-        return True, ["review: no commit of this pull request needs review"]
-    say = ["review: these commits need review:"] + [f"  {c[:12]}: {', '.join(f)}" for c, f in need]
-    want = patch_id(cwd, base, head)
+        return True, ["review: nothing in this pull request needs review"]
+    say = ["review: these need review:"] + [f"  {w}: {', '.join(f)}" for w, f in need]
+    want = key(cwd, base, head)
     found, ignored = clearances(comments)
     say += [f"  ignored: {i}" for i in ignored]
     for h, b, who in found:
@@ -129,13 +297,13 @@ def verdict(cwd, main, head, comments, fetch=None):
         if not hf or not bf:
             say.append(f"  {h} against {b} by {who}: {'the head' if not hf else 'the base'} can't be fetched; a new line is needed")
             continue
+        if hf == head:
+            return True, say + [f"review: cleared by {who}, {h[:12]} against {b[:12]}: this head"]
         mb = git(cwd, "merge-base", hf, bf, ok=True)
-        if mb and patch_id(cwd, mb.strip(), hf) == want:
-            same = "this head" if hf == git(cwd, "rev-parse", head).strip() else "the same net change"
-            return True, say + [f"review: cleared by {who}, {h[:12]} against {b[:12]}: {same}"]
-        say.append(f"  {h[:12]} against {b[:12]} by {who}: its net change is not this one; a new line is needed")
-    head_full = git(cwd, "rev-parse", head).strip()
-    return False, say + [f"review: MISSING: a comment by a reviewer with: cleared {head_full} against {base} by review"]
+        if mb and want and key(cwd, mb.strip(), hf) == want:
+            return True, say + [f"review: cleared by {who}, {h[:12]} against {b[:12]}: the same change of the reviewed code"]
+        say.append(f"  {h[:12]} against {b[:12]} by {who}: the reviewed code has changed since; a new line is needed")
+    return False, say + [f"review: MISSING: a comment by a reviewer with: cleared {head} against {base} by review"]
 
 
 def api(path, token, data=None):
@@ -172,20 +340,67 @@ def ci(repo, pr, status=None):
         return 0 if passed else 1
     # A status is at most 140 characters: the last line, which names the clearance or what is missing.
     line = say[-1].removeprefix("review: ")
-    api(f"repos/{repo}/statuses/{head}", os.environ["GITHUB_TOKEN"],
+    api(f"repos/{repo}/statuses/{head}", token,
         {"state": "success" if passed else "failure", "context": "review", "description": line[:140], "target_url": status})
     print(f"review: posted {'success' if passed else 'failure'} on {head}")
     return 0
 
 
+def workflow_problems(text):
+    """What in review.yml could run the pull request's code or write more than a status: it must check out only main, and run
+    only main's script."""
+    bad = []
+    if re.search(r"^\s*pull_request\s*:", text, re.M):
+        bad.append("it runs on pull_request, with the pull request's workflow and script")
+    for m in re.finditer(r"uses:\s*actions/checkout@[^\n]*\n((?:\s+with:[^\n]*\n?)?)", text):
+        if re.search(r"\b(ref|repository)\s*:", m.group(1)):
+            bad.append(f"a checkout of something else than main: {m.group(1).strip()}")
+    perms = re.search(r"^permissions:\s*(\{[^}]*\})", text, re.M)
+    if not perms or set(re.findall(r"([a-z-]+)\s*:\s*write", perms.group(1))) != {"statuses"} or "write-all" in text:
+        bad.append(f"its permissions are not read and statuses: write alone: {perms.group(1) if perms else 'none'}")
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        m = re.match(r"(\s*)(?:-\s*)?run:\s*(.*)$", line)
+        if not m:
+            continue
+        cmds = [m.group(2)]
+        if m.group(2).strip() in ("|", ">", "|-", ">-"):
+            cmds = []
+            for nxt in lines[i + 1:]:
+                if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= len(m.group(1)):
+                    break
+                cmds.append(nxt)
+        for r in (c.strip() for c in cmds):
+            if r and not re.fullmatch(r"python3 -I snowglob/scripts/review\.py [-\w \"$]*", r):
+                bad.append(f"a step runs something else than main's review.py: {r}")
+    if re.search(r"refs/pull|head\.(sha|ref)|FETCH_HEAD|git (checkout|switch|worktree)", text):
+        bad.append("it names the pull request's head where only the script may")
+    return bad
+
+
 def self_test():
     bad = []
 
-    def check(name, got, want, say):
-        print(f"{'ok   ' if got == want else 'WRONG'} {name}: {'passes' if got else 'fails'}")
+    def check(name, got, want, say=()):
+        print(f"{'ok   ' if got == want else 'WRONG'} {name}: {got}")
         if got != want:
             bad.append(name)
             print("\n".join("      " + s for s in say))
+
+    # The workflow, as it is here, and planted faults in it.
+    wf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.github/workflows/review.yml")
+    if os.path.exists(wf):
+        text = open(wf).read()
+        check("review.yml runs nothing of the pull request", workflow_problems(text), [])
+        for name, planted in [
+            ("a checkout of the head", text.replace("persist-credentials: false,", "ref: ${{ github.event.pull_request.head.sha }}, persist-credentials: false,")),
+            ("pull_request", text.replace("  pull_request_target:", "  pull_request:\n  pull_request_target:")),
+            ("contents: write", text.replace("contents: read", "contents: write")),
+            ("a step that runs the head's script", text.replace("--self-test\n", "--self-test\n      - run: git checkout FETCH_HEAD && sh x.sh\n", 1)),
+        ]:
+            check(f"  ... planted: {name}, is found", bool(workflow_problems(planted)), True)
+    else:
+        print("NOT RUN: review.yml: not in this tree")
 
     with tempfile.TemporaryDirectory() as d:
         run = lambda *a: git(d, *a)
@@ -193,68 +408,102 @@ def self_test():
         run("config", "user.email", "t@example.invalid")
         run("config", "user.name", "t")
 
-        def commit(path, text, msg):
+        def write(path, text, msg, mode="a"):
             p = os.path.join(d, path)
             os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "a") as f:
+            with open(p, mode) as f:
                 f.write(text)
             run("add", path)
             run("commit", "-q", "-m", msg)
             return run("rev-parse", "HEAD").strip()
 
-        commit("snowglob/crates/net/src/lib.rs", "pub fn a() {}\n", "a")
-        commit("snowglob/docs/A.md", "a\n", "docs")
+        lib = "snowglob/crates/net/src/lib.rs"
+        write(lib, "pub fn a() {\n    work();\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { let s = \"}\"; }\n}\n", "a", "w")
+        write("snowglob/docs/A.md", "a\n", "docs")
         base = run("rev-parse", "main").strip()
-        member = lambda h, b, a="MEMBER", who="r": {"user": {"login": who}, "author_association": a, "body": f"cleared {h} against {b} by review"}
+        by = lambda h, b, a="MEMBER", who="r": {"user": {"login": who}, "author_association": a, "body": f"see: cleared {h} against {b} by review"}
 
-        run("checkout", "-q", "-b", "t", base)
-        commit("snowglob/crates/net/tests/t.rs", "#[test] fn t() {}\n", "test only")
-        commit("snowglob/crates/net/src/lib.rs", "// a comment\n", "comment only")
-        commit("snowglob/sdk/x.py", "x = 1\n", "sdk")
-        ok, say = verdict(d, "main", "t", [])
-        check("tests, comments and sdk alone need no line", ok, True, say)
+        def case(name, branch, edits, want, comments=(), fetch=None):
+            run("checkout", "-q", "-B", branch, base)
+            for path, text, mode in edits:
+                write(path, text, name, mode)
+            ok, say = verdict(d, "main", branch, list(comments), fetch)
+            check(name, ok, want, say)
+            return run("rev-parse", "HEAD").strip()
 
-        run("checkout", "-q", "-b", "p", base)
-        h1 = commit("snowglob/crates/net/src/lib.rs", "pub fn b() {}\n", "product")
-        ok, say = verdict(d, "main", "p", [])
-        check("product code of net with no line", ok, False, say)
-        ok, say = verdict(d, "main", "p", [member(h1, base)])
-        check("a member's line for this head", ok, True, say)
-        ok, say = verdict(d, "main", "p", [member(h1, base, "COLLABORATOR"), {"body": "cleared nothing"}])
-        check("a collaborator's line for this head", ok, True, say)
+        original = open(os.path.join(d, lib)).read()
+        case("a test under tests/", "t1", [("snowglob/crates/net/tests/t.rs", "#[test] fn u() {}\n", "a")], True)
+        case("a comment", "t2", [(lib, "// why a() is so\n", "a")], True)
+        case("a test in mod tests", "t3", [(lib, original.replace("fn t() {", "fn t() { let x = 1;"), "w")], True)
+        case("a crate that isn't reviewed", "t4", [("snowglob/crates/glint/src/lib.rs", "pub fn g() {}\n", "a")], True)
+        at = "pub fn a() {\n"
+        case("a planted block", "t5", [(lib, original.replace(at, at + "    // the control: a() fails\n"
+                                                                "    if switch(\"PK_A_FAILS\").is_ok() {\n        panic!();\n    }\n"), "w")], True)
+        case("a switch bound alone", "t6", [(lib, original.replace(at, at + "    let _ = switch(\"PK_A\");\n"), "w")], True)
+        case("a switch read inside other code", "t7", [(lib, original.replace(at, at + "    if switch(\"PK_A\").is_ok() || ready() { work(); }\n"), "w")], False)
+        case("a planted block with an else", "t10", [(lib, original.replace(at, at + "    if switch(\"PK_A\").is_ok() {\n        panic!();\n    } else {\n        work();\n    }\n"), "w")], False)
+        case("braces that can't be followed", "t8", [(lib, original.replace("fn t() {", "fn t() { let s = r#\"; "), "w")], False)
+        case("a binary file in a crate", "t9", [("snowglob/crates/net/src/x.bin", "\0\1\2", "w")], False)
+
+        h1 = case("product code of net, no line", "p", [(lib, "pub fn b() {}\n", "a")], False)
         for a in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER"):
-            ok, say = verdict(d, "main", "p", [member(h1, base, a, "stranger")])
+            ok, say = verdict(d, "main", "p", [by(h1, base, a, "stranger")])
             check(f"a line by a stranger ({a})", ok, False, say)
+        for a in sorted(TRUSTED):
+            ok, say = verdict(d, "main", "p", [by(h1, base, a)])
+            check(f"a line by a {a.lower()}", ok, True, say)
         ok, say = verdict(d, "main", "p", [{"user": {"login": "x"}, "author_association": "MEMBER", "body": f"cleared {h1} by review"}])
         check("a line without a base", ok, False, say)
 
-        # main moves; the pull request is rebased onto it: the same net change.
+        # main moves; the pull request is rebased onto it, or main is merged into it: the same change of the reviewed code.
         run("checkout", "-q", "main")
-        commit("snowglob/crates/fs/src/lib.rs", "pub fn c() {}\n", "main moves")
-        run("checkout", "-q", "-b", "p2", "main")
+        write("snowglob/crates/fs/src/lib.rs", "pub fn c() {}\n", "main moves")
+        run("checkout", "-q", "-B", "p2", "main")
         run("cherry-pick", h1)
-        ok, say = verdict(d, "main", "p2", [member(h1, base)])
+        ok, say = verdict(d, "main", "p2", [by(h1, base)])
         check("rebased onto a moved main, the old line", ok, True, say)
-        # main merged into it instead.
-        run("checkout", "-q", "-b", "p3", h1)
+        run("checkout", "-q", "-B", "p3", h1)
         run("merge", "-q", "--no-edit", "main")
-        ok, say = verdict(d, "main", "p3", [member(h1, base)])
+        ok, say = verdict(d, "main", "p3", [by(h1, base)])
         check("main merged in, the old line", ok, True, say)
-        # a real change after the line.
-        commit("snowglob/crates/net/src/lib.rs", "pub fn d() {}\n", "more product")
-        ok, say = verdict(d, "main", "p3", [member(h1, base)])
+        merged = run("rev-parse", "HEAD").strip()
+        ok, say = verdict(d, "main", "p3", [])
+        check("main merged in needs no more than the change itself", any("resolution" in s for s in say), False, say)
+        write("snowglob/crates/net/tests/v.rs", "#[test] fn v() {}\n", "a test after the line")
+        write("snowglob/crates/net/README.md", "more\n", "a doc after the line")
+        ok, say = verdict(d, "main", "p3", [by(h1, base)])
+        check("a test under tests/ and a doc after the line keep it", ok, True, say)
+        run("reset", "-q", "--hard", merged)
+        write(lib, open(os.path.join(d, lib)).read().replace("fn t() {", "fn t() { let y = 2;"), "mod tests after the line", "w")
+        ok, say = verdict(d, "main", "p3", [by(h1, base)])
+        check("a change in mod tests after the line needs a new one", ok, False, say)
+        write(lib, "pub fn d() {}\n", "more product")
+        ok, say = verdict(d, "main", "p3", [by(h1, base)])
         check("a change of the code after the line", ok, False, say)
-        # a test added after the line: still a new net change, so a new line.
-        run("checkout", "-q", "-b", "p4", h1)
-        commit("snowglob/crates/net/tests/u.rs", "#[test] fn u() {}\n", "a test")
-        ok, say = verdict(d, "main", "p4", [member(h1, base)])
-        check("a test added after the line changes the net change", ok, False, say)
-        # an old head that isn't here and can't be fetched.
-        ok, say = verdict(d, "main", "p", [member("ab" * 20, base)], fetch=lambda sha: None)
+
+        # A merge whose resolution adds code of its own: that needs review, though neither side had it.
+        run("checkout", "-q", "-B", "m", base)
+        write("snowglob/crates/net/tests/w.rs", "#[test] fn w() {}\n", "a test")
+        run("merge", "-q", "--no-commit", "main")
+        os.makedirs(os.path.join(d, "snowglob/crates/dome/src"))
+        with open(os.path.join(d, "snowglob/crates/dome/src/lib.rs"), "w") as f:
+            f.write("pub fn sneaked() {}\n")
+        run("add", "-A")
+        run("commit", "-q", "-m", "merge main")
+        ok, say = verdict(d, "main", "m", [])
+        check("code slipped into a merge's resolution", ok, False, say)
+
+        # Old heads that can't be fetched.
+        ok, say = verdict(d, "main", "p", [by("ab" * 20, base)], fetch=lambda sha: None)
         check("an old head that can't be fetched", ok, False, say)
         check("  ... and it says so", any("can't be fetched" in s for s in say), True, say)
-        ok, say = verdict(d, "main", "p", [member("ab" * 20, base), member(h1, base)], fetch=lambda sha: None)
+        ok, say = verdict(d, "main", "p", [by("ab" * 20, base), by(h1, base)], fetch=lambda sha: None)
         check("an unfetchable line and a good one", ok, True, say)
+
+    # The brace scanner on its own.
+    check("braces: a string with a brace", test_spans('#[cfg(test)]\nmod tests {\n  let s = "}";\n}\n'), [(1, 4)])
+    check("braces: a char and a raw string", test_spans("#[cfg(test)]\nmod tests {\n  let c = '{'; let r = r#\"}\"#;\n}\n"), [(1, 4)])
+    check("braces: an open comment", braces("/* {"), None)
 
     print("review.py: ALL AS EXPECTED" if not bad else f"review.py: WRONG: {', '.join(bad)}")
     return 1 if bad else 0
