@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 #[path = "../../../not_run.rs"]
 mod not_run;
-use not_run::not_run;
+pub use not_run::not_run;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 

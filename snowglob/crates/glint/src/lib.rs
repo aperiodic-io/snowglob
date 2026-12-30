@@ -226,6 +226,20 @@ pub fn hook() {
         }));
     });
 }
+/// Resolve the symbols of a backtrace now, while every file may still be opened.
+/// Rust's standard library resolves them lazily, at the first backtrace, by opening
+/// `/proc/self/exe` and the loaded libraries and reading their debug information.
+/// After confinement that open is refused, and a panic prints no frames: only the
+/// note about `RUST_BACKTRACE=full`. Capturing and formatting one backtrace here
+/// caches what it parsed, so that a later panic behind the walls still prints names.
+/// Call it before confining. Nothing happens when `RUST_BACKTRACE` is unset or "0":
+/// release builds and operators who did not ask for a backtrace see no change.
+pub fn prime_backtrace() {
+    if std::env::var_os("RUST_BACKTRACE").is_some_and(|v| v != "0") {
+        let bt = std::backtrace::Backtrace::force_capture();
+        let _ = format!("{bt}");
+    }
+}
 
 #[cfg(test)]
 mod tests {

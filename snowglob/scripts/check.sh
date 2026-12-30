@@ -101,6 +101,7 @@ tools() { verify/tools-test.sh && python3 -I verify/edges/kani-test.py && python
 surface() { python3 -I scripts/surface.py; }
 surface_planted() { python3 -I scripts/surface.py --plant; }
 switches() { python3 -I scripts/switches.py && python3 -I scripts/switches.py --plant; }
+controls_named() { python3 -I scripts/controls.py && python3 -I scripts/controls.py --plant; }
 noise_planted() { scripts/noise.py --plant; }
 places() { python3 -I verify/edges/places.py && python3 -I verify/edges/places.py --plant; }
 proofs() { python3 -I verify/edges/kani.py --jobs "$J"; }
@@ -178,7 +179,8 @@ controls() {
     local r=(--no-fail-fast -- --show-output --test-threads=1)
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib the_control_of_who_asks_first "${r[@]}" || rc=1
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
-        smp::tests::without_the_catch_a_crashed_machine_ends_the_timers follow::tests::a_frame_kept_that_is_somebody_elses_now_is_noticed || rc=1
+        smp::tests::without_the_catch_a_crashed_machine_ends_the_timers follow::tests::a_frame_kept_that_is_somebody_elses_now_is_noticed \
+        mm::tests::the_control_of_writing_ahead || rc=1
     ! has dome || cargo test "${how[@]}" -p snowglob-dome --features hostile --lib "${r[@]}" --exact \
         walls::tests::a_lock_that_stops_at_version_3_is_noticed walls::tests::a_line_that_claims_walls_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --test limit "${r[@]}" --exact writing_what_was_not_read_is_noticed || rc=1
@@ -206,13 +208,17 @@ controls() {
     # Only these: the tests beside them are for the product, and the step `tests` runs them. server_crash starts fakeserve,
     # which `--test` doesn't build.
     cargo build "${how[@]}" -p snowglob-base-server --features hostile --examples || rc=1
-    cargo test "${how[@]}" -p snowglob-base-server --features hostile --test fair --test mapped --test copies --test server_crash --test server_store --test server_stops \
-        --test server_access "${r[@]}" --exact \
+    cargo test "${how[@]}" -p snowglob-base-server --features hostile --test fair --test mapped --test copies --test review3_shared --test server_crash --test server_store --test server_stops \
+        --test server_access --test server_backtrace "${r[@]}" --exact \
         other_orders_are_late_or_unfair other_limits_hold_and_without_them_it_is_noticed a_kernel_that_writes_to_shared_pages_is_noticed \
-        a_copy_beside_a_turn_ends_the_machine a_store_that_waits_for_its_turn_loses_nothing_answered a_save_that_fails_at_the_stop_costs_nobody_else \
+        a_copy_beside_a_turn_ends_the_machine review3_a_copy_that_leaves_rights_to_write_through_shared_mappings_is_noticed \
+        review3_rights_left_to_waiting_processes_at_a_copy_are_noticed \
+        a_store_that_waits_for_its_turn_loses_nothing_answered a_save_that_fails_at_the_stop_costs_nobody_else \
         log::without_the_door_many_crashes_fill_the_log without_the_check_a_key_makes_keys \
         without_the_record_a_crashed_session_is_noticed disk::without_the_deletion_a_fork_leaves_its_ports believing_the_name_in_a_cookie_is_noticed demo_keys_without_their_limits_are_noticed reading_a_request_two_ways_is_noticed a_front_that_does_not_wait_for_a_sign_in_is_noticed \
-        disk::each::a_loss_on_a_nearly_full_disk_is_found a_log_that_loses_its_number_is_noticed a_console_that_says_too_much_is_noticed || rc=1
+        disk::each::a_loss_on_a_nearly_full_disk_is_found a_log_that_loses_its_number_is_noticed a_console_that_says_too_much_is_noticed \
+        a_server_that_cuts_late_is_noticed acked_shows_what_was_synced_before_it_is_stored acked_reads_only_what_is_stored \
+        a_panic_behind_the_walls_prints_named_frames || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
         outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed tmpl::tests::tuning_through_a_link_is_noticed \
         keep::tests::a_share_for_each_session_is_noticed || rc=1
@@ -298,6 +304,7 @@ step places 1 '' places
 step proofs 2 '' proofs
 step sums 1 '' sums
 step switches 1 '' switches
+step controls-named 1 '' controls_named
 step tools 1 '' tools
 step licences 1 '' licences
 step cheats 1 '' cheats
