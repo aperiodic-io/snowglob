@@ -1052,7 +1052,7 @@ impl Core {
                 self.start(hub, cell, op);
             }
             if !held {
-                self.check_deadlines(hub, cell);
+                self.check_deadlines(hub, cell, slot.as_deref_mut());
             }
             if !self.forks.is_empty() {
                 std::mem::take(&mut self.forks).into_iter().for_each(|m| self.message(hub, cell, m));
@@ -1449,7 +1449,8 @@ impl Core {
             self.input(Input::Advance(want));
         }
     }
-    fn check_deadlines(&mut self, hub: &Arc<Hub>, cell: &Arc<Cell>) {
+    /// `slot` is the worker's, if it holds one.
+    fn check_deadlines(&mut self, hub: &Arc<Hub>, cell: &Arc<Cell>, slot: Option<&mut Slot>) {
         let Some(f) = &mut self.fg else {
             if self.runnable {
                 return;
@@ -1462,7 +1463,7 @@ impl Core {
         if now >= f.deadline {
             let ms = f.op.timeout.as_millis();
             if debug_timeouts() {
-                self.explain(hub, cell);
+                self.explain(hub, cell, slot);
             }
             self.input(Input::Kill { target: -pid, sig: libc::SIGKILL });
             self.end_young();
@@ -1481,8 +1482,9 @@ impl Core {
         }
     }
     /// Say what a request that ran out of time was doing. A copy of the machine is asked for its processes
-    /// and then runs on for a while, which shows if it only needed another push.
-    fn explain(&self, hub: &Arc<Hub>, cell: &Cell) {
+    /// and then runs on for a while, which shows if it only needed another push. It runs in the worker's slot, or in a free one: to
+    /// wait for one would be to wait, maybe for ever, for those of others whose time is up as well.
+    fn explain(&self, hub: &Arc<Hub>, cell: &Cell, held: Option<&mut Slot>) {
         let Some(f) = &self.fg else { return };
         let vm = &self.s.vm;
         say!(
@@ -1493,14 +1495,24 @@ impl Core {
             unix_ns().wrapping_sub(self.epoch_off).wrapping_sub(vm.now()) as i64,
             self.timer.map(|t| t.wrapping_sub(vm.now()) as i64), f.pace,
         );
-        let Some(mut slot) = hub.sched.slot(cell.template.affinity, true) else { return };
+        let mut free;
+        let slot: &mut Slot = match held {
+            Some(s) => s,
+            None => match hub.sched.slot(cell.template.affinity, false) {
+                Some(s) => {
+                    free = s;
+                    &mut free
+                }
+                None => return say!(&cell.name, "timeout", "snowglob: no worker is free to look inside {}", cell.name),
+            },
+        };
         const PS: &str = "for p in /proc/[0-9]*; do echo; tr '\\0\\n' '  ' < $p/cmdline | cut -c1-100; echo; cut -c1-160 $p/stat; done";
         for (what, first) in [("as it was", 0u64), ("2 s of running later", 2_000)] {
             let mut copy = vm.dup();
             let t = Instant::now();
             while (t.elapsed().as_millis() as u64) < first {
                 copy.apply(&Input::Advance(vm.now() + since_ns(t)));
-                if let Run::Idle { .. } = copy.run(&mut slot, SLICE, &AtomicBool::new(false)) {
+                if let Run::Idle { .. } = copy.run(slot, SLICE, &AtomicBool::new(false)) {
                     std::thread::sleep(Duration::from_millis(10));
                 }
             }
@@ -1510,7 +1522,7 @@ impl Core {
             let pid = copy.apply(&Input::Spawn { argv, env: (*self.s.env).clone(), cwd: "/".into(), user: (0, 0, vec![]), stdin: false });
             let (mut out, mut done, t) = (vec![], false, Instant::now());
             while !done && t.elapsed() < Duration::from_secs(10) {
-                copy.run(&mut slot, SLICE, &AtomicBool::new(false));
+                copy.run(slot, SLICE, &AtomicBool::new(false));
                 for e in copy.events() {
                     match e {
                         Event::Output { pid: p, data, .. } if p as i64 == pid => out.extend_from_slice(&data),
