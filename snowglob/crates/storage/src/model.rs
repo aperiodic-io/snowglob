@@ -387,8 +387,12 @@ impl Disk {
                 }
                 5 if !failed => {
                     let (from, to) = (text(0, pos as usize), text(pos as usize, len));
-                    match opening_paths.get(&from).and_then(|off| opening.get_mut(off)) {
-                        Some((_, _, _, pending)) => pending.push((Name::Moved(from, to), false)),
+                    match opening_paths.get(&from).copied().filter(|off| opening.contains_key(off)) {
+                        Some(off) => {
+                            // The new name belongs to the same open: a later rename or unlink of it waits for that open too.
+                            opening_paths.insert(to.clone(), off);
+                            opening.get_mut(&off).unwrap().3.push((Name::Moved(from, to), false));
+                        }
                         None => m.later.push((Name::Moved(from, to), false)),
                     }
                 }
@@ -403,10 +407,8 @@ impl Disk {
                 5..=7 => {}
                 9 => {
                     if let Some((ino, f, name, pending)) = opening.remove(&pos) {
-                        // Only if no later create of the same path took the entry over.
-                        if opening_paths.get(&name) == Some(&pos) {
-                            opening_paths.remove(&name);
-                        }
+                        // Every name that waits for this open, and none that a later create of the same path took over.
+                        opening_paths.retain(|_, off| *off != pos);
                         at.insert(ino, f);
                         m.later.push((Name::New(name, f), false));
                         for (n, flushed) in pending {
