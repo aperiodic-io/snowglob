@@ -27,7 +27,14 @@ impl std::ops::Deref for Auth {
 }
 impl Auth {
     pub fn open(dir: Option<&Path>, tenant: &str, limits: Limits) -> std::io::Result<Auth> {
-        let a = Auth { keys: Keys::new(tenant, limits), path: dir.map(|d| d.join("keys.json")), seen: Mutex::new(None) };
+        // A tenant's keys are apart from its data, where the front may read them and nothing else (`keys_of`).
+        if let Some(d) = dir {
+            snowglob_base_edge::front::move_keys(d, tenant)?;
+            // Keys of an older tenant of this name are not this one's.
+            snowglob_base_edge::front::claim_keys(d, tenant)?;
+        }
+        let path = dir.map(|d| snowglob_base_edge::front::keys_of(d, tenant));
+        let a = Auth { keys: Keys::new(tenant, limits), path, seen: Mutex::new(None) };
         a.reload()?;
         Ok(a)
     }
@@ -75,6 +82,9 @@ impl Auth {
             return Ok(());
         };
         let mut seen = lock(&self.seen);
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
         let l = crate::wal::create_private(&p.with_extension("lock"))?;
         // SAFETY: an open descriptor; closing it gives the lock back.
         while unsafe { libc::flock(l.as_raw_fd(), libc::LOCK_EX) } != 0 {
