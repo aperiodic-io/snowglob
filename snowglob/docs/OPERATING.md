@@ -72,6 +72,10 @@ What is left of a tenant's part for its machines is small when many share a host
 an idle `python:3.12-alpine` tenant holds about 77 MiB of it (its template, 70 MiB, of which 53 MiB are the image's files, and 6 MiB of the server's own).
 So a command that needs more than the rest, such as one that writes 96 MiB, can't finish there in any order: it is ended with 137 and "out of memory of this server:
 ... no other machine could make room". The other tenants notice nothing. Give such tenants a larger host, or fewer tenants beside them.
+`--image-in-memory-mib N` keeps the files of an image above N MiB on the disk, read when a machine first looks at them. An idle tenant
+of python:3.12-alpine then holds 33 MiB of frames instead of 70. Not yet with `--multi`: under memory.py's attack with eight tenants
+Linux ended a worker in three runs of five, as each tenant's log kept 64 MiB waiting for the disk beyond its part (30 December 2026), and the
+pages of images that are read still count on nobody, also beyond the part. Until both are repaired, keep the default with many tenants.
 Within one team `--key-memory-mib N` limits each key. All visitors of `--demo` count as one key.
 If memory runs out all the same, because something else on the host took it, Linux ends a guest's process first, and with `--multi` the largest tenant's server; the others go on. Machines that do nothing keep their
 memory: snowglob doesn't move them to the disk yet.

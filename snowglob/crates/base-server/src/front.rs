@@ -450,6 +450,11 @@ pub fn run(
     // As main.rs gives each worker.
     let cap = memory_arg(&args, "--tenant-mib").map_or(room.total.map_or(u64::MAX, |t| t / 2).min(8 << 20), |m| m.saturating_mul(1 << 10));
     if let Some(lax) = sandbox {
+        // Resolve backtrace symbols before the walls go up: after them, opening /proc/self/exe is refused,
+        // and a panic would print no frames. The control of a test (SNOWGLOB_NO_PRIME=1) skips this.
+        if snowglob_flake::switch("SNOWGLOB_NO_PRIME").is_err() {
+            snowglob_glint::prime_backtrace();
+        }
         confine_front(&root, lax)?;
     } else {
         crate::serve::reap_children();

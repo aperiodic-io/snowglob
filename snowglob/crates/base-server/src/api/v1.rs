@@ -43,6 +43,11 @@ impl Api {
             V1::Get(n) => self.cell(n).map(|c| (200, obj! {"session" => session_json(&c, durability(&self.hub, &c))})),
             V1::Delete(n) => self.delete_session(n).map(|_| (200, obj! {"deleted" => n})),
             V1::Exec(n) | V1::Rpc(n) => {
+                // The control of a test (SNOWGLOB_PANIC_SERVER=1): the server itself panics on a request,
+                // to see what of its stack reaches the log behind the walls.
+                if snowglob_flake::switch("SNOWGLOB_PANIC_SERVER").is_ok() {
+                    panic!("SNOWGLOB_PANIC_SERVER: the test asked the server to panic on a request");
+                }
                 let e = ok!(Exec::parse(b, n, matches!(v, V1::Rpc(_)), demo));
                 let (cell, ephemeral) = ok!(self.target(n, e.target(), &key));
                 ok!(self.room(&cell, ephemeral));
