@@ -5,7 +5,7 @@ A body has to be valid JSON (RFC 8259) of at most 64 levels: numbers such as `01
 a name that is not UTF-8) are refused with 400. If a name comes twice in an object, the last one counts.
 A 429 also carries a `Retry-After` header (seconds) and `"retry_after_s"` in the body. It means too many requests of a key, or a session that crashed more than three
 times in a row and rests: `crashes` and `rests_for_s` (or null) of a session say so.
-Authenticate with `Authorization: Bearer <api key>`. Console pages may instead use the `mote_session`
+Authenticate with `Authorization: Bearer <api key>`. Console pages may instead use the `snowglob_session`
 cookie set by `POST /api/console/login`; requests that use it to change something must carry an `Origin`
 header of this server (403 otherwise; with `--public-url` exactly that address, and `login` refuses others too). `Authorization`, `Cookie`, `Host` and `Origin` may each come once (400 otherwise).
 **Within one tenant every key has all rights over all sessions**, whichever key made them, those of `--demo` visitors included. Customers who
@@ -82,7 +82,7 @@ as a library of its own (Python, Postgres and most others) and inside a program 
 does not answer it within about a second, there is no copy but 503; try again.
 
 **Node and Bun** draw UUIDs, and Bun also `crypto.getRandomValues`, from a stock in memory. In images with one of them a small module goes
-without the stock, visible in the environment: `NODE_OPTIONS=--require=/etc/mote/node.js` and `BUN_OPTIONS=--preload=/etc/mote/bun.js`. It reaches threads and
+without the stock, visible in the environment: `NODE_OPTIONS=--require=/etc/snowglob/node.js` and `BUN_OPTIONS=--preload=/etc/snowglob/bun.js`. It reaches threads and
 child processes, but not a child that is given an environment without the variable; that one's copies then share numbers. A UUID costs about 1 µs more, and starting Bun about 10 ms.
 
 **What nobody can tell repeats its numbers in all copies:**
@@ -130,6 +130,9 @@ of the server or a loss of power.** Not everything that somebody saw is acknowle
 | `delta` (default), also `--store tree` | a crash can take back the last **30 s**, and the last **300 s** of a machine that has used less than 10 ms of CPU since it was stored | kept: the answer is sent only when that state is stored |
 | `acked` | as with `delta` | usually the last **1 s**, more while the store is busy, but never more than without the `fsync`: the answer is sent at once, before that state is stored |
 | `off` | everything since the server started | everything since the server started |
+
+`--store tree` is experimental: outside of the promises for 1.0, and it may be removed (`docs/STORAGE_CONTRACT.md` of the source). The server says so at the
+start; `--store files`, the default, is what is promised.
 
 `acked` is for services that are rebuilt or retried after a crash anyway, a web app, a cache, a test's database: a commit of a
 database that syncs before it answers, Postgres with its defaults, took 0.06 ms instead of 2.2 ms with `delta` (native 0.11 to 0.35 ms;
@@ -287,6 +290,8 @@ itself as soon as it can write again; nobody has to restart it.
 * **A single session that can't be read** (`--store files`: its file or its template is lost, damaged or an older one; `--store tree`: its contents or its template are damaged): the server starts, the others
   work, and every request to that one is answered with 409 and the reason. Its name stays taken, so nobody gets an empty machine instead. Put the file
   or the directory back from a copy, `DELETE` the session, or start once with `--accept-loss`, which goes on with what is left of it (`--store tree`: without that session).
+  Until then, with `--store files`, the log keeps what came after the session's file, so that a file put back opens with everything it was told was stored;
+  the log can't get shorter than that meanwhile.
 * **Copies of the data directory:** stop the server first, or take a snapshot of the file system. A copy of the files one after the other while the
   server runs does not fit together, and is refused as above.
 * **A file that can't be read at the start**, because the disk or the host reports an error: the server does not start, names the file and

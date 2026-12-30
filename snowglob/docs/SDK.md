@@ -7,7 +7,7 @@ document, `sdk/examples` has complete programs. Nothing is published; use the pa
 ```sh
 pip install ./sdk/python
 cd sdk/typescript && npm run build      # needs tsc; writes dist/esm and dist/cjs
-export SNOWGLOB_URL=http://127.0.0.1:8787 SNOWGLOB_API_KEY=mote_...
+export SNOWGLOB_URL=http://127.0.0.1:8787 SNOWGLOB_API_KEY=sg_...
 ```
 
 ## Use

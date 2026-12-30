@@ -788,7 +788,6 @@ dependencies = [
 name = "snowglob-crystal"
 version = "0.1.0"
 dependencies = [
- "imbl",
  "libc",
  "snowglob-flake",
  "snowglob-flurry",

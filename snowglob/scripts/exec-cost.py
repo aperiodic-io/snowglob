@@ -15,7 +15,7 @@ def one(name, snowglob, n):
     d = tempfile.mkdtemp(prefix="cost-", dir=os.path.dirname(os.path.abspath(a.data)))
     subprocess.run(["cp", "-rl", os.path.join(a.data, "blobs"), d + "/blobs"], check=True)
     key = subprocess.run([snowglob, "keys", "add", "cost", "--data", d], capture_output=True, text=True, check=True).stdout
-    key = re.search(r"mote_\w+", key)[0]
+    key = re.search(r"(?:sg|mote)_\w+", key)[0]
     s = subprocess.Popen([snowglob, "serve", "--image", a.image, "--listen", f"127.0.0.1:{a.port}", "--data", d], stdout=subprocess.DEVNULL, stderr=open(d + "/err", "w"))
     c = http.client.HTTPConnection("127.0.0.1", a.port, timeout=120)
     def call(path, body):

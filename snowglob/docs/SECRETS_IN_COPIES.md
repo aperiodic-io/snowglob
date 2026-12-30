@@ -32,7 +32,7 @@ the key with which a running nginx seals its session tickets. If the copies serv
   `checkout`, in the MCP server the switch `--fresh`, for new branches.
 * Both are the server's work and hold for every client, one that speaks plain HTTP included. Who may change files as root inside a machine can still deceive them, about that
   machine and all copies of it: a forged library keeps its old numbers. So a template or a session is as trustworthy as those who could write in it, for this as for everything else in it.
-* Our module for Node and Bun belongs to root, in a folder of root's, `/etc/mote`. If an image lets everybody write to `/etc` or `/`, any user in the machine can put another folder in
+* Our module for Node and Bun belongs to root, in a folder of root's, `/etc/snowglob`. If an image lets everybody write to `/etc` or `/`, any user in the machine can put another folder in
   its place. That gives nobody anything new: the same user could replace `/etc/passwd` or `/etc/ld.so.preload`, and is root in that machine with or without us.
 * A program of your own can look at `/dev/sysgenid` and draw again when the number there changes.
 
