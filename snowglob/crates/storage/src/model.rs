@@ -311,7 +311,9 @@ impl Disk {
             m.files.push(One { base: Some(base), size: (n, n), ..One::default() });
         }
         // Creates whose open has not ended yet, by where their note begins: the inode and the name are theirs only from then on.
-        let mut opening = BTreeMap::new();
+        // A rename or unlink of the path noted in between is deferred with it, for the name is recorded only when the open ends.
+        let mut opening: BTreeMap<u64, (u64, usize, String, Vec<(Name, bool)>)> = BTreeMap::new();
+        let mut opening_paths: BTreeMap<String, u64> = BTreeMap::new();
         let mut dirs = BTreeMap::new();
         let mut look = |p: &Path| drop(dirs.insert(fs::metadata(p).unwrap().ino(), p.to_str().unwrap().to_string()));
         look(&self.dir);
@@ -360,27 +362,56 @@ impl Disk {
                         let (Name::New(p, _) | Name::Moved(p, _) | Name::Gone(p)) = &*n;
                         *there |= dir_of(p) == d;
                     }
+                    // A flush also covers a rename or unlink deferred with a create whose open has not ended: the real call was
+                    // already done when the flush was noted. The new name itself is not covered until the open ends.
+                    for (_, _, _, pending) in opening.values_mut() {
+                        for (n, there) in pending.iter_mut() {
+                            let (Name::New(p, _) | Name::Moved(p, _) | Name::Gone(p)) = &*n;
+                            *there |= dir_of(p) == d;
+                        }
+                    }
                 }
                 3 => {}
                 4 => {
                     // Noted before the open. Until it ends, another thread may still make, use and delete a file with the same inode, and
                     // a flush of the directory doesn't cover a name that isn't there yet.
                     if ok {
-                        opening.insert(now - 1, (ino, m.files.len(), text(0, len)));
+                        let name = text(0, len);
+                        opening_paths.insert(name.clone(), now - 1);
+                        opening.insert(now - 1, (ino, m.files.len(), name, vec![]));
                     } else {
                         at.insert(ino, m.files.len());
                         m.later.push((Name::New(text(0, len), m.files.len()), false));
                     }
                     m.files.push(One::default());
                 }
-                5 if !failed => m.later.push((Name::Moved(text(0, pos as usize), text(pos as usize, len)), false)),
-                6 if !failed => m.later.push((Name::Gone(text(0, len)), false)),
+                5 if !failed => {
+                    let (from, to) = (text(0, pos as usize), text(pos as usize, len));
+                    match opening_paths.get(&from).and_then(|off| opening.get_mut(off)) {
+                        Some((_, _, _, pending)) => pending.push((Name::Moved(from, to), false)),
+                        None => m.later.push((Name::Moved(from, to), false)),
+                    }
+                }
+                6 if !failed => {
+                    let path = text(0, len);
+                    match opening_paths.get(&path).and_then(|off| opening.get_mut(off)) {
+                        Some((_, _, _, pending)) => pending.push((Name::Gone(path), false)),
+                        None => m.later.push((Name::Gone(path), false)),
+                    }
+                }
                 7 if !failed => m.files[at[&ino]].resize(len as u64),
                 5..=7 => {}
                 9 => {
-                    if let Some((ino, f, name)) = opening.remove(&pos) {
+                    if let Some((ino, f, name, pending)) = opening.remove(&pos) {
+                        // Only if no later create of the same path took the entry over.
+                        if opening_paths.get(&name) == Some(&pos) {
+                            opening_paths.remove(&name);
+                        }
                         at.insert(ino, f);
                         m.later.push((Name::New(name, f), false));
+                        for (n, flushed) in pending {
+                            m.later.push((n, flushed));
+                        }
                     }
                 }
                 _ => panic!("a note of kind {kind}"),
@@ -567,6 +598,107 @@ mod tests {
             m.after(Lost::Some(s), &after);
             assert!(!(after.join("w").exists() && after.join("c").exists()), "Lost::Some({s}) left both w and c");
         }
+        drop(disk);
+        for d in [&dir, &base, &after] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+    /// A rename noted after a create's note but before its open ends: the real rename can happen in the window between the real open
+    /// and the DONE note in disk.c's open64. The model must not lose the rename: the name moves only when the open ends, and the
+    /// rename is noted after that. Found in the notes of tests/disk/each.rs ("the notes are wrong", issue #76).
+    #[test]
+    fn a_rename_before_the_open_ends_is_not_lost() {
+        let dir = std::env::temp_dir().join(format!("snowglob-model-ren-{}", std::process::id()));
+        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
+        for d in [&dir, &base] {
+            let _ = fs::remove_dir_all(d);
+            fs::create_dir_all(d).unwrap();
+        }
+        let disk = Disk::new(Path::new("unused"), &dir, &base);
+        let (w, s) = (dir.join("w").to_str().unwrap().to_string(), dir.join("s").to_str().unwrap().to_string());
+        let mut b = vec![];
+        // A notes its create of w; the real open is done, but the DONE note is not yet written.
+        let a = note(&mut b, 4, 7, 0, w.len() as u64, w.as_bytes());
+        // B renames w to s in that window: the note is written after the create's note, before its DONE.
+        let mut body = Vec::new();
+        body.extend_from_slice(w.as_bytes());
+        body.extend_from_slice(s.as_bytes());
+        let r = note(&mut b, 5, 0, w.len() as u64, s.len() as u64, &body);
+        done(&mut b, r);
+        // A's open ends now.
+        done(&mut b, a);
+        disk.f.write_all_at(&b, PG).unwrap();
+        disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
+        disk.model().unwrap().after(Lost::Nothing, &after);
+        assert!(after.join("s").exists(), "the rename was lost: the model still has w");
+        assert!(!after.join("w").exists(), "the model kept the old name w");
+        drop(disk);
+        for d in [&dir, &base, &after] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+    /// The same window for an unlink: the real unlink can happen between the real open and the DONE note. The model must not keep
+    /// the file: the name is recorded when the open ends, and the unlink noted after that takes it away again.
+    #[test]
+    fn an_unlink_before_the_open_ends_is_not_lost() {
+        let dir = std::env::temp_dir().join(format!("snowglob-model-unl-{}", std::process::id()));
+        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
+        for d in [&dir, &base] {
+            let _ = fs::remove_dir_all(d);
+            fs::create_dir_all(d).unwrap();
+        }
+        let disk = Disk::new(Path::new("unused"), &dir, &base);
+        let w = dir.join("w").to_str().unwrap().to_string();
+        let mut b = vec![];
+        // A notes its create of w; the real open is done, but the DONE note is not yet written.
+        let a = note(&mut b, 4, 7, 0, w.len() as u64, w.as_bytes());
+        // B unlinks w in that window: the note is written after the create's note, before its DONE.
+        let u = note(&mut b, 6, 0, 0, w.len() as u64, w.as_bytes());
+        done(&mut b, u);
+        // A's open ends now.
+        done(&mut b, a);
+        disk.f.write_all_at(&b, PG).unwrap();
+        disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
+        disk.model().unwrap().after(Lost::Nothing, &after);
+        assert!(!after.join("w").exists(), "the unlink was lost: the model still has w");
+        drop(disk);
+        for d in [&dir, &base, &after] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+    /// A flush of the directory noted while a rename is deferred with a create covers the rename: the real rename was already done.
+    /// The new name itself is not covered until the open ends (a_flush_before_the_open_ends_does_not_keep_the_name).
+    #[test]
+    fn a_flush_covers_a_rename_deferred_with_a_create() {
+        let dir = std::env::temp_dir().join(format!("snowglob-model-refl-{}", std::process::id()));
+        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
+        for d in [&dir, &base] {
+            let _ = fs::remove_dir_all(d);
+            fs::create_dir_all(d).unwrap();
+        }
+        let disk = Disk::new(Path::new("unused"), &dir, &base);
+        let (w, s) = (dir.join("w").to_str().unwrap().to_string(), dir.join("s").to_str().unwrap().to_string());
+        let d = dir.to_str().unwrap().to_string();
+        let mut b = vec![];
+        let a = note(&mut b, 4, 7, 0, w.len() as u64, w.as_bytes());
+        let mut body = Vec::new();
+        body.extend_from_slice(w.as_bytes());
+        body.extend_from_slice(s.as_bytes());
+        let r = note(&mut b, 5, 0, w.len() as u64, s.len() as u64, &body);
+        done(&mut b, r);
+        // The directory is flushed after the rename, before the open ends: the rename is durable, the new name is not.
+        let f = note(&mut b, 3, 0, 0, d.len() as u64, d.as_bytes());
+        done(&mut b, f);
+        done(&mut b, a);
+        disk.f.write_all_at(&b, PG).unwrap();
+        disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
+        let m = disk.model().unwrap();
+        // With nothing lost, the rename is there.
+        m.after(Lost::Nothing, &after);
+        assert!(after.join("s").exists() && !after.join("w").exists(), "Lost::Nothing lost the rename");
+        // With all that no flush covered lost, the new name (not covered) goes, and the rename (covered) has nothing left to move.
+        m.after(Lost::All, &after);
+        assert!(!after.join("s").exists() && !after.join("w").exists(), "Lost::All kept a name no flush covered");
         drop(disk);
         for d in [&dir, &base, &after] {
             let _ = fs::remove_dir_all(d);
