@@ -389,7 +389,7 @@ with any id, since it touches no session. The key may read templates but not bui
 (`exec`, `interrupt`, `branch`, `checkout`, `undo`, `services`, `stop_service`, `status`), an integer `id`,
 and the fields of the matching HTTP body. Replies echo `id` and may arrive out of order.
 Closing the socket deletes its session.
-It needs no key, so only the user the server runs as can open it. It takes the place of a socket that is left there, not of another file.
+It needs no key, so only the user the server runs as can open it. It takes the place of a socket that is left there, not of another file. It is made before the server confines itself, which therefore may make or remove nothing else in that directory (often `/tmp` or `/run`): a server behind its walls leaves the socket when it stops, and the next start takes its place.
 There is room for 128 clients (fewer with few descriptors). Of one client 64 requests are worked on at a time, and 8 interrupts more;
 beyond that the answer is `too many requests at once`. A request longer than 8 MiB ends the connection.
 
