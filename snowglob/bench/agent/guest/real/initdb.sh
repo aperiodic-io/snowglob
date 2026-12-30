@@ -6,8 +6,8 @@ chmod 1777 /tmp
 mkdir -p "$PGDATA" /var/run/postgresql
 chown -R postgres:postgres "$PGDATA" /var/run/postgresql; chmod 700 "$PGDATA"
 su postgres -c "initdb -D $PGDATA -A trust -E UTF8 --locale=C" > /tmp/initdb.log 2>&1
-[ -e /etc/mote/postgresql.conf ] || { mkdir -p /etc/mote; cp /bench/snowglob.conf /etc/mote/postgresql.conf; }
-printf "include '/etc/mote/postgresql.conf'\nlisten_addresses = ''\n" >> "$PGDATA/postgresql.conf"
+[ -e /etc/snowglob/postgresql.conf ] || { mkdir -p /etc/snowglob; cp /bench/snowglob.conf /etc/snowglob/postgresql.conf; }
+printf "include '/etc/snowglob/postgresql.conf'\nlisten_addresses = ''\n" >> "$PGDATA/postgresql.conf"
 su postgres -c "pg_ctl -D $PGDATA -w -t 120 -l /tmp/pg.log start" > /dev/null
 psql -qXc 'create database app'
 cd /work/app

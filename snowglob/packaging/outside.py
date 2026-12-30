@@ -172,7 +172,7 @@ def renewed(s, o, d):
     r = old.exec(reach % "new")
     say("after a new start of the broker its new rules hold in the server too", r.exit_code == 0, r.output[-200:])
     try:
-        pem = s.c.machine("new", network={"allow": [o.rule], "secrets": ["k"]}).exec("cat /etc/ssl/certs/mote.pem").output
+        pem = s.c.machine("new", network={"allow": [o.rule], "secrets": ["k"]}).exec("cat /etc/ssl/certs/snowglob.pem").output
     except sdk.SnowglobError as e:
         pem = str(e)
     say("  and new machines trust its new certificate", (state / "ca.crt").read_text().strip() in pem, pem[-200:] if "BEGIN" not in pem else "")

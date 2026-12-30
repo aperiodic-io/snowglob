@@ -99,7 +99,7 @@ fn engine() -> MakeSlot {
 /// The last commit with the engines for RISC-V programs and with `--durability replay`.
 const LAST: &str = "f9de542c";
 fn kind() -> Box<dyn Vm> {
-    let cfg = snowglob_crystal::Config { hostname: "mote".into(), mem_limit_frames: 1, max_procs: 1, seed: [0; 32], wall_ns: 0 };
+    let cfg = snowglob_crystal::Config { hostname: "snowglob".into(), mem_limit_frames: 1, max_procs: 1, seed: [0; 32], wall_ns: 0 };
     Box::new(Real(snowglob_crystal::Machine::new(snowglob_fs::Fs::new(), cfg)))
 }
 /// The default data directory, and the one of before the rename when only that one is there.

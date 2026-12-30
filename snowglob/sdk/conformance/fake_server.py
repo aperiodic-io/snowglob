@@ -336,7 +336,7 @@ class Key:
     def __init__(self, label: str, rps: float, burst: float, in_flight: int, expires: float | None = None,
                  prefix: str | None = None) -> None:
         self.prefix = prefix  # of the sessions it may use
-        self.secret, self.id = f"mote_{secrets.token_hex(24)}", f"key_{secrets.token_hex(6)}"
+        self.secret, self.id = f"sg_{secrets.token_hex(24)}", f"key_{secrets.token_hex(6)}"
         self.label, self.rps, self.burst, self.in_flight, self.expires = label, rps, burst, in_flight, expires
         self.admin = False
         self.active, self.flying, self.level, self.at = True, 0, float(burst), time.monotonic()
@@ -628,7 +628,7 @@ class Handler(BaseHTTPRequestHandler):
                     if k.active and (k.expires is None or k.expires > time.time()):
                         return k
             raise Fail(401, "invalid API key")
-        c = re.search(r"mote_session=([^;\s]+)", self.headers.get("Cookie", ""))
+        c = re.search(r"snowglob_session=([^;\s]+)", self.headers.get("Cookie", ""))
         if not c or c[1] not in srv.logins:
             raise Fail(401, "missing API key: send 'Authorization: Bearer <key>'")
         origin = self.headers.get("Origin", "")
@@ -1014,11 +1014,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise Fail(401, "that is not a valid token")
             c = secrets.token_hex(32)
             srv.logins[c] = hit
-            self.json(200, {}, Set_Cookie=f"mote_session={c}; Path=/; HttpOnly; SameSite=Strict")
+            self.json(200, {}, Set_Cookie=f"snowglob_session={c}; Path=/; HttpOnly; SameSite=Strict")
         elif op == ("POST", "logout"):
-            c = re.search(r"mote_session=([^;\s]+)", self.headers.get("Cookie", ""))
+            c = re.search(r"snowglob_session=([^;\s]+)", self.headers.get("Cookie", ""))
             srv.logins.pop(c[1] if c else "", None)
-            self.json(200, {}, Set_Cookie="mote_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
+            self.json(200, {}, Set_Cookie="snowglob_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
         elif op == ("GET", "me"):
             try:
                 self.who()

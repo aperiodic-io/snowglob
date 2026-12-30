@@ -26,8 +26,8 @@ use crate::vm::{ConnId, Event, Input, Pid, Run, Slot, Vm};
 use crate::wal::{Dec, Enc};
 use snowglob_flake::held::made;
 
-pub const ENV_FILE: &str = "/.mote-env";
-pub(crate) const WRAP: &str = "trap 'export -p >/.mote-env 2>/dev/null' EXIT; eval \"$1\"";
+pub const ENV_FILE: &str = "/.snowglob-env";
+pub(crate) const WRAP: &str = "trap 'export -p >/.snowglob-env 2>/dev/null' EXIT; eval \"$1\"";
 /// Nanoseconds per scheduling slice.
 pub(crate) const SLICE: u64 = 4_000_000;
 /// Output that a stream may have, as a multiple of what fits into one reply. It waits in memory if the

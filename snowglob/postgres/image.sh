@@ -10,10 +10,10 @@ mkdir -p "$1"; out=$(cd "$1" && pwd) stock=$(cd "$2" && pwd)
 [ -z "$(ls -A "$out")" ] || { echo "$out is not empty" >&2; exit 1; }
 ln -s "$stock"/*.tar "$out"/
 top=$(mktemp -d); trap 'rm -rf "${top:?}"' EXIT
-mkdir -p "$top/etc/mote" "$top/docker-entrypoint-initdb.d"
-cp "$here/snowglob.conf" "$top/etc/mote/"
+mkdir -p "$top/etc/snowglob" "$top/docker-entrypoint-initdb.d"
+cp "$here/snowglob.conf" "$top/etc/snowglob/"
 if [ $# -gt 2 ]; then
-  cp "$here/snowglob-patched.conf" "$top/etc/mote/"
+  cp "$here/snowglob-patched.conf" "$top/etc/snowglob/"
   mkdir -p "$top/usr/local/bin"
   llvm-strip -o "$top/usr/local/bin/postgres" "$3"
   chmod 755 "$top/usr/local/bin/postgres"
@@ -22,10 +22,10 @@ fi
 cat > "$top/docker-entrypoint-initdb.d/10-snowglob.sh" <<'SH'
 printf 'local all all trust\nhost all all 10.0.2.2/32 trust\nhost all all 0.0.0.0/0 scram-sha-256\n' > "$PGDATA/pg_hba.conf"
 if [ -z "$SNOWGLOB_STOCK_CONF" ]; then
-  echo "include '/etc/mote/snowglob.conf'" >> "$PGDATA/postgresql.conf"
+  echo "include '/etc/snowglob/snowglob.conf'" >> "$PGDATA/postgresql.conf"
   # 17 does not know this one. The default of 18, "worker", adds processes and two switches per read.
   case $(postgres --version) in *" 17."*) ;; *) echo "io_method = sync" >> "$PGDATA/postgresql.conf" ;; esac
-  if [ -e /etc/mote/snowglob-patched.conf ]; then echo "include '/etc/mote/snowglob-patched.conf'" >> "$PGDATA/postgresql.conf"; fi
+  if [ -e /etc/snowglob/snowglob-patched.conf ]; then echo "include '/etc/snowglob/snowglob-patched.conf'" >> "$PGDATA/postgresql.conf"; fi
 else
   echo "jit = off" >> "$PGDATA/postgresql.conf"
 fi

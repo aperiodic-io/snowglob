@@ -315,7 +315,7 @@ impl Tenants {
             // review found the front, so that the front and the server can read two different keys.
             if snowglob_flake::switch("PK_TWICE").is_ok_and(|v| v == "raw") {
                 let b = std::str::from_utf8(&r.body).ok()?;
-                let k = &b[b.find("mote_")?..];
+                let k = &b[["sg_", "mote_"].iter().find_map(|p| b.find(p))?..];
                 return Some((self.keys.tenant_of(&k[..k.find('"').unwrap_or(k.len())])?, true));
             }
             return Some((self.keys.tenant_of(login_key(&J::parse(&r.body).ok()?)?)?, true));
@@ -507,7 +507,7 @@ mod tests {
                 keys_of(&d, &t),
                 format!(
                     "{{\"keys\":[{{\"sha256\":\"{}\",\"active\":true,\"tenant\":\"t{i}\"}}]}}",
-                    hex(&sha256(format!("mote_{i:048x}").as_bytes()))
+                    hex(&sha256(format!("sg_{i:048x}").as_bytes()))
                 ),
             )
             .unwrap();
@@ -519,7 +519,7 @@ mod tests {
     #[test]
     fn a_new_tenant_of_an_old_name_has_none_of_its_keys() {
         let root = tenants("same-name", 1);
-        let key = format!("mote_{:048x}", 0);
+        let key = format!("sg_{:048x}", 0);
         assert_eq!(Keys::new(root.clone()).tenant_of(&key).as_deref(), Some("t0"));
         std::fs::remove_dir_all(tenant_dir(&root, "t0")).unwrap();
         assert_eq!(Keys::new(root.clone()).tenant_of(&key), None, "a tenant that was taken away");
@@ -533,7 +533,7 @@ mod tests {
     fn an_old_look_brings_no_revoked_key_back() {
         let root = tenants("old-look", 1);
         let (k, file) = (Keys::new(root.clone()), keys_of(&tenant_dir(&root, "t0"), "t0"));
-        let key = format!("mote_{:048x}", 0);
+        let key = format!("sg_{:048x}", 0);
         for known in [false, true] {
             if known {
                 k.read("t0");
@@ -565,19 +565,19 @@ mod tests {
         let (t, mut asked) = (Instant::now(), 0);
         while t.elapsed() < Duration::from_secs(1) {
             asked += 1;
-            assert_eq!(k.tenant_of(&format!("mote_{:048x}", u64::MAX - asked)), None);
+            assert_eq!(k.tenant_of(&format!("sg_{:048x}", u64::MAX - asked)), None);
         }
         // Without a limit that knows how long it takes it was ten times in this second.
         assert!(asked > 1000 && all(N as u64) - asked <= 3 * N as u64, "{asked} keys had {} files looked at", all(N as u64));
         let before = k.looked.load(Relaxed);
         for i in 0..1000 {
-            assert_eq!(k.tenant_of(&format!("mote_t{i}_{:048x}", 7)), None);
+            assert_eq!(k.tenant_of(&format!("sg_t{i}_{:048x}", 7)), None);
         }
         assert!(all(before) <= 2000);
         // Those that are good are known, also without a name in them, and end with their file.
-        assert_eq!(k.tenant_of(&format!("mote_{:048x}", 17)).as_deref(), Some("t17"));
+        assert_eq!(k.tenant_of(&format!("sg_{:048x}", 17)).as_deref(), Some("t17"));
         std::fs::remove_file(keys_of(&tenant_dir(&root, "t17"), "t17")).unwrap();
-        assert_eq!(k.tenant_of(&format!("mote_{:048x}", 17)), None);
+        assert_eq!(k.tenant_of(&format!("sg_{:048x}", 17)), None);
         std::fs::remove_dir_all(root).unwrap();
     }
     /// A tenant's process writes its key file itself: what it puts there is no way to another's keys, nor to the front's memory.
@@ -614,7 +614,7 @@ mod tests {
         let k = Keys::new(root.clone());
         k.read("t0");
         k.read("t1");
-        assert_eq!(k.tenant_of(&format!("mote_{:048x}", 1)).as_deref(), Some("t1"), "t0 took t1's key");
+        assert_eq!(k.tenant_of(&format!("sg_{:048x}", 1)).as_deref(), Some("t1"), "t0 took t1's key");
         std::fs::remove_dir_all(root).unwrap();
     }
     /// The control of the test above: with every key of a file counted (PK_FOREIGNKEY=1), as before, it notices.
@@ -639,7 +639,7 @@ mod tests {
     fn a_key_that_names_its_tenant_goes_only_there() {
         let root = tenants("named", 2);
         let mine = keys_of(&tenant_dir(&root, "t0"), "t0");
-        let (named, plain) = (format!("mote_t1_{:048x}", 5), format!("mote_{:048x}", 6));
+        let (named, plain) = (format!("sg_t1_{:048x}", 5), format!("sg_{:048x}", 6));
         let line = |k: &str| format!("{{\"sha256\":\"{}\",\"active\":true,\"tenant\":\"t0\"}}", hex(&sha256(k.as_bytes())));
         std::fs::write(&mine, format!("{{\"keys\":[{},{}]}}", line(&named), line(&plain))).unwrap();
         let k = Keys::new(root.clone());
@@ -654,7 +654,7 @@ mod tests {
     fn a_tag_counts_only_for_its_own_name() {
         let root = tenants("tag-name", 2);
         let t = Tenants::new(root.clone(), [7; 32]);
-        let ask = |c: String| t.tenant(&first(format!("GET / HTTP/1.1\r\nCookie: mote_session={c}\r\n\r\n").as_bytes()).unwrap().0);
+        let ask = |c: String| t.tenant(&first(format!("GET / HTTP/1.1\r\nCookie: snowglob_session={c}\r\n\r\n").as_bytes()).unwrap().0);
         let own = tag(&[7; 32], "t0");
         assert_eq!(ask(format!("t0~00~{own}")), Some(("t0".into(), false)), "the control: its own name with its tag");
         assert_eq!(ask(format!("t1~00~{own}")), None, "t0's tag opened t1");
@@ -673,24 +673,38 @@ mod tests {
                 None => "none".into(),
             }
         };
+        assert_eq!(f("GET / HTTP/1.1\r\nauthorization: Bearer sg_1\r\n\r\n"), "key sg_1");
         assert_eq!(f("GET / HTTP/1.1\r\nauthorization: Bearer mote_1\r\n\r\n"), "key mote_1");
-        assert_eq!(f("GET / HTTP/1.1\r\nauthorization: Basic mote_1\r\n\r\n"), "key ");
+        assert_eq!(f("GET / HTTP/1.1\r\nauthorization: Basic sg_1\r\n\r\n"), "key ");
+        assert_eq!(f("GET / HTTP/1.1\r\nCookie: a=b; snowglob_session=acme~00~11\r\n\r\n"), "cookie Some((\"acme\", \"11\"))");
+        // The name of before 30 December 2026 is read until 1.0; the new one first, when a browser sends both.
         assert_eq!(f("GET / HTTP/1.1\r\nCookie: a=b; mote_session=acme~00~11\r\n\r\n"), "cookie Some((\"acme\", \"11\"))");
+        assert_eq!(
+            f("GET / HTTP/1.1\r\nCookie: mote_session=old~00~11; snowglob_session=acme~00~11\r\n\r\n"),
+            "cookie Some((\"acme\", \"11\"))"
+        );
+        assert_eq!(f("GET / HTTP/1.1\r\nCookie: snowglob_session=../x~00\r\n\r\n"), "cookie None");
         assert_eq!(f("GET / HTTP/1.1\r\nCookie: mote_session=../x~00\r\n\r\n"), "cookie None");
-        let key = "{\"token\":\"mote_admin_7\"}";
-        let yes = "signs in true Some(\"mote_admin_7\")";
-        assert_eq!(f(&format!("POST /api/console/login HTTP/1.1\r\nContent-Length: 24\r\n\r\n{key}")), yes);
-        assert_eq!(f(&format!("POST /api/console/login HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n18\r\n{key}\r\n0\r\n\r\n")), yes);
-        assert_eq!(f(&format!("POST /api/console/login HTTP/1.1\r\nContent-Length: 25\r\n\r\n{key}")), "signs in false None");
-        assert_eq!(f("POST /v1/sessions HTTP/1.1\r\nContent-Length: 20\r\n\r\n{\"x\":\"mote_admin_7\"}"), "none");
-        assert_eq!(f("GET / HTTP/1.1\r\nauthorization: Bearer mote_1\r\n"), "nothing");
+        let key = "{\"token\":\"sg_admin_7\"}";
+        let yes = "signs in true Some(\"sg_admin_7\")";
+        assert_eq!(f(&format!("POST /api/console/login HTTP/1.1\r\nContent-Length: {}\r\n\r\n{key}", key.len())), yes);
+        assert_eq!(
+            f(&format!("POST /api/console/login HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{key}\r\n0\r\n\r\n", key.len())),
+            yes
+        );
+        assert_eq!(
+            f(&format!("POST /api/console/login HTTP/1.1\r\nContent-Length: {}\r\n\r\n{key}", key.len() + 1)),
+            "signs in false None"
+        );
+        assert_eq!(f("POST /v1/sessions HTTP/1.1\r\nContent-Length: 18\r\n\r\n{\"x\":\"sg_admin_7\"}"), "none");
+        assert_eq!(f("GET / HTTP/1.1\r\nauthorization: Bearer sg_1\r\n"), "nothing");
         assert_eq!(f("GET / HTTP/1.1\r\nCookie: a=b\r\nCookie: a=b\r\n\r\n"), "nothing");
     }
 
     const FREE: usize = 16 << 10;
 
     fn key_of(i: usize) -> String {
-        format!("mote_{i:048x}")
+        format!("sg_{i:048x}")
     }
     fn login_body(i: usize) -> String {
         format!("{{\"token\":\"{}\"}}", key_of(i))

@@ -138,7 +138,7 @@ with the ending `.bad`. Before you restart a server that hangs, please save the 
 
 ## Keys and access
 
-* `snowglob keys add LABEL`, `list`, `revoke ID`, each with `--data DATA` and as the same user. New keys count at once, revoked ones within 1 s. With `--multi` a new key names its tenant (`mote_acme_...`), which is how the front finds it; older keys go on as they are. A key file that you put there by hand counts after 100 ms, with thousands of tenants after some seconds; one larger than 16 MiB doesn't count at all, and the log says so.
+* `snowglob keys add LABEL`, `list`, `revoke ID`, each with `--data DATA` and as the same user. New keys count at once, revoked ones within 1 s. With `--multi` a new key names its tenant (`sg_acme_...`; until 1.0 one made before 30 December 2026, `mote_acme_...`, too), which is how the front finds it; older keys go on as they are. A key file that you put there by hand counts after 100 ms, with thousands of tenants after some seconds; one larger than 16 MiB doesn't count at all, and the log says so.
 * A lost key can't be shown again. Make another one. The admin token is a key as well.
 * The server speaks plain HTTP and listens on this host only. For others put a proxy with TLS before it. All clients then have the proxy's
   address, so let it take in whole requests before it passes them on (nginx does by default) and limit connections there.
