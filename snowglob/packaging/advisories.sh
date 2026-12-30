@@ -25,7 +25,8 @@ real=$(realpath "$db")
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$real.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/RustSec/advisory-db
 cd "$SNOWGLOB"
 rc=0
-for m in Cargo.toml scripts/replay/Cargo.toml; do
+# Every manifest with a lock of its own; scripts/replay, named here until 30 December 2026, is not in this tree.
+for m in $(git ls-files '*Cargo.lock' | sed 's/Cargo.lock$/Cargo.toml/'); do
     echo "== $m"
     cargo deny --manifest-path "$m" --config "$work/deny.toml" check --hide-inclusion-graph advisories || rc=1
 done

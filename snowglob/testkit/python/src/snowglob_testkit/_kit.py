@@ -10,7 +10,7 @@ from ._config import Config
 
 HELP = """There is no database server to fork from. Set one of these:
   TESTKIT_PG_URL=postgresql://postgres@localhost/postgres    any Postgres from 13 on; the user must be allowed to create databases
-  SNOWGLOB_URL=http://127.0.0.1:8787 SNOWGLOB_API_KEY=mote_...       a snowglob server"""
+  SNOWGLOB_URL=http://127.0.0.1:8787 SNOWGLOB_API_KEY=sg_...       a snowglob server"""
 
 
 def connect(config: Config) -> Backend:

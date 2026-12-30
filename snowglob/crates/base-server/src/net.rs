@@ -176,8 +176,11 @@ impl Shared {
     }
     /// Park the connection on the gated list, unless the log got there in the meantime.
     fn gate(&self, token: u64, gate: u64) -> bool {
-        lock(&self.gated).push(token);
+        let mut g = lock(&self.gated);
+        g.push(token);
+        // Under the lock: `wake` takes the list under it and counts off what it took after, never before it was counted on.
         self.waiting.fetch_add(1, SeqCst);
+        drop(g);
         if self.durable() < gate {
             if let Some(h) = self.hub.get().and_then(|h| h.upgrade()) {
                 if let Some(w) = h.keep() {

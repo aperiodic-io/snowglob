@@ -30,8 +30,8 @@ use snowglob_storage::staged::Lost;
 pub trait Keep: Send + Sync {
     /// Ask for everything up to `lsn` to become durable, without waiting.
     fn request(&self, lsn: u64);
-    /// No more than about so many bytes wait in memory for the disk, and a batch that is written beside them (`Log::hold_at_most`). The
-    /// tree store's own does not listen yet.
+    /// No more than about so many bytes wait in memory for the disk, and a batch that is written beside them (`Log::hold_at_most`); in the
+    /// tree store, no more are copied to be written at once (`Staged::hold_at_most`).
     fn hold_at_most(&self, _bytes: usize) {}
     /// Wait for `lsn`. False: what happened there may not be acknowledged, see `lost`; or the disk has been failing for some
     /// seconds, and it may become durable later.
@@ -342,10 +342,11 @@ impl Files {
     }
     /// Page-delta logging: the whole machine as metadata plus the pages that changed.
     fn log_image(&self, cell: &Cell, core: &Core) -> u64 {
+        // Before the locks that a checkpoint waits for, `cell.ck` and `order`: who waits for its share holds up nobody else
+        // (who_waits_for_its_share_holds_up_no_checkpoint). The turn ends after the place.
+        let _turn = self.wal.my_turn(share_of(cell));
         let mut ck = lock(&cell.ck);
         let base = cell.template.vm();
-        // Before the lock that a checkpoint waits for: who waits for its share holds up nobody else. The turn ends after the place.
-        let _turn = self.wal.my_turn(share_of(cell));
         let _g = self.order.read().unwrap_or_else(|e| e.into_inner());
         // The state before is needed for a checkpoint if this one does not fit. Without one there is no way but to take it.
         let must = ck.last.is_empty();
@@ -595,6 +596,9 @@ impl Files {
                 roll.push((c.sid, &*c.name, ck));
             }
         }
+        // A damaged session holds the log from where its file was stored: its files are left alone, and so is what completes them. Should
+        // the file come back, it opens with everything it was told was stored (a_damaged_session_keeps_what_the_log_has_of_it).
+        held.extend(damaged.values().map(|d| files::Held { ck: d.at, last: u64::MAX, first: d.at }));
         // Read after the sessions: whoever left them before is here.
         let keep = files::cut_at(end, held, lock(&self.gone).iter().map(|g| g.lsn).min());
         // Once the log is cut, nothing else tells that these exist, nor how new their files have to be. A disk can lose a file it has confirmed.
@@ -812,7 +816,10 @@ impl Files {
         crate::util::crew("start", hub.sched.slots(), |_| loop {
             crate::sandbox::guest_thread();
             let Some((cell, recs, pages)) = lock(&work).pop() else { return };
-            let r = catch_unwind(AssertUnwindSafe(|| newest(cell, recs, pages)));
+            // SNOWGLOB_PLANT_OPEN_FAILS=NAME, for tests: that session's records can't be taken at this start, as with a fault of the
+            // decoder that a later version repairs.
+            let planted = snowglob_flake::switch("SNOWGLOB_PLANT_OPEN_FAILS").is_ok_and(|n| n == cell.name);
+            let r = if planted { Ok(Err("planted".into())) } else { catch_unwind(AssertUnwindSafe(|| newest(cell, recs, pages))) };
             if let Err(e) = r.unwrap_or_else(|_| Err("the machine crashed".into())) {
                 lock(&failed).push((cell.sid, e));
             }
@@ -821,7 +828,9 @@ impl Files {
         for (sid, why) in failed.into_inner().unwrap() {
             let c = &cells[&sid].0;
             info.failed.push(format!("session {}: {why}", c.name));
-            damaged.insert(c.name.clone(), Damaged { sid, at: c.last_lsn.load(Relaxed), why });
+            // Its file is stored up to `ck_lsn`, and the log holds the rest from there: it must still be there when this session opens
+            // (a_session_that_fails_to_open_keeps_what_completes_its_file). Its last record would let the log go that the newest image needs.
+            damaged.insert(c.name.clone(), Damaged { sid, at: c.ck_lsn.load(Relaxed), why });
             if !hub.cfg.accept_loss {
                 cells.remove(&sid);
             }
@@ -947,7 +956,10 @@ fn newest(cell: &Cell, recs: &[Vec<u8>], pages: &mut Pages) -> Result<(), String
     }
     if let Some(m) = image {
         let mut core = lock(&cell.core);
-        *core = Core::decode(cell.template.vm(), &m, pages).ok_or("damaged page log")?;
+        // Counted on its key, as what `load_session` reads (what_the_log_gives_back_is_counted_on_the_key).
+        let _counted = count_on(cell.number);
+        let mut whose = Whose { from: pages, number: cell.number };
+        *core = Core::decode(cell.template.vm(), &m, &mut whose).ok_or("damaged page log")?;
         let mut ck = lock(&cell.ck);
         ck.pager = Pager::from_pages(pages);
         count(cell, &core, &mut ck);
@@ -1152,6 +1164,110 @@ mod tests {
         let is = lock(&cell.core).s.vm.read_file("/f", 1 << 20).unwrap();
         assert!([1, 3].contains(&is[0]) && is[4096] == 2, "{} {}", is[0], is[4096]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// A session whose key waits for its share of the log holds no lock that others wait for. The thread for checkpoints, which is one
+    /// for all keys, and whoever takes memory back look at `cell.ck`: while it was held across `my_turn` they waited, up to `PATIENCE`,
+    /// for the disk to take the flood of another key.
+    #[test]
+    fn who_waits_for_its_share_holds_up_no_checkpoint() {
+        use crate::vm::{fake::Fake, Slot};
+        use std::sync::atomic::AtomicBool;
+        let dir = std::env::temp_dir().join(format!("snowglob-turn-ck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "flood").map_err(|e| e.1).unwrap().0;
+        let w = Wal::open(&dir, 0, 64 << 20).unwrap();
+        // A slow disk, once the flood is placed: 1.5 s for each write.
+        let slow = Arc::new(AtomicBool::new(false));
+        let s2 = slow.clone();
+        w.set_hook(move || {
+            if s2.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+        });
+        let files = Arc::new(Files {
+            dir: dir.clone(),
+            wal: w.clone(),
+            segment_bytes: 64 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        });
+        slow.store(true, SeqCst);
+        // The disk is busy with a write: what comes now waits behind it.
+        w.append(&[rec::OVER]);
+        std::thread::sleep(Duration::from_millis(100));
+        // More than its share of the key's records are not durable yet.
+        for _ in 0..10 {
+            let b = vec![rec::OVER; 1 << 20];
+            let lsn = w.append(&b);
+            w.placed(share_of(&cell), lsn, b.len() as u64);
+        }
+        let image = {
+            let (files, cell) = (files.clone(), cell.clone());
+            std::thread::spawn(move || {
+                let core = lock(&cell.core);
+                files.log_image(&cell, &core)
+            })
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let t0 = Instant::now();
+        files.holding(&cell, &mut |_| {});
+        let waited = t0.elapsed();
+        slow.store(false, SeqCst);
+        image.join().unwrap();
+        w.stop();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(waited < Duration::from_millis(500), "a look at the session's pages waited {waited:?} while it waited for its share");
+    }
+    /// What a start reads from the log for a machine is counted on the key of the machine, as what it reads from its file is
+    /// (`load_session`): else, after a crash, a key could hold more memory than its limit, and nobody would be blamed for it.
+    #[test]
+    fn what_the_log_gives_back_is_counted_on_the_key() {
+        use crate::vm::{fake::Fake, Slot};
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        // A number that no other test in this process gives a key: counts are of the whole process.
+        (0..3000).for_each(|i| _ = hub.number(&format!("filler-{i}")));
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "owner").map_err(|e| e.1).unwrap().0;
+        assert!(cell.number > 3000, "{}", cell.number);
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: PathBuf::new(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        };
+        let many = 64;
+        {
+            let mut core = lock(&cell.core);
+            let data: Vec<u8> = (0..many).flat_map(|i| [i as u8 + 1; 4096]).collect();
+            core.s.vm.place("/f", &data).unwrap();
+            assert!(files.commit(files.mark(&cell, &core, 0)));
+        }
+        // The server starts again, without a file of the session: all of it is in the log.
+        let before = snowglob_flake::held(cell.number).1;
+        let recs: Vec<_> = wal.records().iter().map(|r| r.1.clone()).collect();
+        let mut pages = Pages::default();
+        newest(&cell, &recs, &mut pages).expect("the session is lost");
+        let after = snowglob_flake::held(cell.number).1;
+        assert!(after >= many, "of {many} pages read back, {after} are counted on the key, {before} were before");
     }
     /// A checkpoint that fails (a full disk) makes the pager forget its numbers. If the next one stores an older frozen state, its file
     /// has new numbers, while the newest state in the log, which was acknowledged, names the old ones: those pages are in no file and in

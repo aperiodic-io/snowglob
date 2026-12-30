@@ -4,7 +4,7 @@
 usage: surface.py [--plant]
 
 `#![forbid(unsafe_code)]` in crates/crystal keeps rule 1 of CONTRACT.md only if there is no other way around. Checked here:
-* crates/crystal forbids unsafe code, has no build script, depends on three crates and no others (DEPENDS), and is built from those in BUILT;
+* crates/crystal forbids unsafe code, has no build script, depends on two crates and no others (DEPENDS), and is built from those in BUILT;
 * no macro that another crate exports to it has `unsafe` in it: the compiler takes that for the other crate's and lets it pass. In all crates
   that it depends on, however far away, and no such crate runs code in the compiler that could write one (EXPAND: those we looked at);
 * nor is any in snowglob-crystal when the compiler has replaced all macros by what they write (`expanded`, with the features `native` and `hostile`; code
@@ -19,7 +19,7 @@ usage: surface.py [--plant]
 import json, os, re, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEPENDS = {"snowglob-flurry", "snowglob-fs", "imbl"}
+DEPENDS = {"snowglob-flurry", "snowglob-fs"}
 # Crates that run code in the compiler, for which crate, and why that is no way to write `unsafe` in snowglob-crystal.
 EXPAND = {}
 # What derives write and nobody else can: both need features that a stable compiler refuses. And the first lines of every expanded crate.
@@ -41,8 +41,7 @@ ITEMS = {
 }
 # All crates that it is built from. One with a thread of its own in it would show that only under its own name.
 # snowglob-seal: the pure decoders, which forbid unsafe code themselves and export no macro; without its feature `proto` it brings no crate.
-BUILT = {"snowglob-crystal", "snowglob-flurry", "snowglob-fs", "snowglob-flake", "snowglob-glint", "snowglob-dome", "snowglob-seal", "imbl", "imbl-sized-chunks", "archery", "bytemuck", "equivalent", "libc",
-         "rand_core", "rand_xoshiro", "safe_arch", "wide"}
+BUILT = {"snowglob-crystal", "snowglob-flurry", "snowglob-fs", "snowglob-flake", "snowglob-glint", "snowglob-dome", "snowglob-seal", "libc"}
 # Of snowglob-fs: whoever calls these has a page, or a map of them, and the engine doesn't hear of it. `Fs::pages` tells it.
 QUIET = re.compile(r"\b(?:map_of|own_files|page_ptr|page_mut|pages_mut)\b")
 # What says nothing about safety. Traits of our own are items by themselves.

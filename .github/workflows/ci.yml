@@ -436,12 +436,13 @@ jobs:
   # scripts/dogfood.sh builds the workspace once in a machine, copies the machine once per shard and runs the shards at
   # the same time, and does the same on the bare runner, so that the two can be compared. The machine's engine is snowglob
   # of main, never of the pull request: a change that breaks snowglob can't break its own run. Reports, doesn't gate, until
-  # it is seen as stable as `test` over several runs.
+  # it is seen as stable as `test` over several runs. Only at night and by hand while CI runs one job at a time (the owner's decision
+  # of 30 December 2026): on a pull request it took a fifth of each run and gates nothing.
   dogfood:
     needs: [scope, lint]
     if: >-
       ${{ !cancelled() && needs.lint.result == 'success' && needs.scope.outputs.docs != 'yes'
-      && github.event_name != 'push' && needs.scope.outputs.engine != 'no' && github.event.pull_request.draft != true }}
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.scope.outputs.engine != 'no' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 60

@@ -215,7 +215,7 @@ pub fn left_open(child: &dyn Fn(&dyn Fn() -> i32) -> i32, walls: &[(&str, &dyn F
             }
         }
         kill(v, SIGKILL);
-        waitpid(v, std::ptr::null_mut(), 0);
+        crate::testwait::wait_pid(v, "the victim of left_open", crate::testwait::DEADLINE);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file("/dev/shm/snowglob-others");
         for (get, rm) in [(SYS_shmget, SYS_shmctl), (SYS_msgget, SYS_msgctl), (SYS_semget, SYS_semctl)] {
