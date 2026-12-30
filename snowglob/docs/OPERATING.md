@@ -68,6 +68,10 @@ The front splits the host among the tenants' processes (crates/base-sched/src/sp
 little may always grow up to an even part, while those that hold the most give back. A tenant whose process isn't running yet is started only if the host has room for what
 one holds at least (for `python:3.12-alpine` about 190 MiB with its spare frames); otherwise its requests get 503, "the server is short of memory for another tenant", until
 there is. With 1.5 GiB that is seven tenants at once.
+What is left of a tenant's part for its machines is small when many share a host: with 1.5 GiB and eight tenants each part is about 150 MiB, and
+an idle `python:3.12-alpine` tenant holds about 110 MiB of it (its template, 70 MiB, of which 53 MiB are the image's files, and about 37 MiB of free frames).
+So a command that needs more than the rest, such as one that writes 96 MiB, can't finish there in any order: it is ended with 137 and "out of memory of this server:
+... no other machine could make room". The other tenants notice nothing. Give such tenants a larger host, or fewer tenants beside them.
 Within one team `--key-memory-mib N` limits each key. All visitors of `--demo` count as one key.
 If memory runs out all the same, because something else on the host took it, Linux ends a guest's process first, and with `--multi` the largest tenant's server; the others go on. Machines that do nothing keep their
 memory: snowglob doesn't move them to the disk yet.
