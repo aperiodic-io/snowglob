@@ -14,8 +14,9 @@ name: ci
 # together. A night whose head already passed in a night before runs nothing (scope).
 # One run at a time for each pull request and for main: a new one cancels the one before, whose results no longer count (on main,
 # only the newest saves the cache that counts). Closing a pull request, merged or not, starts a run that only does that: it cancels
-# what is still running for it, and every job is skipped. Marking a draft ready starts no tests again when a run of this workflow
-# already passed for the same head (scope, below).
+# what is still running for it, and every job is skipped. A draft runs lint alone (the owner's rule: CI only where needed, not
+# on drafts): its other jobs are skipped. Marking it ready runs everything once, newer than the draft's skipped checks, and each
+# push to a ready pull request runs everything again.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, closed]
@@ -41,17 +42,14 @@ jobs:
   # tests/native/parts.py). A push to main that is docs alone runs nothing new either: main's cache stays that of its last code.
 # If scope itself fails, its output is empty and every job runs in full (!cancelled()): a failed scope must never skip lint,
 # since a skipped required check counts as passed.
-# Marking a draft ready (again=yes): nothing runs when each required check already passed for the same head, in a run of a
-# draft or one that was cancelled after them; the checks stay as they are. Looked up check by check, not by run: a run whose jobs
-# were skipped (docs alone, a pull request closed) also ends as passed. If the lookup fails, everything runs.
   scope:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: { contents: read, checks: read, actions: read }
+    permissions: { contents: read, actions: read }
     outputs:
       docs: "${{ steps.scope.outputs.docs }}"
-      again: "${{ steps.again.outputs.again || steps.night.outputs.again }}"
+      again: "${{ steps.night.outputs.again }}"
       engine: "${{ steps.engine.outputs.engine }}"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -60,18 +58,6 @@ jobs:
         id: scope
         env: { BASE: "${{ github.event.before }}", EVENT: "${{ github.event_name }}" }
         run: sh packaging/public-ci/docs-only.sh >> "$GITHUB_OUTPUT"
-      - name: Passed already?
-        id: again
-        if: github.event.action == 'ready_for_review'
-        env: { GH_TOKEN: "${{ github.token }}", HEAD: "${{ github.event.pull_request.head.sha }}", REPO: "${{ github.repository }}" }
-        run: |
-          passed=$(gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" --jq '.check_runs[] | select(.conclusion == "success") | .name') || exit 0
-          for c in lint "test (server)" "test (crystal)" "test (others)" controls "hostile (evil)" "hostile (spaces and the small ones)" \
-              "hostile (own and machines)" "hostile (sockets and control)" newcomer; do
-            printf '%s\n' "$passed" | grep -qxF "$c" || { echo "scope: $c has not passed for $HEAD; everything runs"; exit 0; }
-          done
-          echo "scope: every required check passed for $HEAD already; nothing runs again"
-          echo again=yes >> "$GITHUB_OUTPUT"
       - name: Passed a night before?
         id: night
         if: github.event_name == 'schedule'
@@ -159,7 +145,9 @@ jobs:
   # with all of it took more than 25 minutes and was cut off. The cache is saved on main, so a pull request starts from main's build.
   test:
     needs: scope
-    if: ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes' }}
+    if: >-
+      ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes'
+      && github.event.pull_request.draft != true }}
     strategy:
       fail-fast: false
       matrix:
@@ -201,7 +189,9 @@ jobs:
   # The controls, which need a build with the feature hostile in a directory of its own, and the program as it is delivered.
   controls:
     needs: scope
-    if: ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes' }}
+    if: >-
+      ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes'
+      && github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -244,7 +234,9 @@ jobs:
     # runner.sh by itself. Not here: forks (needs CI_ROOT, a root of its own) and model (needs TLC); the queue runs both.
     name: hostile (${{ matrix.group }})
     needs: scope
-    if: ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes' }}
+    if: >-
+      ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes'
+      && github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -307,7 +299,9 @@ jobs:
   # so that is a fault of the runner: the job says NOT RUN and fails, since a required check that passes would count it as a pass.
   newcomer:
     needs: scope
-    if: ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes' }}
+    if: >-
+      ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes'
+      && github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -343,7 +337,7 @@ jobs:
     needs: [scope, lint]
     if: >-
       ${{ !cancelled() && needs.lint.result == 'success' && needs.scope.outputs.docs != 'yes'
-      && github.event_name != 'push' && needs.scope.outputs.engine != 'no' }}
+      && github.event_name != 'push' && needs.scope.outputs.engine != 'no' && github.event.pull_request.draft != true }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 60
