@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 // arch_prctl with addresses that are no program's: four bases for GS and FS beyond the user half, refused with EPERM, and ARCH_GET_FS to
 // an address that isn't mapped, EFAULT, as Linux 6.18 answers. The bases stay what they were. N5 of the second outside review;
 // `arch_prctl_with_bad_addresses` in abi.rs.
