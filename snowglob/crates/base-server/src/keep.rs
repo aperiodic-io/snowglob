@@ -30,8 +30,8 @@ use snowglob_storage::staged::Lost;
 pub trait Keep: Send + Sync {
     /// Ask for everything up to `lsn` to become durable, without waiting.
     fn request(&self, lsn: u64);
-    /// No more than about so many bytes wait in memory for the disk, and a batch that is written beside them (`Log::hold_at_most`). The
-    /// tree store's own does not listen yet.
+    /// No more than about so many bytes wait in memory for the disk, and a batch that is written beside them (`Log::hold_at_most`); in the
+    /// tree store, no more are copied to be written at once (`Staged::hold_at_most`).
     fn hold_at_most(&self, _bytes: usize) {}
     /// Wait for `lsn`. False: what happened there may not be acknowledged, see `lost`; or the disk has been failing for some
     /// seconds, and it may become durable later.
