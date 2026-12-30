@@ -56,6 +56,8 @@ struct View {
     /// The limit it was given last, and what it was taken to hold then (`worth`), KiB: for the threads that route, which may not read.
     given: Arc<AtomicU64>,
     held: Arc<AtomicU64>,
+    /// Its link is closed: it holds nothing any more. Not what it says, which may be 0 while it holds much.
+    gone: Arc<AtomicBool>,
 }
 impl View {
     /// What it is taken to hold, KiB. Reads its status: only for the thread that may read files.
@@ -103,18 +105,23 @@ fn frame(kind: u8, n: u64) -> [u8; FRAME] {
 /// keeps together, so this being a multiple of eight keeps the order; one that writes otherwise only confuses what it says itself.
 const HEARD: usize = 4096;
 /// The last of what a worker said since the last round, clamped to `cap`: 0 once it is gone, its last word if it said nothing.
-fn hear(from: &UnixStream, said: &AtomicU64, cap: u64) {
+/// Whether it is gone: a worker that is there may say 0 as well, and is still taken at what Linux shows of it.
+fn hear(from: &UnixStream, said: &AtomicU64, cap: u64) -> bool {
     let mut b = [0u8; HEARD];
     // SAFETY: a valid descriptor and buffer. Without a place for them, descriptors that come along are closed by the kernel.
     let n = unsafe { libc::recv(from.as_raw_fd(), b.as_mut_ptr().cast(), HEARD, libc::MSG_DONTWAIT) };
     match n {
-        0 => said.store(0, Relaxed),
+        0 => {
+            said.store(0, Relaxed);
+            return true;
+        }
         n if n >= 8 => {
             let last = n as usize / 8 * 8;
             said.store(u64::from_le_bytes(b[last - 8..last].try_into().unwrap()).min(cap), Relaxed);
         }
         _ => {}
     }
+    false
 }
 
 /// Start a worker. Returns our end of the link to it.
@@ -189,13 +196,13 @@ impl Front {
         let floor = self.floor();
         let (said, held, tell) = (Arc::new(AtomicU64::new(floor)), Arc::new(AtomicU64::new(floor)), Arc::new(link.try_clone()?));
         let given = Arc::new(AtomicU64::new(u64::MAX));
-        *lock(&slot.view) = Some(View { said, tell, since: Instant::now(), status, given, held });
+        *lock(&slot.view) = Some(View { said, tell, since: Instant::now(), status, given, held, gone: Arc::default() });
         Ok(Worker { link, started: Instant::now(), row: 0 })
     }
     /// All workers that are there now, but `but`.
     fn views(&self, but: Option<&str>) -> Vec<View> {
         let slots: Vec<Arc<Slot>> = lock(&self.workers).iter().filter(|(t, _)| Some(t.as_str()) != but).map(|x| x.1.clone()).collect();
-        slots.iter().filter_map(|s| lock(&s.view).clone()).filter(|v| v.said.load(Relaxed) > 0).collect()
+        slots.iter().filter_map(|s| lock(&s.view).clone()).filter(|v| !v.gone.load(Relaxed)).collect()
     }
     /// What one worker holds at least: the least that one that is there for a while says, of whatever kind of tenant.
     fn floor(&self) -> u64 {
@@ -216,7 +223,9 @@ impl Front {
         }
         self.room.look_host();
         for v in self.views(None) {
-            hear(&v.tell, &v.said, self.cap);
+            if hear(&v.tell, &v.said, self.cap) {
+                v.gone.store(true, Relaxed);
+            }
         }
         let views = self.views(None);
         let held: Vec<u64> = views.iter().map(|v| v.worth(self.cap)).collect();
@@ -561,9 +570,36 @@ mod tests {
         said.store(5, Relaxed);
         hear(&front, &said, 1000);
         assert_eq!(said.load(Relaxed), 5);
+        assert!(!hear(&front, &said, 1000), "there, saying nothing new");
         drop(worker);
-        hear(&front, &said, 1000);
+        assert!(hear(&front, &said, 1000), "gone");
         assert_eq!(said.load(Relaxed), 0);
+    }
+    /// A worker that is there and says it holds nothing is still taken at no less than what Linux shows of it, as `split::worth` has
+    /// it, and gets a limit like any other.
+    #[test]
+    fn review3_a_worker_that_says_nothing_is_taken_at_what_linux_shows() {
+        let (front, worker) = UnixStream::pair().unwrap();
+        (&worker).write_all(&0u64.to_le_bytes()).unwrap();
+        let own = std::fs::read_to_string("/proc/self/status").unwrap();
+        let measured = snowglob_base_sched::split::measured(&own).unwrap();
+        let root = std::env::temp_dir().join(format!("snowglob-review3-says-nothing-{}", std::process::id()));
+        let f = Front {
+            tenants: Tenants::new(root, [0; 32]),
+            workers: Mutex::default(),
+            starter: Mutex::new(UnixStream::pair().unwrap().0),
+            room: snowglob_base_sched::room::Room::new(None),
+            cap: 1 << 30,
+        };
+        let status = Some(Arc::new(std::fs::File::open("/proc/self/status").unwrap()));
+        let (said, held, given) = (Arc::new(AtomicU64::new(FLOOR)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
+        let v = View { said, tell: Arc::new(front), since: Instant::now(), status, given, held, gone: Arc::default() };
+        let slot = Arc::new(Slot::default());
+        *lock(&slot.view) = Some(v.clone());
+        lock(&f.workers).insert("t".into(), slot);
+        f.split();
+        let (h, g) = (v.held.load(Relaxed), v.given.load(Relaxed));
+        assert!(h >= measured && g < u64::MAX, "Linux shows {measured} KiB of it; taken at {h}, given {g}");
     }
     /// What the front sends a worker comes whole, however the kernel cuts it; a message of a kind nobody knows, a connection without
     /// its descriptor and a limit with one are passed over, and the descriptor is not kept.
