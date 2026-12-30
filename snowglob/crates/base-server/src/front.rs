@@ -230,8 +230,8 @@ impl Front {
         let views = self.views(None);
         let held: Vec<u64> = views.iter().map(|v| v.worth(self.cap)).collect();
         views.iter().zip(&held).for_each(|(v, &h)| v.held.store(h, Relaxed));
-        let budget = self.budget(&held);
-        for (v, l) in views.iter().zip(snowglob_base_sched::split::limits(budget, &held, self.cap, GROW)) {
+        let (budget, floor) = (self.budget(&held), self.floor());
+        for (v, l) in views.iter().zip(snowglob_base_sched::split::limits(budget, &held, self.cap, GROW, floor)) {
             v.given.store(l, Relaxed);
             // Not to wait for one that doesn't read: it gets the next.
             let f = frame(LIMIT, l);
