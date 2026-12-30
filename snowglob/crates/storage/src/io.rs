@@ -22,6 +22,9 @@ impl Buf {
         }
         Buf { p, len: 0, cap }
     }
+    pub fn capacity(&self) -> usize {
+        self.cap
+    }
     pub fn clear(&mut self) {
         self.len = 0;
     }
