@@ -356,6 +356,12 @@ mod tests {
         for n in 0..3 * LONGEST {
             forms.extend([format!("&#{}47;", z(n)), format!("&#x{}2f;", z(n)), format!("&amp;#{}47;", z(n)), format!("\\u{{{}2f}}", z(n))]);
         }
+        // Many layers of `&amp;` that leave too little of one look for the number, wherever its zeros end.
+        for k in [14, 15] {
+            for n in 0..2 * LONGEST {
+                forms.extend([format!("&{}#{}47;", "amp;".repeat(k), z(n)), format!("&{}#x{}2f;", "AMP;".repeat(k), z(n))]);
+            }
+        }
         // Names that HTML also knows in capitals.
         forms.extend(["&AMP;#47;", "&amp;AMP;#x2f;"].map(String::from));
         for f in &forms {
