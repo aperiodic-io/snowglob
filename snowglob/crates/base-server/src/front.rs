@@ -430,6 +430,8 @@ pub fn run(
     std::fs::create_dir_all(root.join("tenants"))?;
     // Keys that an older version kept beside a tenant's data go apart from it, while we may still read and write both.
     std::fs::create_dir_all(snowglob_base_edge::front::keys_dir(&root))?;
+    // The keys of a tenant that was taken away go with it, before anybody may make one of the same name.
+    snowglob_base_edge::front::sweep_keys(&root);
     for e in std::fs::read_dir(root.join("tenants"))?.flatten() {
         if let Some(t) = e.file_name().to_str().filter(|t| snowglob_base_edge::api::valid_name(t)) {
             // One tenant's files keep nobody else from being served.

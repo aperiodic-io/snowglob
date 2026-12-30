@@ -30,6 +30,8 @@ impl Auth {
         // A tenant's keys are apart from its data, where the front may read them and nothing else (`keys_of`).
         if let Some(d) = dir {
             snowglob_base_edge::front::move_keys(d, tenant)?;
+            // Keys of an older tenant of this name are not this one's.
+            snowglob_base_edge::front::claim_keys(d, tenant)?;
         }
         let path = dir.map(|d| snowglob_base_edge::front::keys_of(d, tenant));
         let a = Auth { keys: Keys::new(tenant, limits), path, seen: Mutex::new(None) };

@@ -47,6 +47,78 @@ pub fn keys_of(data: &Path, tenant: &str) -> PathBuf {
         _ => data.join("keys.json"),
     }
 }
+/// Beside a tenant's keys: the name of the mark in the tenant's directory that they were made for (`claim_keys`).
+fn whose(keys: &Path) -> PathBuf {
+    keys.with_file_name("of")
+}
+/// The mark that `whose` names, if it is one: 32 hex digits, read without following a link.
+fn mark_named(keys: &Path) -> Option<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(whose(keys)).ok()?;
+    let mut s = String::new();
+    f.take(64).read_to_string(&mut s).ok()?;
+    (s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!(".keys-{s}"))
+}
+/// Whether the keys of the server whose data is in `data` are of the directory that is there now: a tenant's are only if the mark they
+/// were made with is in it (`claim_keys`), which a directory made again under the same name hasn't, whatever its inode; those of a
+/// server without tenants always are. A look at the mark, not into the file: the front may read nothing of the tenant's.
+pub fn keys_belong(data: &Path, tenant: &str) -> bool {
+    let keys = keys_of(data, tenant);
+    keys == data.join("keys.json")
+        || std::fs::symlink_metadata(data).is_ok_and(|m| m.is_dir())
+            && mark_named(&keys).is_some_and(|m| std::fs::symlink_metadata(data.join(m)).is_ok_and(|m| m.is_file()))
+}
+/// Make a tenant's keys those of its directory as it is now, before they are read or written: keys made for an older directory of
+/// the same name, or for none that is known, are taken away, and a new mark goes into the directory. For whoever writes them: the
+/// tenant's server, `snowglob keys`.
+pub fn claim_keys(data: &Path, tenant: &str) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let keys = keys_of(data, tenant);
+    if keys == data.join("keys.json") || keys_belong(data, tenant) {
+        return Ok(());
+    }
+    if !std::fs::symlink_metadata(data)?.is_dir() {
+        return Err(io::Error::other(format!("{}: not a directory", data.display())));
+    }
+    let dir = keys.parent().ok_or_else(|| io::Error::other("a key file without a directory"))?;
+    std::fs::create_dir_all(dir)?;
+    match std::fs::remove_file(&keys) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut n = [0u8; 16];
+    // Not /dev/urandom: a confined worker may open no such file.
+    // SAFETY: the buffer is ours and of this length.
+    if unsafe { libc::getrandom(n.as_mut_ptr().cast(), n.len(), 0) } != n.len() as isize {
+        return Err(io::Error::last_os_error());
+    }
+    let nonce: String = n.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(data.join(format!(".keys-{nonce}")))?;
+    std::fs::File::open(data)?.sync_all()?;
+    let tmp = whose(&keys).with_extension("new");
+    let _ = std::fs::remove_file(&tmp);
+    {
+        let mut t = std::fs::File::options().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW).mode(0o600).open(&tmp)?;
+        t.write_all(nonce.as_bytes())?;
+        t.sync_all()?;
+    }
+    std::fs::rename(&tmp, whose(&keys))?;
+    std::fs::File::open(dir)?.sync_all()
+}
+/// At the start of a front, before it is confined: the keys of tenants that are gone go too.
+pub fn sweep_keys(root: &Path) {
+    for e in std::fs::read_dir(keys_dir(root)).into_iter().flatten().flatten() {
+        let t = e.file_name();
+        if !tenant_dir(root, &t.to_string_lossy()).is_dir() && e.file_type().is_ok_and(|f| f.is_dir()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
 /// A key file that an older version kept beside a tenant's data goes to `keys_of` once: written whole there first, then taken away here.
 /// A crash between the two leaves both, and the new one counts. It runs before the front is confined, with the rights of the whole
 /// server, on files that a tenant's process may have made: no link is followed, and only a plain file of a key file's size is read.
@@ -67,6 +139,8 @@ pub fn move_keys(data: &Path, tenant: &str) -> io::Result<()> {
     }
     let mut b = Vec::new();
     f.take(KEYS_MAX + 1).read_to_end(&mut b)?;
+    // They were made for the directory they are in.
+    claim_keys(data, tenant)?;
     let dir = new.parent().ok_or_else(|| io::Error::other("a key file without a directory"))?;
     std::fs::create_dir_all(dir)?;
     let tmp = new.with_extension("moving");
@@ -137,8 +211,9 @@ impl Keys {
         // Before the first look at the file: what others saw until here can't be newer.
         let times = lock(&self.known).times.get(tenant).copied().unwrap_or(0);
         let f = keys_dir(&self.root).join(tenant).join("keys.json");
-        // A tenant whose directory was taken away is gone, with its keys, which are kept apart from it (`keys_of`).
-        let there = std::fs::symlink_metadata(tenant_dir(&self.root, tenant)).is_ok_and(|m| m.is_dir());
+        // A tenant whose directory was taken away is gone, with its keys, which are kept apart from it (`keys_of`); and one made again
+        // under its name is another, which none of them enters (`keys_belong`).
+        let there = keys_belong(&tenant_dir(&self.root, tenant), tenant);
         let now = std::fs::symlink_metadata(&f).ok().filter(|m| there && m.is_file()).and_then(|m| mark_of(&m));
         if lock(&self.known).files.get(tenant).map(|f| &f.0) == now.as_ref() {
             return None;
@@ -427,6 +502,7 @@ mod tests {
             let (t, d) = (format!("t{i}"), tenant_dir(&root, &format!("t{i}")));
             std::fs::create_dir_all(keys_of(&d, &t).parent().unwrap()).unwrap();
             std::fs::create_dir_all(&d).unwrap();
+            claim_keys(&d, &t).unwrap();
             std::fs::write(
                 keys_of(&d, &t),
                 format!(
@@ -437,6 +513,20 @@ mod tests {
             .unwrap();
         }
         root
+    }
+    /// A tenant that is taken away (its directory, as the front sees it) goes with its keys: one made later under the same name is
+    /// somebody else, whom none of them may enter. Before the keys were apart from the data they went with the directory.
+    #[test]
+    fn a_new_tenant_of_an_old_name_has_none_of_its_keys() {
+        let root = tenants("same-name", 1);
+        let key = format!("mote_{:048x}", 0);
+        assert_eq!(Keys::new(root.clone()).tenant_of(&key).as_deref(), Some("t0"));
+        std::fs::remove_dir_all(tenant_dir(&root, "t0")).unwrap();
+        assert_eq!(Keys::new(root.clone()).tenant_of(&key), None, "a tenant that was taken away");
+        // Another one, under the same name.
+        std::fs::create_dir_all(tenant_dir(&root, "t0")).unwrap();
+        assert_eq!(Keys::new(root.clone()).tenant_of(&key), None, "a key of the tenant that was taken away enters the new one");
+        std::fs::remove_dir_all(root).unwrap();
     }
     /// Who read a key file before a key in it was revoked, and is slow, doesn't bring the key back when others know better.
     #[test]
