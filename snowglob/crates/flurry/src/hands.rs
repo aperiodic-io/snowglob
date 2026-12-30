@@ -128,6 +128,13 @@ impl<'a> Hands<'a> {
         if !at {
             return Ok(c);
         }
+        // The child holds every frame of its page map from now on, though it maps them only at its first faults.
+        #[cfg(feature = "hostile")]
+        if snowglob_flake::book::on() {
+            let mut held = Vec::new();
+            c.pages.for_each(0..crate::VA_LIMIT >> 12, |_, f| held.push(f.index()));
+            snowglob_flake::book::forked(self.cpu.shadow.pid(), held);
+        }
         if less {
             c.ahead = None;
         } else if native::PLAN_FORK.load(Relaxed) > 0 {

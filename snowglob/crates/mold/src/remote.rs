@@ -21,11 +21,14 @@ use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const REQUEST: &[u8; 8] = b"mote-oq1";
-const ANSWER: &[u8; 8] = b"mote-oa1";
+const REQUEST: &[u8; 8] = b"sglob-q1";
+const ANSWER: &[u8; 8] = b"sglob-a1";
 /// The certificates a request may carry: a system's store holds about 150, each about 1.5 KiB.
 const MOST_ROOTS: usize = 4096;
 const MOST_ROOT: usize = 16 << 10;
+// The flags of x86_64, the only target (crates/flurry); other processors give them other numbers.
+#[cfg(not(target_arch = "x86_64"))]
+compile_error!("O_NOFOLLOW, O_NONBLOCK and O_TMPFILE below are the numbers of x86_64");
 const O_NOFOLLOW: i32 = 0o400000;
 const O_NONBLOCK: i32 = 0o4000;
 /// A file without a name, in the directory that is opened (`__O_TMPFILE | O_DIRECTORY`).

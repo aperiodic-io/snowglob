@@ -13,7 +13,7 @@ class Console(Case):
         self.ok(r)
         c = r.headers["Set-Cookie"]
         self.assertIn("httponly", c.lower())
-        return {"Cookie": re.match(r"mote_session=[^;]+", c)[0]}
+        return {"Cookie": re.match(r"snowglob_session=[^;]+", c)[0]}
 
     def test_sign_in_and_out(self):
         j = self.call("GET", f"{C}/me", key=None).json

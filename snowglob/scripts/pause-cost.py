@@ -13,7 +13,7 @@ for r in range(rounds):
         data = tempfile.mkdtemp(prefix='snowglob-pause-')
         try:
             o = subprocess.run([f'{d}/snowglob', 'keys', 'add', 'test', '--data', data], capture_output=True, text=True)
-            key = re.search(r'mote_[\w-]+', o.stdout + o.stderr).group()
+            key = re.search(r'(?:sg|mote)_[\w-]+', o.stdout + o.stderr).group()
             with socket.socket() as s:
                 s.bind(('127.0.0.1', 0)); port = s.getsockname()[1]
             p = subprocess.Popen([f'{d}/examples/fakeserve', data, str(port), 'delta'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
