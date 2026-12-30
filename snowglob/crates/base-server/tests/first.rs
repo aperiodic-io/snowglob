@@ -200,3 +200,31 @@ fn the_old_default_data_directory_is_named() {
     assert!(!err.contains(".local/share/mote"), "with the new directory: {err}");
     let _ = std::fs::remove_dir_all(&home);
 }
+/// A size too large for its unit is refused at the start, with the flag's name, not taken as whatever the shift left of it:
+/// `--memory-mib` of 2^54 was a machine of 0 KiB.
+#[test]
+fn a_size_too_large_for_its_unit_is_refused() {
+    let d = place("too-large");
+    let huge = u64::MAX.to_string();
+    for flag in [
+        "--memory-mib",
+        "--tenant-mib",
+        "--pause-mib",
+        "--job-mib",
+        "--disk-mib",
+        "--key-stored-mib",
+        "--key-memory-mib",
+        "--memory-reserve-mib",
+        "--session-stored-mib",
+        "--image-mib",
+        "--store-mib",
+        "--output-kib",
+    ] {
+        let mut c = Command::new("timeout");
+        c.arg("10").arg(SNOWGLOB).args(["serve", "--image", "127.0.0.1:1/x:1", "--listen", "127.0.0.1:0", "--data"]).arg(&d);
+        let o = c.args([flag, &huge]).env_remove("SNOWGLOB_ENGINE").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.code() == Some(2) && said.contains(flag) && said.contains("at most"), "{flag}: {o:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

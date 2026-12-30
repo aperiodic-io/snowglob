@@ -73,6 +73,17 @@ impl Args {
     fn num<T: std::str::FromStr>(&mut self, n: &str) -> Option<T> {
         self.opt(n).map(|v| v.parse().unwrap_or_else(|_| die(&format!("bad value for {n}: {v}"))))
     }
+    /// A size in units of `unit` bytes: refused if its bytes don't fit in a number, which is where shifting it would wrap.
+    fn size(&mut self, n: &str, unit: u64) -> Option<u64> {
+        let v: Option<u64> = self.num(n);
+        if v.is_some_and(|v| v.checked_mul(unit).is_none()) {
+            die(&format!("{n} is at most {}", u64::MAX / unit));
+        }
+        v
+    }
+    fn mib(&mut self, n: &str) -> Option<u64> {
+        self.size(n, 1 << 20)
+    }
     fn next(&mut self, what: &str) -> String {
         // A lone `-` is the standard input, no option.
         if self.0.is_empty() || (self.0[0].starts_with('-') && self.0[0] != "-") {
@@ -184,10 +195,10 @@ fn main() {
     if let Some(n) = a.num("--slots") {
         cfg.slots = std::cmp::max(1, n);
     }
-    if let Some(n) = a.num::<u64>("--memory-mib") {
+    if let Some(n) = a.mib("--memory-mib") {
         cfg.machine_kib = n << 10;
     }
-    match a.num::<u64>("--tenant-mib") {
+    match a.mib("--tenant-mib") {
         Some(n) => cfg.tenant_kib = n << 10,
         // One of several tenants doesn't get the whole host.
         None if a.0.iter().any(|x| x == "--worker") => {
@@ -196,31 +207,31 @@ fn main() {
         }
         None => {}
     }
-    if let Some(n) = a.num::<u64>("--pause-mib") {
+    if let Some(n) = a.mib("--pause-mib") {
         cfg.pause_kib = n.saturating_mul(1 << 10);
     }
-    if let Some(n) = a.num::<u64>("--job-mib") {
+    if let Some(n) = a.mib("--job-mib") {
         cfg.job_kib = n << 10;
     }
-    for (n, to) in [
-        ("--disk-mib", &mut cfg.disk_mib),
-        ("--cpu-seconds", &mut cfg.limits.cpu_s),
-        ("--idle-timeout", &mut cfg.limits.idle_s),
-        ("--max-lifetime", &mut cfg.limits.life_s),
-        ("--output-kib", &mut cfg.limits.output_kib),
-        ("--key-stored-mib", &mut cfg.key_stored_mib),
-        ("--key-memory-mib", &mut cfg.key_memory_mib),
+    for (n, unit, to) in [
+        ("--disk-mib", 1 << 20, &mut cfg.disk_mib),
+        ("--cpu-seconds", 1, &mut cfg.limits.cpu_s),
+        ("--idle-timeout", 1, &mut cfg.limits.idle_s),
+        ("--max-lifetime", 1, &mut cfg.limits.life_s),
+        ("--output-kib", 1 << 10, &mut cfg.limits.output_kib),
+        ("--key-stored-mib", 1 << 20, &mut cfg.key_stored_mib),
+        ("--key-memory-mib", 1 << 20, &mut cfg.key_memory_mib),
     ] {
-        if let Some(v) = a.num::<u64>(n) {
+        if let Some(v) = a.size(n, unit) {
             *to = v;
         }
     }
-    cfg.memory_reserve_mib = a.num("--memory-reserve-mib");
+    cfg.memory_reserve_mib = a.mib("--memory-reserve-mib");
     // Whatever one machine can have, for itself and a few named checkpoints.
-    cfg.limits.stored_mib = a.num("--session-stored-mib").unwrap_or(4 * (cfg.disk_mib + (cfg.machine_kib >> 10)));
+    cfg.limits.stored_mib = a.mib("--session-stored-mib").unwrap_or(4 * (cfg.disk_mib + (cfg.machine_kib >> 10)));
     // Others than the operator may ask for images there. Only one is made at a time, and it uses the disk of all.
     let shared = cmd == "serve" && a.0.iter().any(|x| matches!(x.as_str(), "--multi" | "--demo" | "--worker"));
-    cfg.image_mib = a.num("--image-mib").unwrap_or(if shared { 4096 } else { cfg.image_mib });
+    cfg.image_mib = a.mib("--image-mib").unwrap_or(if shared { 4096 } else { cfg.image_mib });
     if let Some(n) = a.num("--max-processes") {
         cfg.max_procs = n;
     }
@@ -243,7 +254,7 @@ fn main() {
         Some("tree") => Store::Tree,
         Some(o) => die(&format!("unknown store {o}")),
     };
-    cfg.store_mib = a.num("--store-mib");
+    cfg.store_mib = a.mib("--store-mib");
     cfg.accept_loss = a.flag("--accept-loss");
     if cfg.store == Store::Tree && cfg.durability == Durability::Off {
         die("--store tree stores sessions, and --durability off does not; leave out one of them");
