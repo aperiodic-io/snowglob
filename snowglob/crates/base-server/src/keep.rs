@@ -483,10 +483,17 @@ impl Files {
         let mut last = Instant::now();
         // What these were loaded from may not be on the disk, so the log is needed until they have been stored. The start asked for that.
         let cells = hub.cells.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect::<Vec<_>>();
+        // After a start that found sessions, the first cut comes as soon as it may, not a second later: a server that is killed sooner,
+        // again and again, would never cut its log, and each start would read all of it. A start without sessions has no old log to
+        // cut. PK_CUTLATE=1 waits as before, the control of `a_server_killed_again_and_again_cuts_its_log`.
+        let early = !cells.is_empty() && snowglob_flake::switch("PK_CUTLATE").is_err();
         let mut unsure: Vec<_> = cells.into_iter().map(|c| (c.ck_lsn.load(Relaxed), c)).filter(|c| c.0 > 0).collect();
+        let (start, mut first) = (last, early);
         loop {
             match q.recv_timeout(Duration::from_secs(1)) {
                 Ok((core, copied, lsn)) => {
+                    // So does a checkpoint in the first seconds: one that a kill would otherwise not let count.
+                    first |= early && start.elapsed() < Duration::from_secs(2);
                     let cell = &copied.0;
                     let r = catch_unwind(AssertUnwindSafe(|| self.write_checkpoint(cell, &core, lsn, false)));
                     let r = r.unwrap_or_else(|_| Err(io::Error::other("encoder failed")));
@@ -499,8 +506,14 @@ impl Files {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(_) => return,
             }
-            if last.elapsed() > Duration::from_secs(1) {
-                last = Instant::now();
+            if first {
+                unsure.retain(|(at, c)| c.ck_lsn.load(Relaxed) == *at && lock(&c.ck).gen != u64::MAX);
+            }
+            // Not throttled: in a loop of kills each server lived 0.1 to 0.3 s, and with at most one cut in 20 ms the log grew again
+            // (1.2 to 5.6 MiB in 200 kills, against 0.6 flat). A cut costs less than the checkpoint before it, and only the first
+            // seconds after a start cut this way.
+            if last.elapsed() > Duration::from_secs(1) || first && unsure.is_empty() {
+                (last, first) = (Instant::now(), false);
                 self.finish_deletions();
                 unsure.retain(|(at, c)| c.ck_lsn.load(Relaxed) == *at && lock(&c.ck).gen != u64::MAX);
                 if unsure.is_empty() {
