@@ -397,9 +397,7 @@ mod tests {
     use super::*;
 
     /// Who pays for nothing and never runs out.
-    #[cfg(feature = "native")]
     struct Free;
-    #[cfg(feature = "native")]
     impl Payer for Free {
         fn fits(&self, _: u64, _: u64, _: u64) -> bool {
             true
@@ -413,7 +411,6 @@ mod tests {
 
     /// One page that can't be read, wherever it is: nothing is stored, and whoever comes next on this thread is not blamed for it.
     #[test]
-    #[cfg(feature = "native")]
     fn a_page_that_cannot_be_read_is_not_stored() {
         struct Bad;
         impl snowglob_flake::cold::Source for Bad {
@@ -486,7 +483,6 @@ mod tests {
 
     /// A page of an image can't be read, so the state of a machine can't be stored. That is tried once for each thing that the machine does,
     /// not again and again: nothing changes by itself, and other sessions need the threads.
-    #[cfg(feature = "native")]
     #[test]
     fn what_can_not_be_stored_is_tried_once_for_each_change() {
         struct Bad(AtomicU64);

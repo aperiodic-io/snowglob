@@ -208,7 +208,6 @@ pub fn free(p: &Path) -> io::Result<u64> {
     Ok(v.f_bavail * v.f_frsize)
 }
 
-#[cfg(feature = "native")]
 pub mod disk {
     //! Pages that are read from a file when somebody looks at them. A page that cannot be read ends the machine that looked: see
     //! `snowglob_flake::cold`.
@@ -397,7 +396,6 @@ impl ImageFile {
     }
     /// As `load`, for whoever wants nothing else. The pages of a large one stay where they are until somebody looks.
     pub fn read(path: &Path) -> io::Result<(Vec<u8>, Pages)> {
-        #[cfg(feature = "native")]
         if std::fs::metadata(path)?.len() > in_memory() {
             return disk::read(path);
         }
@@ -503,7 +501,6 @@ mod tests {
     }
     /// Two at once in one directory, from one process or, in containers, from two with the same number: each has a file of its own.
     #[test]
-    #[cfg(feature = "native")]
     fn images_unpacked_at_once() {
         let dir = std::env::temp_dir().join(format!("snowglob-at-once-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -527,7 +524,6 @@ mod tests {
     }
     /// Files of an image that are damaged while it is unpacked, or exchanged for each other, are not read as if they were right.
     #[test]
-    #[cfg(feature = "native")]
     fn unpacked_files_that_change_are_noticed() {
         let dir = std::env::temp_dir().join(format!("snowglob-spill-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -559,7 +555,6 @@ mod tests {
     }
     /// Pages that stay on the disk are the same ones, without memory until somebody looks, and a damaged file is noticed at once.
     #[test]
-    #[cfg(feature = "native")]
     fn pages_on_the_disk() {
         let p = std::env::temp_dir().join(format!("snowglob-img-disk-{}", std::process::id()));
         let frames: Vec<Frame> = (1..=1000u32).map(|i| Frame::from_slice(&i.to_le_bytes())).collect();
@@ -657,7 +652,6 @@ mod tests {
             let b = [&good[..at], &r.damage(&good[at..end], &[&good[..40]]), &good[end..]].concat();
             std::fs::write(&p, &b).unwrap();
             let got = read();
-            #[cfg(feature = "native")]
             assert_eq!(disk::read(&p).is_ok(), got.is_some(), "the two readers differ about a damaged file");
             assert!(got.is_none() || b == good, "{got:?} from a damaged file");
             assert!(std::fs::read(&p).unwrap() == b, "reading changed the file");

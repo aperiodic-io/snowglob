@@ -2842,7 +2842,6 @@ fn copies_of_copies() {
 }
 
 /// Where strangers may ask for images they are smaller, unless the operator says otherwise. Older versions refuse what they would misread.
-#[cfg(feature = "native")]
 #[test]
 #[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
 fn large_images_are_for_the_operator() {
@@ -2878,7 +2877,6 @@ fn large_images_are_for_the_operator() {
 
 /// An image larger than 4 GiB: one layer and one file of it are too. Its files stay on the disk, and what a machine does with files beyond
 /// 4 GiB gives the same as on Linux: when it is new, copied, started again and after the server was killed. Takes 11 GB of disk for a while.
-#[cfg(feature = "native")]
 #[test]
 #[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
 fn an_image_larger_than_4_gib() {

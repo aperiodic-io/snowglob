@@ -127,7 +127,7 @@ pub struct Cfg {
 impl Cfg {
     /// Larger ones than 4 GiB only where their files can stay on the disk: with a data directory, and with the native engine.
     pub fn largest_image(&self) -> u64 {
-        if cfg!(feature = "native") && self.data.is_some() {
+        if self.data.is_some() {
             self.image_mib
         } else {
             self.image_mib.min(4096)
@@ -431,7 +431,6 @@ impl Hub {
     }
     /// All that this process holds, as the limit for all counts it, KiB: what it tells its front. Counts the spare frames first.
     pub fn holds(&self) -> u64 {
-        #[cfg(feature = "native")]
         self.spare_kib.store(snowglob_flake::spare() as u64 * 4, Relaxed);
         self.memory(0).0.all
     }
@@ -505,7 +504,7 @@ impl Hub {
     }
     /// Whoever wants more waits until others have made room, if need be from the disk.
     pub fn waits(&self) -> bool {
-        cfg!(feature = "native") && self.cfg.data.is_some()
+        self.cfg.data.is_some()
     }
     /// A new machine may be made. If only memory is short that others may give back, it waits with its first request instead.
     fn may_come(&self, owner: &str) -> Result<(), (u16, String)> {
@@ -944,11 +943,7 @@ mod tests {
     #[test]
     fn what_a_refusal_blames() {
         assert!(other_state(&format!("{STATE}/registers-1-2")).contains("on a processor"));
-        for f in [
-            "state/0/x".into(),
-            STATE.replace("state/", "state/0"),
-            if cfg!(feature = "native") { STATE.into() } else { "state/4/y".into() },
-        ] {
+        for f in ["state/0/x".into(), STATE.replace("state/", "state/0"), STATE.into()] {
             let said = other_state(&f);
             assert!(said.contains("with the version that wrote it") && said.contains(&f), "{said}");
         }

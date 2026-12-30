@@ -102,16 +102,7 @@ pub struct Usage {
 }
 
 /// Pages of a machine that are in a file.
-#[cfg(feature = "native")]
 pub use snowglob_flurry::host::Away;
-#[cfg(not(feature = "native"))]
-pub enum Away {}
-#[cfg(not(feature = "native"))]
-impl Away {
-    pub fn pages(&self) -> usize {
-        match *self {}
-    }
-}
 
 pub trait Vm: Send + Sync {
     fn dup(&self) -> Box<dyn Vm>;
@@ -420,19 +411,15 @@ impl Vm for Real {
     fn seal_lightly(&mut self) {
         self.0.branch_point()
     }
-    #[cfg(feature = "native")]
     fn tables_kib(&self) -> u64 {
         self.0.tables() >> 10
     }
-    #[cfg(feature = "native")]
     fn own_kib(&self) -> u64 {
         self.0.own_pages() as u64 * 4
     }
-    #[cfg(feature = "native")]
     fn send_away(&mut self, dir: &std::path::Path, held: &[u32]) -> Option<(Away, std::io::Result<()>)> {
         Some(self.0.send_away(dir, held))
     }
-    #[cfg(feature = "native")]
     fn fetch_back(&mut self, a: Away, held: &[u32]) {
         self.0.fetch_back(a, held)
     }
@@ -829,7 +816,7 @@ pub mod fake {
     }
 }
 
-#[cfg(all(test, feature = "native"))]
+#[cfg(test)]
 mod tests {
     use snowglob_crystal::{Config, Io, Machine, Spawn};
     /// A machine gets the time before every slice. If that counted as copying it, everything it may write would be protected again each time: with

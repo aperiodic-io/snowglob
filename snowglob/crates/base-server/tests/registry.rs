@@ -26,7 +26,7 @@ fn image() -> [(String, Vec<u8>); 3] {
     tar.extend(b"hi\n");
     tar.resize(4 * 512, 0);
     let digest = |b: &[u8]| format!("sha256:{}", hex(&sha256(b)));
-    let arch = if cfg!(feature = "native") { "amd64" } else { "riscv64" };
+    let arch = "amd64";
     let config =
         format!(r#"{{"os":"linux","architecture":"{arch}","config":{{}},"rootfs":{{"diff_ids":["{}"]}}}}"#, digest(&tar)).into_bytes();
     let item = |b: &[u8]| format!(r#"{{"mediaType":"x","digest":"{}","size":{}}}"#, digest(b), b.len());

@@ -14,7 +14,7 @@ macro_rules! table {
         #[inline]
         fn call(&mut self, nr: u64, $a: [u64; 6]) -> Res {
             let $k = self;
-            match nr { $($n => $e,)* #[cfg(feature = "native")] 2000..=2999 => $k.amd64_only(nr - 2000, $a), _ => Err(Errno::ENOSYS) }
+            match nr { $($n => $e,)* 2000..=2999 => $k.amd64_only(nr - 2000, $a), _ => Err(Errno::ENOSYS) }
         }
         fn name(nr: u64) -> &'static str {
             match nr { $($n => stringify!($name),)* _ => "?" }
@@ -308,7 +308,7 @@ impl K<'_> {
         },
         281 execveat => k.sys_execve(a[0], a[1], a[2], a[3], a[4]),
         // The other CPUs of a native machine take no part in this.
-        283 membarrier => if a[1] != 0 { Err(Errno::EINVAL) } else if a[0] == 0 || !cfg!(feature = "native") { Ok(0) } else { Err(Errno::EINVAL) },
+        283 membarrier => if a[1] != 0 { Err(Errno::EINVAL) } else if a[0] == 0 { Ok(0) } else { Err(Errno::EINVAL) },
         434 pidfd_open => {
             if a[1] as u32 & !O_NONBLOCK != 0 || a[0] as i32 <= 0 { return Err(Errno::EINVAL) }
             let p = k.rp(a[0] as u32)?;

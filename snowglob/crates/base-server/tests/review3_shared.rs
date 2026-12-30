@@ -1,6 +1,5 @@
 //! Review 3: pages written in place through shared mappings (anonymous, a file, and by a forked child) are a machine's own: a copy finds
 //! what was there when it was made, and the original's later writes stay with the original. tests/copies.rs's frame, with another guest.
-#![cfg(feature = "native")]
 use snowglob_crystal::smp::Smp;
 use snowglob_crystal::*;
 use snowglob_flurry::host as native;

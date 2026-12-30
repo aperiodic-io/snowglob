@@ -43,7 +43,7 @@ may not name it. That, and what `#![forbid(unsafe_code)]` doesn't see (`unsafe` 
 `std::fs`, a thread of its own), `scripts/surface.py` refuses, with a planted fault for each. It reads three things, since spellings were got around three times on
 27 December 2026 (reviews 3 and 4): the sources; snowglob-crystal as the compiler has it when all macros are gone; and its MIR, where every path is the full one. Of the
 standard library it may use what a list there names, so neither the host's time (`Instant` measures, no more) nor its random numbers.
-Calls through a `dyn` of another crate are seen as calls of the trait, not of what stands behind it. Not seen: code under a `cfg` other than the features `native` and `hostile`, and a safe function of another
+Calls through a `dyn` of another crate are seen as calls of the trait, not of what stands behind it. Not seen: code under a `cfg` other than the feature `hostile`, and a safe function of another
 crate that does what it shouldn't, which is for whoever reviews that crate.
 
 ## What a change must keep

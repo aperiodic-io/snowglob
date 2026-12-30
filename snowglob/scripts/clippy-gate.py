@@ -16,7 +16,7 @@ BASE = os.path.join(ROOT, "scripts/clippy-baseline")
 args = sys.argv[1:]
 update = "--update" in args
 args = [a for a in args if a != "--update"]
-if "--baseline" in args:  # another build of the same files, as for the native engine
+if "--baseline" in args:  # another build of the same files
     i = args.index("--baseline")
     BASE = os.path.join(ROOT, args[i + 1])
     del args[i : i + 2]

@@ -36,7 +36,6 @@ impl Codec for Regs {
         let (mut x, (f, pc, fcsr)): ([u64; 32], _) = Codec::dec(r)?;
         x[0] = 0;
         // The frame of another processor model may not fit this one.
-        #[cfg(feature = "native")]
         if fcsr != crate::native::fp_size() {
             return None;
         }

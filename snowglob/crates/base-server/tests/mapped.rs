@@ -1,6 +1,5 @@
 //! What a machine's confined processes map costs the host memory: page tables, records of mappings, lists in our kernel. A guest
 //! decides how much, by reading memory that it never wrote, so it needs a limit. Each case runs in a kernel process of its own.
-#![cfg(feature = "native")]
 use snowglob_crystal::smp::Smp;
 use snowglob_crystal::*;
 use snowglob_flurry::host as native;

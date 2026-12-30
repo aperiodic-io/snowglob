@@ -262,7 +262,6 @@ fn the_host_is_checked() {
     // Setting a filter at all.
     let (code, text) = check(seccomp, 0, libc::EPERM, &[]);
     assert!(code == Some(1) && text.contains("snowglob cannot run here"), "{text}");
-    #[cfg(feature = "native")]
     {
         let dir = std::env::temp_dir().join(format!("snowglob-e2e-check-{}", std::process::id()));
         let port = format!("127.0.0.1:{}", free_port());

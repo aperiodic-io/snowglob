@@ -13,7 +13,7 @@ use snowglob_flurry::RET;
 use snowglob_fs::{cap, Errno};
 
 /// Only amd64 programs may trace. The state is there for both engines, so that a machine's bytes have one form.
-const NATIVE: bool = cfg!(feature = "native");
+const NATIVE: bool = true;
 
 const PTRACE_TRACEME: u64 = 0;
 const PTRACE_PEEKTEXT: u64 = 1;

@@ -172,7 +172,7 @@ impl SigInfo {
         let mut w = |o: usize, d: &[u8]| b[o..o + d.len()].copy_from_slice(d);
         w(0, &self.sig.to_le_bytes());
         w(8, &self.code.to_le_bytes());
-        if cfg!(feature = "native") && self.sig == SIGSEGV && self.val == u64::MAX {
+        if self.sig == SIGSEGV && self.val == u64::MAX {
             // A general protection fault has no address.
             w(8, &SI_KERNEL.to_le_bytes());
             return b;
@@ -626,20 +626,12 @@ impl K<'_> {
                 return Err(Errno::EINVAL);
             }
             let (h, f, m) = (self.get_u64(new)?, self.get_u64(new.wrapping_add(8))?, self.get_u64(new.wrapping_add(arch::SIGMASK))?);
-            #[cfg(feature = "native")]
             let restorer = self.get_u64(new.wrapping_add(16))?;
-            set = Some(SigAction {
-                handler: h,
-                flags: f,
-                mask: m & !UNBLOCKABLE,
-                #[cfg(feature = "native")]
-                restorer,
-            });
+            set = Some(SigAction { handler: h, flags: f, mask: m & !UNBLOCKABLE, restorer });
         }
         if old != 0 {
             self.put_u64(old, cur.handler)?;
             self.put_u64(old.wrapping_add(8), cur.flags)?;
-            #[cfg(feature = "native")]
             self.put_u64(old.wrapping_add(16), cur.restorer)?;
             self.put_u64(old.wrapping_add(arch::SIGMASK), cur.mask)?;
         }

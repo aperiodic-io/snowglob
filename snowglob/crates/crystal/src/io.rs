@@ -44,14 +44,9 @@ pub const MSG_MORE: u64 = 0x8000;
 pub const MSG_NOSIGNAL: u64 = 0x4000;
 pub const MSG_CMSG_CLOEXEC: u64 = 0x4000_0000;
 
-#[cfg(feature = "native")]
 fn herd() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| snowglob_flurry::mem::switch("PK_HERD").is_ok())
-}
-#[cfg(not(feature = "native"))]
-fn herd() -> bool {
-    false
 }
 impl K<'_> {
     /// Linux moves the bytes of a pipe, a stream or a terminal in pieces, and a piece that cannot be read to its end not

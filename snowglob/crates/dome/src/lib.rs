@@ -10,8 +10,6 @@ mod not_run;
 #[cfg(test)]
 mod others;
 pub mod sandbox;
-#[cfg(feature = "native")]
 pub mod stub;
 pub mod walls;
-#[cfg(feature = "native")]
 pub mod zygote;

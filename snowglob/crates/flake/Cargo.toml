@@ -6,11 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# Guests run as native code in confined processes: frames live in a descriptor that those can map.
-default = ["native"]
-native = []
 # For tests only: a second record of what confined processes have mapped, `book`.
-hostile = ["native"]
+hostile = []
 
 [dependencies]
 libc.workspace = true

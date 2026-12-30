@@ -1,27 +1,17 @@
 use std::sync::OnceLock;
 
-#[cfg(not(feature = "native"))]
-use crate::slab::Local;
 use crate::slab::Slab;
 use crate::PAGE_SIZE;
 
 /// Address space reserved for guest frames, or less where the host limits it. Only touched pages cost host memory.
 /// Files of large images have a frame for each page too, but no memory until somebody looks at them (`cold`).
-pub const ARENA_BYTES: usize = if cfg!(feature = "native") { 512 << 30 } else { 64 << 30 };
+pub const ARENA_BYTES: usize = 512 << 30;
 
 fn frames() -> &'static Slab {
     static S: OnceLock<Slab> = OnceLock::new();
     // Indices 0 and 1 are never handed out: `PageMap` uses them as "inherit" and "hole".
     S.get_or_init(|| Slab::new(PAGE_SIZE, ARENA_BYTES / PAGE_SIZE, 2, true))
 }
-#[cfg(not(feature = "native"))]
-thread_local!(static LOCAL: Local = Local::new(frames()));
-#[cfg(not(feature = "native"))]
-fn alloc() -> u32 {
-    crate::held::note(PAGE_SIZE);
-    frames().alloc(&LOCAL)
-}
-#[cfg(feature = "native")]
 fn alloc() -> u32 {
     crate::held::note(PAGE_SIZE);
     frames().alloc_one()
@@ -31,27 +21,22 @@ fn alloc() -> u32 {
 pub fn arena_base() -> *mut u8 {
     frames().base()
 }
-#[cfg(feature = "native")]
 pub fn arena_fd() -> i32 {
     frames().fd
 }
 /// Index of the frame at `p`, which is also its page in `arena_fd`.
-#[cfg(feature = "native")]
 pub fn frame_of(p: *const u8) -> u32 {
     ((p as usize - arena_base() as usize) / PAGE_SIZE) as u32
 }
 /// Where frame `i` lies.
-#[cfg(feature = "native")]
 pub fn frame_ptr(i: u32) -> *mut u8 {
     frames().ptr(i)
 }
 /// Give memory of free frames back to the host, all but `keep` frames and about `most` bytes at a time. Returns bytes.
-#[cfg(feature = "native")]
 pub fn trim(keep: usize, most: usize) -> usize {
     frames().trim(keep, most)
 }
 /// `trim`, then free frames between others in use, one call to the host for each run of them. PK_NOSHRED=1, the control: none of those.
-#[cfg(feature = "native")]
 pub fn trim_all(keep: usize, most: usize) -> usize {
     static OFF: OnceLock<bool> = OnceLock::new();
     let n = frames().trim(keep, most);
@@ -62,23 +47,19 @@ pub fn trim_all(keep: usize, most: usize) -> usize {
     }
 }
 /// `f` is called when much more than what is in use has memory. It should see to it that `trim` is called some time soon.
-#[cfg(feature = "native")]
 pub fn on_excess(f: fn()) {
     let _ = frames().excess.set(f);
 }
 /// Frames in use that have memory: all, those counted on `n`, and those counted on others, not on nobody.
-#[cfg(feature = "native")]
 pub fn held(n: u16) -> (usize, usize, usize) {
     let (all, own, others) = frames().held(n);
     // Cold ones are nobody's (`Frame::cold`), so they are only in the first.
     (all.saturating_sub(cold::stats().0), own, others)
 }
-#[cfg(feature = "native")]
 pub fn torn() -> usize {
     frames().torn()
 }
 /// Free frames that have memory.
-#[cfg(feature = "native")]
 pub fn spare() -> usize {
     frames().spare()
 }
@@ -88,10 +69,7 @@ pub fn arena_stats() -> (usize, usize) {
 }
 /// Frames in use that have memory: not those whose contents are still elsewhere.
 pub fn resident() -> usize {
-    #[cfg(feature = "native")]
     let cold = cold::stats().0;
-    #[cfg(not(feature = "native"))]
-    let cold = 0;
     arena_stats().0.saturating_sub(cold)
 }
 /// Touch `n` frames now so that later allocations do not take host page faults.
@@ -124,13 +102,11 @@ impl Frame {
     }
     /// `n` pages with ascending numbers, consecutive where possible, with unspecified contents. Neighbours in a
     /// host mapping are worth more than the frame used last.
-    #[cfg(feature = "native")]
     pub fn run(n: usize) -> Vec<Frame> {
         crate::held::note(n * PAGE_SIZE);
         frames().alloc_run(n).into_iter().map(Frame).collect()
     }
     /// `n` consecutive pages with unspecified contents.
-    #[cfg(feature = "native")]
     pub fn extent(n: usize) -> impl Iterator<Item = Frame> {
         crate::held::note(n * PAGE_SIZE);
         frames().alloc_extent(n).map(Frame)
@@ -155,7 +131,6 @@ impl Frame {
         f
     }
     /// Count it on `n` from now on, if it is nobody's and has memory: what is read from the file of an image later stays nobody's.
-    #[cfg(feature = "native")]
     pub fn assign(&self, n: u16) {
         if cold::is(self.0) {
             return;
@@ -168,7 +143,6 @@ impl Frame {
     /// Where the page is. It is read in first if its contents are elsewhere.
     #[inline]
     pub fn ready(&self) -> Result<*mut u8, Unread> {
-        #[cfg(feature = "native")]
         if cold::is(self.0) {
             cold::warm(self.0)?;
         }
@@ -199,16 +173,11 @@ impl Frame {
     /// The contents, without giving memory to a page that is elsewhere. `false`: it could not be read.
     #[must_use]
     pub fn peek(&self, to: &mut [u8; PAGE_SIZE]) -> bool {
-        #[cfg(feature = "native")]
         if let Some((from, key)) = self.is_cold() {
             return from.read(key, to);
         }
         to.copy_from_slice(self.bytes());
         true
-    }
-    #[cfg(not(feature = "native"))]
-    pub fn seems_cold(&self) -> bool {
-        false
     }
     pub fn is_unique(&self) -> bool {
         frames().unique(self.0)
@@ -250,29 +219,18 @@ pub(crate) fn is_cold(i: u32) -> bool {
 pub(crate) fn is_free(i: u32) -> bool {
     frames().is_free(i)
 }
-#[cfg(feature = "native")]
 pub(crate) fn is_unique_raw(i: u32) -> bool {
     frames().unique(i)
 }
-#[cfg(feature = "native")]
 pub(crate) fn count_raw(i: u32) -> u32 {
     frames().count(i)
 }
 pub(crate) fn retain_raw(i: u32) {
     frames().incref(i);
 }
-#[cfg(not(feature = "native"))]
-pub(crate) fn release_raw(i: u32) {
-    if frames().decref(i) {
-        frames().free(&LOCAL, i);
-    }
-}
-#[cfg(feature = "native")]
 pub(crate) use limbo::release_raw;
-#[cfg(feature = "native")]
 #[path = "limbo.rs"]
 pub mod limbo;
-#[cfg(feature = "native")]
 fn free(i: u32) {
     #[cfg(feature = "hostile")]
     crate::book::free(i);
@@ -281,6 +239,5 @@ fn free(i: u32) {
     }
     frames().free_bit(i);
 }
-#[cfg(feature = "native")]
 #[path = "cold.rs"]
 pub mod cold;

@@ -290,7 +290,7 @@ impl Machine {
             pc = l.entry.wrapping_add(base);
         }
         // In a recording of the native engine time is what the guest did: only our kernel may tell it.
-        let page = !cfg!(feature = "native") || snowglob_flurry::mem::switch("NK_REPLAY").is_err();
+        let page = snowglob_flurry::mem::switch("NK_REPLAY").is_err();
         if page {
             for (at, prot) in [(VVAR_VA, R), (VDSO_VA, R | X)] {
                 mm.insert(Vma { start: at, end: at + PAGE, ino: 0, off: 0, shm: 0, prot, flags: VDSO }, &mut self.fs)?;
@@ -441,7 +441,6 @@ impl K<'_> {
                 t.tid = pid;
                 self.m.tasks.insert(pid, t);
                 self.m.cur = pid;
-                #[cfg(feature = "native")]
                 self.m.clocks.renamed(tid, pid);
                 self.proc_mut().threads = vec![pid];
                 // Whom it traces knows it by its new number, and so do the children it made.
@@ -532,7 +531,6 @@ impl K<'_> {
         regs!(self) = Default::default();
         crate::arch::start(&mut regs!(self), img.pc, img.sp);
         self.use_mm(id);
-        #[cfg(feature = "native")]
         self.foresee(id);
         let tr = self.task().trace;
         if tr.by != 0 && tr.opts & 1 << crate::ptrace::EXEC != 0 {

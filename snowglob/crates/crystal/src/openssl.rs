@@ -213,7 +213,6 @@ mod tests {
     /// functions were in the old one says nothing.
     #[test]
     fn a_file_that_hides_its_change_is_read_again() {
-        #[cfg(feature = "native")]
         let (mut fs, root) = (snowglob_fs::Fs::new(), snowglob_fs::Cred::root());
         fs.set_time(1_000);
         let f = fs.create(1, b"lib", 0o644, &root).unwrap();

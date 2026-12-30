@@ -9,7 +9,6 @@ pub struct Whose<'a> {
 impl PageSource for Whose<'_> {
     fn page(&mut self, id: u64) -> Option<snowglob_flake::Frame> {
         let f = self.from.page(id)?;
-        #[cfg(feature = "native")]
         f.assign(self.number);
         Some(f)
     }

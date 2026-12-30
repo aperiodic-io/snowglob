@@ -1786,7 +1786,6 @@ mod tests {
     /// One thread wakes all machines for their timers. One of them crashed, and nobody will ever unlock it: the others still wake.
     #[test]
     fn a_crashed_machine_takes_no_timers_along() {
-        #[cfg(feature = "native")]
         let new = || Smp::new(Machine::nothing(), 1, None);
         let (bad, free, good) = (new(), new(), new());
         // SAFETY: nobody else knows them yet.
@@ -1833,7 +1832,6 @@ mod tests {
     /// goes on with others: whatever it was counted for must be gone, or the next harmless panic, in any machine, ends everybody's.
     #[test]
     fn a_thread_that_gave_a_machine_up_holds_nothing() {
-        #[cfg(feature = "native")]
         let mut c = Cpus::new(|| ());
         let mut m = Machine::nothing();
         // As after a crash on another CPU: `host` finds out with the lock held.
