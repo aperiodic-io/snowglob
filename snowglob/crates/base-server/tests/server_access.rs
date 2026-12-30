@@ -32,11 +32,11 @@ fn access_rules() {
         login.len()
     ));
     assert!(r.contains("HttpOnly") && r.contains("SameSite=Strict"), "{r}");
-    let cookie = r.split("mote_session=").nth(1).unwrap().split(';').next().unwrap();
+    let cookie = r.split("snowglob_session=").nth(1).unwrap().split(';').next().unwrap();
     let post = |origin: &str| {
         let o = if origin.is_empty() { String::new() } else { format!("Origin: {origin}\r\n") };
         let r = raw(&format!(
-            "POST /v1/sessions HTTP/1.1\r\nHost: {host}\r\n{o}Cookie: mote_session={cookie}\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{{}}"
+            "POST /v1/sessions HTTP/1.1\r\nHost: {host}\r\n{o}Cookie: snowglob_session={cookie}\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{{}}"
         ));
         r.split(' ').nth(1).unwrap().to_string()
     };
@@ -193,7 +193,7 @@ fn a_name_in_a_cookie_proves_nothing() {
         let said: Vec<String> = ["acme", "nobody"]
             .iter()
             .flat_map(|t| [format!("{t}~00"), format!("{t}~{zeros}~{zeros}"), format!("{t}~~")])
-            .map(|c| ask(path, &format!("mote_session={c}")).split("\r\n").next().unwrap().to_string())
+            .map(|c| ask(path, &format!("snowglob_session={c}")).split("\r\n").next().unwrap().to_string())
             .collect();
         assert!(said.iter().all(|r| *r == said[0]), "{path}: {said:?}");
         assert_eq!(running(&s), ["local"], "{path} started somebody's process");
@@ -211,6 +211,7 @@ fn a_name_in_a_cookie_proves_nothing() {
         let said: Vec<String> = ["acme", "nobody"]
             .iter()
             .flat_map(|t| [format!("{t}~00"), format!("{t}~{zeros}~{zeros}"), format!("{t}~~")])
+            // Under the cookie's name of before 30 December 2026, which is read until 1.0.
             .map(|c| ask(path, &format!("mote_session={c}")))
             // Keys and times that are made new for each answer aside.
             .map(|r| {
@@ -269,7 +270,10 @@ fn a_cookie_that_is_over_starts_nothing() {
     let silent = |c: &str| {
         for path in ["/healthz", "/api/console/demo-token", "/api/console/comparison"] {
             let r = ask(path, c);
-            assert!(r.starts_with("HTTP/1.1 401 ") && !r.contains("active_sessions") && !r.contains("mote_"), "{path}: {r}");
+            assert!(
+                r.starts_with("HTTP/1.1 401 ") && !r.contains("active_sessions") && !r.contains("sg_") && !r.contains("mote_"),
+                "{path}: {r}"
+            );
         }
         assert!(ask("/api/console/me", c).contains("\"authenticated\":false"));
     };
@@ -495,7 +499,7 @@ fn good_keys_do_not_wait_for_strangers() {
     assert!(Command::new("mkfifo").arg(d.join("keys.json")).status().unwrap().success());
     let port = s.port;
     let (tx, rx) = std::sync::mpsc::channel();
-    for bad in [format!("mote_{:048x}", 1), format!("mote_stuck_{:048x}", 1)] {
+    for bad in [format!("sg_{:048x}", 1), format!("sg_stuck_{:048x}", 1), format!("mote_{:048x}", 1)] {
         let (tx, bad) = (tx.clone(), bad.clone());
         std::thread::spawn(move || tx.send(ask(port, bad)));
     }
@@ -544,7 +548,7 @@ fn front_and_server_read_a_request_the_same_way() {
     };
     let sized = |b: &str| format!("Content-Length: {}\r\n", b.len());
     // The same key, written in every way that JSON and HTTP allow.
-    let odd = token(&ka).replace("mote_", "\\u006dote_");
+    let odd = token(&ka).replace("sg_", "\\u0073g_");
     let b = token(&ka);
     for (what, r) in [
         ("an escaped letter in the key", post("/api/console/login", &sized(&odd), &odd)),
@@ -921,7 +925,7 @@ fn a_page_from_another_scheme_is_another_page() {
         let home = if mode == "multi" { snowglob_base_server::front::tenant_dir(&dir, "local") } else { dir.clone() };
         std::fs::create_dir_all(&home).unwrap();
         let a = Auth::open(Some(&home), "local", LIMITS).unwrap();
-        let key = a.add("test", false, None).0;
+        let key = a.add_with("test", false, true, None).0;
         a.save().unwrap();
         let port = free_port();
         let child = Server::start_with(&dir, port, mode, |c| _ = c.envs(public.map(|p| ("FAKE_PUBLIC", p))));
@@ -1019,7 +1023,7 @@ fn tenants_have_their_own_processes() {
         let d = snowglob_base_server::front::tenant_dir(&s.dir, t);
         std::fs::create_dir_all(&d).unwrap();
         let a = Auth::open(Some(&d), t, Limits { rps: 1e9, burst: 1e9, in_flight: 100, max_keys: 10 }).unwrap();
-        let k = a.add("test", false, None).0;
+        let k = a.add_with("test", false, true, None).0;
         a.save().unwrap();
         k
     };
@@ -1096,4 +1100,149 @@ fn tenants_have_their_own_processes() {
     s.restart();
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(exec(&mut connect(&kb), "same", "cat /work/f").unwrap().1, "from-bolt");
+}
+/// Keys that an older version kept in the tenant's directory, where the front could read the tenant's data too, count after the
+/// server is started again: it moves them apart (`keys_of`) before the front is confined, and nothing is left beside the data.
+#[test]
+fn keys_kept_beside_a_tenants_data_count_after_a_start() {
+    let mut s = Server::new("older-keys", "multi");
+    let k = tenant(&s, "acme");
+    s.crash();
+    let d = snowglob_base_server::front::tenant_dir(&s.dir, "acme");
+    let new = snowglob_base_edge::front::keys_of(&d, "acme");
+    std::fs::rename(&new, d.join("keys.json")).unwrap();
+    std::fs::remove_dir_all(new.parent().unwrap()).unwrap();
+    s.restart();
+    let ask = |k: &str| get(s.port, "/v1/sessions", &format!("Authorization: Bearer {k}\r\n"));
+    assert!(ask(&k).starts_with("HTTP/1.1 200 "), "the key of an older version");
+    assert!(new.is_file() && !d.join("keys.json").exists(), "the key file is apart from the tenant's data");
+}
+
+/// What a key may do in its tenant. Its work always: sessions, commands, files, the list of templates. The console, the keys and the
+/// building and deleting of templates only if it may manage: a key made as an admin key may, another one only if it was made so.
+#[test]
+fn only_a_key_that_may_manage_signs_in_and_manages() {
+    let s = Server::new("manage", "off");
+    let host = format!("127.0.0.1:{}", s.port);
+    let a = Auth::open(Some(&s.dir), "local", LIMITS).unwrap();
+    let plain = a.add("plain", false, None).0;
+    let admin = a.add("operator", true, None).0;
+    a.save().unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    let token = |k: &str| format!("{{\"token\":\"{k}\"}}");
+    let refused = |r: Result<String, String>| r.is_err_and(|r| r.starts_with("HTTP/1.1 403 "));
+    assert!(refused(sign_in(s.port, &token(&plain))), "a plain key signs in");
+    assert!(sign_in(s.port, &token(&s.key)).is_ok() && sign_in(s.port, &token(&admin)).is_ok());
+
+    let (mut p, mut m) = (Client::new(&host, &plain).unwrap(), s.client());
+    assert_eq!(exec(&mut p, "mine", "echo it works").unwrap().1.trim(), "it works");
+    assert_eq!(p.call("GET", "/v1/templates", b"").unwrap().0, 200);
+    for (method, path, body) in [
+        ("GET", "/api/console/keys", ""),
+        ("POST", "/api/console/keys", "{\"label\":\"x\"}"),
+        ("DELETE", "/v1/templates/none", ""),
+        ("DELETE", "/api/console/templates/none", ""),
+    ] {
+        assert_eq!(p.call(method, path, body.as_bytes()).unwrap().0, 403, "a plain key: {method} {path}");
+    }
+    assert_eq!(m.call("GET", "/api/console/keys", b"").unwrap().0, 200);
+    assert_eq!(m.call("DELETE", "/v1/templates/none", b"").unwrap().0, 404, "a managing key gets as far as the template");
+
+    // An admin key makes keys that manage nothing, unless it asks for it.
+    let mut o = Client::new(&host, &admin).unwrap();
+    let mut made = |b: &str| {
+        let (st, b) = o.call("POST", "/api/console/keys", b.as_bytes()).unwrap();
+        (st, J::parse(&b).unwrap().get("api_key").str().unwrap_or("").to_string())
+    };
+    let (st, k) = made("{\"label\":\"a\"}");
+    assert!(st == 200 && refused(sign_in(s.port, &token(&k))), "{st}");
+    let (st, k) = made("{\"label\":\"b\",\"manage\":true}");
+    assert!(st == 200 && sign_in(s.port, &token(&k)).is_ok(), "{st}");
+    assert_eq!(made("{\"label\":\"c\",\"manage\":\"yes\"}").0, 400);
+}
+
+/// A key of a file from before keys could manage, and that says nothing about it, keeps what it could do; the operator takes it away
+/// by writing `"manage": false` there.
+#[test]
+fn an_older_key_keeps_its_rights_until_the_operator_changes_them() {
+    let s = Server::new("manage-old", "off");
+    let a = Auth::open(Some(&s.dir), "local", LIMITS).unwrap();
+    let old = a.add("old", false, None).0;
+    a.save().unwrap();
+    let file = s.dir.join("keys.json");
+    let was = std::fs::read_to_string(&file).unwrap();
+    assert!(was.contains("\"manage\":false"), "{was}");
+    // As a server from before wrote it.
+    std::fs::write(&file, was.replace(",\"manage\":false", "").replace(",\"manage\":true", "")).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    let token = format!("{{\"token\":\"{old}\"}}");
+    assert!(sign_in(s.port, &token).is_ok(), "an older key lost the console");
+    let mut c = Client::new(&format!("127.0.0.1:{}", s.port), &old).unwrap();
+    assert_eq!(c.call("GET", "/api/console/keys", b"").unwrap().0, 200);
+    // The operator takes it away.
+    let now = std::fs::read_to_string(&file).unwrap();
+    let at = now[..now.find(&old[..old.len() - 40]).unwrap()].rfind('{').unwrap() + 1;
+    std::fs::write(&file, format!("{}\"manage\":false,{}", &now[..at], &now[at..])).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(sign_in(s.port, &token).is_err_and(|r| r.starts_with("HTTP/1.1 403 ")));
+}
+
+/// Signing in and out, from a page: only from ours. Without `--public-url` that is a page from the host that the request names, and
+/// without a Host header none. Programs send no `Origin`. A cookie never counts for an `Origin` of `null` either.
+#[test]
+fn sign_in_and_out_only_from_our_own_pages() {
+    let s = Server::new("doors", "off");
+    let host = format!("127.0.0.1:{}", s.port);
+    let login = format!("{{\"token\":\"{}\"}}", s.key);
+    let ask = |path: &str, head: &str, body: &str| {
+        let r = raw(s.port, &format!("POST {path} HTTP/1.1\r\n{head}Connection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
+        r.split(' ').nth(1).unwrap().to_string()
+    };
+    let ours = format!("Host: {host}\r\nOrigin: http://{host}\r\n");
+    assert_eq!(ask("/api/console/login", &format!("Host: {host}\r\n"), &login), "200", "a program");
+    assert_eq!(ask("/api/console/login", &ours, &login), "200", "our page");
+    for o in ["http://evil.example", "null"] {
+        let theirs = format!("Host: {host}\r\nOrigin: {o}\r\n");
+        assert_eq!(ask("/api/console/login", &theirs, &login), "403", "{o}: sign in");
+        assert_eq!(ask("/api/console/logout", &theirs, ""), "403", "{o}: sign out");
+    }
+    assert_eq!(ask("/api/console/logout", &ours, ""), "200");
+    let r = raw(
+        s.port,
+        &format!("POST /api/console/login HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{login}", login.len()),
+    );
+    let cookie = r.split("snowglob_session=").nth(1).unwrap().split(';').next().unwrap();
+    let made = |head: &str| ask("/v1/sessions", &format!("{head}Cookie: snowglob_session={cookie}\r\n"), "{}");
+    assert_eq!(made(&ours), "200");
+    assert_ne!(made("Origin: null\r\n"), "200", "no Host, and an Origin without a host");
+}
+
+/// A key signs in as often as it likes, and the server keeps the newest of these sign-ins: an older one is signed out, and they take
+/// no more room however often it signs in.
+#[test]
+fn a_key_keeps_its_newest_sign_ins() {
+    let s = Server::new("sign-ins", "off");
+    let body = format!("{{\"token\":\"{}\"}}", s.key);
+    let me = |c: &str| get(s.port, "/api/console/me", &format!("Cookie: {c}\r\n")).contains("\"authenticated\":true");
+    let first = sign_in(s.port, &body).unwrap();
+    let all: Vec<String> = (0..40).map(|_| sign_in(s.port, &body).unwrap()).collect();
+    assert!(all[24..].iter().all(|c| me(c)), "a new sign-in is signed out");
+    assert!(!me(&first), "the oldest of 41 sign-ins is still signed in");
+}
+
+/// The name of the host the server runs on is not for whoever runs code there: the playground and a burst name it by a number.
+#[test]
+fn the_playground_does_not_name_the_host() {
+    let s = Server::new("hostname", "off");
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim().to_string();
+    let c = &mut s.client();
+    let (st, b) = c.call("POST", "/api/console/playground", b"{\"code\":\"1\"}").unwrap();
+    let b = String::from_utf8_lossy(&b).into_owned();
+    assert_eq!(st, 200, "{b}");
+    let id = J::parse(b.as_bytes()).unwrap().get("backend_id").str().unwrap().to_string();
+    assert!(!id.is_empty() && !id.contains(&name), "{id}");
+    let (st, b) = c.call("POST", "/api/console/burst", b"{\"count\":1}").unwrap();
+    let b = String::from_utf8_lossy(&b).into_owned();
+    assert_eq!(st, 200, "{b}");
+    assert!(!b.contains(&format!("\"{name}\"")) && b.contains(&format!("\"{id}\"")), "{b}");
 }

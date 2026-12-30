@@ -339,7 +339,7 @@ pub enum Role {
 }
 /// Of a server that root started. It is still the owner of root's files, but the filter knows no call that changes their rights, and
 /// Landlock keeps it from opening them. The starter keeps what it has: servers need it to give their broker a user of its own.
-fn no_capabilities() -> io::Result<()> {
+pub(crate) fn no_capabilities() -> io::Result<()> {
     // The structures of version 3: a header of version and process, and twice 32 bits of effective, permitted and inheritable.
     let (head, mut data) = ([0x2008_0522u32, 0], [0u32; 6]);
     // SAFETY: both live across the calls and have the size of this version.
@@ -839,7 +839,9 @@ mod tests {
         }
         let mut c = std::process::Command::new(std::env::current_exe().unwrap());
         c.args(["--exact", &format!("sandbox::tests::{name}"), "--nocapture", "--test-threads=1"]);
-        let o = c.env(ALONE, "1").output().unwrap();
+        c.env(ALONE, "1");
+        let what = format!("the alone run of sandbox::tests::{name}");
+        let o = crate::testwait::run_with_deadline(&mut c, &what, crate::testwait::DEADLINE);
         assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         assert!(String::from_utf8_lossy(&o.stdout).contains("1 passed"));
         false
@@ -874,8 +876,7 @@ mod tests {
                 alarm(300);
                 _exit(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(PANICKED));
             }
-            let mut st = 0;
-            waitpid(pid, &mut st, 0);
+            let st = crate::testwait::wait_pid(pid, "the child of a sandbox test", crate::testwait::DEADLINE);
             if WIFSIGNALED(st) {
                 WTERMSIG(st)
             } else {
@@ -1794,7 +1795,7 @@ mod tests {
                     (reach(other) == 0) as i32 + 2 * (knock() == 0) as i32 + 4 * (reach(own) != 0) as i32
                 });
                 kill(other, SIGKILL);
-                waitpid(other, std::ptr::null_mut(), 0);
+                crate::testwait::wait_pid(other, "the sleeper of others_of_the_same_user_are_out_of_reach", crate::testwait::DEADLINE);
                 r
             };
             let (free, confined) = (tried(false), tried(true));
@@ -1825,11 +1826,20 @@ mod tests {
         let sentinel: u64 = 0x0123_4567_89ab_cdef;
         // SAFETY: plain calls on a child of this test; the iovecs live across process_vm_readv.
         unsafe {
+            // The neighbour ends with this test, also when it panics: a child that outlived the test would hold the
+            // output pipes open, and the alone run's caller would wait for them forever.
             let other = match fork() {
-                0 => loop {
-                    pause();
-                },
+                0 => {
+                    prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+                    loop {
+                        pause();
+                    }
+                }
                 p => p,
+            };
+            let end_other = || {
+                kill(other, SIGKILL);
+                crate::testwait::wait_pid(other, "the neighbour of no_other_by_number_call_reaches_a_neighbour", crate::testwait::DEADLINE);
             };
             let read_mem = || {
                 let mut got = 0u64;
@@ -1869,9 +1879,17 @@ mod tests {
                 ("kcmp", &compare),
             ];
             let mut open = vec![];
-            // The read must actually work with no walls: otherwise the control proves nothing.
-            assert_eq!(child(read_mem), 0, "the control: a neighbour's memory is readable without walls");
+            // The read must actually work with no walls: otherwise the control proves nothing. A host that refuses
+            // the call to everybody has nothing to test here; that is said aloud, not failed.
+            let read_control = child(read_mem);
+            if read_control != 0 {
+                end_other();
+                crate::not_run::not_run(&format!("this host refuses process_vm_readv to everybody (the control returned {read_control})"));
+                return;
+            }
             for (name, way) in ways {
+                // The control: without walls the way is not killed; behind the walls the filter ends it at the call,
+                // whatever the host would answer, so the answer of the host is not what is tested here.
                 assert_ne!(child(way), SIGSYS, "the control: {name} is not killed on its own, without walls");
                 for (who, walls) in [
                     ("server", &(|| _ = process(Role::Server, &[], &[]).unwrap()) as &dyn Fn()),
@@ -1887,8 +1905,7 @@ mod tests {
                     }
                 }
             }
-            kill(other, SIGKILL);
-            waitpid(other, std::ptr::null_mut(), 0);
+            end_other();
             assert!(open.is_empty(), "reached a neighbour through: {open:?}");
         }
     }

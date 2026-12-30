@@ -105,7 +105,7 @@ impl Pg {
     }
     fn startup(&mut self, vm: &mut Vm, db: &Db) -> Result<(), PgError> {
         let mut b = vec![0, 3, 0, 0];
-        for s in ["user", &db.user, "database", &db.database, "application_name", "mote-template", "client_encoding", "UTF8", ""] {
+        for s in ["user", &db.user, "database", &db.database, "application_name", "snowglob-template", "client_encoding", "UTF8", ""] {
             b.extend_from_slice(s.as_bytes());
             b.push(0);
         }

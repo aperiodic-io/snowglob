@@ -8,7 +8,7 @@ Our kernel decides from its page map, its counts and what it believes a confined
 | | While a program can run in a confined process |
 |---|---|
 | (a) | no frame that it has mapped is free, or was free since it was mapped. A page counts as mapped until the command that takes it away is done |
-| (b) | a frame that somebody may write is mapped by nobody else, but for shared mappings within one machine. Also for two that take turns on one CPU |
+| (b) | a frame that somebody may write is mapped by nobody else, but for shared mappings within one machine. Also for two that take turns on one CPU, and for a fork's child, which holds its parent's frames from the fork on, before it maps them (`book::forked`): a right to write that the parent kept across the fork breaks it when the parent runs next |
 | (c) | no right to write is older than the last copy of its machine. The copy has the same frame, whether it has mapped it or not |
 | (d) | no frame that it has mapped still waits for its contents from the disk |
 | (e) | an address space that takes a process prepared in advance has, once it heard what changed since, the same frame for each page mapped there, and may write to it if it is mapped so |
@@ -40,6 +40,9 @@ For the third there was no test: `pk rest ... snap` says "10 of 10 copies unchan
   The control is `PK_KEEPSTALE=1` with `punch 2000 file` (above). Until 29 December 2026 the book said (a) about such a page, at the shared page of `guest/back.c`, in about 1 of 75 runs of `pk returns` with other seeds on a busy host, and in
   CI once.
 * A right to write that is too old because of something else than a fork or a copy of a machine.
+* A right to write that the parent is given wrongly **after** the fork, on a frame that its child still holds: it is younger than the fork, and the child is
+  judged with it only once it has mapped the page and one of the two runs again. Until 30 December 2026 the book knew of the fork only that way, and with
+  guests built by glibc 2.43 the child often ended first, so `PK_NOCOW=1` went unnoticed by the book in about a third of the runs on GitHub's runners.
 * A right to write that is given wrongly **after** the copy: it is younger than the copy, so (c) lets it pass, and a copy at rest has no process, so (b) sees nobody else. `pk snap` covers this, which compares what the copy holds and runs it; its control is `PK_SHAREDOWN=1`, with which `is_owned` takes a page for ours that the copy has too.
 * A program that runs on after its command to stop and before the host has stopped it, if our kernel doesn't wait for it: the book takes our kernel's word for when it entered and left.
 * The product: this code isn't in it.

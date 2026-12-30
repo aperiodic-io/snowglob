@@ -44,14 +44,30 @@ fn bits(ip: IpAddr) -> u128 {
         IpAddr::V6(a) => a.into(),
     }
 }
-/// The IPv4 address inside an IPv4-mapped or NAT64 one; everything else unchanged.
+/// The IPv4 address inside an IPv4-mapped, SIIT (`::ffff:0:a.b.c.d`), IPv4-compatible (`::a.b.c.d`) or NAT64 one, which is
+/// where a packet to it goes; everything else unchanged.
 pub fn plain(ip: IpAddr) -> IpAddr {
     let IpAddr::V6(a) = ip else { return ip };
-    let s = a.segments();
-    if a.to_ipv4_mapped().is_some() || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-        return Ipv4Addr::from(u128::from(a) as u32).into();
+    let (s, low) = (a.segments(), u128::from(a) as u32);
+    let siit = s[..6] == [0, 0, 0, 0, 0xffff, 0];
+    let compatible = s[..6] == [0; 6] && low > 1;
+    if a.to_ipv4_mapped().is_some() || siit || compatible || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        return Ipv4Addr::from(low).into();
     }
     ip
+}
+/// The IPv4 address that an IPv6 one carries to a tunnel of this host or to a relay, which sends it on there: 6to4
+/// (`2002:WWXX:YYZZ::/48`), ISATAP (an interface `::5efe:a.b.c.d` or `::200:5efe:a.b.c.d` under any prefix) and the client of
+/// Teredo (`2001::/32`, its address turned round). Such an address is two: what it is, and where it may end.
+fn carried(ip: IpAddr) -> Option<Ipv4Addr> {
+    let IpAddr::V6(a) = ip else { return None };
+    let (s, low) = (a.segments(), u128::from(a) as u32);
+    match s {
+        [0x2002, hi, lo, ..] => Some(Ipv4Addr::from((hi as u32) << 16 | lo as u32)),
+        [0x2001, 0, ..] => Some(Ipv4Addr::from(!low)),
+        [.., u, 0x5efe, _, _] if u & 0xfcff == 0 => Some(Ipv4Addr::from(low)),
+        _ => None,
+    }
 }
 
 const fn v4(a: u8, b: u8, c: u8, d: u8, len: u8) -> Cidr {
@@ -72,6 +88,9 @@ const NEVER: &[Cidr] = &[
     v6([0xfe80, 0, 0, 0, 0, 0, 0, 0], 10),
     v6([0xff00, 0, 0, 0, 0, 0, 0, 0], 8),
     v6([0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254], 128),
+    // The NAT64 prefix for local use (RFC 8215): a translator of this network takes it to any IPv4 address, the metadata service's
+    // too, and where in the address that one is depends on the length of the prefix it was given (RFC 6052), which we don't know.
+    v6([0x64, 0xff9b, 1, 0, 0, 0, 0, 0], 48),
 ];
 const PRIVATE: &[Cidr] = &[
     v4(10, 0, 0, 0, 8),
@@ -97,9 +116,10 @@ fn this_host(ip: IpAddr) -> bool {
     plain(ip).is_loopback()
 }
 
-/// Whether no configuration opens it.
+/// Whether no configuration opens it, nor what it carries to a tunnel.
 pub fn never(ip: IpAddr) -> bool {
-    NEVER.iter().any(|c| c.contains(plain(ip)))
+    let ip = plain(ip);
+    NEVER.iter().any(|c| c.contains(ip)) || carried(ip).is_some_and(|v4| never(v4.into()))
 }
 
 /// Decides about addresses. Used on every address right before connecting to it.
@@ -119,6 +139,13 @@ impl Guard {
         let any = |l: &[Cidr]| l.iter().any(|c| c.contains(ip));
         if never(ip) || any(&self.deny) {
             return false;
+        }
+        // Where a tunnel takes it must be open too, as another host: services of this one are opened by their own address.
+        if let Some(v4) = carried(ip) {
+            let here = this_host(v4.into()) || own.iter().any(|o| plain(*o) == IpAddr::V4(v4));
+            if here || !self.allows(v4.into(), port, own) {
+                return false;
+            }
         }
         if this_host(ip) || own.iter().any(|o| plain(*o) == ip) {
             return self.host.iter().any(|h| plain(h.ip()) == ip && h.port() == port);
@@ -226,10 +253,20 @@ mod tests {
             "4000::1",
             "5f00::1",
             "fd00:ec2::254",
+            // An address of the internet that a tunnel of this host takes to a private one.
+            "2606:4700::5efe:10.0.0.1",
+            "2a00:1450::200:5efe:192.168.1.1",
         ] {
             assert!(!g.allows(ip(s), 80, &[]), "{s}");
         }
-        for s in ["2606:4700::1111", "2a00:1450:4001::200e", "2001:200::1", "2001:4860:4860::8888", "64:ff9b::8.8.8.8"] {
+        for s in [
+            "2606:4700::5efe:8.8.8.8",
+            "2606:4700::1111",
+            "2a00:1450:4001::200e",
+            "2001:200::1",
+            "2001:4860:4860::8888",
+            "64:ff9b::8.8.8.8",
+        ] {
             assert!(g.allows(ip(s), 80, &[]), "{s}");
         }
     }
@@ -248,6 +285,16 @@ mod tests {
             "::",
             "::ffff:169.254.169.254",
             "64:ff9b::169.254.169.254",
+            // The same in the forms that carry it to a tunnel of this host or a relay: SIIT, IPv4-compatible, 6to4, ISATAP under a
+            // prefix of the internet, Teredo's client (its address turned round).
+            "::ffff:0:169.254.169.254",
+            "::169.254.169.254",
+            "2002:a9fe:a9fe::1",
+            "2606:4700::5efe:169.254.169.254",
+            "2001:4860::200:5efe:a9fe:a9fe",
+            "2001:0:102:304::5601:5601",
+            // The NAT64 prefix for local use (RFC 8215), which a translator of this network takes to IPv4 as it does 64:ff9b::/96.
+            "64:ff9b:1::a9fe:a9fe",
         ] {
             assert!(!g.allows(ip(s), 80, &[]), "{s}");
         }
@@ -263,7 +310,22 @@ mod tests {
     fn no_range_opens_this_host() {
         let own = [ip("10.1.2.3"), ip("fd12::1"), ip("93.184.216.34")];
         let mut g = guard(&["0.0.0.0/0", "::/0", "10.1.2.3/32", "127.0.0.0/8"], &[]);
-        let ours = ["10.1.2.3", "::ffff:10.1.2.3", "64:ff9b::10.1.2.3", "fd12::1", "93.184.216.34", "127.0.0.1", "127.9.9.9", "::1"];
+        let ours = [
+            "10.1.2.3",
+            "::ffff:10.1.2.3",
+            "::ffff:0:10.1.2.3",
+            "64:ff9b::10.1.2.3",
+            "fd12::1",
+            "93.184.216.34",
+            "127.0.0.1",
+            "127.9.9.9",
+            "::1",
+        ];
+        // Nor by a tunnel: no form that carries it to one opens this host, whatever is permitted of IPv6.
+        let tunnelled = ["2002:7f00:1::1", "2002:a01:203::", "2606:4700::5efe:127.0.0.1", "2606:4700::5efe:10.1.2.3"];
+        for s in tunnelled {
+            assert!(!g.allows(ip(s), 80, &own), "{s}");
+        }
         for s in ours {
             assert!(!g.allows(ip(s), 80, &own), "{s}");
         }
@@ -274,6 +336,10 @@ mod tests {
         for s in ours {
             assert_eq!(g.allows(ip(s), 80, &own), s.contains("10.1.2.3") || s == "127.0.0.1", "{s}");
         }
+        // Services of this host are opened by their address, not by one that a tunnel takes there.
+        for s in tunnelled {
+            assert!(!g.allows(ip(s), 80, &own), "{s}");
+        }
         assert!(!g.allows(ip("169.254.169.254"), 80, &own));
         // It says nothing about an address that belongs to another host.
         g.permit.clear();
@@ -282,7 +348,7 @@ mod tests {
     #[test]
     fn deny_wins() {
         let g = guard(&["10.0.0.0/8"], &["10.1.0.0/16", "8.8.8.8/32", "2606:4700::/32"]);
-        for s in ["10.1.0.1", "8.8.8.8", "::ffff:8.8.8.8", "2606:4700::1"] {
+        for s in ["10.1.0.1", "8.8.8.8", "::ffff:8.8.8.8", "2606:4700::1", "2a00:1450::5efe:8.8.8.8", "2002:808:808::1"] {
             assert!(!g.allows(ip(s), 80, &[]), "{s}");
         }
         assert!(g.allows(ip("10.2.0.1"), 80, &[]) && g.allows(ip("8.8.4.4"), 80, &[]));

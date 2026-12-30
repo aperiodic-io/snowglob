@@ -9,6 +9,10 @@ Everything here runs on our own machines and stays there: no script uploads anyt
 Installing is in [INSTALL.md](INSTALL.md), running it in [OPERATING.md](OPERATING.md). Hosts and
 other targets: [PORTING.md](PORTING.md).
 
+## What 1.0 promises
+`--store files`, the default, is what [STORAGE_CONTRACT.md](STORAGE_CONTRACT.md) promises for 1.0. `--store tree` is experimental (the owner's decision of 30 December 2026): outside of
+those promises, it may be removed in a later version, and the server says so at the start. The notes of a release say so while it is there.
+
 ## Versions
 `snowglob version` prints the engine version, `snowglob-PACKAGE/native-FINGERPRINT` with a hash over the sources of the mem, cpu, fs and kernel crates,
 then the build. It is written into every log, to say who wrote it. **It is no wall:** a server goes on with what another version stored as long

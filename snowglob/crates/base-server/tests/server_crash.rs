@@ -410,7 +410,7 @@ fn a_replaced_program_goes_on() {
         std::fs::write(dir.join("rules").join(format!("{t}.json")), "{}").unwrap();
         let o = Command::new(&snowglob).args(["keys", "add", t, "--tenant", t, "--data"]).arg(&data).output().unwrap();
         let text = String::from_utf8_lossy(&o.stdout).to_string();
-        text.split_whitespace().find(|w| w.starts_with("mote_")).unwrap_or_else(|| panic!("no key: {text}")).to_string()
+        text.split_whitespace().find(|w| w.starts_with("sg_")).unwrap_or_else(|| panic!("no key: {text}")).to_string()
     };
     let (early, late) = (secret("early"), secret("late"));
     let at = format!("127.0.0.1:{}", free_port());

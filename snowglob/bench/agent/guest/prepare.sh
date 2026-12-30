@@ -24,8 +24,8 @@ git init -q; git add -A; git commit -qm start
 rm -rf "$PGDATA"; mkdir -p "$PGDATA"; chown -R postgres:postgres "$PGDATA" /var/run/postgresql; chmod 700 "$PGDATA"
 su postgres -c "initdb -D $PGDATA -A trust -E UTF8 --locale=C" > /tmp/initdb.log
 # The same settings everywhere: what snowglob's server installs for Postgres images.
-[ -e /etc/mote/postgresql.conf ] || { mkdir -p /etc/mote; cp /bench/snowglob.conf /etc/mote/postgresql.conf; }
-printf "include '/etc/mote/postgresql.conf'\nlisten_addresses = ''\n" >> "$PGDATA/postgresql.conf"
+[ -e /etc/snowglob/postgresql.conf ] || { mkdir -p /etc/snowglob; cp /bench/snowglob.conf /etc/snowglob/postgresql.conf; }
+printf "include '/etc/snowglob/postgresql.conf'\nlisten_addresses = ''\n" >> "$PGDATA/postgresql.conf"
 sh /bench/pgstart.sh
 psql -qXc 'create database app'
 psql -qXd app -v ON_ERROR_STOP=1 -f /bench/schema.sql
