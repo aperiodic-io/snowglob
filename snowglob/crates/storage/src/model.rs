@@ -312,8 +312,11 @@ impl Disk {
         }
         // Creates whose open has not ended yet, by where their note begins: the inode and the name are theirs only from then on.
         // A rename or unlink of the path noted in between is deferred with it, for the name is recorded only when the open ends.
-        let mut opening: BTreeMap<u64, (u64, usize, String, Vec<(Name, bool)>)> = BTreeMap::new();
-        let mut opening_paths: BTreeMap<String, u64> = BTreeMap::new();
+        // A name can wait for more than one open (a create of `s`, then a rename of another new file onto `s`): a rename or unlink of
+        // it waits for every one of them, whichever ends last, and is recorded right after it, in the order the calls were noted.
+        let mut opening: BTreeMap<u64, (u64, usize, String)> = BTreeMap::new();
+        let mut opening_paths: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+        let mut waiting: Vec<(BTreeSet<u64>, Name, bool)> = vec![];
         let mut dirs = BTreeMap::new();
         let mut look = |p: &Path| drop(dirs.insert(fs::metadata(p).unwrap().ino(), p.to_str().unwrap().to_string()));
         look(&self.dir);
@@ -364,11 +367,9 @@ impl Disk {
                     }
                     // A flush also covers a rename or unlink deferred with a create whose open has not ended: the real call was
                     // already done when the flush was noted. The new name itself is not covered until the open ends.
-                    for (_, _, _, pending) in opening.values_mut() {
-                        for (n, there) in pending.iter_mut() {
-                            let (Name::New(p, _) | Name::Moved(p, _) | Name::Gone(p)) = &*n;
-                            *there |= dir_of(p) == d;
-                        }
+                    for (_, n, there) in &mut waiting {
+                        let (Name::New(p, _) | Name::Moved(p, _) | Name::Gone(p)) = &*n;
+                        *there |= dir_of(p) == d;
                     }
                 }
                 3 => {}
@@ -377,8 +378,8 @@ impl Disk {
                     // a flush of the directory doesn't cover a name that isn't there yet.
                     if ok {
                         let name = text(0, len);
-                        opening_paths.insert(name.clone(), now - 1);
-                        opening.insert(now - 1, (ino, m.files.len(), name, vec![]));
+                        opening_paths.entry(name.clone()).or_default().insert(now - 1);
+                        opening.insert(now - 1, (ino, m.files.len(), name));
                     } else {
                         at.insert(ino, m.files.len());
                         m.later.push((Name::New(text(0, len), m.files.len()), false));
@@ -387,33 +388,39 @@ impl Disk {
                 }
                 5 if !failed => {
                     let (from, to) = (text(0, pos as usize), text(pos as usize, len));
-                    match opening_paths.get(&from).copied().filter(|off| opening.contains_key(off)) {
-                        Some(off) => {
-                            // The new name belongs to the same open: a later rename or unlink of it waits for that open too.
-                            opening_paths.insert(to.clone(), off);
-                            opening.get_mut(&off).unwrap().3.push((Name::Moved(from, to), false));
-                        }
-                        None => m.later.push((Name::Moved(from, to), false)),
+                    let wait = opening_paths.get(&from).cloned().unwrap_or_default();
+                    if wait.is_empty() {
+                        m.later.push((Name::Moved(from, to), false));
+                    } else {
+                        // The new name belongs to the same opens: a later rename or unlink of it waits for them too.
+                        opening_paths.entry(to.clone()).or_default().extend(&wait);
+                        waiting.push((wait, Name::Moved(from, to), false));
                     }
                 }
                 6 if !failed => {
                     let path = text(0, len);
-                    match opening_paths.get(&path).and_then(|off| opening.get_mut(off)) {
-                        Some((_, _, _, pending)) => pending.push((Name::Gone(path), false)),
+                    match opening_paths.get(&path).filter(|w| !w.is_empty()) {
+                        Some(w) => waiting.push((w.clone(), Name::Gone(path), false)),
                         None => m.later.push((Name::Gone(path), false)),
                     }
                 }
                 7 if !failed => m.files[at[&ino]].resize(len as u64),
                 5..=7 => {}
                 9 => {
-                    if let Some((ino, f, name, pending)) = opening.remove(&pos) {
-                        // Every name that waits for this open, and none that a later create of the same path took over.
-                        opening_paths.retain(|_, off| *off != pos);
+                    if let Some((ino, f, name)) = opening.remove(&pos) {
+                        for w in opening_paths.values_mut() {
+                            w.remove(&pos);
+                        }
+                        opening_paths.retain(|_, w| !w.is_empty());
                         at.insert(ino, f);
                         m.later.push((Name::New(name, f), false));
-                        for (n, flushed) in pending {
-                            m.later.push((n, flushed));
+                        for (w, _, _) in &mut waiting {
+                            w.remove(&pos);
                         }
+                        // What waited only for this open (or for others that ended before) follows it, in the order it was noted.
+                        let (ready, rest): (Vec<_>, Vec<_>) = waiting.drain(..).partition(|(w, _, _)| w.is_empty());
+                        waiting = rest;
+                        m.later.extend(ready.into_iter().map(|(_, n, flushed)| (n, flushed)));
                     }
                 }
                 _ => panic!("a note of kind {kind}"),
