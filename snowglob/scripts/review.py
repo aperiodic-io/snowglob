@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """review.py: whether a pull request has the review it needs, for the CI check `review` (.github/workflows/review.yml).
 
-What needs review: product code of the crates in REVIEWED (snowglob/crates/<crate>/...) and the workspace's Cargo.toml and
-Cargo.lock, as not_product() tells it from the rest: the crate's own tests/, a .md file, a module of src/ that its parent
+What needs review: product code of the crates in REVIEWED (snowglob/crates/<crate>/...), the workspace's Cargo.toml and
+Cargo.lock, and every change in CI (the workflows and the scripts of the checks). not_product() tells product code from the rest: the crate's own tests/, a .md file, a module of src/ that its parent
 declares `#[cfg(test)] mod x;` (x.rs or x/mod.rs; not `#[cfg(any(test, ...))]`, not one with `#[path]`), a change whose lines are all blank or
 comment (by the brace scanner in .rs, so `//` in a string is code; whole-line comments in .c and .h; in any other kind of file
 none), and in src/*.rs the lines of a `#[cfg(test)] mod tests { }` block, the lines that only bind a switch (`switch("PK_X")`),
@@ -47,14 +47,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-REVIEWED = ("dome", "flake", "flurry", "crystal", "fs", "storage", "net")
+REVIEWED = ("dome", "flake", "flurry", "crystal", "fs", "storage", "net", "base-edge", "base-server", "mold")
+# What decides what runs and what passes: the workflows, and the scripts of the checks. Every change there needs review.
+CI = (".github/workflows/", "snowglob/scripts/review.py", "snowglob/scripts/check.sh", "snowglob/scripts/controls.py",
+      "snowglob/scripts/commit-msg.py", "snowglob/scripts/snowglob-ready.py", "snowglob/scripts/risk.txt")
 WRITERS = {"admin", "maintain", "write"}
 # A clearance is a line of its own, of full hashes; not in a quote (a line that begins with >), a code block or an indented one.
 LINE = re.compile(r"[ \t]{0,3}cleared ([0-9a-f]{40}) against ([0-9a-f]{40}) by review[ \t]*")
 WORKSPACE = ("snowglob/Cargo.toml", "snowglob/Cargo.lock")
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # The reviewed part, as pathspecs: the key of a clearance is the net diff in it.
-KEY_PATHS = [f"snowglob/crates/{c}/" for c in REVIEWED] + list(WORKSPACE) + [f":(exclude)snowglob/crates/{c}/tests/" for c in REVIEWED] \
+KEY_PATHS = [f"snowglob/crates/{c}/" for c in REVIEWED] + list(WORKSPACE) + list(CI) + [f":(exclude)snowglob/crates/{c}/tests/" for c in REVIEWED] \
     + [":(exclude,glob)**/*.md"]
 
 SWITCH = re.compile(r"""let\s+(?:_|[a-z_][a-z0-9_]*)\s*(?::\s*[A-Za-z]+\s*)?=\s*(?P<path>(?:\w+::)*)switch\("PK_[A-Z0-9_]+"\)"""
@@ -249,6 +252,8 @@ def changed_lines(cwd, old, new, path):
 def crate_of(path):
     if path in WORKSPACE:
         return "the workspace"
+    if path in CI or path.startswith(CI[0]):
+        return "CI"
     p = path.split("/")
     return p[2] if len(p) >= 4 and p[:2] == ["snowglob", "crates"] and p[2] in REVIEWED else None
 
@@ -643,6 +648,8 @@ def self_test():
               "#[cfg(any(test, feature = \"x\"))]\nmod either;\n#[cfg(test)]\n#[path = \"elsewhere.rs\"]\nmod moved;\n", "side")
         long = "".join(f"pub fn l{i}() {{\n    work();\n}}\n" for i in range(40))
         write("snowglob/crates/storage/src/lib.rs", long, "storage")
+        for c in ("base-edge", "base-server", "mold"):
+            write(f"snowglob/crates/{c}/src/lib.rs", "pub fn f() {\n    work();\n}\n", c)
         base = run("rev-parse", "main").strip()
         by = lambda h, b, a="MEMBER", who="r": {"user": {"login": who, "type": "User"}, "author_association": a, "body": f"Looked at it.\n\ncleared {h} against {b} by review\n"}
 
@@ -714,6 +721,19 @@ def self_test():
         case("... or made #[cfg(any(test, ...))]", "t48",
              [(dome + "lib.rs", "#[cfg(any(test, feature = \"x\"))]\nmod testwait;\nmod waits;\n", "w")], False)
         case("a #[cfg(test)] declaration taken away whole", "t49", [(dome + "lib.rs", "mod waits;\n", "w")], True)
+        for c in ("base-edge", "base-server", "mold"):
+            case(f"product code of {c}", f"w-{c}", [(f"snowglob/crates/{c}/src/lib.rs", "pub fn g() {}\n", "w")], False)
+            case("... its tests/", f"wt-{c}", [(f"snowglob/crates/{c}/tests/t.rs", "fn t() {}\n", "w")], True)
+            case("... a planted switch there", f"wp-{c}", [(f"snowglob/crates/{c}/src/lib.rs", "pub fn f() {\n    if snowglob_flake::switch(\"PK_A\").is_ok() {\n"
+                 "        panic!();\n    }\n    work();\n}\n", "w")], True)
+        for c in ("glint", "seal", "base-sched"):
+            case(f"product code of {c}, not reviewed", f"n-{c}", [(f"snowglob/crates/{c}/src/lib.rs", "pub fn g() {}\n", "w")], True)
+        for f in CI:
+            f = f + "x.yml" if f.endswith("/") else f
+            case(f"CI: {f}", "c-" + f.replace("/", "-"), [(f, "x\n", "w")], False)
+        case("CI: a comment in a workflow", "c-comment", [(".github/workflows/w.yml", "# x\n", "w")], False)
+        case("another script, not reviewed", "c-other", [("snowglob/scripts/noise.py", "x\n", "w")], True)
+        case("another place in .github", "c-gh", [(".github/dependabot.yml", "x\n", "w")], True)
         case("the declaration taken away with the module changed", "t44",
              [(dome + "testwait.rs", "pub fn wait() {}\n", "w"), (dome + "lib.rs", "mod testwait;\nmod waits;\n", "w")], False)
 
