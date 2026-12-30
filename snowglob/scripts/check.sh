@@ -211,6 +211,7 @@ controls() {
         --test server_access --test server_backtrace "${r[@]}" --exact \
         other_orders_are_late_or_unfair other_limits_hold_and_without_them_it_is_noticed a_kernel_that_writes_to_shared_pages_is_noticed \
         a_copy_beside_a_turn_ends_the_machine review3_a_copy_that_leaves_rights_to_write_through_shared_mappings_is_noticed \
+        review3_rights_left_to_waiting_processes_at_a_copy_are_noticed \
         a_store_that_waits_for_its_turn_loses_nothing_answered a_save_that_fails_at_the_stop_costs_nobody_else \
         log::without_the_door_many_crashes_fill_the_log without_the_check_a_key_makes_keys \
         without_the_record_a_crashed_session_is_noticed disk::without_the_deletion_a_fork_leaves_its_ports believing_the_name_in_a_cookie_is_noticed demo_keys_without_their_limits_are_noticed reading_a_request_two_ways_is_noticed a_front_that_does_not_wait_for_a_sign_in_is_noticed \
