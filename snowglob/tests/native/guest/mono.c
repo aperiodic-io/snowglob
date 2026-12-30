@@ -1,4 +1,8 @@
-// mono SECONDS [old|raw]: does the monotonic clock, read without a call, ever go back? In one thread, and between two (B reads after it saw A's value).
+// mono SECONDS [old|raw|pairs]: does the monotonic clock, read without a call, ever go back? In one thread, and between two (B reads after it saw A's value).
+// pairs: the counter between each two CPUs that we may run on, the threads pinned to them, so long each: threads that Linux places
+// as it likes may never be on the two whose counters differ.
+#define _GNU_SOURCE
+#include <sched.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +18,14 @@ static long torn(void){unsigned lo,hi;asm volatile("lfence\n rdtsc":"=a"(lo),"=d
 static long now(void){if(raw)return count();if(old)return torn();struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec*1000000000l+t.tv_nsec;}
 static volatile int halt;static long last,across,worst2;
 static void*other(void*x){while(!halt)__atomic_store_n(&last,now(),__ATOMIC_RELEASE);return 0;}
-int main(int c,char**a){old=c>2&&*a[2]=='o';raw=c>2&&*a[2]=='r';double s=c>1?atof(a[1]):2;pthread_t t;pthread_create(&t,0,other,0);long e=now()+(long)(s*1e9),l=0,n=0,back=0,worst=0,x=0;int k=0;
+static void pin(int cpu){cpu_set_t s;CPU_ZERO(&s);CPU_SET(cpu,&s);sched_setaffinity(0,sizeof s,&s);}
+static int to;static void*pinned(void*x){pin(to);while(!halt)__atomic_store_n(&last,count(),__ATOMIC_RELEASE);return 0;}
+static int pairs(double s){cpu_set_t all;sched_getaffinity(0,sizeof all,&all);long bad=0,worst=0,k=0;
+  for(int i=0;i<CPU_SETSIZE;i++)for(int j=0;j<CPU_SETSIZE;j++){if(i==j||!CPU_ISSET(i,&all)||!CPU_ISSET(j,&all))continue;
+    pthread_t t;halt=0;last=0;to=j;pin(i);pthread_create(&t,0,pinned,0);long n=0,back=0;
+    while(n<(long)(s*1e7)){long y=__atomic_load_n(&last,__ATOMIC_ACQUIRE),x=count();if(x<y){back++;if(y-x>worst)worst=y-x;}n++;}
+    halt=1;pthread_join(t,0);k++;if(back){bad++;printf("CPU %d after CPU %d: %ld times back; ",i,j,back);}}
+  printf("%s mono (pairs): %ld pairs of CPUs, %ld with the counter back, at most %ld cycles\n",bad?"WRONG":"ok",k,bad,worst);return bad!=0;}
+int main(int c,char**a){if(c>2&&*a[2]=='p')return pairs(c>1?atof(a[1]):0.1);old=c>2&&*a[2]=='o';raw=c>2&&*a[2]=='r';double s=c>1?atof(a[1]):2;pthread_t t;pthread_create(&t,0,other,0);long e=now()+(long)(s*1e9),l=0,n=0,back=0,worst=0,x=0;int k=0;
   while(raw?n<(long)(s*1e7):x<e){long y=__atomic_load_n(&last,__ATOMIC_ACQUIRE);x=now();if(x<l){back++;if(l-x>worst)worst=l-x;}if(x<y){across++;if(y-x>worst2)worst2=y-x;}l=x;n++;if(n%50000==0)getppid();}
   halt=1;pthread_join(t,0);const char*u=raw?"cycles":"ns";printf("%s mono%s: %ld reads, %ld times back, at most %ld %s; between threads %ld times, at most %ld %s\n",back||across?"WRONG":"ok",raw?" (counter)":"",n,back,worst,u,across,worst2,u);return back||across;}

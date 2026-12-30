@@ -632,6 +632,8 @@ struct St<M> {
     seen: Seen,
     /// Machine time and host clock when they were last equal.
     base: (u64, u64),
+    /// See `native::clock_run`.
+    clock_run: u64,
     /// The client looks for output again soon by itself, and how many events were there at the last look at them.
     quiet: bool,
     looked: usize,
@@ -790,6 +792,7 @@ impl<M: System> Smp<M> {
             quit: false,
             seen: Seen::default(),
             base,
+            clock_run: native::clock_run(),
             quiet: false,
             looked: 0,
         };
@@ -1314,7 +1317,7 @@ impl<M: System> Smp<M> {
             st.keeper = None;
         }
         // What the guest's monotonic clock shows when the host's is 0.
-        let zero = st.m.time_base().wrapping_add(st.base.0).wrapping_sub(st.base.1);
+        let zero = (st.m.time_base().wrapping_add(st.base.0).wrapping_sub(st.base.1), st.clock_run);
         let back = st.run[i].take();
         let bare = tune().early > 0 && back.is_none() && !st.park && !leave && st.run.iter().all(Option::is_none) && !st.procs.live();
         if std::mem::take(&mut st.m.on()[i].0) == GONE {

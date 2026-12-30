@@ -382,6 +382,8 @@ pub(crate) struct Go {
     pool: u64,
     /// What the guest's monotonic clock shows when `clock` is 0.
     zero: u64,
+    /// See [`clock_run`]: 0, or the run whose threads read the clock through the most that any of them read.
+    run: u64,
 }
 /// Why a lane stopped.
 pub struct Stop {
@@ -401,11 +403,11 @@ impl Go {
         self.stub.kick(self.lane)
     }
     /// Under the kernel lock: this lane will run. The commands for it must be published.
-    pub fn new(shadow: &mut Shadow, lane: usize, zero: u64) -> (Go, u64) {
+    pub fn new(shadow: &mut Shadow, lane: usize, (zero, run): (u64, u64)) -> (Go, u64) {
         let (stub, upto) = shadow.publish();
         stub.running.fetch_add(1, Relaxed);
         trace!("G {:p} {}", shadow, stub.pid);
-        (Go { stub, lane, pool: shadow.pool(), zero }, upto)
+        (Go { stub, lane, pool: shadow.pool(), zero, run }, upto)
     }
     /// Without the lock: put registers into the lane.
     pub(crate) fn load(&self, regs: &Regs) -> bool {
@@ -415,9 +417,14 @@ impl Go {
         // What the clock page counts from, in the page of lane 0. For one machine these never change while it runs, so
         // other lanes may read them now. The guest can overwrite them; nobody reads them here.
         let (t0, per) = scale();
-        for (o, v) in [(256, t0), (264, self.zero), (272, per)] {
-            // SAFETY: `ctl` never changes.
-            unsafe { (*self.stub.lanes[0].get()).ctl }.set(o, v);
+        // SAFETY: `ctl` never changes.
+        let page = unsafe { &(*self.stub.lanes[0].get()).ctl };
+        // The most that was read belongs to a run: another machine's, or an earlier one's, in the same confined process counts for nothing.
+        if page.word(280) != self.run {
+            page.set(288, 0);
+        }
+        for (o, v) in [(256, t0), (264, self.zero.wrapping_sub(skew_of(self.lane))), (272, per), (280, self.run)] {
+            page.set(o, v);
         }
         true
     }

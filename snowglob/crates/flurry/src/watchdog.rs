@@ -4,8 +4,115 @@ use super::*;
 /// Call it before other threads run: later ones need no right to start programs then.
 pub fn start() {
     clock();
+    skewed();
     fp_size();
     weigh::start();
+}
+/// Whether the cycle counters of the CPUs we may run on differ, so that a thread on one could read less than another one read just
+/// before on another. Linux takes another clock then; the guests' clock is the counter, so their threads read through the most that any
+/// of them read (vdso/amd64.c). Measured once: each pair takes turns, and each looks whether the other's last read is ahead of its own.
+pub fn skewed() -> bool {
+    static S: OnceLock<bool> = OnceLock::new();
+    *S.get_or_init(|| {
+        let (k, _) = knobs();
+        k.skew > 0 || differ(&cpus())
+    })
+}
+/// The CPUs that this process may run on, and so its lanes, pinned or not.
+fn cpus() -> Vec<usize> {
+    // SAFETY: plain system call into memory of ours.
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    if unsafe { libc::sched_getaffinity(0, std::mem::size_of_val(&set), &mut set) } != 0 {
+        return vec![];
+    }
+    (0..libc::CPU_SETSIZE as usize).filter(|c| unsafe { libc::CPU_ISSET(*c, &set) }).collect()
+}
+/// Any pair of `cpus` whose counters differ, as far as two threads that take turns can see. With many CPUs, each against the first.
+fn differ(cpus: &[usize]) -> bool {
+    let pairs: Vec<(usize, usize)> = if cpus.len() <= 8 {
+        cpus.iter().enumerate().flat_map(|(i, a)| cpus[i + 1..].iter().map(move |b| (*a, *b))).collect()
+    } else {
+        cpus[1..].iter().map(|b| (cpus[0], *b)).collect()
+    };
+    pairs.into_iter().any(|(a, b)| behind(a, b))
+}
+/// Two threads on `a` and `b` read the counter in turns, 2000 times each: whether one ever read less than the other's read before it.
+/// A CPU that gives no time for 50 ms, as a busy host may, ends the look without a finding.
+fn behind(a: usize, b: usize) -> bool {
+    let ordered = || {
+        // SAFETY: amd64 always has both; the fence keeps the read after what came before it.
+        unsafe {
+            std::arch::x86_64::_mm_lfence();
+            std::arch::x86_64::_rdtsc()
+        }
+    };
+    let (turn, last, back) = (AtomicU64::new(0), AtomicU64::new(0), std::sync::atomic::AtomicBool::new(false));
+    std::thread::scope(|s| {
+        for (me, cpu) in [(0, a), (1, b)] {
+            let (turn, last, back) = (&turn, &last, &back);
+            s.spawn(move || {
+                // SAFETY: plain system call into memory of ours.
+                unsafe {
+                    let mut c: libc::cpu_set_t = std::mem::zeroed();
+                    libc::CPU_SET(cpu, &mut c);
+                    if libc::sched_setaffinity(0, std::mem::size_of_val(&c), &c) != 0 {
+                        return;
+                    }
+                }
+                for i in 0..2000u64 {
+                    let t = Instant::now();
+                    while turn.load(Acquire) != 2 * i + me {
+                        if t.elapsed() > std::time::Duration::from_millis(50) {
+                            turn.store(u64::MAX, Release);
+                        }
+                        if turn.load(Acquire) == u64::MAX {
+                            return;
+                        }
+                        std::hint::spin_loop();
+                    }
+                    let (seen, now) = (last.load(Acquire), ordered());
+                    if now < seen {
+                        back.store(true, Relaxed);
+                    }
+                    last.store(now, Release);
+                    turn.store(2 * i + me + 1, Release);
+                }
+            });
+        }
+    });
+    back.load(Relaxed)
+}
+/// The run number for the clock page of a machine that starts: 0 where all CPUs count alike, so that a read costs nothing more; another
+/// one for each run elsewhere. PK_CLAMP=1, for measurements: the run number everywhere.
+pub(crate) fn clock_run() -> u64 {
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    let (k, _) = knobs();
+    if k.noclamp || !(skewed() || k.clamp) {
+        return 0;
+    }
+    RUNS.fetch_add(1, Relaxed) + 1
+}
+/// For tests of the hostile set. PK_SKEW=ns: lane i's clock is i times so many ns behind, as on a host whose CPUs count differently; such a
+/// host is found skewed. PK_NOCLAMP=1, the control: threads read their own counters only, as we once did.
+#[derive(Default)]
+struct Knobs {
+    skew: u64,
+    noclamp: bool,
+    clamp: bool,
+}
+fn knobs() -> (&'static Knobs, ()) {
+    static K: OnceLock<Knobs> = OnceLock::new();
+    let read = |n: &str| snowglob_flake::switch(n).ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let k = K.get_or_init(|| Knobs {
+        skew: if cfg!(feature = "hostile") { read("PK_SKEW") } else { 0 },
+        noclamp: cfg!(feature = "hostile") && read("PK_NOCLAMP") == 1,
+        clamp: read("PK_CLAMP") == 1,
+    });
+    (k, ())
+}
+/// How far lane `lane` is behind, for PK_SKEW.
+pub(super) fn skew_of(lane: usize) -> u64 {
+    knobs().0.skew.wrapping_mul(lane as u64)
 }
 /// Start a thread that we cannot do without. The host may have none for a moment; if that lasts, the server ends: what was
 /// acknowledged is on disk, and whoever started it will do so again.
