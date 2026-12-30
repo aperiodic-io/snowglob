@@ -66,7 +66,10 @@ thread_local! {
 pub struct Guest(std::marker::PhantomData<*const ()>);
 impl Guest {
     pub fn enter() -> Guest {
-        GUEST.with(|g| g.set(g.get() + 1));
+        // What a thread gave up before it ran a guest is not this guest's (review 3): a hub thread that is CPU 0 of a machine.
+        if GUEST.with(|g| g.replace(g.get() + 1)) == 0 {
+            FULL.with(|f| f.set(false));
+        }
         Guest(std::marker::PhantomData)
     }
 }

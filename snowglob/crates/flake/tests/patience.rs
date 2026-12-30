@@ -116,3 +116,19 @@ fn review3_who_wants_the_page_a_guest_waits_for_does_not_wait() {
     assert!(r && gave_up);
     assert!(waited < Duration::from_millis(500), "a thread that runs no guest waited {waited:?} for the page a guest waited for");
 }
+/// What a thread gave up before it runs a guest is not that guest's: a hub thread that read a page outside a machine, then is CPU 0
+/// of one, told a later loss of that machine as one for memory (review 3).
+#[test]
+fn a_page_given_up_before_a_guest_runs_is_not_told_to_it() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let v = cold_pages(1);
+    cold::set_most(0);
+    let refused = v[0].read().is_err();
+    cold::set_most(usize::MAX);
+    let told = {
+        let _guest = cold::Guest::enter();
+        cold::take_full()
+    };
+    assert!(refused, "at the limit, a page of an image is not read");
+    assert!(!told, "a guest was told of a page given up before it ran");
+}
