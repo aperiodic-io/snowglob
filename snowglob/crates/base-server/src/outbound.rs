@@ -70,6 +70,9 @@ impl Access {
         if texts.is_empty() {
             return Ok(None);
         }
+        if !snowglob_net::proto::session_fits(&texts) {
+            return Err("the network policies of this session and its ancestors are too large for the broker".into());
+        }
         let rules = match out.map(|o| o.rules(&texts)) {
             None => (0, None),
             // The operator took something away since; the copy has no network either, but it can be made.
@@ -1448,6 +1451,18 @@ mod tests {
             stops += stopped.len();
         }
         assert!(lost_ones > 20, "{lost_ones} {stops}");
+    }
+    /// The broker takes a session in one frame of at most 1 MiB, and ends at a larger one, for every session. Forks add their
+    /// policy to their parent's, so each may be small and all of them not.
+    #[test]
+    fn policies_that_the_broker_cannot_take_are_refused() {
+        // JSON writes each `"` of a text as two bytes.
+        let big = format!("{{\"allow\":[{}]}}", vec![r#"{"host":"a.example.com"}"#; 13_000].join(","));
+        let p = Access { texts: vec![big.clone()], files: None, rules: Mutex::new((0, None)) };
+        assert!(Access::new(None, Some(&p), None).is_ok(), "one of them fits");
+        let p = Access { texts: vec![big.clone(), big.clone(), big], files: None, rules: Mutex::new((0, None)) };
+        let e = Access::new(None, Some(&p), None).err().expect("three do not");
+        assert!(e.contains("too large"), "{e}");
     }
     #[test]
     fn records() {

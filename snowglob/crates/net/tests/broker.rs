@@ -242,6 +242,21 @@ fn all(port: u16) -> String {
     format!(r#"{{"allow":[{{"host":"*.example.com","ports":[{port}],"plain":true}}]}}"#)
 }
 
+/// A session the worker must not send: the broker cannot read it, and stops. This is why the worker checks the size first.
+#[test]
+fn a_session_larger_than_a_frame_ends_the_broker() {
+    let mut w = World::new(&op("").replace("PORT", "1"));
+    let big = format!("{{\"allow\":[]{}}}", " ".repeat(snowglob_net::proto::BODY_MAX));
+    assert!(!snowglob_net::proto::session_fits(std::slice::from_ref(&big)));
+    let mut b = Vec::new();
+    ToBroker::Session { id: 1, label: "s1".into(), policies: vec![big] }.encode(&mut b);
+    // It may hang up before all of it is written.
+    let _ = w.link.write_all(&b);
+    let mut b = [0; 64];
+    assert!(matches!(w.link.read(&mut b), Ok(0) | Err(_)), "the broker goes on");
+    let ended = w.broker.take().unwrap().join().unwrap();
+    assert!(ended.is_err(), "{ended:?}");
+}
 #[test]
 fn relays_both_ways_and_half_closes() {
     let (port, _) = serve(|mut s| {

@@ -117,6 +117,13 @@ fn frame(out: &mut Vec<u8>, kind: u8, id: u64, body: &[u8]) {
     out.extend(id.to_le_bytes());
     out.extend_from_slice(body);
 }
+/// Room for the label of a session: the worker's are a session name of at most 64 bytes and a number.
+const LABEL_ROOM: usize = 256;
+/// Whether a session with these policies goes into one frame. One that does not cannot be sent: the broker would stop at it.
+pub fn session_fits(policies: &[String]) -> bool {
+    let b = SessionBody { label: String::new(), policies: policies.to_vec() };
+    serde_json::to_vec(&b).is_ok_and(|b| b.len() + LABEL_ROOM <= BODY_MAX)
+}
 fn text(b: &[u8]) -> Result<String, Garbled> {
     String::from_utf8(b.into()).map_err(|_| Garbled)
 }
