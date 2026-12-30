@@ -1420,6 +1420,74 @@ fn a_change_without_its_base_is_refused() {
     }
 }
 
+/// What a durable commit costs, with images of what changed and with whole ones (PK_WHOLEIMAGES=1), on the same build in turns: five
+/// rounds of each, 100 acknowledged commands each, in a session with a program that holds 64 MiB. Prints the time of an answer (p50,
+/// p99) and the bytes of the log per commit, its metadata apart; checks that each answer and, after a kill, the file are right.
+/// `cargo test --release -p snowglob-base-server --features hostile --test real -- --include-ignored --exact what_a_commit_costs --nocapture`
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR; a measurement"]
+fn what_a_commit_costs() {
+    use snowglob_base_server::{session::rec, wal};
+    if tree() || !switches() {
+        return;
+    }
+    let mut table = vec![];
+    for round in 0..5 {
+        for whole in [false, true] {
+            let name = format!("cost-{round}-{}", if whole { "whole" } else { "delta" });
+            let Some(dir) = data(&name) else { return };
+            let (key, port) = (key(&dir), port());
+            let mut c = Command::new(SNOWGLOB);
+            if whole {
+                c.env("PK_WHOLEIMAGES", "1");
+            }
+            let mut s = serve_by(c, &dir, port, &key, &[]);
+            s.sh("a", "python3 -c 'import time; x = bytearray(b\"x\") * (64 << 20); open(\"/tmp/ready\", \"w\"); time.sleep(9999)' > /dev/null 2>&1 & echo");
+            s.sh("a", "for i in $(seq 200); do echo $i > /work/f$i; done; while [ ! -e /tmp/ready ]; do sleep 0.1; done");
+            // Its memory and the files are in a checkpoint or in the log before what is measured.
+            for _ in 0..3 {
+                s.sh("a", "true");
+            }
+            let before = wal::scan(&dir, |_, _| {}).unwrap();
+            let (mut times, mut want) = (vec![], String::new());
+            for i in 0..100 {
+                let t = Instant::now();
+                assert_eq!(s.sh("a", &format!("echo {i} >> /work/n; tail -1 /work/n")), format!("{i}\n"));
+                times.push(t.elapsed());
+                want += &format!("{i}\n");
+            }
+            s.0.kill().unwrap();
+            s.0.wait().unwrap();
+            let (mut all, mut meta) = (0, 0);
+            wal::scan(&dir, |end, r| {
+                if end > before && matches!(r[0], rec::IMAGE | rec::DELTA) {
+                    all += r.len();
+                    let mut d = wal::Dec(&r[1..]);
+                    let _ = (d.u(), d.u());
+                    if d.0.first() == Some(&b'C') {
+                        meta += r.len();
+                    }
+                }
+            })
+            .unwrap();
+            let s = serve(&dir, port, &key);
+            assert_eq!(s.sh("a", "cat /work/n"), want, "{name}: after a kill");
+            times.sort();
+            let ms = |d: Duration| d.as_secs_f64() * 1e3;
+            let line = format!(
+                "{name:<16} p50 {:7.2} ms  p99 {:7.2} ms  log per commit {:8.1} KB, metadata {:8.1} KB",
+                ms(times[49]),
+                ms(times[98]),
+                all as f64 / 100e3,
+                meta as f64 / 100e3
+            );
+            println!("{line}");
+            table.push(line);
+        }
+    }
+    println!("{}", table.join("\n"));
+}
+
 /// Machines that together need several times the memory there is take turns, and each gives the right answer and is told the right time.
 /// One that stood still for memory longer than 200 ms, while its command waited, says so in the server's log, once, and why: a slow answer can then be told from a slow host.
 /// Control: SNOWGLOB_NO_PAUSE=1 (some are ended). SNOWGLOB_NO_LINE=1 is part of the test: else they would wait before they begin.
