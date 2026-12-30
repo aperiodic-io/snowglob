@@ -102,12 +102,10 @@ fn run(user: Option<(u32, u32)>, closed: Option<u16>, op: &Path, state: &Path, l
     // From here on by a relative path: the new user may not be able to pass the directories above.
     std::env::set_current_dir(&dir).map_err(|e| at(&dir, e))?;
     let state = Path::new(".");
-    if let Some((u, g)) = user {
-        if root {
-            sandbox::become_user(u, g).map_err(|e| format!("cannot become user {u}: {e}"))?;
-        } else if unsafe { libc::geteuid() } != u {
-            return Err(format!("only root can start it as user {u}"));
-        }
+    // SAFETY: plain queries.
+    let now = unsafe { (libc::geteuid(), libc::getegid()) };
+    if let (Some((u, g)), true) = (user, becomes(user, root, now)?) {
+        sandbox::become_user(u, g).map_err(|e| format!("cannot become user {u}: {e}"))?;
     }
     raise_descriptor_limit();
     let _own = own(state, TAKE_OVER).map_err(|e| at(&dir, e))?;
@@ -126,9 +124,21 @@ fn run(user: Option<(u32, u32)>, closed: Option<u16>, op: &Path, state: &Path, l
     let audit = Audit::keeping(&state.join(AUDIT), op.audit).map_err(|e| at(&dir.join(AUDIT), e))?;
     let ledger = Ledger::open(&state.join("usage.json")).map_err(|e| at(&dir.join("usage.json"), e))?;
     let broker = Broker::new(op, Arc::new(System), audit, Some(ca), roots)?.counting(ledger);
-    // SAFETY: standard input is open and nothing else uses it.
+    // SAFETY: standard input is open and nothing else uses it: started without one, Rust's runtime opens /dev/null there before
+    // main (it does so for 0, 1 and 2), so no file of ours can be taken for the link; it ends as at the end of one.
     let link = UnixStream::from(unsafe { OwnedFd::from_raw_fd(0) });
     broker.run(link).map_err(|e| format!("link to the worker: {e}"))
+}
+
+/// Whether to become `user`, for one who is `now` (user and group): root does; anybody else must be that user already.
+fn becomes(user: Option<(u32, u32)>, root: bool, now: (u32, u32)) -> Result<bool, String> {
+    match user {
+        None => Ok(false),
+        Some(_) if root => Ok(true),
+        Some((u, g)) if now == (u, g) => Ok(false),
+        Some((u, g)) if now.0 == u => Err(format!("it runs as user {u} with group {}, not {g}", now.1)),
+        Some((u, _)) => Err(format!("only root can start it as user {u}")),
+    }
 }
 
 /// Make the state directory, and give it and its files to the broker's user.
@@ -178,6 +188,15 @@ fn raise_descriptor_limit() {
 mod tests {
     use super::*;
 
+    /// `--user U:G` is a promise about both: one that isn't root and is the user but not of the group is refused, not run as another.
+    #[test]
+    fn a_broker_is_both_the_user_and_the_group_it_is_given() {
+        assert_eq!(becomes(None, false, (5, 5)), Ok(false));
+        assert_eq!(becomes(Some((7, 8)), true, (0, 0)), Ok(true));
+        assert_eq!(becomes(Some((7, 8)), false, (7, 8)), Ok(false));
+        assert!(becomes(Some((7, 8)), false, (6, 8)).is_err());
+        assert!(becomes(Some((7, 8)), false, (7, 9)).is_err(), "run with group 9 for 8");
+    }
     /// With two at a time, one would overwrite what the other counted, and a crash would give a session its budget again.
     #[test]
     fn a_directory_has_one_broker() {

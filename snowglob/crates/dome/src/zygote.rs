@@ -29,7 +29,7 @@ pub fn memory_file() -> Result<RawFd, i32> {
     }
 }
 /// Start the zygote. It gets `given` on 3, 4 and 5 (the arena, the control pages and the pages of commands) and its end of the link on 6;
-/// every other descriptor of ours is closed before it runs. Returns our end of the link and its number. Call it while this process may
+/// every other descriptor of ours is closed before it runs, or it doesn't run. Returns our end of the link and its number. Call it while this process may
 /// still start a program: before it confines itself.
 pub fn spawn(given: [RawFd; 3]) -> std::io::Result<(OwnedFd, i32)> {
     let exe = crate::stub::ELF;
@@ -59,16 +59,27 @@ pub fn spawn(given: [RawFd; 3]) -> std::io::Result<(OwnedFd, i32)> {
     if started == 0 {
         // SAFETY: as above; the child ends here, in the program or in `_exit`.
         unsafe {
+            // Each step is checked: the program runs with what it is given and nothing else of ours, or not at all. A host that has no
+            // close_range (before Linux 5.9) or a filter that refuses it would otherwise give it every descriptor without CLOEXEC.
+            let fail = || libc::_exit(98);
             let mut hi = [0; 5];
             for (i, f) in fds.iter().chain([&bin.as_raw_fd()]).enumerate() {
                 hi[i] = libc::fcntl(*f, libc::F_DUPFD, 100);
+                if hi[i] < 0 {
+                    fail();
+                }
             }
             for (i, &h) in hi[..4].iter().enumerate() {
-                libc::dup2(h, 3 + i as i32);
+                if libc::dup2(h, 3 + i as i32) < 0 {
+                    fail();
+                }
             }
-            libc::fcntl(hi[4], libc::F_SETFD, libc::FD_CLOEXEC);
-            libc::syscall(libc::SYS_close_range, 7, hi[4] - 1, 0);
-            libc::syscall(libc::SYS_close_range, hi[4] + 1, u32::MAX, 0);
+            if libc::fcntl(hi[4], libc::F_SETFD, libc::FD_CLOEXEC) < 0
+                || libc::syscall(libc::SYS_close_range, 7, hi[4] - 1, 0) != 0
+                || libc::syscall(libc::SYS_close_range, hi[4] + 1, u32::MAX, 0) != 0
+            {
+                fail();
+            }
             libc::syscall(libc::SYS_execveat, hi[4], c"".as_ptr(), argv.as_ptr(), envp.as_ptr(), libc::AT_EMPTY_PATH);
             libc::_exit(99);
         }
@@ -109,6 +120,76 @@ mod tests {
         }
     }
 
+    /// What the planted filter answers for `close_range`: as a host before Linux 5.9.
+    fn no_close_range() {
+        let (enosys, ok) = (0x0005_0000 | libc::ENOSYS as u32, 0x7fff_0000);
+        let prog = [
+            libc::sock_filter { code: 0x20, jt: 0, jf: 0, k: 0 },
+            libc::sock_filter { code: 0x15, jt: 0, jf: 1, k: libc::SYS_close_range as u32 },
+            libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: enosys },
+            libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: ok },
+        ];
+        let fp = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_ptr().cast_mut() };
+        // SAFETY: the program lives across the call, which copies it.
+        unsafe {
+            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+            assert_eq!(libc::prctl(libc::PR_SET_SECCOMP, 2, &fp as *const _ as libc::c_ulong, 0, 0), 0);
+        }
+    }
+    /// The zygote gets the descriptors it is given and none else of ours, or doesn't run: on a host where a call that closes the
+    /// others fails, a descriptor of ours without CLOEXEC (a tenant's file, a key) would be the zygote's, and its children's.
+    /// In a process of its own, as the fault stays. Without the fault the same descriptor is not the zygote's either.
+    #[test]
+    fn the_zygote_gets_nothing_else_of_ours_or_does_not_run() {
+        const ALONE: &str = "SNOWGLOB_TEST_NO_CLOSE_RANGE";
+        let planted = std::env::var_os(ALONE).is_some();
+        if !planted {
+            let me = std::env::current_exe().unwrap();
+            let o = std::process::Command::new(me)
+                .args(["--exact", "zygote::tests::the_zygote_gets_nothing_else_of_ours_or_does_not_run", "--test-threads=1", "--nocapture"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success() && out.contains("1 passed"), "with the fault:\n{out}");
+        }
+        // A descriptor of ours that a program we start would keep: no CLOEXEC, and above those that the zygote's take the place of.
+        let mut p = [0; 2];
+        // SAFETY: the call fills in two numbers, which are ours; F_DUPFD makes one more without CLOEXEC.
+        let high = unsafe {
+            assert_eq!(libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            libc::fcntl(p[1], libc::F_DUPFD, 40)
+        };
+        assert!(high >= 40);
+        let ours = std::fs::read_link(format!("/proc/self/fd/{high}")).unwrap();
+        let fds = ["/dev/null"; 3].map(|p| std::fs::File::open(p).unwrap());
+        if planted {
+            no_close_range();
+        }
+        let (link, pid) = spawn(fds.each_ref().map(|f| f.as_raw_fd())).unwrap();
+        // Until it runs the program, or ends.
+        let t = std::time::Instant::now();
+        let (mut held, mut st) = (vec![], 0);
+        while t.elapsed() < std::time::Duration::from_secs(5) {
+            // SAFETY: our own child.
+            if unsafe { libc::waitpid(pid, &mut st, libc::WNOHANG) } == pid {
+                break;
+            }
+            let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap_or_default();
+            if exe.to_string_lossy().contains("memfd:stub") {
+                let fd = std::fs::read_dir(format!("/proc/{pid}/fd")).map(|d| d.flatten().collect::<Vec<_>>()).unwrap_or_default();
+                held = fd.iter().filter_map(|e| std::fs::read_link(e.path()).ok()).collect();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        drop(link);
+        // SAFETY: our own child.
+        unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+        assert!(!held.contains(&ours), "the zygote has a descriptor of ours: {held:?}");
+        // Nor its own twice.
+        assert!(held.len() <= 4, "the zygote has more than it was given: {held:?} (status {st})");
+    }
     /// A host that gives no more processes refuses the zygote with the error, and the process that asked goes on (issue 100, 7.7:
     /// a fork that failed under a low pids.max ended servers). In a process of its own, as the fault stays. The control is the same
     /// start without the fault, which works: it is the planted fault that is answered, and not another.
