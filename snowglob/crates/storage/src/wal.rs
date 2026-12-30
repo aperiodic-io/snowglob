@@ -248,8 +248,9 @@ pub trait Log: for<'a> crate::contract::Place<(), &'a [u8]> {
     fn full(&self) -> Option<String>;
     /// The server is about to end: `append` never waits any more.
     fn ending(&self);
-    /// No more than about so many bytes wait in memory for the disk, at most `BUFFER`: what a server behind a front is given is its part
-    /// of the host, and what waits is in it too.
+    /// No more than about so many bytes wait in memory for the disk, at most `BUFFER`, and the batch that is being written beside them:
+    /// about twice as many, and the largest record. What a server behind a front is given is its part of the host, and what waits is in
+    /// it too.
     fn hold_at_most(&self, _bytes: usize) {}
     /// Before `who` (a key: the server passes its number) places records: it waits while another of its own places, and while too much
     /// of what it placed is not durable yet. Its turn ends when the answer is dropped, after its records are placed.
@@ -601,7 +602,10 @@ impl Wal {
     }
     /// As `Log::hold_at_most`. At least 1 MiB, or writes would hardly ever come in batches.
     pub fn hold_at_most(&self, bytes: usize) {
+        // Under the lock of those who wait for room: one that looked at the old bound just before it waits is woken too.
+        let g = lock(&self.st);
         self.most.store(bytes.clamp(1 << 20, BUFFER), Relaxed);
+        drop(g);
         self.done.notify_all();
     }
     /// The control of a test (PK_WHOLEBUFFER=1): `BUFFER`, whatever it was given, as before.
