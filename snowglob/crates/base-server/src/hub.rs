@@ -820,7 +820,10 @@ impl Hub {
         }
         g.remove(&cell.name);
         drop(g);
-        if cell.durable {
+        // The control of a crash without its record (PK_CRASHNOREC=record) leaves the file too: without a durable record of the
+        // deletion nothing may be erased, and erasing it all the same hid the missing record from the check after a restart.
+        let planted = snowglob_flake::switch("PK_CRASHNOREC").is_ok_and(|h| h == "record");
+        if cell.durable && !planted {
             let c = cell.clone();
             self.defer(move |h| h.erase(&c));
         }

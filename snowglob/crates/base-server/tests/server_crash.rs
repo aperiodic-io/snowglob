@@ -384,6 +384,13 @@ fn without_the_record_a_crashed_session_is_noticed() {
         let mut c = std::process::Command::new(std::env::current_exe().unwrap());
         if let Some(how) = fault {
             c.env("PK_CRASHNOREC", how);
+            // Without its record a deletion shows only until the log is cut past the session: then nothing is left of it to come
+            // back. Right after a start the cut comes as soon as the sessions found are stored, often within the few ms between the
+            // crash and the kill, and the fault went unnoticed (6 of 30 runs). With the cut once a second (PK_CUTLATE) the kill
+            // comes first: 0 of 300. The plant leaves the file, too (`Hub::forget`).
+            if how == "record" {
+                c.env("PK_CUTLATE", "1");
+            }
         }
         let out = c.args(["--exact", "a_crash_without_history_is_a_deletion_delta"]).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
