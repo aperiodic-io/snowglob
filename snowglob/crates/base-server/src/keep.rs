@@ -1051,14 +1051,17 @@ mod tests {
     /// One key's share of the log's buffer is one, however many sessions it has: ten sessions of one key that write faster than the
     /// disk hold up another key's acknowledgements no more than one would. Review 3's finding on the share per session (29 December 2026).
     /// One session is measured before and after the ten, on the same disk: the bound is the disk's, not a number of milliseconds, which
-    /// a runner's disk shared with other tests didn't keep (1.24 s, 29 December 2026).
+    /// a runner's disk shared with other tests didn't keep (1.24 s, 29 December 2026). Each is the lower of two runs, as noise on a shared
+    /// disk only adds: with the higher one of one session the bound grew on a runner until the control's ten shares were within it
+    /// (30 December 2026).
     #[test]
     fn many_sessions_of_one_key_hold_up_another_key_no_more_than_one() {
         use std::time::Duration;
         let (before, _) = another_key_waits(1);
-        let (ten, flooded) = another_key_waits(10);
+        let (ten_a, flooded) = another_key_waits(10);
+        let (ten_b, _) = another_key_waits(10);
         let (after, _) = another_key_waits(1);
-        let one = before.max(after);
+        let (one, ten) = (before.min(after), ten_a.min(ten_b));
         println!("the other key's slowest acknowledgement: {ten:?} while ten sessions of one key flooded {flooded} MiB, {one:?} with one");
         assert!(flooded > 100, "the control: it flooded, {flooded} MiB");
         // Twice what one session costs, and 100 ms for the scheduler. A share for each session would cost ten.
@@ -1074,12 +1077,15 @@ mod tests {
             if fault {
                 c.env("PK_SHAREOFSESSION", "1");
             }
-            let out = c.args(["--exact", "keep::tests::many_sessions_of_one_key_hold_up_another_key_no_more_than_one"]).output().unwrap();
+            let test = "keep::tests::many_sessions_of_one_key_hold_up_another_key_no_more_than_one";
+            let out = c.args(["--exact", "--nocapture", test]).output().unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-            (out.status.success() && text.contains("1 passed"), text.contains("another key waited"))
+            let said = text.lines().find(|l| l.contains("slowest acknowledgement")).unwrap_or("no measurement").to_string();
+            ((out.status.success() && text.contains("1 passed"), text.contains("another key waited")), said)
         };
-        assert_eq!(run(false), (true, false), "without the fault");
-        assert_eq!(run(true), (false, true), "with it");
+        let (without, with) = (run(false), run(true));
+        assert_eq!(without.0, (true, false), "without the fault: {}", without.1);
+        assert_eq!(with.0, (false, true), "with it: {}", with.1);
     }
     /// A checkpoint is frozen and written later. A page that was replaced meanwhile has a new number in its file, while a state in the log
     /// may still name the old one. So the file counts only once the log is there up to the newest state: otherwise a crash leaves the
