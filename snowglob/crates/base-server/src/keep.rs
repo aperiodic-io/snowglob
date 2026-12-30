@@ -595,6 +595,9 @@ impl Files {
                 roll.push((c.sid, &*c.name, ck));
             }
         }
+        // A damaged session holds the log from where its file was stored: its files are left alone, and so is what completes them. Should
+        // the file come back, it opens with everything it was told was stored (a_damaged_session_keeps_what_the_log_has_of_it).
+        held.extend(damaged.values().map(|d| files::Held { ck: d.at, last: u64::MAX, first: d.at }));
         // Read after the sessions: whoever left them before is here.
         let keep = files::cut_at(end, held, lock(&self.gone).iter().map(|g| g.lsn).min());
         // Once the log is cut, nothing else tells that these exist, nor how new their files have to be. A disk can lose a file it has confirmed.
