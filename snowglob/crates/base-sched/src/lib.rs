@@ -3,6 +3,7 @@
 //! calls it with what it has seen. See [README.md](../README.md).
 pub mod room;
 pub mod sched;
+pub mod split;
 
 /// Lock that survives a contained panic elsewhere: the data is only reached again by code that re-validates it.
 pub(crate) fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
