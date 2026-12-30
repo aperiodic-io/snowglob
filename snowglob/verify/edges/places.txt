@@ -96,8 +96,6 @@ flurry/native.rs | 1 | from the first process, before there are guests; compared
     FP_PARTS.store(s.word(fp + 472), Relaxed);
 flurry/native.rs | 1 | in the page of commands, which the confined process maps for reading only: written by us alone, under the kernel lock, and wiped when a process starts
     self.place.as_ref().map(|p| p.commands().atomic(abi::POOL_OPEN as usize))
-flurry/native.rs | 1 | compared only: another number there makes the most that was read 0, and only the guest's own clock reads that
-        if page.word(280) != self.run {
 flurry/place.rs | 1 | proof a_word_lies_inside
     unsafe { self.one(at).read_volatile() }
 flurry/place.rs | 1 | a place that belongs to nobody, in tests

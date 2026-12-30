@@ -632,8 +632,8 @@ struct St<M> {
     seen: Seen,
     /// Machine time and host clock when they were last equal.
     base: (u64, u64),
-    /// See `native::clock_run`.
-    clock_run: u64,
+    /// The guests read the clock of the kernel, see `native::slow`.
+    slow: bool,
     /// The client looks for output again soon by itself, and how many events were there at the last look at them.
     quiet: bool,
     looked: usize,
@@ -792,7 +792,7 @@ impl<M: System> Smp<M> {
             quit: false,
             seen: Seen::default(),
             base,
-            clock_run: native::clock_run(),
+            slow: false,
             quiet: false,
             looked: 0,
         };
@@ -1297,8 +1297,14 @@ impl<M: System> Smp<M> {
             if self.hosted { &self.bells[0] } else { &self.host }.ring();
         }
     }
+    /// The machine's time goes on with the host's. Never back: where the counters of the CPUs differ (`native::skewed`), the host's clock on
+    /// this CPU may be behind what another one read before.
     fn tick(st: &mut St<M>) {
-        *st.m.icount() = st.base.0 + (clock() - st.base.1);
+        let n = st.base.0.wrapping_add(clock().wrapping_sub(native::lag()).saturating_sub(st.base.1));
+        let i = st.m.icount();
+        if n > *i || native::noclamp() {
+            *i = n;
+        }
     }
     /// Everything between taking the lock and giving it back.
     fn section(
@@ -1316,8 +1322,15 @@ impl<M: System> Smp<M> {
         if st.keeper.is_some_and(|k| k.0 == i) {
             st.keeper = None;
         }
+        // From the first time that the counters may differ, the guests read the clock of the kernel. Their counter may have been ahead of
+        // this CPU's: the machine's time takes a step forward, so that the kernel's is not behind what they read.
+        if !st.slow && native::slow() {
+            st.slow = true;
+            st.base.0 = st.base.0.wrapping_add(1_000_000);
+            Self::tick(st);
+        }
         // What the guest's monotonic clock shows when the host's is 0.
-        let zero = (st.m.time_base().wrapping_add(st.base.0).wrapping_sub(st.base.1), st.clock_run);
+        let zero = (st.m.time_base().wrapping_add(st.base.0).wrapping_sub(st.base.1), st.slow as u64);
         let back = st.run[i].take();
         let bare = tune().early > 0 && back.is_none() && !st.park && !leave && st.run.iter().all(Option::is_none) && !st.procs.live();
         if std::mem::take(&mut st.m.on()[i].0) == GONE {

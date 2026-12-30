@@ -8,17 +8,41 @@ pub fn start() {
     fp_size();
     weigh::start();
 }
-/// Whether the cycle counters of the CPUs we may run on differ, so that a thread on one could read less than another one read just
-/// before on another. Linux takes another clock then; the guests' clock is the counter, so their threads read through the most that any
-/// of them read (vdso/amd64.c). Measured once: each pair takes turns, and each looks whether the other's last read is ahead of its own.
+/// Whether the cycle counters of the CPUs differ, so that a thread on one could read less than another one read just before on another.
+/// Linux takes another clock then. Ours is the counter, so the guests then read the clock of our kernel (vdso/amd64.c), which never goes
+/// back (`Smp::tick`). Looked at once, at start, for all CPUs that this process may run on: each pair takes turns. A CPU that we run on
+/// later and did not look at (the mask grew) makes it true from then on (`here`). A look that could not be finished counts as a skew.
 pub fn skewed() -> bool {
+    *first() || SKEWED.load(Relaxed)
+}
+static SKEWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The CPUs looked at, one bit each.
+static LOOKED: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+fn first() -> &'static bool {
     static S: OnceLock<bool> = OnceLock::new();
-    *S.get_or_init(|| {
+    S.get_or_init(|| {
         let (k, _) = knobs();
-        k.skew > 0 || differ(&cpus())
+        let cpus = cpus();
+        for c in cpus.iter().filter(|c| **c < 64 * LOOKED.len()) {
+            LOOKED[c / 64].fetch_or(1 << (c % 64), Relaxed);
+        }
+        k.skew > 0 || cpus.len() > 64 * LOOKED.len() || differ(&cpus)
     })
 }
-/// The CPUs that this process may run on, and so its lanes, pinned or not.
+/// Whether the counters may differ, as far as the CPU that this thread is on now can tell: also if it was never looked at.
+pub(crate) fn here() -> bool {
+    if skewed() {
+        return true;
+    }
+    // SAFETY: plain call.
+    let c = unsafe { libc::sched_getcpu() };
+    let known = usize::try_from(c).is_ok_and(|c| c < 64 * LOOKED.len() && LOOKED[c / 64].load(Relaxed) & 1 << (c % 64) != 0);
+    if !known {
+        SKEWED.store(true, Relaxed);
+    }
+    !known
+}
+/// The CPUs that this process may run on.
 fn cpus() -> Vec<usize> {
     // SAFETY: plain system call into memory of ours.
     let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
@@ -27,17 +51,29 @@ fn cpus() -> Vec<usize> {
     }
     (0..libc::CPU_SETSIZE as usize).filter(|c| unsafe { libc::CPU_ISSET(*c, &set) }).collect()
 }
-/// Any pair of `cpus` whose counters differ, as far as two threads that take turns can see. With many CPUs, each against the first.
+/// Whether any pair of `cpus` has counters that differ. All pairs, in rounds in which each CPU is in one pair: n - 1 rounds for n CPUs.
 fn differ(cpus: &[usize]) -> bool {
-    let pairs: Vec<(usize, usize)> = if cpus.len() <= 8 {
-        cpus.iter().enumerate().flat_map(|(i, a)| cpus[i + 1..].iter().map(move |b| (*a, *b))).collect()
-    } else {
-        cpus[1..].iter().map(|b| (cpus[0], *b)).collect()
-    };
-    pairs.into_iter().any(|(a, b)| behind(a, b))
+    let mut c: Vec<Option<usize>> = cpus.iter().copied().map(Some).collect();
+    if c.len() % 2 == 1 {
+        c.push(None);
+    }
+    let n = c.len();
+    for _ in 1..n {
+        let pairs: Vec<(usize, usize)> = (0..n / 2).filter_map(|k| Some((c[k]?, c[n - 1 - k]?))).collect();
+        let bad = std::thread::scope(|s| {
+            let each: Vec<_> = pairs.iter().map(|(a, b)| s.spawn(move || behind(*a, *b))).collect();
+            each.into_iter().any(|t| t.join().unwrap_or(true))
+        });
+        if bad {
+            return true;
+        }
+        // The next round: all but the first move one place on.
+        c[1..].rotate_right(1);
+    }
+    false
 }
 /// Two threads on `a` and `b` read the counter in turns, 2000 times each: whether one ever read less than the other's read before it.
-/// A CPU that gives no time for 50 ms, as a busy host may, ends the look without a finding.
+/// A look that could not be finished, because a thread may not run on its CPU or got no time for 50 ms, says nothing: true.
 fn behind(a: usize, b: usize) -> bool {
     let ordered = || {
         // SAFETY: amd64 always has both; the fence keeps the read after what came before it.
@@ -46,29 +82,34 @@ fn behind(a: usize, b: usize) -> bool {
             std::arch::x86_64::_rdtsc()
         }
     };
+    const GAVE_UP: u64 = u64::MAX;
     let (turn, last, back) = (AtomicU64::new(0), AtomicU64::new(0), std::sync::atomic::AtomicBool::new(false));
     std::thread::scope(|s| {
         for (me, cpu) in [(0, a), (1, b)] {
             let (turn, last, back) = (&turn, &last, &back);
             s.spawn(move || {
                 // SAFETY: plain system call into memory of ours.
-                unsafe {
+                let pinned = unsafe {
                     let mut c: libc::cpu_set_t = std::mem::zeroed();
                     libc::CPU_SET(cpu, &mut c);
-                    if libc::sched_setaffinity(0, std::mem::size_of_val(&c), &c) != 0 {
-                        return;
-                    }
+                    libc::sched_setaffinity(0, std::mem::size_of_val(&c), &c) == 0
+                };
+                if !pinned {
+                    turn.store(GAVE_UP, Release);
+                    return;
                 }
                 for i in 0..2000u64 {
                     let t = Instant::now();
-                    while turn.load(Acquire) != 2 * i + me {
-                        if t.elapsed() > std::time::Duration::from_millis(50) {
-                            turn.store(u64::MAX, Release);
+                    loop {
+                        match turn.load(Acquire) {
+                            GAVE_UP => return,
+                            n if n == 2 * i + me => break,
+                            _ if t.elapsed() > std::time::Duration::from_millis(50) => {
+                                turn.store(GAVE_UP, Release);
+                                return;
+                            }
+                            _ => std::hint::spin_loop(),
                         }
-                        if turn.load(Acquire) == u64::MAX {
-                            return;
-                        }
-                        std::hint::spin_loop();
                     }
                     let (seen, now) = (last.load(Acquire), ordered());
                     if now < seen {
@@ -80,20 +121,11 @@ fn behind(a: usize, b: usize) -> bool {
             });
         }
     });
-    back.load(Relaxed)
+    back.load(Relaxed) || turn.load(Relaxed) == GAVE_UP
 }
-/// The run number for the clock page of a machine that starts: 0 where all CPUs count alike, so that a read costs nothing more; another
-/// one for each run elsewhere. PK_CLAMP=1, for measurements: the run number everywhere.
-pub(crate) fn clock_run() -> u64 {
-    static RUNS: AtomicU64 = AtomicU64::new(0);
-    let (k, _) = knobs();
-    if k.noclamp || !(skewed() || k.clamp) {
-        return 0;
-    }
-    RUNS.fetch_add(1, Relaxed) + 1
-}
-/// For tests of the hostile set. PK_SKEW=ns: lane i's clock is i times so many ns behind, as on a host whose CPUs count differently; such a
-/// host is found skewed. PK_NOCLAMP=1, the control: threads read their own counters only, as we once did.
+/// For tests of the hostile set. PK_SKEW=ns: lane i's clock, and our kernel's on CPU i, are i times so many ns behind, as on a host whose
+/// CPUs count differently; such a host is found skewed. PK_NOCLAMP=1, the control: the guests read the counter and our kernel takes the
+/// time as it comes, as we once did. PK_CLAMP=1, in any build, for measurements: as if the host were skewed.
 #[derive(Default)]
 struct Knobs {
     skew: u64,
@@ -110,7 +142,24 @@ fn knobs() -> (&'static Knobs, ()) {
     });
     (k, ())
 }
-/// How far lane `lane` is behind, for PK_SKEW.
+/// The control, PK_NOCLAMP=1.
+pub(crate) fn noclamp() -> bool {
+    knobs().0.noclamp
+}
+/// Whether the guests read our kernel's clock.
+pub(crate) fn slow() -> bool {
+    let (k, _) = knobs();
+    !k.noclamp && (k.clamp || here())
+}
+/// How far the CPU that this thread is on is behind, for PK_SKEW.
+pub(crate) fn lag() -> u64 {
+    if knobs().0.skew == 0 {
+        return 0;
+    }
+    // SAFETY: plain call.
+    skew_of(usize::try_from(unsafe { libc::sched_getcpu() }).unwrap_or(0))
+}
+/// How far lane or CPU `lane` is behind, for PK_SKEW.
 pub(super) fn skew_of(lane: usize) -> u64 {
     knobs().0.skew.wrapping_mul(lane as u64)
 }

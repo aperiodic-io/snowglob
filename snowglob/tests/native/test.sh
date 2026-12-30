@@ -154,7 +154,7 @@ control) t 2 "control, freed frames back to the host at once" env PK_TRIM=1 PK_N
     t 2 "control, copies without stopping, at rest and not" env PK_TORN=1 $PK rest $R snap
     t 2 "control, machines that wake every second" env PK_HOLD=0 $PK rest $R ticks
     t 2 "control, the clock read as our vDSO once did: counter first, then the time that belongs to it" $PK rest $R clock old
-    t 2 "control, CPUs whose counters differ, each thread with its own as we once did" env PK_SKEW=50 PK_NOCLAMP=1 $PK rest $R clock
+    t 2 "control, CPUs whose counters differ, each thread with its own counter as we once did" env PK_SKEW=50 PK_NOCLAMP=1 $PK rest $R clock
     h "control, free memory is kept" env PK_NOTRIM=1 $PK grow $R
     t 2 "control, freed frames used at once" env PK_NOLIMBO=1 $PK run $R 4 -- evil unmap
     t 2 "control, a page of a file that moved is kept, and its frame is another file's" env PK_KEEPSTALE=1 $PK run $R 2 -- punch 2000 file
@@ -188,7 +188,7 @@ control) t 2 "control, freed frames back to the host at once" env PK_TRIM=1 PK_N
 machines) for w in timers gone ticks snap early busy clock; do o=$(t 0 "machines that rest without threads: $w" $PK rest $R $w); echo "$o"; case $o in pass*) ;; *) bad=1
       # Order between two threads is all this asks, no number of ns. If it fails, was it us or this host? Its own clock, read by the same program, and the counter that we read.
       [ $w = clock ] && { echo "      this host: $($R/usr/local/bin/mono 2); $($R/usr/local/bin/mono 2 raw); $($R/usr/local/bin/mono 0.1 pairs); its clock is $(cat /sys/devices/system/clocksource/clocksource0/current_clocksource)"; };; esac; done
-    # A host whose CPUs count differently, as one of CI's once did: the threads of a machine read through the most that any of them read.
+    # A host whose CPUs count differently, as one of CI's once did: the guests read the clock of our kernel, which never goes back.
     t 0 "machines that rest without threads: the clock where CPUs count differently" env PK_SKEW=50 $PK rest $R clock
     # A thread that was woken and does not run yet is no thread for the next one; and machines that compute may have all threads there are. Both waited for ever once.
     for e in PK_DROWSY=600 PK_CREW=1 PK_CREW=2; do t 0 "machines that compute leave room for others, $e" env $e $PK rest $R busy; done
