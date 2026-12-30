@@ -872,6 +872,16 @@ impl Mmu for Space<'_> {
                 if v.shared() {
                     return self.shared_write(&v, va);
                 }
+                // The control of abi.rs's `a_chain_of_changes_is_the_machine` (PK_WRITEINPLACE=1): a page that is there is written where
+                // it is, also if a copy has it too. Not the page of zeroes, which all
+                // share: written, everything would break, and nothing would be shown.
+                if in_place() {
+                    if let Ok(Some((p, _))) =
+                        self.mm.pages.read(idx, false).map(|r| r.filter(|r| snowglob_flake::frame_of(r.0) != zero_page().index()))
+                    {
+                        return Some(host(p, true, &v));
+                    }
+                }
                 let r = self.mm.pages.write(idx, self.max_own);
                 let ptr = match self.there(r)? {
                     Write::Moved(p) | Write::Own(p) => p,
@@ -927,6 +937,11 @@ impl Mmu for Space<'_> {
     }
 }
 
+/// PK_WRITEINPLACE=1: see `translate`.
+fn in_place() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::slots::fault("PK_WRITEINPLACE"))
+}
 /// The control of a test (PK_MREMAPPAST=1): a mapping may reach past offset 2^63, as before `mremap` and `insert` looked.
 fn past_the_last_offset() -> bool {
     static PAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

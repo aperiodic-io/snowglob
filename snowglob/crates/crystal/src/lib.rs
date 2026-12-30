@@ -658,10 +658,22 @@ impl Machine {
     /// template this machine was cloned from) the cost follows what changed since.
     pub fn encode(&self, base: Option<&Machine>, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
         self.tlb.share();
-        codec::encode(self, base, out, sink)
+        codec::encode(self, codec::Base::Template(base), out, sink)
     }
     /// Inverse of `encode` with the same `base`. `None` for corrupt input.
     pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> Option<Machine> {
-        codec::decode(base, inp, src)
+        codec::decode(codec::Base::Template(base), inp, src)
+    }
+    /// Serialize what changed since `last`: a copy of this machine as it was stored the time before, made with `clone`, which takes the
+    /// write rights of its processes. So nothing written since lies in a frame that `last` holds, and a page in the same frame there is
+    /// unchanged. Pages that didn't change go to `sink` only where a process's memory can't be compared with the one before.
+    pub fn encode_since(&self, last: &Machine, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
+        self.tlb.share();
+        codec::encode(self, codec::Base::Last(last), out, sink)
+    }
+    /// Inverse of `encode_since`: `last` is what was read back from the commit before. `None` for corrupt input, and for changes to
+    /// another state than `last` where that shows.
+    pub fn decode_since(last: &Machine, inp: &[u8], src: &mut dyn PageSource) -> Option<Machine> {
+        codec::decode(codec::Base::Last(last), inp, src)
     }
 }

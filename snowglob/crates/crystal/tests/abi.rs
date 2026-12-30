@@ -917,6 +917,84 @@ fn delta_encoding_and_forks() {
     assert!(Machine::decode(None, &v, &mut p).is_none());
 }
 
+/// A durable commit stores only what changed since the one before (`encode_since`), and a start reads them back one after another,
+/// from a whole image. At any moment the chain is the machine: each state read back is compared with a whole image of the machine that
+/// ran on. Between two commits the program runs natively and writes the same page again (`churn`), mappings in the middle and processes
+/// come and go, a child writes what it shares with its parent, and files change, so every kind of change is made against a state that
+/// a commit holds.
+#[test]
+fn a_chain_of_changes_is_the_machine() {
+    let mut rnd = Rnd(seed());
+    let (mut chained, mut written, mut whole) = (0, 0, 0);
+    for name in ["churn", "procs", "pipes"] {
+        let Some(bin) = build(name) else { return };
+        let (mut cpu, mut m) = (cpus(), machine(&bin));
+        m.spawn(spawn(&["/t"])).unwrap();
+        // As a session from its template: the files and memory of the start are a layer of their own.
+        m.seal();
+        // What the server keeps of the commit before, and what a start has read back of it.
+        let (mut kept, mut back) = (snowglob_flake::at_rest(|| m.clone()), reload(&m));
+        let began = std::time::Instant::now();
+        while !m.processes().is_empty() {
+            assert!(began.elapsed() < 4 * PATIENCE, "{name} hangs after {chained} commits: {:?}", m.processes());
+            run_for(&mut cpu, &mut m, 20_000 + rnd.next() % 3_000_000);
+            let (mut v, mut p) = (vec![], Stored::default());
+            m.encode_since(&kept, &mut v, &mut p);
+            let n = snowglob_flake::at_rest(|| Machine::decode_since(&back, &v, &mut p)).expect("a change was refused");
+            assert!(image(&n) == image(&m), "{name}: the machine read back differs from the one that ran, after {chained} commits");
+            (written, whole) = (written + p.0.len(), whole + image_pages(&m));
+            (kept, back, chained) = (snowglob_flake::at_rest(|| m.clone()), n, chained + 1);
+        }
+    }
+    println!("{chained} commits, {written} pages written of {whole} that a whole image would write");
+    assert!(chained > 20, "over too soon to say anything");
+    assert!(written * 4 < whole, "the changes were hardly smaller than whole images");
+}
+/// Pages as a disk has them: their bytes at the moment they were given, not the frame, which the machine goes on using.
+#[derive(Default)]
+struct Stored(Vec<snowglob_flake::Frame>);
+impl snowglob_fs::PageSink for Stored {
+    fn page(&mut self, f: &snowglob_flake::Frame) -> u64 {
+        self.0.push(snowglob_flake::Frame::from_slice(f.bytes()));
+        self.0.len() as u64 - 1
+    }
+}
+impl snowglob_fs::PageSource for Stored {
+    fn page(&mut self, id: u64) -> Option<snowglob_flake::Frame> {
+        self.0.get(id as usize).cloned()
+    }
+}
+/// Pages that a whole image of the machine writes.
+fn image_pages(m: &Machine) -> usize {
+    let mut p = Pages::default();
+    m.encode(None, &mut vec![], &mut p);
+    p.0.len()
+}
+/// The controls of the test above: a change that the comparison with the state before forgets (PK_DELTALOSE=1), and a kernel that lets
+/// the processes write in place to pages that are shared (PK_WRITEINPLACE=1), and so into frames that the commit before holds: either
+/// way, a state read back is another one.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_chain_that_misses_a_change_is_noticed() {
+    let run = |fault: Option<&str>| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if let Some(f) = fault {
+            c.env(f, "1");
+        }
+        let out = c.args(["--exact", "a_chain_of_changes_is_the_machine"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{fault:?}: {}", text.lines().find(|l| l.contains("panicked at") || l.contains("test result")).unwrap_or(""));
+        (
+            out.status.success() && text.contains("1 passed"),
+            text.contains("differs from the one that ran") || text.contains("a change was refused"),
+        )
+    };
+    assert_eq!(run(None), (true, false), "without a fault");
+    for f in ["PK_DELTALOSE", "PK_WRITEINPLACE"] {
+        assert_eq!(run(Some(f)), (false, true), "with {f}");
+    }
+}
+
 /// Where the files end in a snapshot. Before them: the format's name, one byte, and their length, as numbers in groups of 7 bits.
 fn files_end(v: &[u8]) -> usize {
     let mut at = 0;

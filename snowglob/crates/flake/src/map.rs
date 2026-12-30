@@ -367,6 +367,10 @@ impl PageMap {
             diff(self.delta.view(), old.delta.view(), top, 0, &mut out);
         }
         out.retain(|&i| self.get(i).map(Frame::index) != old.get(i).map(Frame::index));
+        // The control of abi.rs's `a_chain_of_changes_is_the_machine` (PK_DELTALOSE=1): one change is forgotten.
+        if crate::switch("PK_DELTALOSE").is_ok() && out.len() > 1 {
+            out.remove(out.len() / 2);
+        }
         Some(out)
     }
 

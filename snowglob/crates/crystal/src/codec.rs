@@ -101,20 +101,47 @@ codec!(enum Event { 0 => Output { pid, fd, data }, 1 => Exit { pid, status, cwd 
     4 => Accepted { conn }, 5 => ConnData { conn, data }, 6 => ConnClosed { conn }, 7 => Sync, 8 => Dial { conn, addr },
     9 => Datagram { id, to, data }, 10 => ConnGone { conn } });
 
-pub fn encode(m: &Machine, base: Option<&Machine>, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
+/// What an encoding is made against.
+#[derive(Clone, Copy)]
+pub enum Base<'a> {
+    /// The sealed template that the machine was cloned from, or nothing: what is the same as there isn't written.
+    Template(Option<&'a Machine>),
+    /// The state of the commit before: what didn't change since isn't written. Each process's memory is made against the one in the same
+    /// slot there, and the reader has to keep the slots as they were.
+    Last(&'a Machine),
+}
+/// The format of an encoding against the last commit: a reader that doesn't know it refuses it as another layout.
+const LAST: u64 = MAGIC + 0x100;
+
+pub fn encode(m: &Machine, base: Base, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
+    let (magic, against) = match base {
+        Base::Template(t) => (MAGIC, t),
+        Base::Last(l) => (LAST, Some(l)),
+    };
     let mut fs = Vec::new();
-    m.fs.encode_pages(base.map(|b| &b.fs), &mut fs, sink);
+    m.fs.encode_pages(against.map(|b| &b.fs), &mut fs, sink);
     let mut w = W { out, sink };
-    MAGIC.enc(&mut w);
-    base.is_some().enc(&mut w);
+    magic.enc(&mut w);
+    against.is_some().enc(&mut w);
     fs.len().enc(&mut w);
     w.out.extend_from_slice(&fs);
     let (slots, free) = m.mms.raw();
+    let before: Vec<Option<&Mm>> = match base {
+        Base::Last(l) => l.mms.raw().0.collect(),
+        Base::Template(_) => vec![],
+    };
     slots.len().enc(&mut w);
-    for s in slots {
+    for (i, s) in slots.enumerate() {
         s.is_some().enc(&mut w);
         if let Some(mm) = s {
-            mm.enc(base.filter(|_| mm.origin != 0).and_then(|b| b.mms.get(mm.origin - 1)), &mut w);
+            match base {
+                Base::Template(t) => mm.enc(t.filter(|_| mm.origin != 0).and_then(|b| b.mms.get(mm.origin - 1)), &mut w),
+                Base::Last(_) => {
+                    let was = before.get(i).copied().flatten();
+                    was.is_some().enc(&mut w);
+                    mm.enc(was, &mut w);
+                }
+            }
         }
     }
     free.enc(&mut w);
@@ -122,22 +149,34 @@ pub fn encode(m: &Machine, base: Option<&Machine>, out: &mut Vec<u8>, sink: &mut
     fields!(put);
 }
 
-pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> Option<Machine> {
+pub fn decode(base: Base, inp: &[u8], src: &mut dyn PageSource) -> Option<Machine> {
+    let (magic, against) = match base {
+        Base::Template(t) => (MAGIC, t),
+        Base::Last(l) => (LAST, Some(l)),
+    };
     let mut r = R { inp, src };
-    if u64::dec(&mut r)? != MAGIC || bool::dec(&mut r)? != base.is_some() {
+    if u64::dec(&mut r)? != magic || bool::dec(&mut r)? != against.is_some() {
         return None;
     }
     let n = usize::dec(&mut r)?;
-    let fs = Fs::decode_pages(base.map(|b| &b.fs), r.inp.get(..n)?, r.src)?;
+    let fs = Fs::decode_pages(against.map(|b| &b.fs), r.inp.get(..n)?, r.src)?;
     r.inp = &r.inp[n..];
     let n = usize::dec(&mut r)?;
     if n > r.inp.len() {
         return None;
     }
     let mut slots = Vec::new();
-    for _ in 0..n {
+    for i in 0..n {
         let have = bool::dec(&mut r)?;
-        slots.push(if have { Some(Mm::dec(|o| base?.mms.get(o.checked_sub(1)?).cloned(), &mut r)?) } else { None });
+        slots.push(match (have, base) {
+            (false, _) => None,
+            (true, Base::Template(t)) => Some(Mm::dec(|o| t?.mms.get(o.checked_sub(1)?).cloned(), &mut r)?),
+            (true, Base::Last(l)) => {
+                // Against the same slot of the last commit, which must be there.
+                let was = if bool::dec(&mut r)? { Some(l.mms.get(u32::try_from(i).ok()?)?.clone()) } else { None };
+                Some(Mm::dec(|_| was.clone(), &mut r)?)
+            }
+        });
     }
     let mms = crate::util::Table::from_raw(slots, Codec::dec(&mut r)?)?;
     let mem_used = mms.iter().map(|m: (u32, &Mm)| m.1.charged).sum();
