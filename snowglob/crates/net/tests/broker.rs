@@ -28,6 +28,8 @@ const KEY: &str = "sk-very-secret-0123456789";
 struct Fake {
     answers: Mutex<HashMap<String, Vec<Vec<IpAddr>>>>,
     asked: AtomicUsize,
+    /// Lookups of names that begin with "slow." wait while this is set.
+    slow: AtomicBool,
 }
 impl Fake {
     fn set(&self, name: &str, answers: &[&[&str]]) {
@@ -38,6 +40,9 @@ impl Fake {
 impl Resolver for Fake {
     fn lookup(&self, name: &str) -> std::io::Result<Vec<IpAddr>> {
         self.asked.fetch_add(1, SeqCst);
+        while name.starts_with("slow.") && self.slow.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let mut m = self.answers.lock().unwrap();
         let l = m.get_mut(name).ok_or(ErrorKind::NotFound)?;
         Ok(if l.len() > 1 { l.remove(0) } else { l[0].clone() })
@@ -617,6 +622,37 @@ fn a_repeated_connection_waits_for_the_line_it_is_counted_in() {
     };
     fast.join().unwrap();
     assert!(opened > Duration::from_secs(2), "a connection was made after {opened:?}, while no line of it was on disk");
+}
+
+/// Connections that take long to be made, as many as the broker makes at once: a session that asks for them leaves room for
+/// the others.
+#[test]
+fn a_session_does_not_take_all_dials() {
+    let (port, _) = serve(echo);
+    // Limits that an operator may set; the defaults let a session have fewer connections at once than the broker dials.
+    let wide = r#""conns":1000,"rate":1000,"burst":1000"#;
+    let mut w = World::new(&op(&format!(r#","limits":{{{wide}}},"total":{{{wide}}}"#)).replace("PORT", &port.to_string()));
+    w.dns.set("a.example.com", &[&["127.0.0.1"]]);
+    w.dns.set("slow.example.com", &[&["127.0.0.1"]]);
+    w.dns.slow.store(true, SeqCst);
+    let p = all(port).replacen('{', &format!(r#"{{"limits":{{{wide}}},"#), 1);
+    (1..=2).for_each(|i| w.session(i, &p));
+    let slow: Vec<u64> = (0..256).map(|_| (w.next, w.next += 1).0).collect();
+    slow.iter().for_each(|&conn| w.send(ToBroker::Open { conn, session: 1, host: "slow.example.com".into(), port }));
+    let other = (w.next, w.next += 1).0;
+    w.send(ToBroker::Open { conn: other, session: 2, host: "a.example.com".into(), port });
+    let mut opened = HashMap::new();
+    while opened.len() < 257 {
+        if let ToWorker::Opened { conn, errno, .. } = w.recv() {
+            opened.insert(conn, errno);
+            if conn == other {
+                w.dns.slow.store(false, SeqCst);
+            }
+        }
+    }
+    assert_eq!(opened[&other], 0, "the other session is refused");
+    let refused = slow.iter().filter(|c| opened[c] != 0).count();
+    assert!(refused > 0 && refused < 256, "{refused} of the slow ones refused");
 }
 
 #[test]

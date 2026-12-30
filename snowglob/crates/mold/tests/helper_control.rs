@@ -211,3 +211,15 @@ fn forge(p: &mut [u8; 4096], first: &[u8; 8]) {
     p[0..8].copy_from_slice(first);
     p[32..40].copy_from_slice(&(new ^ old ^ w4).to_le_bytes());
 }
+
+/// With the checks gone, one place named for many pages is taken: a page file of a few pages stands for ten thousand, all read
+/// into memory. `pages_that_share_a_place_are_refused` is the test that must notice.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "needs --features hostile: a control, which opens snowglob_flake::switch")]
+fn pages_that_share_a_place_are_taken() {
+    let (mut a, dir) = pack("shared-places");
+    let first = a.pages[0];
+    a.pages.extend(std::iter::repeat_n(first, 10_000));
+    assert!(remote::adopt(Reply::Image(a), &bounds(), &dir, NONCE).is_ok(), "with no check the shared places are taken");
+    std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+}
