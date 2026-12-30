@@ -574,6 +574,36 @@ fn a_slow_disk_holds_up_only_new_connections() {
     assert!(matches!(w.about(new), ToWorker::Opened { errno: 0, .. }), "the new one is made once the disk is done");
 }
 
+/// A second connection to the same place, whose note only counts into the line of the first: it is not made before that line is on
+/// disk either. Before, the first held the log until its line was sure; now it lets go first, and the second must still wait.
+#[test]
+fn a_repeated_connection_waits_for_the_line_it_is_counted_in() {
+    let (port, _) = serve(echo);
+    let mut w = World::new(&op("").replace("PORT", &port.to_string()));
+    w.dns.set("b.example.com", &[&["127.0.0.1"]]);
+    w.session(1, &all(port));
+    w.slow_disk.store(true, SeqCst);
+    let first = (w.next, w.next += 1).0;
+    w.send(ToBroker::Open { conn: first, session: 1, host: "b.example.com".into(), port });
+    std::thread::sleep(Duration::from_millis(300));
+    let second = (w.next, w.next += 1).0;
+    w.send(ToBroker::Open { conn: second, session: 1, host: "b.example.com".into(), port });
+    let slow = w.slow_disk.clone();
+    let t = Instant::now();
+    let fast = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        slow.store(false, SeqCst);
+    });
+    let opened = loop {
+        match w.recv() {
+            ToWorker::Opened { conn, errno: 0 } if conn == first || conn == second => break t.elapsed(),
+            _ => {}
+        }
+    };
+    fast.join().unwrap();
+    assert!(opened > Duration::from_secs(2), "a connection was made after {opened:?}, while no line of it was on disk");
+}
+
 #[test]
 fn byte_limits_cut_the_connection_and_stay() {
     let ended = Arc::new(Mutex::new(vec![]));
