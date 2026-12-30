@@ -299,3 +299,15 @@ pub fn clock() -> u64 {
     let (t0, per) = scale();
     ((tsc().wrapping_sub(t0) as u128 * per as u128) >> 32) as u64
 }
+
+#[cfg(test)]
+mod tests {
+    /// A look at two CPUs that could not be finished (one of them may not be used, or gave no time for 50 ms, as on a busy host) says
+    /// nothing of their counters: it must count as skewed, else the guests' clock takes the fast path on the very host that may be skewed.
+    #[test]
+    fn a_look_that_was_not_finished_counts_as_skewed() {
+        // No process may run on this CPU, so the second thread never takes its turn.
+        let none = libc::CPU_SETSIZE as usize - 1;
+        assert!(super::behind(0, none), "a look at CPU 0 and {none} that never took place found the counters alike");
+    }
+}
