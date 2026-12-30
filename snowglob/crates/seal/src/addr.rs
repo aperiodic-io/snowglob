@@ -265,6 +265,8 @@ mod tests {
             "2606:4700::5efe:169.254.169.254",
             "2001:4860::200:5efe:a9fe:a9fe",
             "2001:0:102:304::5601:5601",
+            // The NAT64 prefix for local use (RFC 8215), which a translator of this network takes to IPv4 as it does 64:ff9b::/96.
+            "64:ff9b:1::a9fe:a9fe",
         ] {
             assert!(!g.allows(ip(s), 80, &[]), "{s}");
         }
