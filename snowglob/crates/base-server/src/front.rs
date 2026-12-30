@@ -442,6 +442,8 @@ pub fn run(
     let cap = memory_arg(&args, "--tenant-mib").map_or(room.total.map_or(u64::MAX, |t| t / 2).min(8 << 20), |m| m.saturating_mul(1 << 10));
     if let Some(lax) = sandbox {
         confine_front(&root, lax)?;
+    } else {
+        crate::serve::reap_children();
     }
     snowglob_glint::hook();
     let watched = ours.try_clone()?;

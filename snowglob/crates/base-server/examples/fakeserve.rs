@@ -22,7 +22,11 @@ fn main() -> std::io::Result<()> {
     };
     // For the tests of a full share.
     let num = |n: &str| a.iter().position(|a| a == n).map_or(0, |i| a[i + 1].parse().unwrap());
-    let limits = snowglob_base_server::session::Limits { stored_mib: num("--session-stored-mib"), ..Cfg::default().limits };
+    let limits = snowglob_base_server::session::Limits {
+        stored_mib: num("--session-stored-mib"),
+        life_s: num("--max-lifetime"),
+        ..Cfg::default().limits
+    };
     let cfg = Cfg {
         limits,
         key_stored_mib: num("--key-stored-mib"),

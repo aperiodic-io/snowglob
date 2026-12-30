@@ -169,7 +169,7 @@ controls() {
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         smp::tests::without_the_catch_a_crashed_machine_ends_the_timers || rc=1
     ! has dome || cargo test "${how[@]}" -p snowglob-dome --features hostile --lib "${r[@]}" --exact \
-        walls::tests::a_lock_that_stops_at_version_3_is_noticed || rc=1
+        walls::tests::a_lock_that_stops_at_version_3_is_noticed walls::tests::a_line_that_claims_walls_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --test limit "${r[@]}" --exact writing_what_was_not_read_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --lib "${r[@]}" --exact \
         slab::bits::tests::with_the_low_cells_given_out_it_is_noticed || rc=1
@@ -179,9 +179,11 @@ controls() {
         with_dropped_events_counted_the_difference_is_noticed with_the_length_unchecked_a_short_control_message_is_noticed \
         with_a_failed_pidfd_taken_for_done_it_is_noticed with_nothing_unmapped_at_the_limit_it_is_noticed \
         a_move_without_room_is_noticed ending_the_one_that_needs_the_page_is_noticed \
-        an_answer_without_its_effect_is_noticed a_memfd_that_cannot_run_is_noticed || rc=1
+        an_answer_without_its_effect_is_noticed a_memfd_that_cannot_run_is_noticed a_wrong_word_on_hardlinks_is_noticed an_ignored_nice_limit_is_noticed capabilities_kept_after_a_drop_are_noticed || rc=1
     ! has storage || cargo test "${how[@]}" -p snowglob-storage --features hostile --lib "${r[@]}" --exact \
-        image::tests::without_the_sum_changed_files_are_read staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed || rc=1
+        image::tests::without_the_sum_changed_files_are_read staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed wal::tests::a_reserve_that_is_not_given_back_is_noticed || rc=1
+    ! has base-edge || cargo test "${how[@]}" -p snowglob-base-edge --features hostile --lib "${r[@]}" --exact \
+        front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --lib "${r[@]}" --exact \
         config::tests::without_merging_the_ranges_it_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --test registry "${r[@]}" --exact \
@@ -196,9 +198,9 @@ controls() {
         a_copy_beside_a_turn_ends_the_machine a_store_that_waits_for_its_turn_loses_nothing_answered a_save_that_fails_at_the_stop_costs_nobody_else \
         log::without_the_door_many_crashes_fill_the_log without_the_check_a_key_makes_keys \
         without_the_record_a_crashed_session_is_noticed disk::without_the_deletion_a_fork_leaves_its_ports believing_the_name_in_a_cookie_is_noticed demo_keys_without_their_limits_are_noticed reading_a_request_two_ways_is_noticed a_front_that_does_not_wait_for_a_sign_in_is_noticed \
-        disk::each::a_loss_on_a_nearly_full_disk_is_found || rc=1
+        disk::each::a_loss_on_a_nearly_full_disk_is_found a_log_that_loses_its_number_is_noticed a_console_that_says_too_much_is_noticed || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
-        outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed || rc=1
+        outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed tmpl::tests::tuning_through_a_link_is_noticed || rc=1
     local real=crates/base-server/tests/real.rs tests
     mapfile -t tests < <(grep -A1 '^#\[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA' $real | sed -n 's/^fn \([a-z0-9_]*\)(.*/\1/p')
     [ ${#tests[@]} -gt 0 ] || { echo "error: no test in $real needs the feature hostile"; rc=1; }

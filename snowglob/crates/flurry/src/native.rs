@@ -36,6 +36,8 @@ use weigh::{Account, Queue, Weight};
 
 pub const FS: usize = 4;
 pub const GS: usize = 3;
+/// Where `Regs::x` keeps rax: after a stop for a call, its number.
+pub(crate) const RAX: usize = 17;
 /// (index in `Regs::x`, offset in ucontext)
 const MAP: [(usize, usize); 17] = [
     (14, 40),
@@ -784,6 +786,11 @@ mod children;
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// `profile` sorts stops by the number of the call in rax: the index must be the one where a frame's rax goes.
+    #[test]
+    fn rax_is_where_the_frame_has_it() {
+        assert!(MAP.contains(&(RAX, 40 + 8 * libc::REG_RAX as usize)));
+    }
     /// The tests take processes from the same pool and give their places back, so they take turns.
     fn alone() -> std::sync::MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
@@ -1137,7 +1144,7 @@ mod tests {
             "the control noticed nothing: {code:?}: {said}"
         );
     }
-    /// ns per call of the helper, to compare filters: `--ignored --nocapture`.
+    /// ns per call of the helper, to compare filters, and per batch of a few: `--ignored --nocapture`.
     #[test]
     #[ignore = "a measurement"]
     fn cost_of_a_mapping() {
@@ -1162,6 +1169,20 @@ mod tests {
             }
         }
         kinds.iter().zip(best).for_each(|(k, b)| println!("{} {}", k.0, b / 1000));
+        // After a fault a batch has a few commands: what one round trip costs beside them.
+        for n in [1u64, 3, 15] {
+            let mut ns: Vec<u64> = (0..2000u64)
+                .map(|r| {
+                    let ops: Vec<Op> =
+                        (0..n).map(|i| Op([9, page(i + r % 50 * 16), 4096, 3, MAP_SHARED_FIXED_POPULATE, 3, 4096, 0])).collect();
+                    let t = clock();
+                    assert!(h.run(&ops));
+                    clock() - t
+                })
+                .collect();
+            ns.sort_unstable();
+            println!("a batch of {n} mmap: p50 {} ns", ns[ns.len() / 2]);
+        }
     }
     /// The other half of the next test: starts confined processes until somebody ends it.
     #[test]

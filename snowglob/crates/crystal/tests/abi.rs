@@ -151,6 +151,31 @@ fn pipes() {
 fn pipe_partial() {
     against_linux("pipe_partial")
 }
+/// Pages punched out of a shared file read as zeroes through every mapping of it, also in a child, while the rest of the file stays
+/// mapped. Our kernel names the pages of such a hole, as runs, since a hole that took the whole file from everybody who mapped it made
+/// a slab that gives cells back by MADV_REMOVE 88 times slower than on Linux.
+#[test]
+fn holes_are_seen_through_every_mapping() {
+    against_linux("holes")
+}
+/// The control of the test above: with the last page of each run of a hole left out of the note (PK_HOLEQUIET=1), whoever maps that
+/// page goes on reading what was there.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_hole_left_mapped_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_HOLEQUIET", "1");
+        }
+        let out = c.args(["--exact", "holes_are_seen_through_every_mapping"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{fault}: {}", text.lines().find(|l| l.contains("panicked") || l.contains("test result")).unwrap_or(""));
+        out.status.success() && text.contains("1 passed")
+    };
+    assert!(run(false), "without the fault");
+    assert!(!run(true), "with it");
+}
 /// A descriptor on its way over a socket is one holder of the file: handed out twice, a close frees the file under a
 /// process that still has it, and the next open reads through that descriptor.
 #[test]
@@ -647,11 +672,43 @@ fn caps_and_exec() {
     }
     assert_eq!((got.lines().count(), st), (include_str!("guest/caps.txt").lines().count(), 0), "{got}");
 }
+/// The control of the test above: with capabilities that a program drops kept in force (PK_CAPSKEPT=1), as before, it notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn capabilities_kept_after_a_drop_are_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_CAPSKEPT", "1");
+        }
+        let out = c.args(["--exact", "caps_and_exec"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("Linux left, snowglob right"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
 
 /// What /proc/sys/fs/protected_hardlinks says is what is done (a review): others' files can't be linked by a user, as with 1 on Linux.
 #[test]
 fn hardlinks() {
     against_linux("hardlinks")
+}
+/// The control of the test above: with the file saying 0 (PK_HARDLINKS0=1), as before, the comparison with Linux notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_wrong_word_on_hardlinks_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_HARDLINKS0", "1");
+        }
+        let out = c.args(["--exact", "hardlinks"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("\"protected_hardlinks: 0\""))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
 }
 /// RLIMIT_NICE is a promise: a process without CAP_SYS_NICE may lower its nice value as far as the limit says (a review, 28 December:
 /// it was accepted and then ignored). Spelled out, by Linux's rule, since the host's root can't raise the limit to run it there.
@@ -663,6 +720,22 @@ fn nice_limit() {
     let want = "limit 30: yes\nuser: yes\nnice -5: yes; now -5\nnice -11: EACCES; now -5\nnice -10: yes; now -10\nnice 5: yes; now 5\n\
                 limit 10: yes\nnice 11: yes; now 11\nnice 9: EACCES; now 11\nnice 10: yes; now 10\nlimit 20: EPERM\nlimit above the hard one: EPERM\n";
     assert_eq!((String::from_utf8_lossy(&vm.out).as_ref(), st), (want, 0));
+}
+/// The control of the test above: with the limit ignored (PK_NICEIGNORED=1), as before, it notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn an_ignored_nice_limit_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_NICEIGNORED", "1");
+        }
+        let out = c.args(["--exact", "nice_limit"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("nice -5: EACCES"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
 }
 
 /// The program runs itself as /exec, which the host doesn't have, so the expected output is spelled out.

@@ -17,6 +17,7 @@ use crate::follow::Seen;
 use crate::guest::Memory;
 use crate::hands::Hands;
 use crate::native::{self, clock, Go, Stop, Stub, Turn};
+use crate::profile::{self, Part};
 use crate::slots::{self, Procs};
 use crate::Regs;
 use std::cell::UnsafeCell;
@@ -1590,6 +1591,8 @@ impl<M: System> Smp<M> {
         let mut me = Me::default();
         let mut regs = Box::new(Regs::default());
         let (mut stopped, mut behind): ((Option<Stop>, bool), Behind) = ((None, false), vec![]);
+        // The kind of the last stop, while its way back is measured (`profile`).
+        let mut profiled = None;
         loop {
             let seen = self.bells[0].now();
             self.host_lock();
@@ -1618,6 +1621,13 @@ impl<M: System> Smp<M> {
             let next = if st.park && me.cur == 0 && st.run[0].is_none() {
                 st.idle &= !1;
                 Next::Park
+            } else if profile::on() {
+                let (kind, t) = (profile::kind(stopped.0.as_ref().map(Stop::why), regs.x[native::RAX]), clock());
+                let next = self.section(st, 0, &mut me, &mut regs, std::mem::take(&mut stopped), &mut behind, false);
+                profile::count(kind);
+                profile::add(kind, Part::Section, clock() - t);
+                profiled = Some(kind);
+                next
             } else {
                 self.section(st, 0, &mut me, &mut regs, std::mem::take(&mut stopped), &mut behind, false)
             };
@@ -1660,11 +1670,21 @@ impl<M: System> Smp<M> {
             self.unlock();
             self.do_wakes(wake);
             // The guest thread waits for its own process first: often it is the only one.
+            let t = profiled.map(|_| clock());
             let up = if let Next::Enter(r, _) = &next { r.go.stub.catch_up(r.upto) } else { true };
+            if let (Some(kind), Some(t)) = (profiled.take(), t) {
+                profile::add(kind, Part::CatchUp, clock() - t);
+            }
             let ok = up && if let Next::Enter(r, _) = &next { r.go.load(&regs) } else { true };
             self.settle(&mut behind);
             if let Next::Enter(r, until) = next {
+                let t = profile::on().then(clock);
                 stopped = r.enter(ok, up, until.min(end), turn, &mut regs);
+                if let Some(t) = t {
+                    let now = clock();
+                    profile::add(profile::kind(stopped.0.as_ref().map(Stop::why), regs.x[native::RAX]), Part::Enter, now - t);
+                    profile::report(now);
+                }
                 self.busy.fetch_add(clock() - now, Relaxed);
                 continue;
             }

@@ -389,9 +389,10 @@ impl Machine {
     pub fn conn_shutdown(&mut self, conn: ConnId) {
         self.host_shutdown(conn, false)
     }
-    /// The peer is gone: the guest reads EOF and its writes fail with EPIPE.
+    /// The peer is gone: the guest reads EOF and its writes fail with EPIPE. Like `conn_reset`, it changes no memory and no
+    /// address space of the machine, only a socket and who waits for it, so its pages aren't protected again (`tlb.forget`):
+    /// that cost 51 faults for each client of a Python service.
     pub fn conn_close(&mut self, conn: ConnId) {
-        self.tlb.forget();
         self.host_shutdown(conn, true)
     }
     /// Whether guests may ask for connections to the outside ([`Event::Dial`]). Off at first; then
@@ -410,7 +411,6 @@ impl Machine {
     /// The peer sent RST: the guest reads what has arrived, then gets ECONNRESET once, then end of
     /// file, or EPIPE for writes. Also ends a connection attempt.
     pub fn conn_reset(&mut self, conn: ConnId) {
-        self.tlb.forget();
         self.host_reset(conn)
     }
     pub fn listening(&self) -> Vec<u16> {

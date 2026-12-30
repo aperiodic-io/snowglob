@@ -109,6 +109,26 @@ fn the_console_is_there_only_when_asked_for() {
     }
 }
 
+/// The control of the test above: with the console served without `--console` (PK_CONSOLE=always), or a saved comparison served with
+/// the host's name in it (PK_CONSOLE=host), as before each was repaired, it notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_console_that_says_too_much_is_noticed() {
+    let run = |fault: Option<&str>, said: &str| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if let Some(f) = fault {
+            c.env("PK_CONSOLE", f);
+        }
+        let out = c.args(["--exact", "the_console_is_there_only_when_asked_for"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains(said))
+    };
+    for (f, said) in [("always", "without --console, the page"), ("host", "a saved comparison tells a stranger the host's name")] {
+        assert_eq!(run(None, said), (true, false), "without the fault");
+        assert_eq!(run(Some(f), said), (false, true), "with {f}");
+    }
+}
+
 /// The real program: without `--console` it says at the start that the console is off, and `--demo`, which shows the console to
 /// visitors, is refused without it. With `--console` neither (the control).
 #[test]
