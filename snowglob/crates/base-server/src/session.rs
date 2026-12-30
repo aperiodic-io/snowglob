@@ -585,6 +585,8 @@ pub struct Cell {
     pub away_kib: AtomicU64,
 }
 
+/// The longest line that follows the end marker of an RPC: an exit code, a space and a working directory of at most PATH_MAX.
+const END_LINE: usize = 16 + 4096;
 struct Fg {
     pid: Pid,
     /// RPC: end marker expected on stderr.
@@ -1052,7 +1054,7 @@ impl Core {
                 self.start(hub, cell, op);
             }
             if !held {
-                self.check_deadlines(hub, cell);
+                self.check_deadlines(hub, cell, slot.as_deref_mut());
             }
             if !self.forks.is_empty() {
                 std::mem::take(&mut self.forks).into_iter().for_each(|m| self.message(hub, cell, m));
@@ -1449,7 +1451,8 @@ impl Core {
             self.input(Input::Advance(want));
         }
     }
-    fn check_deadlines(&mut self, hub: &Arc<Hub>, cell: &Arc<Cell>) {
+    /// `slot` is the worker's, if it holds one.
+    fn check_deadlines(&mut self, hub: &Arc<Hub>, cell: &Arc<Cell>, slot: Option<&mut Slot>) {
         let Some(f) = &mut self.fg else {
             if self.runnable {
                 return;
@@ -1462,7 +1465,7 @@ impl Core {
         if now >= f.deadline {
             let ms = f.op.timeout.as_millis();
             if debug_timeouts() {
-                self.explain(hub, cell);
+                self.explain(hub, cell, slot);
             }
             self.input(Input::Kill { target: -pid, sig: libc::SIGKILL });
             self.end_young();
@@ -1481,8 +1484,9 @@ impl Core {
         }
     }
     /// Say what a request that ran out of time was doing. A copy of the machine is asked for its processes
-    /// and then runs on for a while, which shows if it only needed another push.
-    fn explain(&self, hub: &Arc<Hub>, cell: &Cell) {
+    /// and then runs on for a while, which shows if it only needed another push. It runs in the worker's slot, or in a free one: to
+    /// wait for one would be to wait, maybe for ever, for those of others whose time is up as well.
+    fn explain(&self, hub: &Arc<Hub>, cell: &Cell, held: Option<&mut Slot>) {
         let Some(f) = &self.fg else { return };
         let vm = &self.s.vm;
         say!(
@@ -1493,14 +1497,24 @@ impl Core {
             unix_ns().wrapping_sub(self.epoch_off).wrapping_sub(vm.now()) as i64,
             self.timer.map(|t| t.wrapping_sub(vm.now()) as i64), f.pace,
         );
-        let Some(mut slot) = hub.sched.slot(cell.template.affinity, true) else { return };
+        let mut free;
+        let slot: &mut Slot = match held {
+            Some(s) => s,
+            None => match hub.sched.slot(cell.template.affinity, false) {
+                Some(s) => {
+                    free = s;
+                    &mut free
+                }
+                None => return say!(&cell.name, "timeout", "snowglob: no worker is free to look inside {}", cell.name),
+            },
+        };
         const PS: &str = "for p in /proc/[0-9]*; do echo; tr '\\0\\n' '  ' < $p/cmdline | cut -c1-100; echo; cut -c1-160 $p/stat; done";
         for (what, first) in [("as it was", 0u64), ("2 s of running later", 2_000)] {
             let mut copy = vm.dup();
             let t = Instant::now();
             while (t.elapsed().as_millis() as u64) < first {
                 copy.apply(&Input::Advance(vm.now() + since_ns(t)));
-                if let Run::Idle { .. } = copy.run(&mut slot, SLICE, &AtomicBool::new(false)) {
+                if let Run::Idle { .. } = copy.run(slot, SLICE, &AtomicBool::new(false)) {
                     std::thread::sleep(Duration::from_millis(10));
                 }
             }
@@ -1510,7 +1524,7 @@ impl Core {
             let pid = copy.apply(&Input::Spawn { argv, env: (*self.s.env).clone(), cwd: "/".into(), user: (0, 0, vec![]), stdin: false });
             let (mut out, mut done, t) = (vec![], false, Instant::now());
             while !done && t.elapsed() < Duration::from_secs(10) {
-                copy.run(&mut slot, SLICE, &AtomicBool::new(false));
+                copy.run(slot, SLICE, &AtomicBool::new(false));
                 for e in copy.events() {
                     match e {
                         Event::Output { pid: p, data, .. } if p as i64 == pid => out.extend_from_slice(&data),
@@ -2502,15 +2516,20 @@ impl Fg {
         if let (true, Some(m)) = (err, &self.marker) {
             // Normally the marker arrives in one piece at the end of the data.
             if let Some(at) = b.windows(m.len()).position(|w| w == m) {
-                let Some(e) = b[at..].iter().position(|c| *c == b'\n') else {
-                    self.tail[1] = b;
-                    return None;
-                };
-                let line = &b[at + m.len()..at + e];
-                let sp = line.iter().position(|c| *c == b' ').unwrap_or(line.len());
-                let code = std::str::from_utf8(&line[..sp]).ok().and_then(|c| c.parse().ok()).unwrap_or(1);
-                done = Some((code, line.get(sp + 1..).unwrap_or(b"/").to_vec()));
-                b.truncate(at);
+                match b[at..].iter().position(|c| *c == b'\n') {
+                    Some(e) => {
+                        let line = &b[at + m.len()..at + e];
+                        let sp = line.iter().position(|c| *c == b' ').unwrap_or(line.len());
+                        let code = std::str::from_utf8(&line[..sp]).ok().and_then(|c| c.parse().ok()).unwrap_or(1);
+                        done = Some((code, line.get(sp + 1..).unwrap_or(b"/").to_vec()));
+                        b.truncate(at);
+                    }
+                    // The rest of the line comes with the next piece: hold back only the line, as long as it can be ours
+                    // (worker.py writes the code and the working directory); what comes before it is output now.
+                    None if b.len() - at <= m.len() + END_LINE => self.tail[1] = b.split_off(at),
+                    // Longer than any end of a call: output like the rest, within the room of the request.
+                    None => {}
+                }
             } else if let Some(at) = b.iter().rposition(|c| *c == 0).filter(|at| m.starts_with(&b[*at..])) {
                 self.tail[1] = b.split_off(at);
             }
@@ -2679,6 +2698,71 @@ impl Vm for Nothing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn rpc_fg(room: usize) -> Fg {
+        let op = Op {
+            kind: OpKind::Rpc { code: None, payload: None, env: vec![] },
+            timeout: Duration::from_secs(60),
+            t0: Instant::now(),
+            stream: false,
+            ephemeral: false,
+            reply: Arc::default(),
+        };
+        Fg {
+            pid: 1,
+            marker: Some(b"\0abcdef0123456789 ".to_vec()),
+            op,
+            call_env: vec![],
+            out: vec![],
+            tail: Default::default(),
+            stdin: vec![],
+            deadline: Instant::now(),
+            started: None,
+            summon_ns: 0,
+            icount0: 0,
+            pace: vec![],
+            kill_at: None,
+            young: 1,
+            interrupted: false,
+            room,
+            cut: false,
+        }
+    }
+    /// What an RPC writes to stderr is held back only as long as it may be the end of the call: the marker and the line our
+    /// worker writes after it. A line that begins like the marker and goes on without end is output like any other, within
+    /// --output-kib, and not kept in memory whole.
+    #[test]
+    fn a_marker_without_an_end_is_not_kept_whole() {
+        let mut f = rpc_fg(1 << 10);
+        assert!(f.output(true, b"before \0abcdef0123456789 ", 0).is_none());
+        for _ in 0..100 {
+            assert!(f.output(true, &[b'x'; 64 << 10], 0).is_none());
+        }
+        let held = f.tail[1].len();
+        assert!(held <= 8 << 10, "{held} bytes held back on stderr");
+        assert_eq!(f.out.len(), 1 << 10, "output beyond --output-kib");
+        assert!(f.cut);
+    }
+    /// The end of an RPC is found, in one piece and in two, and what came before it is output.
+    #[test]
+    fn the_end_of_a_call_is_found() {
+        let mut f = rpc_fg(1 << 10);
+        assert_eq!(f.output(true, b"oops\n\0abcdef0123456789 3 /work\n", 0), Some((3, b"/work".to_vec())));
+        assert_eq!(f.out, b"oops\n");
+        let mut f = rpc_fg(1 << 10);
+        assert!(f.output(true, b"oops\n\0abcdef0123456789 0 /tm", 0).is_none());
+        assert_eq!(f.output(true, b"p\n", 0), Some((0, b"/tmp".to_vec())));
+        assert_eq!(f.out, b"oops\n");
+    }
+    /// After a line that only began like the end, the real end is still found.
+    #[test]
+    fn the_end_after_a_false_one_is_found() {
+        let mut f = rpc_fg(1 << 10);
+        let mut fake = b"\0abcdef0123456789 ".to_vec();
+        fake.extend_from_slice(&[b'x'; 8 << 10]);
+        assert!(f.output(true, &fake, 0).is_none());
+        assert_eq!(f.output(true, b"\0abcdef0123456789 0 /\n", 0), Some((0, b"/".to_vec())));
+        assert!(f.tail[1].is_empty());
+    }
     #[test]
     fn host_clients_are_not_local_to_the_guest() {
         for (a, want) in [

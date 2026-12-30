@@ -131,6 +131,9 @@ of the server or a loss of power.** Not everything that somebody saw is acknowle
 | `acked` | as with `delta` | usually the last **1 s**, more while the store is busy, but never more than without the `fsync`: the answer is sent at once, before that state is stored |
 | `off` | everything since the server started | everything since the server started |
 
+`--store tree` is experimental: outside of the promises for 1.0, and it may be removed (`docs/STORAGE_CONTRACT.md` of the source). The server says so at the
+start; `--store files`, the default, is what is promised.
+
 `acked` is for services that are rebuilt or retried after a crash anyway, a web app, a cache, a test's database: a commit of a
 database that syncs before it answers, Postgres with its defaults, took 0.06 ms instead of 2.2 ms with `delta` (native 0.11 to 0.35 ms;
 on one host with 4 CPUs, 29 December 2026, `bench/syncs.py` in the repository). What the API answers waits for the store as with `delta`, an `exec` or `rpc`, the end of a stream and a read of a file included. Streamed output before that
@@ -287,6 +290,8 @@ itself as soon as it can write again; nobody has to restart it.
 * **A single session that can't be read** (`--store files`: its file or its template is lost, damaged or an older one; `--store tree`: its contents or its template are damaged): the server starts, the others
   work, and every request to that one is answered with 409 and the reason. Its name stays taken, so nobody gets an empty machine instead. Put the file
   or the directory back from a copy, `DELETE` the session, or start once with `--accept-loss`, which goes on with what is left of it (`--store tree`: without that session).
+  Until then, with `--store files`, the log keeps what came after the session's file, so that a file put back opens with everything it was told was stored;
+  the log can't get shorter than that meanwhile.
 * **Copies of the data directory:** stop the server first, or take a snapshot of the file system. A copy of the files one after the other while the
   server runs does not fit together, and is refused as above.
 * **A file that can't be read at the start**, because the disk or the host reports an error: the server does not start, names the file and
