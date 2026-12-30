@@ -339,7 +339,7 @@ pub enum Role {
 }
 /// Of a server that root started. It is still the owner of root's files, but the filter knows no call that changes their rights, and
 /// Landlock keeps it from opening them. The starter keeps what it has: servers need it to give their broker a user of its own.
-fn no_capabilities() -> io::Result<()> {
+pub(crate) fn no_capabilities() -> io::Result<()> {
     // The structures of version 3: a header of version and process, and twice 32 bits of effective, permitted and inheritable.
     let (head, mut data) = ([0x2008_0522u32, 0], [0u32; 6]);
     // SAFETY: both live across the calls and have the size of this version.
