@@ -116,10 +116,60 @@ pub fn apply(req: &mut snowglob_mold::PullRequest, known: &[Registry], login: Op
     let login = login.or_else(|| own?.login.clone());
     // A mirror stands in for Docker Hub only while there is no login.
     let mirror = req.net.docker_mirror.as_deref().filter(|_| login.is_none() && r.registry == "docker.io").and_then(find);
+    // The operator's own registries may be at addresses of their network; any other place a pull is sent to is judged as the
+    // internet, whoever sends it there.
+    req.net.private_origins = known.iter().filter(|k| k.host != "docker.io").map(|k| k.host.clone()).collect();
     if let Some(k) = mirror.or(own.filter(|k| k.host != "docker.io")) {
-        (req.net.allow_private, req.net.plain_http) = (true, k.plain_http);
+        req.net.plain_http = k.plain_http;
     }
     if let Some((username, password)) = login {
         req.auth = snowglob_mold::Auth::Basic { username, password };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::sync::Arc;
+
+    /// A server on this host that answers each request with `answer(port of the other)` and counts them.
+    fn serve(answer: impl Fn() -> String + Send + 'static) -> (u16, Arc<AtomicUsize>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (port, n) = (l.local_addr().unwrap().port(), Arc::new(AtomicUsize::new(0)));
+        let seen = n.clone();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                seen.fetch_add(1, Relaxed);
+                let _ = c.read(&mut [0; 4096]);
+                let _ = c.write_all(answer().as_bytes());
+            }
+        });
+        (port, n)
+    }
+    /// The operator lists a registry of their own network. That opens that registry, not every place it names: a redirect or a
+    /// token server of a registry on the list is judged as any other, so that it can't send a pull to the metadata service or to a
+    /// service of this host. A registry listed only for its login (ghcr.io with a token) would otherwise open the same.
+    #[test]
+    fn a_listed_registry_opens_itself_and_no_place_it_names() {
+        let (other, reached) = serve(|| "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".into());
+        let (port, asked) = serve(move || {
+            format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{other}/v2/\r\nContent-Length: 0\r\n\r\n")
+        });
+        let host = format!("127.0.0.1:{port}");
+        let mut req = snowglob_mold::PullRequest::new(format!("{host}/a/b:t"));
+        req.timeout = Some(std::time::Duration::from_secs(10));
+        apply(&mut req, &[Registry { host: host.clone(), login: None, plain_http: true }], None);
+        let r = snowglob_mold::pull(&req);
+        assert!(asked.load(Relaxed) > 0, "the listed registry was not asked: {:?}", r.err());
+        assert_eq!(reached.load(Relaxed), 0, "a redirect of a listed registry reached another service of this host");
+        assert!(matches!(r, Err(snowglob_mold::Error::Policy(_))), "{:?}", r.err());
+        // Its blobs may be on another host the operator listed, as a registry with its own store has it.
+        let other = Registry { host: format!("127.0.0.1:{other}"), login: None, plain_http: true };
+        apply(&mut req, &[Registry { host: host.clone(), login: None, plain_http: true }, other], None);
+        let _ = snowglob_mold::pull(&req);
+        assert!(reached.load(Relaxed) > 0, "a host that the operator listed is not reached");
     }
 }

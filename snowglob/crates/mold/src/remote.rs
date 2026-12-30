@@ -60,7 +60,7 @@ impl Job {
         let r = &self.req;
         let mut o = Out::new();
         o.bytes(REQUEST);
-        o.u32(2);
+        o.u32(3);
         o.text(&r.image);
         match &r.auth {
             crate::Auth::Anonymous => o.u8(0),
@@ -85,6 +85,8 @@ impl Job {
             None => o.bool(false),
         }
         o.opt_text(n.docker_mirror.as_deref());
+        o.u32(n.private_origins.len() as u32);
+        n.private_origins.iter().for_each(|s| o.text(s));
         match &n.roots {
             Some(l) => {
                 o.bool(true);
@@ -112,7 +114,7 @@ impl Job {
             return Err(Error::Protocol("the request for an image is not of the expected kind".into()));
         }
         match i.u32()? {
-            2 => {}
+            3 => {}
             v => return Err(Error::Protocol(format!("the request for an image is of version {v}"))),
         }
         let image = i.text(wire::MAX_TEXT)?;
@@ -137,6 +139,11 @@ impl Job {
             false => None,
         };
         let docker_mirror = i.opt_text(wire::MAX_TEXT)?;
+        let n = i.u32()? as usize;
+        if n > 64 {
+            return Err(Error::Protocol(format!("{n} registries that may be private")));
+        }
+        let private_origins = (0..n).map(|_| i.text(wire::MAX_TEXT)).collect::<Result<Vec<_>>>()?;
         let roots = match i.bool()? {
             true => {
                 let n = i.u32()? as usize;
@@ -169,6 +176,7 @@ impl Job {
         req.net.plain_http = f & 4 != 0;
         req.net.registries = registries;
         req.net.docker_mirror = docker_mirror;
+        req.net.private_origins = private_origins;
         req.net.roots = roots;
         req.platform = platform;
         req.max_bytes = max_bytes;
