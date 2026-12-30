@@ -26,7 +26,7 @@ async function send(path, opts = {}) {
     });
     const body = await res.arrayBuffer();
     emit("snowglob:online");
-    if (res.headers.get("X-Mote-Mock")) emit("snowglob:mock");
+    if (res.headers.get("X-Snowglob-Mock")) emit("snowglob:mock");
     if (!res.ok) {
       let msg = `The server answered HTTP ${res.status}.`, wait = Number(res.headers.get("Retry-After")), reply = null;
       try {

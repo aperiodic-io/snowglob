@@ -135,7 +135,7 @@ impl Http {
                 .timeout_connect(Some(Duration::from_secs(20)))
                 .timeout_recv_response(Some(Duration::from_secs(60)))
                 .timeout_per_read(Some(Duration::from_secs(60)))
-                .user_agent("mote-oci/0.1")
+                .user_agent("snowglob-oci/0.1")
                 .build();
             let inner = DefaultResolver::default();
             let (allow_private, origins) = (policy.allow_private || !guard, origins.clone());
