@@ -299,7 +299,8 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     let auth = Auth::open(cfg.data.as_deref(), o.worker.as_deref().unwrap_or("local"), o.limits)?;
     let first = auth.all().is_empty().then(|| {
         let a = auth.add("admin", true, None).0;
-        let k = auth.add("first run", false, None).0;
+        // The operator's own, for everything that a newcomer does: also templates and the console.
+        let k = auth.add_with("first run", false, true, None).0;
         (a, k)
     });
     // Otherwise nothing has changed, and a full disk must not keep the server from starting.

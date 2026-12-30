@@ -31,7 +31,7 @@ access to Docker Hub? See [Images](#images). Then, in a second terminal:
 <!-- try: first -->
 ```sh
 cd snowglob-*-x86_64-linux
-export SNOWGLOB_API_KEY=$(./snowglob keys add me | head -n 1)     # or the key that the server printed
+export SNOWGLOB_API_KEY=$(./snowglob keys manager me | head -n 1)     # or the key that the server printed
 ./snowglob exec 'uname -a; python3 --version'                 # in a machine that is thrown away
 ./snowglob exec -s demo 'echo hello > f'                      # in one named demo, which stays
 ./snowglob exec -s demo 'cat f'
@@ -101,7 +101,7 @@ commands find that directory with `--data`, as this user:
 
 <!-- try: service -->
 ```sh
-sudo -u snowglob snowglob keys add me --data /var/lib/snowglob
+sudo -u snowglob snowglob keys manager me --data /var/lib/snowglob
 ```
 
 Options go into `sudo systemctl edit snowglob`. Clear `ExecStart=` first, then give it with the options; set `MemoryMax=` for the host.
@@ -117,7 +117,7 @@ docker logs snowglob                                          # the keys, shown 
 ```
 
 The image holds the static program, its licences and SBOM, and nothing else; it runs as uid 65532. A bind-mounted
-`/data` must be writable by that user. Other commands: `docker exec snowglob snowglob keys add me --data /data`.
+`/data` must be writable by that user. Other commands: `docker exec snowglob snowglob keys manager me --data /data`.
 
 ## Machines that may reach the internet
 

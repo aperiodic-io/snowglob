@@ -310,22 +310,28 @@ pub fn keys(dir: &Path, tenant: Option<&str>, op: &str, arg: &str) -> Result<(),
     std::fs::create_dir_all(&sub).map_err(e)?;
     let a = Auth::open(Some(&sub), tenant, Limits { max_keys: 1000, ..NO_LIMITS }).map_err(e)?;
     match op {
-        "add" | "admin" => {
-            let (secret, k) = a.make(arg, op == "admin").map_err(e)?;
+        "add" | "manager" | "admin" => {
+            let (secret, k) = a.make_with(arg, op == "admin", op != "add").map_err(e)?;
             println!("{secret}\n{} for tenant {tenant}; the key is shown once", k.id);
         }
         "list" => {
             for k in a.all() {
                 let state = if k.active.load(Relaxed) { "active" } else { "revoked" };
-                let kind = if k.admin { "admin" } else { "key" };
-                println!("{}  {}...  {state:7}  {kind:5}  {}  {}", k.id, k.prefix, k.tenant, k.label);
+                let kind = if k.admin {
+                    "admin"
+                } else if k.may_manage() {
+                    "manager"
+                } else {
+                    "key"
+                };
+                println!("{}  {}...  {state:7}  {kind:7}  {}  {}", k.id, k.prefix, k.tenant, k.label);
             }
         }
         "revoke" => {
             a.all().iter().find(|k| k.id == arg).ok_or("no such key")?;
             a.revoke(arg).map_err(e)?;
         }
-        _ => return Err("operations are add, admin, list and revoke".into()),
+        _ => return Err("operations are add, manager, admin, list and revoke".into()),
     }
     Ok(())
 }

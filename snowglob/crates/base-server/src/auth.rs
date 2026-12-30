@@ -48,10 +48,14 @@ impl Auth {
         let new = self.keys.all();
         self.change(|| self.keys.keep_unstored(new))
     }
-    /// A new key that is stored. If that fails there is none.
+    /// A new key that is stored. If that fails there is none. It may manage if it is an admin key.
     pub fn make(&self, label: &str, admin: bool) -> std::io::Result<(String, Arc<Key>)> {
+        self.make_with(label, admin, admin)
+    }
+    /// The same, saying whether it may manage.
+    pub fn make_with(&self, label: &str, admin: bool, manage: bool) -> std::io::Result<(String, Arc<Key>)> {
         let mut made = None;
-        let r = self.change(|| made = Some(self.keys.add(label, admin, None)));
+        let r = self.change(|| made = Some(self.keys.add_with(label, admin, manage, None)));
         let (secret, k) = made.ok_or_else(|| std::io::Error::other("the key file can't be read"))?;
         if let Err(e) = r {
             self.keys.forget(&k.id);
