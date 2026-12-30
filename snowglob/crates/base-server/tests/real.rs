@@ -2998,3 +2998,37 @@ fn an_image_larger_than_4_gib() {
     s.sh("new-of-the-small-image", "ls -lR / > /dev/null");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `--image-in-memory-mib` keeps the files of an image above so many MiB on the disk, read when a machine first looks at them, as an image
+/// above 1 GiB always is. With many tenants, each with its own template, that is most of what an idle one holds: python:3.12-alpine has
+/// 53 MiB of files, of which a first command reads 7 to 17 (30 December 2026). The answers are the same.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn the_files_of_an_image_can_stay_on_the_disk() {
+    let Some(dir) = data("in-memory") else { return };
+    let (key, port) = (key(&dir), port());
+    let args = ["--console", "--image-in-memory-mib", "1"];
+    let mut s = serve_with(&dir, port, &key, &args);
+    let live = || {
+        let mut c = Client::new(&format!("127.0.0.1:{port}"), &key).unwrap();
+        let (st, b) = c.call("GET", "/api/console/stats", b"").unwrap();
+        let j = J::parse(&b).unwrap();
+        assert_eq!(st, 200, "{j}");
+        j.get("live_frames_kib").u64().unwrap() >> 10
+    };
+    let idle = live();
+    assert!(idle < 40, "an idle server holds {idle} MiB of frames, with the image's 53 MiB of files on the disk");
+    assert_eq!(s.sh("a", "python3 -c 'import json, sqlite3; print(json.dumps([1]))'"), "[1]\n");
+    assert_eq!(
+        s.sh("a", "sha256sum /usr/local/bin/python3.12 | cut -c1-16; wc -c < /usr/local/lib/libpython3.12.so.1.0"),
+        s.sh("b", "sha256sum /usr/local/bin/python3.12 | cut -c1-16; wc -c < /usr/local/lib/libpython3.12.so.1.0")
+    );
+    eprintln!("an idle server with the image's files on the disk: {idle} MiB of frames, {} after a command", live());
+    // After a start that reads the stored template, too.
+    s.0.kill().unwrap();
+    s.0.wait().unwrap();
+    s = serve_with(&dir, port, &key, &args);
+    let again = live();
+    assert!(again < 40, "after a start: {again} MiB of frames");
+    assert_eq!(s.sh("c", "python3 -c 'import json, sqlite3; print(json.dumps([1]))'"), "[1]\n");
+}

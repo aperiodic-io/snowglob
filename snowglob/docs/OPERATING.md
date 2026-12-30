@@ -68,6 +68,9 @@ The front splits the host among the tenants' processes (crates/base-sched/src/sp
 little may always grow up to an even part, while those that hold the most give back. A tenant whose process isn't running yet is started only if the host has room for what
 one holds at least (for `python:3.12-alpine` about 190 MiB with its spare frames); otherwise its requests get 503, "the server is short of memory for another tenant", until
 there is. With 1.5 GiB that is seven tenants at once.
+`--image-in-memory-mib N` keeps the files of an image above N MiB on the disk, read when a machine first looks at them. An idle tenant
+of python:3.12-alpine then holds 33 MiB of frames instead of 70. Not yet with `--multi`: under memory.py's attack its workers' own memory
+grows to about 100 MiB each, against 12 with the default, and three runs of five failed (30 December 2026); why is not known yet.
 Within one team `--key-memory-mib N` limits each key. All visitors of `--demo` count as one key.
 If memory runs out all the same, because something else on the host took it, Linux ends a guest's process first, and with `--multi` the largest tenant's server; the others go on. Machines that do nothing keep their
 memory: snowglob doesn't move them to the disk yet.

@@ -370,7 +370,7 @@ impl Hub {
     /// A large one is stored at once, and what is used from then on is what a start of the server would find: its pages are in that file, and
     /// in memory once somebody has looked at them.
     fn onto_disk(&self, t: Template) -> Result<Template, String> {
-        let large = cfg!(feature = "native") && t.base.is_none() && t.disk_kib > crate::image::IN_MEMORY >> 10;
+        let large = cfg!(feature = "native") && t.base.is_none() && t.disk_kib > crate::image::in_memory() >> 10;
         let Some(d) = self.dir.as_ref().filter(|_| large) else { return Ok(t) };
         let (name, p) = (t.name.clone(), template_file(d, t.id));
         self.store_file(&t).map_err(|m| format!("cannot store template {name}: {m}"))?;
@@ -656,7 +656,7 @@ impl Hub {
             return Err("no memory is left for another template".into());
         }
         // What is left, or an image could take more than all sessions may. A larger one lies on the disk, except for its beginning.
-        let on_disk = cfg!(feature = "native") && self.cfg.data.is_some() && room << 20 > crate::image::IN_MEMORY;
+        let on_disk = cfg!(feature = "native") && self.cfg.data.is_some() && room << 20 > crate::image::in_memory();
         let most = if on_disk { r.size_mib } else { room.min(r.size_mib) };
         let img = pull(&r.image, r.auth.clone(), &known, most, room, self.cfg.data.as_deref())?;
         let cwd = if img.config.workdir == "/" { "/work" } else { &img.config.workdir };
@@ -822,7 +822,7 @@ fn pulled(req: &snowglob_mold::PullRequest) -> Result<snowglob_mold::Image, snow
     let Some(dir) = dir else { return snowglob_mold::pull(req) };
     let nonce = crate::util::hex(&crate::util::random::<16>());
     let job = snowglob_mold::remote::Job::new(req.clone(), dir, nonce);
-    let bounds = snowglob_mold::remote::Bounds::of(req, crate::image::IN_MEMORY);
+    let bounds = snowglob_mold::remote::Bounds::of(req, crate::image::in_memory());
     crate::pull::fetch(job, &bounds, req.timeout)
 }
 
@@ -893,7 +893,7 @@ fn request(
         let s = std::fs::create_dir_all(d)
             .and_then(|()| crate::image::disk::Unpacked::new(d))
             .map_err(|e| format!("cannot use {}: {e}", d.display()))?;
-        req.spill = Some((Arc::new(s), crate::image::IN_MEMORY));
+        req.spill = Some((Arc::new(s), crate::image::in_memory()));
     }
     req.cache_dir = data.map(|d| d.join("blobs"));
     req.images = data.map(|d| d.join("images"));
