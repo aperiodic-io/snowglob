@@ -34,6 +34,10 @@ pub const MIN_ADDR: u64 = 0x1_0000;
 /// As on Linux everything lies near the top, or at 0x5555... for programs: AddressSanitizer keeps its shadow in between.
 pub const VDSO_VA: u64 = VA_LIMIT - 2 * PAGE;
 pub const VVAR_VA: u64 = VDSO_VA - PAGE;
+/// The page that all processes of a machine share for their clock (vdso/amd64.c): the most that any of them read.
+pub const CLOCK_VA: u64 = VVAR_VA - PAGE;
+// vdso/amd64.c has it as a number.
+const _: () = assert!(CLOCK_VA == 0x6fff_ffff_c000);
 /// `__vdso_rt_sigreturn`.
 #[cfg(not(feature = "native"))]
 pub(crate) const SIGRETURN_VA: u64 = VDSO_VA + 0x340;

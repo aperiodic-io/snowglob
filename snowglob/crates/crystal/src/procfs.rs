@@ -648,6 +648,7 @@ impl K<'_> {
             HEAP => "[heap]".into(),
             STACK => "[stack]".into(),
             VDSO if v.start == VVAR_VA => "[vvar]".into(),
+            VDSO if v.start == CLOCK_VA => "[vvar_vclock]".into(),
             VDSO => "[vdso]".into(),
             _ if v.shm != 0 => format!("/SYSV{:08x} (deleted)", self.m.shms.get(v.shm - 1).map_or(0, |s| s.key)),
             _ if v.ino != 0 => self

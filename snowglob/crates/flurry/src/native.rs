@@ -415,9 +415,25 @@ impl Go {
         // What the clock page counts from, in the page of lane 0. For one machine these never change while it runs, so
         // other lanes may read them now. The guest can overwrite them; nobody reads them here.
         let (t0, per) = scale();
-        for (o, v) in [(256, t0), (264, self.zero), (272, per)] {
-            // SAFETY: `ctl` never changes.
-            unsafe { (*self.stub.lanes[0].get()).ctl }.set(o, v);
+        // SAFETY: `ctl` never changes.
+        let page = unsafe { &(*self.stub.lanes[0].get()).ctl };
+        for (o, v) in [(256, t0), (264, self.zero), (272, per), (280, mode())] {
+            page.set(o, v);
+        }
+        // Which CPUs were measured, and their offsets: written again only when they changed.
+        let (n, known, off) = table();
+        if page.word(288) != n {
+            for (i, k) in known.iter().enumerate() {
+                page.set(512 + 8 * i, *k);
+            }
+            for (c, o) in off.iter().enumerate() {
+                page.set(1024 + 8 * c, o.load(Relaxed) as u64);
+            }
+            // PK_SKEW: how far each CPU's counter is behind, as the guest sees it; 0 in the product.
+            for c in 0..56 {
+                page.set(576 + 8 * c, lags(c));
+            }
+            page.set(288, n);
         }
         true
     }

@@ -224,6 +224,8 @@ pub struct Machine {
     /// Who of them is first. Not part of the state.
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     pub(crate) clocks: crate::queue::Clocks,
+    /// The file of the page at `CLOCK_VA`, 0 while no process maps it. Not stored: a copy finds it in a process that maps it.
+    pub(crate) clock_ino: Ino,
     /// Who asked for random bytes, if somebody wants to know; see `watch_random`. Not stored.
     /// The callers noted and the bytes they take, while the host watches.
     pub(crate) drawn: Option<(usize, Vec<crate::Drawn>)>,

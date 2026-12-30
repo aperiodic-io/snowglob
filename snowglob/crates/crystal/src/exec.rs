@@ -295,8 +295,13 @@ impl Machine {
             for (at, prot) in [(VVAR_VA, R), (VDSO_VA, R | X)] {
                 mm.insert(Vma { start: at, end: at + PAGE, ino: 0, off: 0, shm: 0, prot, flags: VDSO }, &mut self.fs)?;
             }
-            mm.show(VVAR_VA >> 12, vvar(self.wall_off));
             mm.show(VDSO_VA >> 12, vdso().clone());
+            if cfg!(feature = "native") {
+                let ino = self.clock_file()?;
+                let v = Vma { start: CLOCK_VA, end: CLOCK_VA + PAGE, ino, off: 0, shm: 0, prot: R | WR, flags: SHARED | MAYWRITE | VDSO };
+                mm.insert(v, &mut self.fs)?;
+            }
+            mm.show(VVAR_VA >> 12, vvar(self.wall_off, mm));
         }
         mm.insert(Vma { start: STACK_TOP - STACK_SIZE, end: STACK_TOP, ino: 0, off: 0, shm: 0, prot: R | WR, flags: STACK }, &mut self.fs)?;
         // Strings at the top, then the vectors below them.
@@ -368,14 +373,46 @@ impl Machine {
     }
 }
 
+impl Machine {
+    /// The file of the clock page that all processes of this machine share. The machine holds it, so that its number stays its own; a
+    /// copy that was read back finds it in a process that maps it, else makes another.
+    fn clock_file(&mut self) -> Result<Ino, Errno> {
+        if let Some(ino) = self.clock_ino() {
+            return Ok(ino);
+        }
+        let ino = self.fs.anon_inode(true)?;
+        self.fs.incref(ino);
+        if let Err(e) = self.fs.truncate(ino, PAGE) {
+            self.fs.decref(ino);
+            return Err(e);
+        }
+        self.clock_ino = ino;
+        Ok(ino)
+    }
+    pub(crate) fn clock_ino(&mut self) -> Option<Ino> {
+        if self.clock_ino == 0 {
+            let found = self.mms.iter().find_map(|(_, mm)| mm.find(CLOCK_VA).filter(|v| v.flags & VDSO != 0 && v.ino != 0).map(|v| v.ino));
+            self.clock_ino = found?;
+        }
+        Some(self.clock_ino)
+    }
+    /// Where the host sees the word that the processes share for their clock: the most that any of them read, in ns of the machine's
+    /// monotonic clock. Any process may have written anything there.
+    pub fn clock_word(&mut self) -> Option<*mut u64> {
+        let ino = self.clock_ino()?;
+        self.fs.page_ptr(ino, 0).ok().map(|p| p.cast())
+    }
+}
 /// Code every process sees; see vdso/vdso.S.
 fn vdso() -> &'static Frame {
     static PAGE: OnceLock<Frame> = OnceLock::new();
     PAGE.get_or_init(|| Frame::from_slice(crate::arch::VDSO))
 }
-/// The data page the vDSO reads: realtime minus monotonic time.
-pub fn vvar(wall_off: u64) -> Frame {
-    Frame::from_slice(&wall_off.to_le_bytes())
+/// The data page the vDSO reads: realtime minus monotonic time, and whether the page at `CLOCK_VA` is there. A process of an older
+/// copy has none.
+pub fn vvar(wall_off: u64, mm: &Mm) -> Frame {
+    let clock = mm.find(CLOCK_VA).is_some_and(|v| v.flags & VDSO != 0) as u64;
+    Frame::from_slice(&[wall_off.to_le_bytes(), clock.to_le_bytes()].concat())
 }
 
 impl K<'_> {
