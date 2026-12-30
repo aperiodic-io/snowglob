@@ -222,7 +222,8 @@ controls() {
         a_panic_behind_the_walls_prints_named_frames || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
         outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed tmpl::tests::tuning_through_a_link_is_noticed \
-        keep::tests::a_share_for_each_session_is_noticed front::tests::a_front_that_reads_the_tenants_data_is_noticed || rc=1
+        keep::tests::a_share_for_each_session_is_noticed front::tests::a_front_that_reads_the_tenants_data_is_noticed \
+        front::tests::tenants_that_are_admitted_before_their_start_are_noticed || rc=1
     local real=crates/base-server/tests/real.rs tests
     mapfile -t tests < <(grep -A1 '^#\[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA' $real | sed -n 's/^fn \([a-z0-9_]*\)(.*/\1/p')
     [ ${#tests[@]} -gt 0 ] || { echo "error: no test in $real needs the feature hostile"; rc=1; }
