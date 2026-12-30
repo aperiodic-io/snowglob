@@ -1110,6 +1110,10 @@ impl<'a> Dec<'a> {
         for s in (0..64).step_by(7) {
             let (&b, r) = self.0.split_first()?;
             self.0 = r;
+            // The tenth byte holds the last bit; more is no number, as is a last byte of zeroes after the first: `Enc` spells neither.
+            if s == 63 && b > 1 || s > 0 && b == 0 {
+                return None;
+            }
             v |= ((b & 127) as u64) << s;
             if b < 128 {
                 return Some(v);
@@ -1157,6 +1161,22 @@ mod tests {
         assert_eq!([0, 1, 2, 256].map(|n| Dec(&of(n)).yes()), [Some(false), Some(true), None, None]);
         assert_eq!([u32::MAX as u64, 1 << 32, 1 << 32 | 1].map(|n| Dec(&of(n)).n::<u32>()), [Some(u32::MAX), None, None]);
         assert_eq!([80, 65_616].map(|n| Dec(&of(n)).n::<u16>()), [Some(80), None]);
+    }
+    /// A number has one spelling, the one `Enc` writes, and none of more than 64 bits. In the tenth byte the bits above the first
+    /// were dropped, so that ten bytes of 0xff and 0x7f read as u64::MAX, and any other number could be spelled with zeroes at its end.
+    #[test]
+    fn a_number_spelled_otherwise_is_refused() {
+        let back = |b: &[u8]| Dec(b).u();
+        for n in [0, 1, 127, 128, 300, u32::MAX as u64, 1 << 63, u64::MAX] {
+            let mut e = Enc::default();
+            e.u(n);
+            assert_eq!(back(&e.0), Some(n), "{n}");
+        }
+        let max = [&[0xff; 9][..], &[0x01]].concat();
+        assert_eq!(back(&max), Some(u64::MAX));
+        for b in [[&[0xff; 9][..], &[0x7f]].concat(), [&[0xff; 9][..], &[0x02]].concat(), vec![0x80, 0x00], vec![0x81, 0x80, 0x00]] {
+            assert_eq!(back(&b), None, "{b:02x?}");
+        }
     }
     /// One session that writes faster than the disk doesn't hold up the acknowledgements of another beyond a bound (row 2 of
     /// SECURITY_FINDINGS): here a disk of about 100 MB/s, a session that places 1 MiB records as fast as it can, and another that
