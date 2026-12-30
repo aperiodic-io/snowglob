@@ -121,8 +121,8 @@ pub fn restrict(
             s.closed, s.appended, s.left
         ),
         Ok(_) => {}
-        // Non-fatal: the walls below still go up; we just could not tidy first.
-        Err(e) => eprintln!("snowglob: could not check inherited descriptors before locking ({e}); going on"),
+        // A descriptor that the walls would leave open is a way around them: without the clean-up, no start (rule 1).
+        Err(e) => return Err(io::Error::new(e.kind(), format!("could not shut the descriptors inherited across the start: {e}"))),
     }
     // Asked before the walls go up, after which the call is not allowed: the same version that the rules below are made for.
     let v = snowglob_dome::walls::version();
