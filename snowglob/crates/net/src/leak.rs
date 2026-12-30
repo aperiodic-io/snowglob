@@ -246,8 +246,9 @@ fn endless(b: &[u8]) -> bool {
         _ => return false,
     };
     // Zeros, and maybe the start of the number after them, up to the end of what we read. So few of them can also be the rest of
-    // what is long for another reason.
-    b.len() - i > 8 && b[i] == b'0' && b[i..].iter().all(|c| (*c as char).is_digit(base))
+    // what is long for another reason. But where layers left only so few to see, or none, the number may be any.
+    let rest = &b[i..];
+    (rest.len() <= 8 || rest[0] == b'0') && rest.iter().all(|c| (*c as char).is_digit(base))
 }
 
 #[cfg(test)]
