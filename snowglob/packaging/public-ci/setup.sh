@@ -26,8 +26,7 @@ a=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
 if [ -e $a ]; then show kernel.apparmor_restrict_unprivileged_userns "$(cat $a)"; sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0; fi
 # "walls, user/root" (spaces) binds /dev/null and remounts it with nodev, nosuid and relatime: Linux refuses that (EPERM) where the
 # host's /dev is noexec or has another way of keeping times, flags a new namespace may not change. ubuntu-latest comes both ways
-# (noexec,relatime; and a tmpfs without relatime, so strictatime); the kernel's own devtmpfs is exec,relatime. Our machine's /dev is
-# exec,noatime, and it takes relatime as noatime: no atime moves in it.
+# (noexec,relatime; and a tmpfs without relatime, so strictatime); our machine's /dev, like the kernel's own devtmpfs, is exec,relatime.
 show "/dev" "$(findmnt -no OPTIONS /dev)"
 case ,$(findmnt -no OPTIONS /dev), in *,noexec,*|*,noatime,*) d=1;; *,relatime,*) d=0;; *) d=1;; esac
 [ $d = 0 ] || sudo mount -o remount,exec,relatime /dev

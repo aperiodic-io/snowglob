@@ -142,16 +142,15 @@ impl Machine {
             mode: 0,
             from: 0,
         };
-        // No atime moves when a file is read (that saves a write for each read), and every mount says so.
-        let sys = KEPT & !MS_RDONLY | MS_NOATIME;
+        let sys = KEPT & !MS_RDONLY | MS_RELATIME;
         let i = self.proc_ino;
-        self.mounts.insert(m(0, At::Fs(ROOT), At::Fs(ROOT), TMPFS, DEV_FIRST, b"overlay", MS_NOATIME));
+        self.mounts.insert(m(0, At::Fs(ROOT), At::Fs(ROOT), TMPFS, DEV_FIRST, b"overlay", MS_RELATIME));
         self.mounts.insert(m(0, At::Fs(i), At::Proc(P::Root), PROC, 0x16, b"proc", sys));
         if let Ok(c) = self.fs.resolve(ROOT, b"/sys/fs/cgroup", true, &snowglob_fs::Cred::root()) {
             self.mounts.insert(m(0, At::Fs(c), At::Fs(c), CGROUP, 0x17, b"cgroup2", sys | MS_RDONLY));
         }
         if let Some(s) = self.fs.resolve(ROOT, b"/dev/shm", true, &snowglob_fs::Cred::root()).ok().filter(|&s| snowglob_fs::in_memory(s)) {
-            self.mounts.insert(m(0, At::Fs(s), At::Fs(s), TMPFS, SHM_DEV, b"shm", MS_NOATIME));
+            self.mounts.insert(m(0, At::Fs(s), At::Fs(s), TMPFS, SHM_DEV, b"shm", MS_RELATIME));
         }
         self.mntns.insert(MntNs { user: 0, serial: 0xf000_0001, root: 0, plain: true });
         for id in 0..self.mounts.len() as u32 {
@@ -699,22 +698,17 @@ impl K<'_> {
         let data = if data == 0 { Vec::new() } else { self.get_str(data, 4095, Errno::EINVAL)? };
         let at = self.at_path(self.at_cwd(), dst, 0)?;
         self.need_in(self.mnt_user(), cap::SYS_ADMIN)?;
-        // Whatever is asked of atimes, none moves when a file is read: the mount says noatime.
-        let mut keep = f & KEPT | f & MS_NODIRATIME | MS_NOATIME;
+        let mut keep = f & KEPT | f & (MS_NOATIME | MS_NODIRATIME);
+        if f & (MS_NOATIME | MS_STRICTATIME) == 0 {
+            keep |= MS_RELATIME;
+        }
         if f & (MS_REMOUNT | MS_BIND) == MS_REMOUNT | MS_BIND {
             let m = self.whole(at)?;
             if f & (ATIMES | MS_STRICTATIME) == 0 {
                 keep = keep & !ATIMES | m.flags & ATIMES;
             }
-            // The kind of access times that is asked, as Linux reads it, though ours stays noatime: relatime unless noatime is asked,
-            // neither with strictatime, nodiratime besides; as it was if nothing is asked.
-            let asked = match f & (ATIMES | MS_STRICTATIME) {
-                0 => m.flags & ATIMES,
-                _ if f & MS_STRICTATIME != 0 => f & MS_NODIRATIME,
-                _ => (if f & MS_NOATIME != 0 { MS_NOATIME } else { MS_RELATIME }) | f & MS_NODIRATIME,
-            };
             let lost = m.locked & KEPT & !keep;
-            if lost != 0 || m.locked & MS_STRICTATIME != 0 && asked != m.flags & ATIMES {
+            if lost != 0 || m.locked & MS_STRICTATIME != 0 && keep & ATIMES != m.flags & ATIMES {
                 return Err(Errno::EPERM);
             }
             // Someone has it open for writing.
