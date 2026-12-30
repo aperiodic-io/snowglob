@@ -319,6 +319,9 @@ fn main() {
                 }
                 return;
             }
+            // What it starts first (the starter below, the parent of the confined processes in
+            // `engine`) is started as the server runs: termination signals blocked, all descriptors.
+            snowglob_base_server::serve::prepare();
             // Before the server confines itself, which is when it can still start a program: one
             // process whose only task is to start the helper of one image, as the front's starter
             // starts its workers.
