@@ -452,8 +452,6 @@ impl Hub {
         let of = |c: &&Arc<Cell>| !Arc::ptr_eq(c, me) && (!blame.key || c.number == me.number);
         g.values().filter(of).max_by_key(|c| c.takes()).cloned()
     }
-    /// Reading the files of a large image takes memory too, and is charged to nobody. It ends before the limit, at which all others would be
-    /// stopped: only machines of large images notice. `Room` ends it earlier where the host has less.
     /// What the front gives this server, KiB, a part of the host: its memory, and of that what waits for the disk.
     pub fn give(&self, kib: u64) {
         self.given.store(kib, Relaxed);
@@ -461,6 +459,8 @@ impl Hub {
             k.hold_at_most(waiting(kib));
         }
     }
+    /// Reading the files of a large image takes memory too, and is charged to nobody. It ends before the limit, at which all others would be
+    /// stopped: only machines of large images notice. `Room` ends it earlier where the host has less.
     fn most_read(&self) -> u64 {
         (self.cfg.tenant_kib / 8 * 7).saturating_sub(self.sockets())
     }
