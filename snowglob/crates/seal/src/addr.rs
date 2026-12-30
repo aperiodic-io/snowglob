@@ -88,6 +88,9 @@ const NEVER: &[Cidr] = &[
     v6([0xfe80, 0, 0, 0, 0, 0, 0, 0], 10),
     v6([0xff00, 0, 0, 0, 0, 0, 0, 0], 8),
     v6([0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254], 128),
+    // The NAT64 prefix for local use (RFC 8215): a translator of this network takes it to any IPv4 address, the metadata service's
+    // too, and where in the address that one is depends on the length of the prefix it was given (RFC 6052), which we don't know.
+    v6([0x64, 0xff9b, 1, 0, 0, 0, 0, 0], 48),
 ];
 const PRIVATE: &[Cidr] = &[
     v4(10, 0, 0, 0, 8),
