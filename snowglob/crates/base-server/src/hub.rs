@@ -458,6 +458,13 @@ impl Hub {
         let of = |c: &&Arc<Cell>| !Arc::ptr_eq(c, me) && (!blame.key || c.number == me.number);
         g.values().filter(of).max_by_key(|c| c.takes()).cloned()
     }
+    /// What the front gives this server, KiB, a part of the host: its memory, and of that what waits for the disk.
+    pub fn give(&self, kib: u64) {
+        self.given.store(kib, Relaxed);
+        if let Some(k) = self.keep() {
+            k.hold_at_most(waiting(kib));
+        }
+    }
     /// Reading the files of a large image takes memory too, and is charged to nobody. It ends before the limit, at which all others would be
     /// stopped: only machines of large images notice. `Room` ends it earlier where the host has less.
     fn most_read(&self) -> u64 {
@@ -936,6 +943,12 @@ fn read_most(tenant: u64, given: u64, sockets: u64) -> u64 {
     .saturating_sub(sockets)
 }
 
+/// Bytes that may wait in memory for the disk, of a part of `kib`: a sixteenth, as two batches of it may be there, the one that is
+/// written and the next.
+fn waiting(kib: u64) -> usize {
+    usize::try_from(kib.saturating_mul(1 << 10) / 16).unwrap_or(usize::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -947,6 +960,13 @@ mod tests {
         assert_eq!(read_most(768 << 10, 150 << 10, 192 << 10), 0);
         assert_eq!(read_most(8 << 20, u64::MAX, 0), 7 << 20);
         assert_eq!(read_most(100 << 10, 1 << 40, 0), (100 << 10) / 8 * 7);
+    }
+    /// With eight tenants in 1.5 GiB a part is 150 MiB, and 9 MiB of it may wait: two batches are an eighth.
+    #[test]
+    fn what_may_wait_is_a_sixteenth_of_the_part() {
+        assert_eq!(waiting(150 << 10), (150 << 20) / 16);
+        // Nothing given, as without a front: as large as it gets, and the log takes no more than its own `BUFFER`.
+        assert!(waiting(u64::MAX) >= 64 << 20);
     }
 
     /// The advice is what an operator follows: a search for another processor doesn't help against another version.

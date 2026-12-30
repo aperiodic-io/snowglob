@@ -373,16 +373,23 @@ impl Hub {
         let mut g = lock(&self.templates);
         let old = g.get(&t.name).filter(|e| e.t.is_some()).cloned();
         g.insert(t.name.clone(), Entry::ready(t.clone()));
-        give_back_after_building();
-        let Err(m) = file.and_then(|()| self.save_catalog(&g)) else {
-            t.listed.store(true, Release);
-            return Ok(t);
+        let r = match file.and_then(|()| self.save_catalog(&g)) {
+            Ok(()) => {
+                t.listed.store(true, Release);
+                Ok(t)
+            }
+            Err(m) => {
+                let m = format!("cannot store template {}: {m}", t.name);
+                say!("", "template", "snowglob: {m}");
+                let e = Entry { status: "failed", error: Some(m.clone()), ..old.unwrap_or_else(|| Entry::ready(t.clone())) };
+                g.insert(t.name.clone(), e);
+                Err(m)
+            }
         };
-        let m = format!("cannot store template {}: {m}", t.name);
-        say!("", "template", "snowglob: {m}");
-        let e = Entry { status: "failed", error: Some(m.clone()), ..old.unwrap_or_else(|| Entry::ready(t.clone())) };
-        g.insert(t.name.clone(), e);
-        Err(m)
+        // Not while others wait for the list of templates: giving back takes a while.
+        drop(g);
+        give_back_after_building();
+        r
     }
     /// A large one is stored at once, and what is used from then on is what a start of the server would find: its pages are in that file, and
     /// in memory once somebody has looked at them.

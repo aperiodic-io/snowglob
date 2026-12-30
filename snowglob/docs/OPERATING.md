@@ -66,10 +66,10 @@ Linux would have to end processes, new machines are refused, and the one that ho
 shared out between keys, and one customer may have 20 of them: so with several customers each needs a tenant (`--multi`), which gets half of the host at most.
 The front splits the host among the tenants' processes (crates/base-sched/src/split.rs): each says what it holds every 20 ms and gets a limit back, and one that holds
 little may always grow up to an even part, while those that hold the most give back. A tenant whose process isn't running yet is started only if the host has room for what
-one holds at least (for `python:3.12-alpine` about 190 MiB with its spare frames); otherwise its requests get 503, "the server is short of memory for another tenant", until
-there is. With 1.5 GiB that is seven tenants at once.
+one holds at least (for `python:3.12-alpine` about 136 MiB with its spare frames); otherwise its requests get 503, "the server is short of memory for another tenant", until
+there is. With 1.5 GiB that is ten tenants at once.
 What is left of a tenant's part for its machines is small when many share a host: with 1.5 GiB and eight tenants each part is about 150 MiB, and
-an idle `python:3.12-alpine` tenant holds about 110 MiB of it (its template, 70 MiB, of which 53 MiB are the image's files, and about 37 MiB of free frames).
+an idle `python:3.12-alpine` tenant holds about 77 MiB of it (its template, 70 MiB, of which 53 MiB are the image's files, and 6 MiB of the server's own).
 So a command that needs more than the rest, such as one that writes 96 MiB, can't finish there in any order: it is ended with 137 and "out of memory of this server:
 ... no other machine could make room". The other tenants notice nothing. Give such tenants a larger host, or fewer tenants beside them.
 `--image-in-memory-mib N` keeps the files of an image above N MiB on the disk, read when a machine first looks at them. An idle tenant

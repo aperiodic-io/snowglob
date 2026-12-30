@@ -372,7 +372,7 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
             while let Some(m) = crate::front::recv_link(&link, &mut part) {
                 match m {
                     crate::front::FromFront::Connection(s) => pool.enter(s),
-                    crate::front::FromFront::Limit(kib) => given.given.store(kib, std::sync::atomic::Ordering::Relaxed),
+                    crate::front::FromFront::Limit(kib) => given.give(kib),
                 }
             }
             gone.store(true, std::sync::atomic::Ordering::Relaxed);

@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use snowglob_flake::Frame;
 use snowglob_storage::contract::Order;
@@ -286,7 +286,7 @@ fn cuts(name: &str, log: bool, n: u32, no_space: bool, early: bool) -> Option<St
                 }
                 l
             });
-            let t0 = Instant::now();
+            let t0 = std::time::Instant::now();
             while (if no_space { disk.counted().0 } else { disk.now() - began }) < much && p.try_wait().unwrap().is_none() {
                 assert!(
                     t0.elapsed() < Duration::from_secs(60),

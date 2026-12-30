@@ -397,7 +397,9 @@ mod tests {
     use super::*;
 
     /// Who pays for nothing and never runs out.
+    #[cfg(feature = "native")]
     struct Free;
+    #[cfg(feature = "native")]
     impl Payer for Free {
         fn fits(&self, _: u64, _: u64, _: u64) -> bool {
             true
