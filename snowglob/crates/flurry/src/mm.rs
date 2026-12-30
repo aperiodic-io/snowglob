@@ -935,6 +935,7 @@ fn past_the_last_offset() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ahead::IN_ORDER;
     use crate::util::Table;
     use std::panic::{catch_unwind, AssertUnwindSafe};
     /// While Linux has its turn, other threads of the guest may run and write to pages that are the machine's alone. A copy made then would go on
@@ -1163,6 +1164,28 @@ mod tests {
         assert!(s.translate(7 << 12, Access::Write).is_some());
         s.near(7 << 12, Access::Write, 32, &mut |i, _| got.push(i));
         assert_eq!(got, [8, 9, 10, 11]);
+    }
+    /// But a program that writes its memory in order, after a snapshot, writes the shared pages ahead too: a fault for each was so slow
+    /// that the guest of tests/moment.rs made 0 rounds where it had made 63 thousand (30 December 2026). After a long enough run
+    /// of its own pages behind the write, the shared ones ahead are copied as before.
+    #[test]
+    #[cfg(feature = "native")]
+    fn writing_in_order_copies_shared_pages_ahead() {
+        let (mut mm, mut fs) = (Mm::new(), Fs::new());
+        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
+        let mut s = Space { mm: &mut mm, fs: &mut fs, max_own: 1000, note: Note::Segv };
+        for i in 0..64 {
+            assert!(s.translate(i << 12, Access::Write).is_some());
+        }
+        let _snapshot = s.mm.pages.clone();
+        assert!((0..64).all(|i| !s.mm.pages.is_owned(i)));
+        // Written in order, one by one, as far as a run that is long enough.
+        for i in 0..=IN_ORDER {
+            assert!(s.translate(i << 12, Access::Write).is_some());
+        }
+        let mut got = vec![];
+        s.near(IN_ORDER << 12, Access::Write, 32, &mut |i, _| got.push(i));
+        assert_eq!(got, (IN_ORDER + 1..3 * IN_ORDER + 1).collect::<Vec<_>>(), "a writer in order faults for every shared page");
     }
     /// The control of the test above: with the old way back, it finds the copies.
     #[test]

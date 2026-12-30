@@ -9,6 +9,8 @@ use crate::mm::{Mm, Space, WR, X};
 
 /// How many pages a process is known to write, at most.
 const AHEAD_MAX: usize = 2048;
+/// So many of its own pages right behind a write: the program writes in order, and shared pages ahead are copied too.
+pub(crate) const IN_ORDER: u64 = 8;
 
 impl Mm {
     pub(crate) fn note(&mut self, page: u64) {
@@ -111,8 +113,9 @@ impl Space<'_> {
             };
             // Only memory that has no frame yet. A page that is there is shared since the last snapshot, and a copy nobody writes
             // would be stored by every durable commit. PK_AHEADSHARED=1 copies them too, the control of
-            // `writing_ahead_copies_no_shared_page`.
-            let shared_too = ahead_shared();
+            // `writing_ahead_copies_no_shared_page`. But behind a long run of its own pages the program writes in order: it writes
+            // those ahead too, and a fault for each would cost it more than the copies (`writing_in_order_copies_shared_pages_ahead`).
+            let shared_too = ahead_shared() || run >= IN_ORDER;
             let fresh = |i: u64| shared_too || matches!(self.mm.pages.read(i, false), Ok(None));
             let count = (idx + 1..end).take_while(|&i| !self.mm.pages.is_owned(i) && fresh(i)).count();
             let pages = &mut self.mm.pages;
