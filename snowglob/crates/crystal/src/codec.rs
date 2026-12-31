@@ -537,7 +537,7 @@ mod tests {
             Fs::new(),
             crate::Config { hostname: "t".into(), mem_limit_frames: 16384, max_procs: 100, seed: [7; 32], wall_ns: 0 },
         );
-        let file = |kind| File { refs: 1, flags: 0, pos: 0, ino: 0, m: NO_MOUNT, kind, owner: 0, sig: 0, own: None };
+        let file = |kind| File { refs: 1, flags: 0, pos: 0, ino: 0, m: NO_MOUNT, kind, owner: 0, owner_kind: 0, sig: 0, own: None };
         m.pipes.insert(Pipe { readers: 1, writers: 1, cap: 4096, ..Default::default() });
         m.files.insert(file(FileKind::Pipe(0, true, true)));
         m.files.insert(file(FileKind::ProcFile(P::PidFile(1, 3))));

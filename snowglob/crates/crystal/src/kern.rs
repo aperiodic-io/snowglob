@@ -557,7 +557,7 @@ impl Machine {
         if ino != 0 {
             self.fs.incref(ino);
         }
-        Ok(self.files.insert(File { refs: 1, flags, pos: 0, ino, m: NO_MOUNT, kind, owner: 0, sig: 0, own: None }))
+        Ok(self.files.insert(File { refs: 1, flags, pos: 0, ino, m: NO_MOUNT, kind, owner: 0, owner_kind: 0, sig: 0, own: None }))
     }
     pub fn hold_file(&mut self, id: u32) {
         if let Some(f) = self.files.get_mut(id) {

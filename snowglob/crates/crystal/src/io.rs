@@ -1548,12 +1548,51 @@ impl K<'_> {
                     return Err(Errno::ESRCH);
                 }
                 if let Some(f) = self.m.files.get_mut(id) {
-                    *(if cmd == 8 { &mut f.owner } else { &mut f.sig }) = v;
+                    if cmd == 8 {
+                        f.owner = v;
+                        f.owner_kind = if v < 0 { 2 } else { 1 };
+                    } else {
+                        f.sig = v;
+                    }
                 }
                 Ok(0)
             }
             9 => Ok(if f.owner < 0 { -(self.vp(f.owner.unsigned_abs()) as i64) } else { self.vp(f.owner as u32) as i64 } as u64),
             11 => Ok(f.sig as u64),
+            // F_SETOWN_EX and F_GETOWN_EX. The kinds are a thread (0), a process (1) and a group (2); a group's number is stored negated.
+            15 => {
+                let b: [u8; 8] = self.get_n(arg)?;
+                let kind = i32::from_le_bytes(b[0..4].try_into().unwrap());
+                let pid = i32::from_le_bytes(b[4..8].try_into().unwrap());
+                if !(0..=2).contains(&kind) {
+                    return Err(Errno::EINVAL);
+                }
+                if pid < 0 {
+                    return Err(Errno::ESRCH);
+                }
+                let v = if kind == 2 { (pid as i64).wrapping_neg() } else { pid as i64 } as i32;
+                let v = if v == i32::MIN { return Err(Errno::EINVAL) } else { self.rp_signed(v)? };
+                let there = v == 0
+                    || self.m.tasks.get(v.unsigned_abs()).is_some()
+                    || self.m.procs.iter().any(|(p, q)| if v > 0 { p == v as u32 } else { q.pgid == v.unsigned_abs() });
+                if !there {
+                    return Err(Errno::ESRCH);
+                }
+                if let Some(f) = self.m.files.get_mut(id) {
+                    f.owner = v;
+                    f.owner_kind = kind as u8;
+                }
+                Ok(0)
+            }
+            16 => {
+                let kind = i32::from(f.owner_kind);
+                let pid = if f.owner == 0 { 0 } else { self.vp(f.owner.unsigned_abs()) as i32 };
+                let mut b = [0u8; 8];
+                b[0..4].copy_from_slice(&kind.to_le_bytes());
+                b[4..8].copy_from_slice(&pid.to_le_bytes());
+                self.put(arg, &b)?;
+                Ok(0)
+            }
             // Seals are accepted but not enforced.
             1031 | 1032 => {
                 let FileKind::Pipe(p, ..) = f.kind else { return Err(Errno::EBADF) };

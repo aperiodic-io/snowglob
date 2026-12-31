@@ -327,6 +327,8 @@ pub struct Proc {
     pub tty: Option<u32>,
     pub did_exec: bool,
     pub oom_adj: i32,
+    /// The floor below which a process without `CAP_SYS_RESOURCE` can't lower `oom_adj`; set by a process with the right.
+    pub oom_adj_min: i32,
     /// /proc/PID/coredump_filter.
     pub core_filter: u32,
     /// Who logged in, for /proc/PID/loginuid; -1 for nobody. Children inherit it.
@@ -351,7 +353,7 @@ impl Proc {
 }
 codec!(struct Proc { pid, ppid, pgid, sid, mm, threads, fds, fd_hint, fsc, ns, persona, left,
     actions, pending, rlimits, exe, exe_m, exe_path, cmdline, environ, auxv, itimer, cpu_timers, nice, sem_undo, lock_on, timers, stopped, report, exit, exit_sig, pdeathsig,
-    spawned, tty, did_exec, oom_adj, core_filter, loginuid, dumpable, subreaper, started, cpu, child_cpu, count, child_count });
+    spawned, tty, did_exec, oom_adj, oom_adj_min, core_filter, loginuid, dumpable, subreaper, started, cpu, child_cpu, count, child_count });
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum FileKind {
@@ -419,6 +421,8 @@ pub struct File {
     pub kind: FileKind,
     /// F_SETOWN / F_SETSIG.
     pub owner: i32,
+    /// Whose `owner` is, as F_GETOWN_EX names it: a thread (also of a file nobody set), a process or a group.
+    pub owner_kind: u8,
     pub sig: i32,
     /// Owner, group and mode of a pipe or socket: its maker's until somebody sets them. Each end has its own.
     pub own: Option<(u32, u32, u32)>,
@@ -427,7 +431,7 @@ pub struct File {
 // (RELEASE.md) and never shows it. After a store a memfd made before it counts its own descriptor as a writer, as before.
 impl snowglob_flurry::util::Codec for File {
     fn enc(&self, w: &mut snowglob_flurry::util::W) {
-        let File { refs, flags, pos, ino, m, kind, owner, sig, own } = self;
+        let File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own } = self;
         refs.enc(w);
         (flags & !MEMFD_OWN).enc(w);
         pos.enc(w);
@@ -435,12 +439,14 @@ impl snowglob_flurry::util::Codec for File {
         m.enc(w);
         kind.enc(w);
         owner.enc(w);
+        owner_kind.enc(w);
         sig.enc(w);
         own.enc(w);
     }
     fn dec(r: &mut snowglob_flurry::util::R) -> Option<Self> {
         use snowglob_flurry::util::Codec;
-        let (refs, flags, pos, ino, m, kind, owner, sig, own) = (
+        let (refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own) = (
+            Codec::dec(r)?,
             Codec::dec(r)?,
             Codec::dec(r)?,
             Codec::dec(r)?,
@@ -451,12 +457,12 @@ impl snowglob_flurry::util::Codec for File {
             Codec::dec(r)?,
             Codec::dec(r)?,
         );
-        let f = File { refs, flags, pos, ino, m, kind, owner, sig, own };
+        let f = File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own };
         held(&f).then_some(f)
     }
 }
 fn held(f: &File) -> bool {
-    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && f.flags & MEMFD_OWN == 0
+    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && f.flags & MEMFD_OWN == 0 && f.owner_kind <= 2
 }
 
 #[derive(Clone, Default)]
@@ -757,7 +763,18 @@ mod memfd_own {
     /// Stored without its mark, and a stored file that has it is refused: no version writes one.
     #[test]
     fn the_mark_of_a_memfd_is_not_stored() {
-        let f = File { refs: 1, flags: 2 | MEMFD_OWN, pos: 0, ino: 5, m: NO_MOUNT, kind: FileKind::Reg, owner: 0, sig: 0, own: None };
+        let f = File {
+            refs: 1,
+            flags: 2 | MEMFD_OWN,
+            pos: 0,
+            ino: 5,
+            m: NO_MOUNT,
+            kind: FileKind::Reg,
+            owner: 0,
+            owner_kind: 0,
+            sig: 0,
+            own: None,
+        };
         let plain = enc(&f);
         assert_eq!(dec(&plain).expect("refused").flags, 2);
         let head = [enc(&f.refs), enc(&2u32)].concat();
