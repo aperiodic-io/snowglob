@@ -1666,17 +1666,62 @@ fn upstream_suites_differences_are_gone() {
 fn issue168_differences() {
     against_linux("issue168")
 }
-/// Issue #168: `/proc/sys/fs/nr_open` is writable by the root of the machine, as on Linux; a user gets EACCES on both.
-/// Runs in the machine alone, as root there: the host's own setting is not touched.
+/// Issue #168: `/proc/sys/fs/nr_open` is writable by the root of the machine, takes what Linux takes up to what we support, bounds
+/// `setrlimit`, and a copy that was read back keeps it. Runs in the machine alone: the host's own setting is not touched.
 #[test]
 fn issue168_nr_open_is_writable() {
     let Some(bin) = build("issue168_nr_open") else { return };
-    let mut vm = Vm::new(machine(&bin));
-    let status = vm.exec(spawn(&["/t"]));
-    let out = String::from_utf8_lossy(&vm.out).into_owned();
-    assert_eq!(status, 0, "{out}");
-    assert!(out.contains("nr_open write: ok"), "{out}");
-    assert!(out.contains("nr_open reads: 4096"), "{out}");
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let mut out = run_for(&mut cpu, &mut m, 10_000_000_000);
+    let mut m = reload(&m);
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "nr_open reads: 65536\nwrite 63: EINVAL\nwrite 65537: EINVAL\nwrite 100000: EINVAL\nwrite 64: ok\nwrite 65536: ok\n\
+         write 4096: ok\nnr_open reads: 4096\nsetrlimit 100 8192: EPERM\nsetrlimit 100 4097: EPERM\nsetrlimit 4096 4096: ok\n\
+         nr_open reads: 4096\nsetrlimit 100 4097: EPERM\n"
+    );
+}
+/// Sets in sets as Linux has them: ready through the full depth, and the ways from a file to the outermost sets limited.
+#[test]
+fn epoll_nested() {
+    against_linux("epoll_nested")
+}
+/// A guest builds K^4 ways through five sets. No call may walk them one by one, nor may reading the machine back: it would take
+/// the host's time and memory for minutes. In a process of its own, so that the peak of its memory is its own.
+#[test]
+fn epoll_ways_are_not_walked_one_by_one() {
+    if std::env::var_os("EPOLL_WAYS").is_none() {
+        let me = std::env::current_exe().unwrap();
+        let q = Command::new(me)
+            .args(["epoll_ways_are_not_walked_one_by_one", "--exact", "--nocapture"])
+            .env("EPOLL_WAYS", "1")
+            .output()
+            .unwrap();
+        assert!(q.status.success(), "{}{}", String::from_utf8_lossy(&q.stdout), String::from_utf8_lossy(&q.stderr));
+        return;
+    }
+    let Some(bin) = build("epoll_wide") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let start = std::time::Instant::now();
+    let mut out = run_for(&mut cpu, &mut m, 2_000_000_000);
+    let mut m = reload(&m);
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 2_000_000_000));
+    let took = start.elapsed();
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "built\npoll 0\nwait 0\npipe below: EINVAL\ninput: 0\nwoken 1\npipe below, read back: EINVAL\n"
+    );
+    assert!(took.as_secs() < 4, "{took:?}");
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let peak: u64 = status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap().trim().trim_end_matches(" kB").parse().unwrap();
+    assert!(peak < 512 << 10, "{peak} kB at the peak");
 }
 /// SO_SNDBUF says what is given, not what was asked: a stream takes at least half of it before EAGAIN (Linux doubles a size that is set,
 /// for its overhead), before and after a larger one is asked for. A larger one than ours isn't given (tests/upstream: gVisor's

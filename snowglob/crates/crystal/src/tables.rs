@@ -81,19 +81,29 @@ pub(crate) fn due(m: &Machine) -> bool {
 
 fn epolls(m: &Machine) -> bool {
     let inner = |f: u32| m.files.get(f).and_then(|f| if let FileKind::Epoll(e) = f.kind { Some(e) } else { None });
-    // Edges in the longest chain of sets in sets starting from `start`; the chains stay short (at most four edges
-    // including the one from the set that holds `start`, so three from `start` itself).
-    fn down(m: &Machine, inner: &impl Fn(u32) -> Option<u32>, start: u32, depth: u32) -> Option<u32> {
-        if depth >= 4 {
-            return None;
+    // Edges in the longest chain of sets in sets from `start`, or more than allowed. Each set is looked at once: there can be
+    // more ways to it than anybody could walk.
+    const TOO_DEEP: u32 = crate::io::EP_NESTS + 1;
+    fn down(m: &Machine, inner: &impl Fn(u32) -> Option<u32>, start: u32, depth: u32, seen: &mut BTreeMap<u32, u32>) -> u32 {
+        if depth > crate::io::EP_NESTS {
+            return TOO_DEEP;
         }
-        let v = m.epolls.get(start)?;
-        v.iter().filter_map(|i| inner(i.file)).try_fold(0u32, |max, next| down(m, inner, next, depth + 1).map(|d| max.max(1 + d)))
+        if let Some(&d) = seen.get(&start) {
+            return d;
+        }
+        // A circle ends here.
+        seen.insert(start, TOO_DEEP);
+        let Some(v) = m.epolls.get(start) else { return TOO_DEEP };
+        let most = v.iter().filter_map(|i| inner(i.file)).map(|next| down(m, inner, next, depth + 1, seen).saturating_add(1)).max();
+        let most = most.unwrap_or(0).min(TOO_DEEP);
+        seen.insert(start, most);
+        most
     }
-    m.epolls.iter().all(|(_, v)| {
+    let mut seen = BTreeMap::new();
+    m.epolls.iter().all(|(id, v)| {
         once(v.iter().map(|i| (i.fd, i.file)))
             && v.iter().all(|i| m.files.get(i.file).is_some())
-            && v.iter().filter_map(|i| inner(i.file)).all(|e| down(m, &inner, e, 0).is_some())
+            && down(m, &inner, id, 0, &mut seen) < TOO_DEEP
     })
 }
 

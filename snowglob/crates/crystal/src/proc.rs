@@ -1017,7 +1017,7 @@ impl K<'_> {
             if s > h {
                 return Err(Errno::EINVAL);
             }
-            if (h > cur.1 && !self.creds().cred().has_all(cap::SYS_RESOURCE)) || (res == 7 && h > 65536) {
+            if (h > cur.1 && !self.creds().cred().has_all(cap::SYS_RESOURCE)) || (res == 7 && h > self.m.nr_open as u64) {
                 return Err(Errno::EPERM);
             }
         }

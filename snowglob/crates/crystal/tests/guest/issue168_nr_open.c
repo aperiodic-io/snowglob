@@ -1,39 +1,48 @@
-// /proc/sys/fs/nr_open: root writes it on Linux. Runs as root in the machine; checked there, not against the host.
+// /proc/sys/fs/nr_open, as root in the machine; checked there, not against the host, whose setting is not touched.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
-int main(void) {
-    printf("euid: %d\n", geteuid());
-    int fd = open("/proc/sys/fs/nr_open", O_WRONLY);
-    if (fd < 0) {
-        printf("nr_open open: %s\n", strerrorname_np(errno));
-        return 0;
-    }
-    // Read the current value first.
-    int rd = open("/proc/sys/fs/nr_open", O_RDONLY);
-    char old[32] = {0};
-    if (rd >= 0) { read(rd, old, sizeof old - 1); close(rd); }
-    printf("nr_open old: %s", old);
-    // Write a lower value.
+static void show(void) {
+    char b[32] = {0};
+    int f = open("/proc/sys/fs/nr_open", O_RDONLY);
+    if (read(f, b, sizeof b - 1) > 0) printf("nr_open reads: %s", b);
+    close(f);
+}
+
+static void put(const char *s) {
+    int f = open("/proc/sys/fs/nr_open", O_WRONLY);
     errno = 0;
-    long r = write(fd, "4096\n", 5);
-    if (r < 0) {
-        printf("nr_open write: %s\n", strerrorname_np(errno));
-    } else {
-        printf("nr_open write: ok %ld\n", r);
-    }
-    close(fd);
-    // Read it back.
-    rd = open("/proc/sys/fs/nr_open", O_RDONLY);
-    if (rd >= 0) {
-        char b[32] = {0};
-        r = read(rd, b, sizeof b - 1);
-        if (r > 0) printf("nr_open reads: %s", b);
-        close(rd);
-    }
-    return 0;
+    long r = write(f, s, strlen(s));
+    printf("write %s: %s\n", s, r < 0 ? strerrorname_np(errno) : "ok");
+    close(f);
+}
+
+static void limit(rlim_t soft, rlim_t hard) {
+    struct rlimit r = {soft, hard};
+    printf("setrlimit %lu %lu: %s\n", (unsigned long)soft, (unsigned long)hard,
+           setrlimit(RLIMIT_NOFILE, &r) ? strerrorname_np(errno) : "ok");
+}
+
+int main(void) {
+    show();
+    put("63");
+    put("65537");
+    put("100000");
+    put("64");
+    put("65536");
+    put("4096");
+    show();
+    limit(100, 8192);
+    limit(100, 4097);
+    limit(4096, 4096);
+    fflush(stdout);
+    char c;
+    if (read(0, &c, 1) != 1) return 1;
+    show();
+    limit(100, 4097);
 }
