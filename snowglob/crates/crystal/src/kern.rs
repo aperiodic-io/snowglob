@@ -230,6 +230,11 @@ pub struct Machine {
     pub(crate) clocks: crate::queue::Clocks,
     /// The file of the page at `CLOCK_VA`, 0 while no process maps it. Not stored: a copy finds it in a process that maps it.
     pub(crate) clock_ino: Ino,
+    /// The most descriptors a process may have, as `/proc/sys/fs/nr_open` says.
+    pub(crate) nr_open: u32,
+    /// Epoll sets that have been put into a set, so that an add to any other needs no look at all of them. Not stored: found
+    /// again when a machine is read. A set that no longer is in one may stay; it only costs the look.
+    pub(crate) watched: std::collections::BTreeSet<u32>,
     /// Who asked for random bytes, if somebody wants to know; see `watch_random`. Not stored.
     /// The callers noted and the bytes they take, while the host watches.
     pub(crate) drawn: Option<(usize, Vec<crate::Drawn>)>,
@@ -624,6 +629,7 @@ impl Machine {
                 FileKind::Sock(s) => self.close_sock(s, &mut todo),
                 FileKind::Epoll(e) => {
                     self.epolls.remove(e);
+                    self.watched.remove(&e);
                 }
                 FileKind::Event(e) => self.inotifies -= self.eventfds.remove(e).is_some_and(|e| e.notes.is_some()) as u32,
                 FileKind::Reg | FileKind::Dir => self.note(
@@ -1872,6 +1878,7 @@ mod plain_collections {
         ("Machine.fscs", "at most one per thread"),
         ("Machine.runq", "at most one per thread"),
         ("Machine.halting", "at most one per thread"),
+        ("Machine.watched", "at most one per epoll set"),
         ("Machine.gone", "at most one per process"),
         ("Machine.mms", "charges itself: Mm::cost, counted in mem_used"),
         ("Machine.users", "at most 1,024"),

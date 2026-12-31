@@ -9,6 +9,9 @@ use crate::kern::{Res, K};
 use crate::mount::*;
 use crate::state::*;
 
+/// What `/proc/sys/fs/nr_open` takes: from Linux's least to the most descriptors we support, which is where it starts.
+pub const NR_OPEN_MIN: u32 = 64;
+pub const NR_OPEN_MAX: u32 = 1 << 16;
 pub const O_ACCMODE: u32 = 3;
 /// Mode 3 is for ioctls alone: neither reading nor writing.
 pub fn no_read(flags: u32) -> bool {
@@ -239,7 +242,11 @@ impl K<'_> {
         Ok((id, self.m.files.get(id).ok_or(Errno::EBADF)?))
     }
     pub fn fd_limit(&self) -> usize {
-        self.proc().rlimits.get(7).map_or(1024, |r| r.0.min(65536) as usize)
+        self.nofile().min(self.m.nr_open as usize)
+    }
+    /// The process's `RLIMIT_NOFILE`.
+    pub fn nofile(&self) -> usize {
+        self.proc().rlimits.get(7).map_or(1024, |r| r.0.min(NR_OPEN_MAX as u64) as usize)
     }
     /// EMFILE if no slot is left. Asked before anything is made, emptied or taken from a queue, which nobody could then use.
     pub fn slot_left(&self) -> Result<(), Errno> {
@@ -645,8 +652,8 @@ impl K<'_> {
                         return Err(Errno::EACCES);
                     }
                     self.m.rw(loc.m)?;
-                    // As in a container: /proc/sys is mounted read-only, and most entries take no writes.
-                    if matches!(p, P::Sys(_)) {
+                    // As in a container: /proc/sys is mounted read-only, but for the few entries Linux lets root write.
+                    if matches!(p, P::Sys(_)) && !self.sys_file_writable(p) {
                         return Err(Errno::EROFS);
                     }
                     if !over && !(self.proc_writable(p) && s.uid == c.uid) {
@@ -1458,11 +1465,29 @@ impl K<'_> {
             out[at + 18..end].rotate_left(1);
             at = end;
         }
-        self.put(buf, &out)?;
-        if let Some(f) = self.m.files.get_mut(id) {
-            f.pos = pos;
+        // As Linux: entries are written one by one, and what does not fit in the pages mapped is left off,
+        // not refused; only when nothing at all was written is the fault reported.
+        let written = self.put_partial(buf, &out)?;
+        // Only whole entries count: cut back to the last that lies wholly in what was written.
+        let mut keep = 0;
+        let mut at = 0;
+        let mut kept_pos = start;
+        while at < written {
+            let end = at + u16::from_le_bytes([out[at + 16], out[at + 17]]) as usize;
+            if end > written {
+                break;
+            }
+            keep = end;
+            kept_pos = u64::from_le_bytes(out[at + 8..at + 16].try_into().unwrap());
+            at = end;
         }
-        Ok(out.len() as u64)
+        if keep == 0 && !out.is_empty() {
+            return Err(Errno::EFAULT);
+        }
+        if let Some(f) = self.m.files.get_mut(id) {
+            f.pos = if keep == out.len() { pos } else { kept_pos };
+        }
+        Ok(keep as u64)
     }
     /// Entries from `start` on that fit into `len` bytes, the position after them, and whether one did not fit.
     pub fn dirents(&mut self, kind: FileKind, (ino, m): (Ino, u32), start: u64, len: usize) -> Result<(Vec<u8>, u64, bool), Errno> {

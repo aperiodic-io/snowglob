@@ -282,6 +282,23 @@ fn with_the_length_unchecked_a_short_control_message_is_noticed() {
 fn a_clone_that_fails_leaves_nothing() {
     against_linux("clonefail")
 }
+/// `clone3` takes its arguments in a struct, as Linux gives them, and `CLONE_PARENT` makes the child the maker's brother,
+/// but not from process 1 of a nested pid namespace (gVisor's CloneTest.Clone3* and CloneParent*, tests/upstream).
+#[test]
+fn clone3_and_clone_parent() {
+    // Linux 6.9 gives a thread a pidfd; older kernels refuse it, as we do.
+    against_linux_but("clone3", &[("clone3 thread with pidfd: ok", "clone3 thread with pidfd: EINVAL")])
+}
+/// Flags, sizes, pointers and stacks that clone3 must refuse, and a vfork parent that must not read its arguments again.
+#[test]
+fn clone3_attacks() {
+    // CLONE_INTO_CGROUP is not supported (docs/KNOWN_ISSUES.md): Linux looks the descriptor up, we refuse the flag.
+    against_linux_but("clone3attack", &[("into_cgroup bad fd: EBADF", "into_cgroup bad fd: EINVAL")])
+}
+#[test]
+fn clone3_threads_and_namespaces() {
+    against_linux("clone3more")
+}
 /// At the limit of mappings a split is refused as on Linux, and a copy that loses its marked areas still comes to be: half made,
 /// its memory went back, so nothing could show that it leaked (K6 of the first outside review), and the copy failed.
 #[test]
@@ -1875,6 +1892,68 @@ fn maps_are_shown_to_who_may_look() {
 #[test]
 fn upstream_suites_differences_are_gone() {
     against_linux("abi_upstream")
+}
+/// Issue #168: epoll nesting one level early, chdir into /proc/self/fd of a deleted directory, getdents into a short buffer.
+#[test]
+fn issue168_differences() {
+    against_linux("issue168")
+}
+/// Issue #168: `/proc/sys/fs/nr_open` is writable by the root of the machine, takes what Linux takes up to what we support, bounds
+/// `setrlimit`, and a copy that was read back keeps it. Runs in the machine alone: the host's own setting is not touched.
+#[test]
+fn issue168_nr_open_is_writable() {
+    let Some(bin) = build("issue168_nr_open") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let mut out = run_for(&mut cpu, &mut m, 10_000_000_000);
+    let mut m = reload(&m);
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "nr_open reads: 65536\nwrite 63: EINVAL\nwrite 65537: EINVAL\nwrite 100000: EINVAL\nwrite 64: ok\nwrite 65536: ok\n\
+         write 4096: ok\nnr_open reads: 4096\nsetrlimit 100 8192: EPERM\nsetrlimit 100 4097: EPERM\nsetrlimit 4096 4096: ok\n\
+         nr_open reads: 4096\nsetrlimit 100 4097: EPERM\n"
+    );
+}
+/// Sets in sets as Linux has them: ready through the full depth, and the ways from a file to the outermost sets limited.
+#[test]
+fn epoll_nested() {
+    against_linux("epoll_nested")
+}
+/// A guest builds K^4 ways through five sets. No call may walk them one by one, nor may reading the machine back: it would take
+/// the host's time and memory for minutes. In a process of its own, so that the peak of its memory is its own.
+#[test]
+fn epoll_ways_are_not_walked_one_by_one() {
+    if std::env::var_os("EPOLL_WAYS").is_none() {
+        let me = std::env::current_exe().unwrap();
+        let q = Command::new(me)
+            .args(["epoll_ways_are_not_walked_one_by_one", "--exact", "--nocapture"])
+            .env("EPOLL_WAYS", "1")
+            .output()
+            .unwrap();
+        assert!(q.status.success(), "{}{}", String::from_utf8_lossy(&q.stdout), String::from_utf8_lossy(&q.stderr));
+        return;
+    }
+    let Some(bin) = build("epoll_wide") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let start = std::time::Instant::now();
+    let mut out = run_for(&mut cpu, &mut m, 2_000_000_000);
+    let mut m = reload(&m);
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 2_000_000_000));
+    let took = start.elapsed();
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "built\npoll 0\nwait 0\npipe below: EINVAL\ninput: 0\nwoken 1\npipe below, read back: EINVAL\n"
+    );
+    assert!(took.as_secs() < 4, "{took:?}");
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let peak: u64 = status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap().trim().trim_end_matches(" kB").parse().unwrap();
+    assert!(peak < 512 << 10, "{peak} kB at the peak");
 }
 /// SO_SNDBUF says what is given, not what was asked: a stream takes at least half of it before EAGAIN (Linux doubles a size that is set,
 /// for its overhead), before and after a larger one is asked for. A larger one than ours isn't given (tests/upstream: gVisor's

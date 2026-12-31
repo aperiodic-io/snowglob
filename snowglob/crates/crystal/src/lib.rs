@@ -290,6 +290,8 @@ impl Machine {
             runq: Default::default(),
             clocks: Default::default(),
             clock_ino: 0,
+            nr_open: vfs::NR_OPEN_MAX,
+            watched: Default::default(),
             drawn: None,
             on: Default::default(),
             attn: false,
