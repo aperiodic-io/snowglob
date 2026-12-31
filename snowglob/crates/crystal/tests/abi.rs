@@ -122,9 +122,20 @@ fn a_thread_unshares_what_is_its_own() {
 }
 /// An address of its own on lo, in a network of its own. Found by running snowglob's tests in snowglob.
 #[test]
-#[ignore = "known issue: docs/KNOWN_ISSUES.md, no address can be added to a device"]
 fn an_address_of_its_own_on_lo() {
     against_linux("ifaddr")
+}
+/// What the addresses of lo are, and do, is what a program finds out from Linux: netmask, scope and order by the class, one of a
+/// subnet after another, what goes with the first, where a connection comes from, and what goes when an address is taken away.
+#[test]
+fn the_addresses_of_lo_are_as_in_linux() {
+    against_linux("ifaddrs")
+}
+/// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
+/// a group there comes from the first address that isn't loopback's.
+#[test]
+fn a_group_in_a_network_of_its_own_is_heard_as_in_linux() {
+    against_linux("ifgroup")
 }
 #[test]
 fn threadnice() {
