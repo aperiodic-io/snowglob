@@ -340,7 +340,7 @@ impl Machine {
     }
     /// The path of an entry, with the numbers that this process namespace has.
     pub fn proc_path(&self, ns: u32, p: P) -> Vec<u8> {
-        let v = |i: u32| self.vpid(ns, i);
+        let v = |i: u32| self.vpid(ns, i & !REAPED);
         let f = |l: &[&str], i: u8| l.get(i as usize).copied().unwrap_or("").to_string();
         match p {
             P::Root => "/".into(),
@@ -431,7 +431,7 @@ impl K<'_> {
             _ => 0o444,
         };
         let t = self.wall() as i64;
-        let ino = 2 << 40 | (a as u64) << 56 | (pid as u64) << 16 | (b as u64 & 0xffff);
+        let ino = 2 << 40 | (a as u64) << 56 | ((pid & !REAPED) as u64) << 16 | (b as u64 & 0xffff);
         let nlink = match p {
             // Chromium's sandbox counts its threads this way.
             P::TaskDir(i) => 2 + self.m.procs.get(i).map_or(0, |p| p.threads.len() as u32),

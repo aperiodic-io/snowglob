@@ -393,6 +393,10 @@ pub enum FileKind {
     /// A POSIX message queue.
     PosixMsgQ(u32),
 }
+/// In the number of `FileKind::Pidfd`, and of the folder `P::Pid` of a descriptor: that process has been reaped. No process has
+/// such a number, so who asks for it finds none, also after the number without it has gone to another process.
+pub const REAPED: u32 = 1 << 31;
+
 codec!(enum FileKind { 0 => Reg, 1 => Dir, 2 => Path(l), 3 => ProcDir(p), 4 => Text(t), 5 => Pipe(i, r, wr), 6 => Sock(i),
     7 => Epoll(i), 8 => Event(i), 9 => Timer(i), 10 => Signal(m), 11 => Pidfd(p), 12 => Null, 13 => Zero, 14 => Full,
     15 => Random, 16 => Tty(i), 17 => Ptm(i), 18 => HostOut(p, f),

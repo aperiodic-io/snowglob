@@ -163,6 +163,8 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
         return None;
     }
     recount(&mut m);
+    // A version before kept the number of a process that was reaped as it was.
+    m.forget_reaped(|m, p| m.procs.get(p).is_none());
     m.share_filters();
     m.share_texts();
     m.share_creds();
@@ -559,6 +561,21 @@ mod tests {
     }
     fn kind(k: FileKind) -> bool {
         with(|m| m.files.get_mut(1).unwrap().kind = k)
+    }
+    /// A machine stored by a version that kept the number of a reaped process in its pidfds: they don't lead to whoever gets it.
+    #[test]
+    fn a_stored_pidfd_of_no_process_is_read_as_reaped() {
+        let mut m = Machine::new(
+            Fs::new(),
+            crate::Config { hostname: "t".into(), mem_limit_frames: 16384, max_procs: 100, seed: [7; 32], wall_ns: 0 },
+        );
+        let kinds = [FileKind::Pidfd(1000), FileKind::ProcDir(P::Pid(1000))];
+        let ids = kinds.map(|k| m.new_file(k, 0, 0).unwrap());
+        let (mut v, mut pages) = (vec![], Pages::default());
+        m.encode(None, &mut v, &mut pages);
+        let m = Machine::decode(None, &v, &mut pages).unwrap();
+        let read = ids.map(|i| m.files.get(i).unwrap().kind.clone());
+        assert_eq!(read, [FileKind::Pidfd(1000 | REAPED), FileKind::ProcDir(P::Pid(1000 | REAPED))]);
     }
     /// Counts that are only shown stay at their end, and don't begin again: a stored machine may bring any, and is not refused for them.
     #[test]

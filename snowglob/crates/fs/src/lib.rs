@@ -446,6 +446,13 @@ impl Fs {
         i.stat.ctime = now;
         Ok(())
     }
+    /// Set atime to now, as a read does under relatime; ctime stays, as on Linux.
+    pub fn touch_atime(&mut self, ino: Ino) -> Result<(), Errno> {
+        let now = self.now;
+        let i = self.inode_mut(ino).ok_or(Errno::ENOENT)?;
+        i.stat.atime = now;
+        Ok(())
+    }
 
     // ---- data; permissions are checked at open, by the caller ----
 
@@ -598,18 +605,20 @@ impl Fs {
                 }
                 *m = PageMap::new();
                 i.pages = 0;
-            } else if size < i.size {
+            } else if size <= i.size {
+                // To the size it has too: pages past the end, reserved by `fallocate`, go, as on Linux.
                 moved.edge(m, size, size.next_multiple_of(PAGE))?;
                 drop_pages(i, m, size.div_ceil(PAGE)..MAX_PAGES, &mut moved);
             } else {
                 moved.edge(m, i.size, i.size.next_multiple_of(PAGE))?;
             }
-            i.size = size;
-            (i.mtime, i.ctime) = (now, now);
-            // Past the end even a hole that was mapped, as zeroes, is wrong now: whoever maps the file looks again.
-            if !moved.runs.is_empty() {
+            // Past the end even a hole that was mapped, as zeroes, is wrong now: whoever maps the file looks again. A cut
+            // says so also where it had no page to drop: the hole may be filled past the end, where nobody is told.
+            if size < i.size || !moved.runs.is_empty() {
                 moved.any();
             }
+            i.size = size;
+            (i.mtime, i.ctime) = (now, now);
             Ok(moved)
         })
     }
@@ -632,6 +641,56 @@ impl Fs {
             (i.mtime, i.ctime) = (now, now);
             Ok(moved)
         })
+    }
+
+    /// Reserve pages for a byte range, as `fallocate` does: pages that are not there are allocated
+    /// as zeroes, so `st_blocks` counts them. The size does not change. `ENOSPC` before anything
+    /// is allocated if the room does not suffice.
+    pub fn reserve(&mut self, ino: Ino, off: u64, len: u64) -> Result<(), Errno> {
+        let end = off.checked_add(len).filter(|&e| e <= MAX_SIZE).ok_or(Errno::EFBIG)?;
+        let first = off / PAGE;
+        let last = end.div_ceil(PAGE);
+        // Of the pages in the range at most `there` exist: one that can't fit is refused before anyone looks at each page.
+        let i = self.node(ino)?;
+        let (size, there) = (i.stat.size, i.stat.pages);
+        if last - first > self.room(ino).saturating_add(there) {
+            return Err(Errno::ENOSPC);
+        }
+        let missing = (first..last).filter(|&idx| !self.has_page(ino, idx)).count() as u64;
+        if missing > self.room(ino) {
+            return Err(Errno::ENOSPC);
+        }
+        let now = self.now;
+        let mut added = 0u64;
+        // A hole below the end may be mapped, as the page of zeroes: whoever maps it has to look again, as in `write_raw`.
+        let mut filled = vec![];
+        let mut unread = None;
+        let Some(i) = self.inode_mut(ino) else { return Err(Errno::ENOENT) };
+        let Body::File(m) = &mut i.body else { return Err(Errno::EINVAL) };
+        for idx in first..last {
+            if m.get(idx).is_none() {
+                match m.own_ptr(idx) {
+                    Ok(_) => {
+                        added += 1;
+                        if idx * PAGE < size {
+                            filled.push(idx);
+                        }
+                    }
+                    Err(e) => {
+                        unread = Some(e);
+                        break;
+                    }
+                }
+            }
+        }
+        if added > 0 {
+            i.stat.pages += added;
+            (i.stat.mtime, i.stat.ctime) = (now, now);
+        }
+        self.charge(ino, added, 0);
+        self.epoch += filled.len() as u64;
+        filled.into_iter().for_each(|p| self.note_moved(ino, p));
+        self.seen(unread.map_or(Ok(()), Err))
     }
     /// Run `f`, which reports which pages moved or vanished, and settle the accounts. After an error any may have moved.
     fn edit_pages(&mut self, ino: Ino, f: impl FnOnce(&mut Stat, &mut PageMap) -> Result<Moves, Unread>) -> Result<(), Errno> {
