@@ -169,8 +169,10 @@ after `cargo build --release --workspace --bins --examples`; round 19 of `delta`
 
 550 copies with a program that starts a process each second (`while sleep 1; do date > file; done`), on 4 CPUs: between 520 and 580 machines every command,
 also of idle machines, hits its limit of 30 s, for as long as they run; `/healthz` answers in 1 ms. The same with both stores and with the version
-before. 700 idle copies are no problem. Cause: 700 confined processes can be started in a second, all under one lock, and the queue of machines isn't fair to one
-that has just come. Being repaired in the scheduler. Until then: fewer machines that start processes all the time, about 100 for each CPU.
+before. 700 idle copies are no problem. Cause: 700 confined processes can be started in a second, all under one lock, and the queue of machines was first
+come first served. Since then the queue takes turns between keys, which helps only the machines of other keys than the busy one: those of one key, the
+busy key's idle machines too, still wait behind all of that key that are ready. Not measured again. Until repaired: fewer machines that start processes
+all the time, about 100 for each CPU.
 
 ## What a crash takes back (25 December 2026, commit 84e90c5)
 
