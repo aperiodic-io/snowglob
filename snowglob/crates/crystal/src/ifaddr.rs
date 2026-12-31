@@ -55,8 +55,9 @@ impl NetNs {
         self.addrs.iter().find(|e| within(e.1, a.octets())).map(|e| e.1.into())
     }
     /// Is `a` one of this machine's in this network of its own? Loopback is one as long as no address was ever given.
+    /// Linux does so also after the last one is taken away, and before lo was ever up.
     pub fn holds(&self, a: Ipv4Addr) -> bool {
-        self.source_on_lo(a).is_some() || self.addrs.is_empty() && a.is_loopback()
+        self.source_on_lo(a).is_some() || !self.given && a.is_loopback()
     }
     /// The addresses of network namespace `net`, in the order in which Linux lists them.
     pub fn ifaddrs(&self, net: u32) -> Vec<IfAddr<'_>> {
@@ -84,6 +85,7 @@ impl NetNs {
             (0..self.addrs.len()).rev().find(|&i| !self.secondary(i) && host(self.addrs[i].1) >= host(a)).map_or(0, |i| i + 1)
         };
         self.addrs.insert(at, (Arc::from(label), a));
+        self.given = true;
         Ok(())
     }
     /// Takes away one address; with the first of a subnet go the others of it.
@@ -133,6 +135,7 @@ impl NetNs {
     pub fn sane(&self, net: u32) -> bool {
         let named = |l: &[u8]| l.len() <= NAME && !l.contains(&0) && (l == b"lo" || l.starts_with(b"lo:"));
         self.addrs.len() <= if net == 0 { 0 } else { MOST }
+            && (self.addrs.is_empty() || self.given)
             && self
                 .addrs
                 .iter()

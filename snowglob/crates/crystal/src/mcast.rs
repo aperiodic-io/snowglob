@@ -37,15 +37,6 @@ fn device_of(net: u32, a: Ipv4Addr) -> Option<i32> {
         _ => None,
     }
 }
-/// Where a datagram to a group comes from if nobody says it. 127.0.0.1 isn't an address for that, also not on lo: Linux takes the machine's
-/// other one, and none at all in a network that has only lo.
-fn source_of(net: u32) -> Ipv4Addr {
-    if net == 0 {
-        GUEST_IP
-    } else {
-        Ipv4Addr::UNSPECIFIED
-    }
-}
 /// The devices that a network namespace has.
 fn devices(net: u32) -> std::ops::RangeInclusive<i32> {
     LO..=if net == 0 { ETH } else { LO }
@@ -177,7 +168,16 @@ impl K<'_> {
         if !devices(s.net).contains(&dev) || s.net != 0 && !self.net_up(s.net) {
             return Err(Errno::ENETUNREACH);
         }
-        Ok((dev, from.unwrap_or(source_of(s.net))))
+        Ok((dev, from.unwrap_or_else(|| self.source_of(s.net))))
+    }
+    /// Where a datagram to a group comes from if nobody says it. A loopback address isn't one for that, also not on lo: Linux takes
+    /// the machine's first other one, and none at all in a network that has only those.
+    fn source_of(&self, net: u32) -> Ipv4Addr {
+        if net == 0 {
+            return GUEST_IP;
+        }
+        let first = self.m.nets.get(net).and_then(|n| n.addrs.iter().find(|a| a.1[0] != 127));
+        first.map_or(Ipv4Addr::UNSPECIFIED, |a| a.1.into())
     }
     /// Netlink: join or leave one group by its number.
     pub fn news_opt(&mut self, id: u32, join: bool, n: i32) -> Res {

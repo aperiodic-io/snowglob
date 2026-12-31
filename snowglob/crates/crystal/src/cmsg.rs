@@ -117,9 +117,9 @@ impl Cmsgs {
         self.b.resize(end, 0);
     }
 }
-/// The number of the interface that has this address: loopback or the machine's own.
-fn interface(ip: IpAddr) -> u32 {
-    if plain(ip) == IpAddr::V4(GUEST_IP) {
+/// The number of the interface that has this address: loopback or, in the first network, the machine's own.
+fn interface(net: u32, ip: IpAddr) -> u32 {
+    if net == 0 && plain(ip) == IpAddr::V4(GUEST_IP) {
         2
     } else {
         1
@@ -264,7 +264,7 @@ impl K<'_> {
     pub fn tell_header(&self, s: &Sock, w: &Way, c: &mut Cmsgs) {
         let Some(to) = w.to else { return };
         let int = |v: u32| (v as i32).to_le_bytes();
-        let (ip, port, nr) = (plain(to.ip()), to.port(), if w.dev != 0 { w.dev as u32 } else { interface(to.ip()) });
+        let (ip, port, nr) = (plain(to.ip()), to.port(), if w.dev != 0 { w.dev as u32 } else { interface(s.net, to.ip()) });
         if s.family == INET6 && s.flag(SOL_IPV6, 49) {
             let six = match ip {
                 IpAddr::V4(a) => a.to_ipv6_mapped(),

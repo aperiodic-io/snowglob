@@ -84,7 +84,7 @@ macro_rules! fields {
 }
 
 /// Raise the last number when a type below `Machine` is stored in another way; the machine's own fields count by themselves.
-const MAGIC: u64 = 0x6d6f_7465_0021 | layout(NAMES) << 48;
+const MAGIC: u64 = 0x6d6f_7465_0025 | layout(NAMES) << 48;
 const NAMES: &str = {
     macro_rules! names { ($($f:ident),*) => { concat!($(stringify!($f), ","),*) }; }
     fields!(names)
@@ -1128,7 +1128,8 @@ mod tests {
     fn addresses_that_no_kernel_gave_are_refused() {
         use crate::nspace::NetNs;
         let sane = |net: u32, addrs: &[(&str, [u8; 4])]| {
-            NetNs { user: 0, serial: 1, up: true, addrs: addrs.iter().map(|a| (a.0.as_bytes().into(), a.1)).collect() }.sane(net)
+            let addrs: Vec<_> = addrs.iter().map(|a| (a.0.as_bytes().into(), a.1)).collect();
+            NetNs { user: 0, serial: 1, up: true, given: !addrs.is_empty(), addrs }.sane(net)
         };
         let good: (&str, [u8; 4]) = ("lo:0123456789ab", [8, 7, 6, 5]);
         assert!(sane(1, &[good, ("lo", [127, 0, 0, 1])]) && sane(0, &[]));
@@ -1153,7 +1154,7 @@ mod tests {
     #[test]
     fn another_layout_is_refused() {
         assert_ne!(super::layout("tasks,procs,"), super::layout("tasks,cookie,procs,"));
-        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0021);
+        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0025);
         assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ns_serial,"));
     }
 }

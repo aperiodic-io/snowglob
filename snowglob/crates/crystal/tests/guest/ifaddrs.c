@@ -174,5 +174,17 @@ int main(void) {
     get("lo"), dump(), bnd("127.0.0.1"), bnd("5.6.7.8");
     printf("lo up %d\n", raw(SIOCSIFFLAGS, "lo", 0, 0, IFF_UP));
     get("lo"), dump(), bnd("127.0.0.1"), bnd("5.6.7.8");
+    // Loopback is this machine's before any address was given, and from then on only as far as an address says so.
+    static const char *how[] = {"nothing given", "given and taken while down", "up and all taken"};
+    for (int i = 0; i < 3; i++) {
+        if (unshare(CLONE_NEWNET)) return printf("no new network: %d\n", errno), 1;
+        close(s);
+        s = socket(AF_INET, SOCK_DGRAM, 0);
+        puts(how[i]);
+        if (i == 0) printf("  taken %d\n", set("lo", "0.0.0.0"));
+        if (i == 1) printf("  given %d\n", set("lo", "8.7.6.5")), bnd("127.0.0.1"), printf("  taken %d\n", set("lo", "0.0.0.0"));
+        if (i == 2) printf("  up %d taken %d\n", raw(SIOCSIFFLAGS, "lo", 0, 0, IFF_UP), set("lo", "0.0.0.0"));
+        dump(), bnd("127.0.0.1"), bnd("127.3.3.3"), from("127.0.0.1");
+    }
     return 0;
 }

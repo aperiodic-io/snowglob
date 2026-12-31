@@ -79,8 +79,10 @@ pub struct NetNs {
     /// first came up, and what `SIOCSIFADDR` gave it under `lo` or a label (`lo:0`). Empty in the first network, whose addresses
     /// are fixed. See `ifaddr.rs`.
     pub addrs: Vec<(Arc<[u8]>, [u8; 4])>,
+    /// lo of a network of the machine's own has had an address: from then on only what one says is loopback's.
+    pub given: bool,
 }
-codec!(struct NetNs { user, serial, up, addrs });
+codec!(struct NetNs { user, serial, up, addrs, given });
 
 /// IPC and cgroup namespaces, and the host name.
 #[derive(Clone)]
@@ -112,7 +114,7 @@ impl Machine {
             serial: FIRST[0],
         });
         self.pidns.insert(PidNs { parent: 0, level: 0, user: 0, serial: FIRST[1], init: 1, dead: false, next: 0, map: vec![] });
-        self.nets.insert(NetNs { user: 0, serial: FIRST[2], up: true, addrs: vec![] });
+        self.nets.insert(NetNs { user: 0, serial: FIRST[2], up: true, addrs: vec![], given: false });
         self.utses.insert(PlainNs { user: 0, serial: FIRST[4], name: self.hostname.clone() });
         self.ipcs.insert(PlainNs { user: 0, serial: FIRST[5], name: Default::default() });
         self.cgroups.insert(PlainNs { user: 0, serial: FIRST[6], name: Default::default() });
@@ -477,7 +479,7 @@ impl K<'_> {
                 return full;
             }
             let serial = self.m.next_serial();
-            ns.net = self.m.nets.insert(NetNs { user, serial, up: false, addrs: vec![] });
+            ns.net = self.m.nets.insert(NetNs { user, serial, up: false, addrs: vec![], given: false });
         }
         if flags & CLONE_NEWPID != 0 {
             // Not a second one before the first has a process.
