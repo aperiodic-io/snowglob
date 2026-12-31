@@ -188,17 +188,14 @@ The table is from before the repair. With it: `delta` 0 of 480, store `tree` 30 
 Since then `tree` is as good as the default, with the same damage for both and three kinds more: arch/hosts/damage. Still: keep the data directory on storage that checks its own data (ZFS, btrfs, a checked RAID), and restore a backup
 as a whole, never single files. Method: `snowglob/arch/faults/report.md` on a branch since removed.
 
-## Many copies on one server (25 December 2026, commit 2890a88)
+## More than about 1,000 running guest processes in all machines together (25 December 2026, commit 2890a88)
 
-Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` (the restart also with the default store: 10.5 GiB and 14.5 s); scripts in `snowglob/bench/demos/pg100` on a branch since removed.
+Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB; scripts in `snowglob/bench/demos/pg100` on a branch since removed.
 
-* **A restart loses the sharing of copies.** Every fork call and every session is read back whole. Eight calls with one copy each: 1.9 GiB while running,
-  9.6 GiB and 16 s at the next start. With 350 to 400 copies Linux killed the server at every start that was tried: the data is intact, but
-  can't be opened on that host, only on one with more memory. Until the repair: make copies with few calls (`count`) and delete what isn't needed.
-* **More than about 1,000 running guest processes in all machines together, and everything gets slow.** Each needs a confined process of the host, and at most
-  1,024 of them are kept (fewer with a low `ulimit -n`); beyond that the one that rested longest gives way, so when more take turns than fit, all are rebuilt
-  all the time. With 5 sleeping processes per machine a command takes 14 ms at 200 machines, 520 ms at 250 and 6.4 s at 300, with 12.8 GiB free
-  (one run each). Nothing is lost; commands and connections may run into their time limits. Count processes, not machines.
+Each needs a confined process of the host, and at most
+1,024 of them are kept (fewer with a low `ulimit -n`); beyond that the one that rested longest gives way, so when more take turns than fit, all are rebuilt
+all the time. With 5 sleeping processes per machine a command takes 14 ms at 200 machines, 520 ms at 250 and 6.4 s at 300, with 12.8 GiB free
+(one run each). Nothing is lost; commands and connections may run into their time limits. Count processes, not machines.
 
 ## Tests with time limits of their own can fail with many jobs at once (26 December 2026, commit not recorded)
 

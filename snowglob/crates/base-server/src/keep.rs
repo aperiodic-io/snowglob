@@ -953,7 +953,10 @@ fn foreign_record(layout: &mut Option<String>, b: &[u8]) -> io::Result<()> {
 }
 type ById = HashMap<u64, Arc<Template>>;
 fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Result<(Arc<Cell>, Pages)> {
-    let (file, meta, mut pages) = ImageFile::load(p)?;
+    // `read`, not `load`: the pages of a large file stay on the disk until somebody looks at them. A session is decoded against
+    // its template, so what did not change is the template's pages, shared with every copy; only what changed is read in. With
+    // `load` every page of every session came into memory as a copy of its own, and a restart lost the sharing between copies.
+    let (file, meta, mut pages) = ImageFile::read(p)?;
     let mut d = Dec(&meta);
     let mut head = || {
         Some((
