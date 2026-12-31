@@ -204,6 +204,7 @@ impl Task {
             tried: false,
             until: None,
             done: 0,
+            fd_anchor: (0, 0),
             vfork: 0,
             check: false,
             trace: Default::default(),

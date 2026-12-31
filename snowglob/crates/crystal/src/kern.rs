@@ -319,6 +319,8 @@ pub struct K<'a> {
     pub masked: bool,
     /// The host's CPU that runs this.
     pub vcpu: usize,
+    /// The descriptor and file this call resolved first; kept across a wait so a reused number is not taken for the old file.
+    pub fd_anchor: std::cell::Cell<(u64, u32)>,
 }
 
 /// Controls of the tests. PK_LOSTWAKE=N: every Nth time that somebody waits on a socket and is to be woken, nobody is. PK_LOSTCHILD=N: from
@@ -1195,7 +1197,18 @@ impl K<'_> {
 
 impl<'a> K<'a> {
     pub fn new(m: &'a mut Machine, cpu: Hands<'a>, regs: &'a mut Box<snowglob_flurry::Regs>) -> K<'a> {
-        K { regs, m, cpu, chans: Vec::new(), until: None, done: 0, resumed: false, masked: false, vcpu: 0 }
+        K {
+            regs,
+            m,
+            cpu,
+            chans: Vec::new(),
+            until: None,
+            done: 0,
+            resumed: false,
+            masked: false,
+            vcpu: 0,
+            fd_anchor: std::cell::Cell::new((0, 0)),
+        }
     }
 }
 
@@ -1325,6 +1338,19 @@ impl K<'_> {
         self.chans.push(c);
         BLOCK
     }
+    /// Clear the anchor: the call has ended. Only a call that resolved a descriptor of its own clears the task's anchor;
+    /// another call (sigreturn, say) leaves it for the interrupted call that owns it.
+    fn release_anchor(&mut self) {
+        let anchor = self.fd_anchor.get();
+        if anchor.1 == 0 {
+            return;
+        }
+        self.fd_anchor.set((0, 0));
+        let tid = self.m.cur;
+        if let Some(t) = self.m.tasks.get_mut(tid) {
+            t.fd_anchor = (0, 0);
+        }
+    }
     /// Is there room to note what this call waits for? A thread that waits for a few things always may.
     fn may_wait(&self) -> bool {
         let held = wait_bytes(self.m.waiters.capacity());
@@ -1364,12 +1390,14 @@ impl K<'_> {
             self.m.timer_at(u);
         }
         let first = !self.resumed;
+        let anchor = self.fd_anchor.get();
         let t = self.task_mut();
         t.tried &= !first;
         t.run = Run::Blocked;
         t.in_sys = true;
         t.until = until;
         t.done = done;
+        t.fd_anchor = anchor;
         let again = t.check;
         self.turn(true);
         self.unload();
@@ -1635,9 +1663,12 @@ impl K<'_> {
         self.chans.clear();
         if resumed {
             let t = self.task();
-            (self.until, self.done) = (t.until, t.done);
+            let (until, done, anchor) = (t.until, t.done, t.fd_anchor);
+            (self.until, self.done) = (until, done);
+            self.fd_anchor.set(anchor);
         } else {
             (self.until, self.done) = (None, 0);
+            self.fd_anchor.set((0, 0));
             self.m.syscalls += 1;
         }
         let x = &regs!(self).x;
@@ -1692,11 +1723,17 @@ impl K<'_> {
                 self.m.tell_event(tid);
                 return;
             }
-            Err(DONE) => return self.call_ends(),
+            Err(DONE) => {
+                self.release_anchor();
+                return self.call_ends();
+            }
             Err(MORE) => {
                 let (until, done) = (self.until, self.done);
-                let t = self.task_mut();
-                (t.in_sys, t.until, t.done) = (true, until, done);
+                {
+                    let t = self.task_mut();
+                    (t.in_sys, t.until, t.done) = (true, until, done);
+                }
+                self.release_anchor();
                 return;
             }
             Err(e) => -(e.0 as i64) as u64,
@@ -1726,6 +1763,7 @@ impl K<'_> {
             t.check |= t.done & BUSY != 0;
             t.done = 0;
         }
+        self.release_anchor();
         self.call_ends();
     }
     #[inline]

@@ -205,12 +205,6 @@ The table is from before the repair. With it: `delta` 0 of 480, store `tree` 30 
 Since then `tree` is as good as the default, with the same damage for both and three kinds more: arch/hosts/damage. Still: keep the data directory on storage that checks its own data (ZFS, btrfs, a checked RAID), and restore a backup
 as a whole, never single files. Method: `snowglob/arch/faults/report.md` on a branch since removed.
 
-## A silent fault of calls that sleep (25 December 2026, commit 2890a88)
-
-* **A descriptor closed and given out again while a thread sleeps on it:** the sleeper in `recv` gets the data of the NEW connection; on Linux it
-  stays with the old one. A server that closes a connection from another thread can so mix the data of two connections of its own. Shown by
-  `repro/fd-reused.py` on a branch since removed, no real program seen with it. Being repaired.
-
 ## Many copies on one server (25 December 2026, commit 2890a88)
 
 Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` (the restart also with the default store: 10.5 GiB and 14.5 s); scripts in `snowglob/bench/demos/pg100` on a branch since removed.

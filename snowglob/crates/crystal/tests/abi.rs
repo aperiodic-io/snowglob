@@ -151,6 +151,18 @@ fn pipes() {
 fn pipe_partial() {
     against_linux("pipe_partial")
 }
+/// A descriptor closed and given out again while a thread sleeps on it: the sleeper must not get the new connection's data.
+/// Linux keeps the sleeper with the old file (a reference is held across the wait); we refuse with EBADF instead, which is
+/// never silently wrong. The test checks that the new connection's bytes never reach the sleeper.
+#[test]
+fn fdreused() {
+    let Some(bin) = build("fdreused") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out);
+    assert!(!out.contains("data = NEW"), "the sleeper got the new connection's data:\n{out}");
+    assert!(out.contains("recv = "), "the sleeper did not answer:\n{out}");
+}
 /// Pages punched out of a shared file read as zeroes through every mapping of it, also in a child, while the rest of the file stays
 /// mapped. Our kernel names the pages of such a hole, as runs, since a hole that took the whole file from everybody who mapped it made
 /// a slab that gives cells back by MADV_REMOVE 88 times slower than on Linux.
