@@ -4,8 +4,9 @@ Two parts, both without input or output where they decide:
 
 * [`sched`](src/sched.rs): execution slots (one per core), the queue of machines that are ready, jobs of the server, and the
   timers of each machine. `Sched<M: Machine>` is generic: the server's session is a `Machine`, a test can bring its own.
-  What a worker takes next is the pure function `pick(ready, jobs, since_job)`; which of the ready machines goes is `take_ready`.
-  Whether a machine may be stored now is `may_store(storing, slots)`: storing may hold every slot but one. Who of those that wait
+  What a worker takes next is the pure function `pick(ready, jobs, since_job)`; which of the ready machines goes is `take_ready`,
+  which takes turns between keys: a machine of the key that ran last does not run again while another key waits
+  (`a_machine_of_another_key_waits_for_one_at_most`). Whether a machine may be stored now is `may_store(storing, slots)`: storing may hold every slot but one. Who of those that wait
   goes is `store_first`: a key that holds fewer turns, then the older ticket. A machine that finds no turn keeps its ticket and
   asks again 100 ms later (`STORE_AGAIN` in the server's session.rs); a ticket that nobody asked with for 1 s is dropped
   (`STORE_TICKET_FOR`), and one whose machine was stored before an answer is given back (`store_withdraw`). An ask compares only
@@ -28,12 +29,3 @@ Two parts, both without input or output where they decide:
   own), and who may have more of it at `--tenant-mib` and `--key-memory-mib`: `usage` adds up what was counted, `judge` and
   `judge_running` decide, `may_come` says whether a new machine may come and wait, `Full::blame` who has to give something back,
   `level` how much is left for all.
-
-## Taking turns (not done)
-
-KNOWN_ISSUES.md: *a large session makes others wait as long as its command may run*. Machines that are ready go round robin,
-first come first served (`Queues::ready`), whoever they belong to. Taking turns between keys is meant to be added as one
-function at one place: `take_ready` in [src/sched.rs](src/sched.rs), which gets the machines in the order in which they became
-ready and returns the one to run. It may keep state of its own in `Queues` (who ran last, for how long), but it decides alone and
-without input or output, like `pick`, so that it can be tested and proven by itself. Nothing else needs to change: `pick`
-still says whether a machine goes at all, and a machine that has its turn runs until `busy` says somebody waits.
