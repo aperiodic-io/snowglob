@@ -36,8 +36,6 @@ an `epoll` set in a set in a set was refused with `ELOOP` one level before Linux
 * **A field or a signal differs:**
   * **No atime moves on `mmap`, `sendfile`, `splice` or `copy_file_range`**, although the mounts say `relatime` (`read`
     moves it): open-posix `mmap_13-1`.
-  * **A send buffer larger than snowglob's own** isn't given (and `getsockopt` says so), so writes that it would let through still wait:
-    the 12 `StreamUnixSocketPairTest.IncreasedSocketSendBufUnblocksWrites` cases of `socket_unix_stream`.
   * **A private page copied before its file was cut** stays readable, where Linux sends `SIGBUS`: `MMapDeathTest.TruncateAfterCOWBreak`.
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
@@ -351,7 +349,6 @@ machine and its disk aren't touched by this.
 ## Differences from Linux that nothing says (26 December 2026, commit not recorded)
 
 * `O_ASYNC` and `F_SETSIG` are accepted and no signal ever comes (nginx asks for it and does not depend on it).
-* A socket buffer larger than the default is reported as set and gives the stream no more room.
 * A thread made with `CLONE_VFORK` as well does not make its maker wait.
 * `TCP_CORK` does not hold data back, and there is no `TIME_WAIT`: a port is free at once.
 

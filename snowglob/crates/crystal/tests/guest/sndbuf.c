@@ -1,5 +1,6 @@
 // What getsockopt says of SO_SNDBUF is what is given: a stream doesn't take more before EAGAIN than about half of it (Linux doubles what
-// was set, for its own overhead), before and after a larger one is asked for. Checked by `a_send_buffer_is_told_as_it_is_given` (abi.rs).
+// was set, for its own overhead), before and after a larger one is asked for. A larger one than the default gives more room, up to a
+// stated limit charged to the machine's memory. Checked by `a_send_buffer_is_told_as_it_is_given` (abi.rs).
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -20,10 +21,13 @@ int main(void) {
     getsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &told, &l);
     int wrote = fill(sv[0]);
     printf("told %d, took %d\n", told, wrote);
-    int more = told * 2;
+    int old_told = told, old_wrote = wrote;
+    int more = told * 4;
     setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &more, sizeof more);
     getsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &told, &l);
     wrote += fill(sv[0]);
     printf("asked for %d: told %d, took %d\n", more, told, wrote);
+    /* A larger buffer must give more room: what is told grows, and more is taken than before. */
+    printf("grew %d\n", told > old_told && wrote > old_wrote);
     return 0;
 }

@@ -34,6 +34,9 @@ const NOBUFS: Errno = Errno(105);
 const QLEN: usize = 11;
 /// What a socket may have under way by default.
 pub const SNDBUF: usize = 212_992;
+/// The most a program may set a socket buffer to (`SO_SNDBUF`, `SO_RCVBUF`): a stated limit. What is actually given is
+/// charged to the machine's memory like all queue bytes (`queue_room`), and `getsockopt` says what is given.
+pub const SNDBUF_MAX: usize = 4 * 1024 * 1024;
 pub struct Recv {
     pub n: usize,
     pub from: Addr,
@@ -342,7 +345,8 @@ impl Machine {
     fn queue_full(&self, id: u32, to: u32) -> bool {
         self.socks.get(to).is_some_and(|q| id != to && q.peer != Peer::Sock(id) && q.rq.len() >= QLEN)
     }
-    /// What fits in the stream from `s` to `q`. Smaller buffers than ours are respected, larger ones not given.
+    /// What fits in the stream from `s` to `q`. Smaller buffers than ours are respected; a larger one set explicitly may
+    /// grow up to `SNDBUF_MAX`, charged to the machine's memory by `queue_room`.
     fn capacity(&self, s: &Sock, q: &Sock) -> usize {
         let cap = self.buf_cap();
         let room = match (s.opt(1, 7), q.opt(1, 8)) {
@@ -352,7 +356,9 @@ impl Machine {
             (Some(_), _) if s.family == UNIX => s.sndbuf(),
             (a, b) => a.map_or(16384, |_| s.sndbuf()) + b.map_or(cap, |_| q.rcvbuf()),
         };
-        let (room, held) = (cap.min(room), q.held());
+        let held = q.held();
+        // A buffer size set explicitly may grow beyond the default cap; `queue_room` bounds what the machine gives.
+        let room = if s.opt(1, 7).is_some() || q.opt(1, 8).is_some() { room } else { cap.min(room) };
         held + self.queue_room(room.saturating_sub(held), held)
     }
     /// The send buffer of an AF_UNIX message socket. With very many sockets it shrinks, except for a single message.

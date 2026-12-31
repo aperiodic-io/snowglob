@@ -2042,8 +2042,8 @@ fn epoll_ways_are_not_walked_one_by_one() {
     assert!(peak < 512 << 10, "{peak} kB at the peak");
 }
 /// SO_SNDBUF says what is given, not what was asked: a stream takes at least half of it before EAGAIN (Linux doubles a size that is set,
-/// for its overhead), before and after a larger one is asked for. A larger one than ours isn't given (tests/upstream: gVisor's
-/// IncreasedSocketSendBufUnblocksWrites), and then it isn't told either.
+/// for its overhead), before and after a larger one is asked for. A larger one than the default gives more room, up to a stated limit
+/// charged to the machine's memory (tests/upstream: gVisor's IncreasedSocketSendBufUnblocksWrites).
 #[test]
 fn a_send_buffer_is_told_as_it_is_given() {
     let Some(bin) = build("sndbuf") else { return };
@@ -2051,11 +2051,17 @@ fn a_send_buffer_is_told_as_it_is_given() {
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
+    let mut grew = false;
     for line in out.lines() {
+        if let Some(g) = line.strip_prefix("grew ") {
+            grew = g == "1";
+            continue;
+        }
         let n: Vec<u64> = line.split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect();
         let (told, took) = (n[n.len() - 2], n[n.len() - 1]);
         assert!(told <= 2 * took + 4096, "a buffer told larger than it is given: {line}");
     }
+    assert!(grew, "a larger SO_SNDBUF gave no more room:\n{out}");
 }
 
 /// The page that all processes of a machine share for their clock (vdso/amd64.c) is held by their mappings. A copy that was read back
