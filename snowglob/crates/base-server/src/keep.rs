@@ -982,7 +982,14 @@ fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Re
     let t = by_id.get(&tid).ok_or_else(|| invalid("its template is missing"))?;
     let number = hub.number(&owner);
     let _counted = count_on(number);
-    let core = Core::decode(t.vm(), d.0, &mut Whose { from: &mut pages, number }).ok_or_else(|| invalid("damaged machine state"))?;
+    // A page that the disk doesn't give now ends the decoder: that is the host's error, as when `load` could not read the file, and
+    // the start is refused with the file left alone. Taken for damage, the file was put aside as `.bad` (disk::each, ReadFails 72 1).
+    let decoded = catch_unwind(AssertUnwindSafe(|| Core::decode(t.vm(), d.0, &mut Whose { from: &mut pages, number })));
+    let core = match decoded {
+        Err(_) if file.unread() => return Err(io::Error::from_raw_os_error(libc::EIO)),
+        Err(why) => std::panic::resume_unwind(why),
+        Ok(core) => core.ok_or_else(|| invalid("damaged machine state"))?,
+    };
     let mut cell = Cell::new(sid, name, t.clone(), true, core, limits);
     let c = Arc::get_mut(&mut cell).unwrap();
     (c.created_ns, c.access, c.number) = (created, access, number);

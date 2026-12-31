@@ -216,15 +216,16 @@ pub mod disk {
     use crate::shared::{crc32c, page_sum};
     use snowglob_flake::cold::Source;
     use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     use std::sync::{Arc, RwLock};
 
     /// Room that a large image leaves on the disk, for the sessions.
     const LEAVE: u64 = 1 << 30;
 
     /// The file, its name, and of each page the place and the checksum, made when it was seen to be right. The key of a page is its number here.
-    /// Last, on whom a page counts once it is read (`Source::of`): a session's own pages are its key's, an image's are nobody's.
-    struct Pages(File, PathBuf, RwLock<Vec<(u64, u32)>>, Option<u16>);
+    /// Then on whom a page counts once it is read (`Source::of`): a session's own pages are its key's, an image's are nobody's. Last,
+    /// whether a page could not be read, for whoever holds the file (`ImageFile::unread`).
+    struct Pages(File, PathBuf, RwLock<Vec<(u64, u32)>>, Option<u16>, Arc<AtomicBool>);
     /// With the place, so that no page is taken for another.
     fn sum(at: u64, p: &[u8; PAGE_SIZE]) -> u32 {
         page_sum(crc32c(0, &at.to_le_bytes()), p)
@@ -242,6 +243,7 @@ pub mod disk {
                 false => Err(io::Error::new(io::ErrorKind::InvalidData, "it is not what was written there")),
             });
             if let Err(e) = &r {
+                self.4.store(true, Relaxed);
                 eprintln!("snowglob: cannot read {} at {at}: {e}", self.1.display());
             }
             r.is_ok()
@@ -263,7 +265,7 @@ pub mod disk {
             let p = dir.join(format!("unpacking-{:016x}.tmp", u64::from_le_bytes(crate::shared::random())));
             let f = File::options().read(true).write(true).create_new(true).mode(0o600).open(&p)?;
             std::fs::remove_file(&p)?;
-            Ok(Unpacked { from: Arc::new(Pages(f, p, RwLock::default(), None)), dir: dir.into(), end: AtomicU64::new(0) })
+            Ok(Unpacked { from: Arc::new(Pages(f, p, RwLock::default(), None, Arc::default())), dir: dir.into(), end: AtomicU64::new(0) })
         }
         #[cfg(test)]
         pub fn file(&self) -> &File {
@@ -347,9 +349,10 @@ pub mod disk {
         places.shrink_to_fit();
         let keys: Vec<u64> = (0..places.len() as u64).collect();
         let of = whose(&meta);
-        let from: Arc<dyn Source> = Arc::new(Pages(f, path.into(), RwLock::new(places), of));
+        let unread = Arc::new(AtomicBool::new(false));
+        let from: Arc<dyn Source> = Arc::new(Pages(f, path.into(), RwLock::new(places), of, unread.clone()));
         let frames = Frame::cold(&from, &keys);
-        let image = super::ImageFile { path: path.into(), f: None, len: size };
+        let image = super::ImageFile { path: path.into(), f: None, len: size, unread: Some(unread) };
         Ok((image, meta, super::Pages(ids.into_iter().zip(frames).collect())))
     }
 }
@@ -376,15 +379,22 @@ pub struct ImageFile {
     pub path: PathBuf,
     f: Option<File>,
     len: u64,
+    /// Of one whose pages stay on the disk: whether one of them could not be read since.
+    unread: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 impl ImageFile {
     pub fn create(path: &Path) -> io::Result<ImageFile> {
-        Ok(ImageFile { path: path.into(), f: Some(create_private(path)?), len: 0 })
+        Ok(ImageFile { path: path.into(), f: Some(create_private(path)?), len: 0, unread: None })
     }
     pub fn rename(&mut self, to: PathBuf) -> io::Result<()> {
         std::fs::rename(&self.path, &to)?;
         self.path = to;
         Ok(())
+    }
+    /// Whether a page of it that stayed on the disk could not be read since (`read_cold`): the disk failed or gave something else
+    /// than it gave when the file was checked. Whoever then fails to use the pages has a host's error, not a damaged file.
+    pub fn unread(&self) -> bool {
+        self.unread.as_ref().is_some_and(|u| u.load(std::sync::atomic::Ordering::Relaxed))
     }
     #[allow(clippy::len_without_is_empty)] // Of a file; nobody asks.
     pub fn len(&self) -> u64 {
@@ -447,7 +457,7 @@ impl ImageFile {
         let whole = meta.filter(|_| end == b.len());
         let meta =
             whole.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("damaged behind byte {end} of {}", b.len())))?.to_vec();
-        Ok((ImageFile { path: path.into(), f: Some(f), len: end as u64 }, meta, pages))
+        Ok((ImageFile { path: path.into(), f: Some(f), len: end as u64, unread: None }, meta, pages))
     }
 }
 
@@ -667,6 +677,29 @@ mod tests {
         drop(cold);
         assert_eq!(open(), 0);
         drop(file);
+        std::fs::remove_file(p).unwrap();
+    }
+    /// A page of a file read with its pages on the disk that the disk doesn't give later is told to whoever holds the file: at a start
+    /// that is the host's error, not a damaged file, and the file must be left alone (the disk suite found it renamed to `.bad` after one
+    /// read failed while the session was decoded).
+    #[test]
+    #[cfg(feature = "native")]
+    fn a_page_that_cannot_be_read_later_is_told() {
+        let p = std::env::temp_dir().join(format!("snowglob-img-unread-{}", std::process::id()));
+        let frames: Vec<Frame> = (1..=4u32).map(|i| Frame::from_slice(&i.to_le_bytes())).collect();
+        let enc = |o: &mut Vec<u8>, s: &mut dyn PageSink| frames.iter().for_each(|x| o.extend_from_slice(&s.page(x).to_le_bytes()));
+        ImageFile::create(&p).unwrap().append(Pager::default().encode(true, enc)).unwrap();
+        let (file, _, cold) = ImageFile::read_cold(&p, |_| 0).unwrap();
+        let (good, _, _good_pages) = ImageFile::read_cold(&p, |_| 0).unwrap();
+        assert!(!file.unread(), "nothing was read yet");
+        assert!(cold.0.values().next().unwrap().read().is_ok());
+        assert!(!file.unread(), "a page that was read");
+        // The disk gives something else now than it gave when the file was checked.
+        let size = std::fs::metadata(&p).unwrap().len();
+        File::options().write(true).open(&p).unwrap().write_all_at(&vec![0x5a; size as usize], 0).unwrap();
+        assert!(cold.0.values().any(|f| f.read().is_err()), "the control: a page cannot be read");
+        assert!(file.unread(), "and whoever holds the file is told");
+        assert!(!good.unread(), "only who read it");
         std::fs::remove_file(p).unwrap();
     }
     #[test]
