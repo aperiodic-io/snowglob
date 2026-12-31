@@ -1530,26 +1530,29 @@ impl K<'_> {
                     return Err(Errno::ESRCH);
                 }
                 if let Some(f) = self.m.files.get_mut(id) {
-                    *(if cmd == 8 { &mut f.owner } else { &mut f.sig }) = v;
+                    if cmd == 8 {
+                        f.owner = v;
+                        f.owner_kind = if v < 0 { 2 } else { 1 };
+                    } else {
+                        f.sig = v;
+                    }
                 }
                 Ok(0)
             }
             9 => Ok(if f.owner < 0 { -(self.vp(f.owner.unsigned_abs()) as i64) } else { self.vp(f.owner as u32) as i64 } as u64),
             11 => Ok(f.sig as u64),
-            // F_SETOWN_EX: the kind is mapped onto the signed owner number, as F_SETOWN does: a thread and a process
-            // both store as a positive number, a group as a negative one. Linux tells them apart in F_GETOWN_EX; we
-            // answer a positive number as F_OWNER_PID and 0 as F_OWNER_TID, which is what a file nobody set says.
+            // F_SETOWN_EX and F_GETOWN_EX. The kinds are a thread (0), a process (1) and a group (2); a group's number is stored negated.
             15 => {
                 let b: [u8; 8] = self.get_n(arg)?;
                 let kind = i32::from_le_bytes(b[0..4].try_into().unwrap());
                 let pid = i32::from_le_bytes(b[4..8].try_into().unwrap());
-                if !(1..=3).contains(&kind) {
+                if !(0..=2).contains(&kind) {
                     return Err(Errno::EINVAL);
                 }
                 if pid < 0 {
                     return Err(Errno::ESRCH);
                 }
-                let v = if kind == 3 { (pid as i64).wrapping_neg() } else { pid as i64 } as i32;
+                let v = if kind == 2 { (pid as i64).wrapping_neg() } else { pid as i64 } as i32;
                 let v = if v == i32::MIN { return Err(Errno::EINVAL) } else { self.rp_signed(v)? };
                 let there = v == 0
                     || self.m.tasks.get(v.unsigned_abs()).is_some()
@@ -1559,17 +1562,13 @@ impl K<'_> {
                 }
                 if let Some(f) = self.m.files.get_mut(id) {
                     f.owner = v;
+                    f.owner_kind = kind as u8;
                 }
                 Ok(0)
             }
             16 => {
-                let (kind, pid) = if f.owner == 0 {
-                    (1i32, 0i32)
-                } else if f.owner < 0 {
-                    (3i32, self.vp(f.owner.unsigned_abs()) as i32)
-                } else {
-                    (2i32, self.vp(f.owner as u32) as i32)
-                };
+                let kind = i32::from(f.owner_kind);
+                let pid = if f.owner == 0 { 0 } else { self.vp(f.owner.unsigned_abs()) as i32 };
                 let mut b = [0u8; 8];
                 b[0..4].copy_from_slice(&kind.to_le_bytes());
                 b[4..8].copy_from_slice(&pid.to_le_bytes());
