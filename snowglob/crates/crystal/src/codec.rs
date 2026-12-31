@@ -572,6 +572,22 @@ mod tests {
         c.add(&full);
         assert_eq!((c.waits, c.turns, c.faults, c.peak, c.io), (u64::MAX, u64::MAX, u64::MAX, 1, [u64::MAX; 4]));
     }
+    #[test]
+    fn a_reused_file_slot_has_a_new_generation_after_a_load() {
+        let mut m = Machine::new(
+            Fs::new(),
+            crate::Config { hostname: "t".into(), mem_limit_frames: 16384, max_procs: 100, seed: [7; 32], wall_ns: 0 },
+        );
+        let first = m.new_file(FileKind::Null, 0, 0).unwrap();
+        assert_eq!(first, 0);
+        let generation = m.files.get(first).unwrap().gen;
+        m.drop_file(first);
+        let mut loaded = again(&m).unwrap();
+        let second = loaded.new_file(FileKind::Null, 0, 0).unwrap();
+        assert_eq!(second, first);
+        assert_ne!(loaded.files.get(second).unwrap().gen, generation);
+        assert!(again(&loaded).is_some());
+    }
     /// A long environment that processes share by fork is charged once, also in a machine that was saved and read again.
     #[test]
     fn a_shared_text_is_counted_once_after_a_load() {
