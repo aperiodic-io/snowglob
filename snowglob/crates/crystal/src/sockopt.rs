@@ -631,7 +631,7 @@ impl K<'_> {
                 if tcp && s.closed() {
                     return Err(Errno::ENOTCONN);
                 }
-                int(if local(plain(a.ip())) { 65535 } else { 1500 })
+                int(if self.is_local(s.net, plain(a.ip())) { 65535 } else { 1500 })
             }
             // TCP_INFO: the state is what programs look at.
             (TCP, 11) => {

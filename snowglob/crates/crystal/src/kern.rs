@@ -1832,6 +1832,7 @@ mod plain_collections {
         ("UserNs.uid", "at most 340 lines"),
         ("UserNs.gid", "at most 340 lines"),
         ("PidNs.map", "at most one per process"),
+        ("NetNs.addrs", "at most 64 addresses in each of at most 1,024 networks"),
         ("PlainNs.name", "64 bytes of hostname"),
         ("Mount.source", "a path, for each of at most 8,192 mounts: 32 MiB at most, not charged"),
         ("Proc.threads", "at most one per thread"),

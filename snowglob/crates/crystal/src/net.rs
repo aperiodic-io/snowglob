@@ -856,7 +856,7 @@ impl K<'_> {
                 self.reach(net, x.ip())?;
                 self.by_dev(id, x.ip())?;
             }
-            if !local(x.ip()) && way.is_none() {
+            if !self.is_local(net, x.ip()) && way.is_none() {
                 // glibc connects to each address it got, to see which source address it would use.
                 if !v4(x.ip()).is_some_and(|a| a == RESOLVER || made_up(a)) {
                     return Err(Errno::ENETUNREACH);
@@ -928,7 +928,7 @@ impl K<'_> {
                 let v4 = if let IpAddr::V6(v) = x.ip() { v.to_ipv4_mapped().map_or(x.ip(), IpAddr::V4) } else { x.ip() };
                 self.reach(net, v4)?;
                 self.by_dev(id, v4)?;
-                if !local(v4) {
+                if !self.is_local(net, v4) {
                     let IpAddr::V4(to) = v4 else { return Err(Errno::ENETUNREACH) };
                     if to.is_multicast() {
                         return Err(Errno::ENETUNREACH);

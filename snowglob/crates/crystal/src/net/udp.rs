@@ -52,15 +52,16 @@ impl K<'_> {
         let Addr::Inet(to) = a else { return Err(Errno::EDESTADDRREQ) };
         // To no address in particular is to where it comes from.
         let to = to_self(to, ctl.src.filter(|i| !any(*i)).or(self.s(id)?.own_ip()));
+        let net = self.s(id)?.net;
         let many = if group(to.ip()).is_some() { Some(self.group_way(id, ctl)?) } else { None };
         if many.is_none() {
-            self.reach(self.s(id)?.net, to.ip())?;
+            self.reach(net, to.ip())?;
             self.by_dev(id, to.ip())?;
         }
         let from = if let Some((_, ip)) = many {
             let s = self.s(id)?;
             as_family(s.family, ip, s.port())
-        } else if local(to.ip()) {
+        } else if self.is_local(net, to.ip()) {
             let mut from = self.my_end(id, to.ip())?;
             if let Some(ip) = ctl.src {
                 let to = if from.is_ipv6() { v4(to.ip()).map_or(to.ip(), |i| i.to_ipv6_mapped().into()) } else { plain(to.ip()) };
@@ -139,13 +140,14 @@ impl K<'_> {
     }
     fn udp_out(&mut self, id: u32, c: Cork) -> Result<(), Errno> {
         let Cork { data, to, from, way, seg } = c;
+        let net = self.s(id)?.net;
         if data.len() > seg && seg > 0 {
-            let mtu = if local(to.ip()) || way.dev == LO { 65535 } else { 1500 };
+            let mtu = if self.is_local(net, to.ip()) || way.dev == LO { 65535 } else { 1500 };
             if seg + 28 > mtu || data.len() > seg * 128 || self.s(id)?.flag(1, 11) {
                 return Err(Errno::EINVAL);
             }
         }
-        if !local(to.ip()) && way.dev == 0 {
+        if !self.is_local(net, to.ip()) && way.dev == 0 {
             if data.len() > QUERY_MAX || seg > 0 && data.len() > seg {
                 return Err(Errno::ENETUNREACH);
             }

@@ -150,10 +150,23 @@ impl Machine {
     }
 }
 
+impl Machine {
+    /// Is `ip` one of the addresses the owner added to network namespace `net`?
+    pub fn added_addr(&self, net: u32, ip: IpAddr) -> bool {
+        let Some(a) = v4(ip) else { return false };
+        self.nets.get(net).is_some_and(|n| n.addrs.iter().any(|(_, _, addr)| *addr == a.octets()))
+    }
+}
+
 impl K<'_> {
-    /// An address of this machine in this namespace: only the first has one besides loopback.
+    /// An address of this machine in this namespace: only the first has one besides loopback,
+    /// and the addresses its owner added.
     pub fn here(&self, net: u32, ip: IpAddr) -> bool {
-        local(ip) && (net == 0 || v4(ip) != Some(GUEST_IP))
+        (local(ip) && (net == 0 || v4(ip) != Some(GUEST_IP))) || self.m.added_addr(net, ip)
+    }
+    /// Is `ip` delivered inside this machine in network namespace `net`, not dialed out to the host?
+    pub fn is_local(&self, net: u32, ip: IpAddr) -> bool {
+        self.here(net, ip)
     }
     pub fn net_up(&self, net: u32) -> bool {
         self.m.nets.get(net).is_some_and(|n| n.up)
@@ -168,9 +181,11 @@ impl K<'_> {
     }
     /// The device a socket is bound to leads there: loopback to this machine only, the other one to all else.
     pub(super) fn by_dev(&self, id: u32, ip: IpAddr) -> Result<(), Errno> {
+        let net = self.s(id)?.net;
+        let local = local(ip) || self.m.added_addr(net, ip);
         match self.s(id)?.dev() {
             0 => Ok(()),
-            d if (d == LO) == local(ip) => Ok(()),
+            d if (d == LO) == local => Ok(()),
             _ => Err(Errno::ENETUNREACH),
         }
     }

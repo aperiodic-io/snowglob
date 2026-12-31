@@ -122,7 +122,6 @@ fn a_thread_unshares_what_is_its_own() {
 }
 /// An address of its own on lo, in a network of its own. Found by running snowglob's tests in snowglob.
 #[test]
-#[ignore = "known issue: docs/KNOWN_ISSUES.md, no address can be added to a device"]
 fn an_address_of_its_own_on_lo() {
     against_linux("ifaddr")
 }
