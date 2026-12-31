@@ -194,6 +194,11 @@ fn fd_pipe_read_wakes_on_the_old_file() {
 fn fd_exit_releases_a_sleepers_files() {
     against_linux("fdexit")
 }
+/// A send that waits for room in a queue, and a connect that waits for a listener, go on with the socket they began with.
+#[test]
+fn fd_unix_send_and_connect_keep_their_socket() {
+    against_linux("fdsockq")
+}
 /// A sendmsg that waits for room sends the files that its control message named when it began, as Linux.
 #[test]
 fn fd_sendmsg_reads_its_control_message_once() {
@@ -1790,7 +1795,7 @@ fn the_clock_page_needs_no_memory_once_files_have_all() {
 /// The files that a sleeping call holds, and those it is about to send, go into a saved machine and come out of it.
 #[test]
 fn fd_saved_asleep_with_files_in_hand() {
-    for name in ["fdscm", "fdscmgrow", "fdstop", "fdreused"] {
+    for name in ["fdscm", "fdscmgrow", "fdstop", "fdreused", "fdsockq"] {
         let Some(bin) = build(name) else { return };
         // A name of its own: the other tests of these programs keep Linux's output in files named after the program.
         let own = bin.with_file_name(format!("snowglob-saved-{name}-{}", std::process::id()));

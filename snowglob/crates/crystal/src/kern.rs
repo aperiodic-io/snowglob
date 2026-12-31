@@ -1400,7 +1400,7 @@ impl K<'_> {
             Chan::PipeW(i) => (1, i),
             Chan::SockR(i) => (2, i),
             Chan::SockW(i) => (3, i),
-            Chan::SockQ(i) => (19, i),
+            Chan::SockQ(i) => (20, i),
             Chan::Event(i) => (4, i),
             Chan::Timer(i) => (5, i),
             Chan::TtyR(i) => (6, i),

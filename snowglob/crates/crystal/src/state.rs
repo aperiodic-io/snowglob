@@ -41,7 +41,7 @@ pub enum Chan {
 }
 codec!(enum Chan { 0 => PipeR(i), 1 => PipeW(i), 2 => SockR(i), 3 => SockW(i), 4 => Event(i), 5 => Timer(i),
     6 => TtyR(i), 7 => TtyW(i), 8 => Child(i), 9 => Vfork(i), 10 => Signal(i), 11 => Exit(i), 12 => Lock, 13 => Fifo(i),
-    14 => Sem(i), 15 => MsgR(i), 16 => MsgW(i), 19 => SockQ(i) });
+    14 => Sem(i), 15 => MsgR(i), 16 => MsgW(i), 20 => SockQ(i) });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FutexKey {
