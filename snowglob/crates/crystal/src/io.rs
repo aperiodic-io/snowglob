@@ -1,6 +1,6 @@
 //! Reading, writing, readiness and the small descriptor types.
 use crate::guest::Reach;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use snowglob_fs::{cap, Errno, Ino};
@@ -15,6 +15,36 @@ use crate::Event;
 
 /// Entries in all epoll sets together.
 const WATCHES: usize = 1 << 18;
+/// Edges in the longest chain of sets in sets, as Linux's `EP_MAX_NESTS`.
+pub(crate) const EP_NESTS: u32 = 4;
+/// How many ways there may be from a file up to sets that nobody holds, by the number of sets above the one that holds the file
+/// (Linux's `path_limits`; with none above there is no limit).
+const EP_PATHS: [u32; EP_NESTS as usize + 1] = [u32::MAX, 500, 100, 50, 10];
+
+/// What one call has already looked into. A set can be held by many ways, more than K^4 with K descriptors for each set, so
+/// each is looked at once.
+#[derive(Default)]
+pub struct Walk {
+    /// Sets and whether they are ready.
+    ready: BTreeMap<u32, bool>,
+    /// Sets, and files with whether writing is waited for, whose channels are noted.
+    sets: BTreeSet<u32>,
+    files: BTreeSet<(u32, bool)>,
+    /// Entries of sets looked at, to be counted as work.
+    looked: u64,
+}
+
+/// What one look down and up the sets in sets has found.
+#[derive(Default)]
+struct Nest {
+    /// Edges in the longest chain that starts at a set.
+    down: BTreeMap<u32, u32>,
+    /// The files below that are no sets.
+    files: BTreeSet<u32>,
+    /// The ways from a set up to sets that nobody holds, by their length. None: longer than allowed.
+    up: BTreeMap<u32, Option<[u32; EP_NESTS as usize + 1]>>,
+    looked: u64,
+}
 /// Copying to or from a file gives up the lock after so many bytes: nobody waits longer for one call.
 pub const STEP: u64 = 1 << 20;
 const PIPE_BUF: usize = 4096;
@@ -1163,7 +1193,7 @@ impl K<'_> {
 
     // ---- readiness ----
     /// (ready mask, read generation, write generation)
-    pub fn poll_file(&self, id: u32, depth: u32) -> (u32, u64, u64) {
+    pub fn poll_file(&self, id: u32, depth: u32, walk: &mut Walk) -> (u32, u64, u64) {
         let Some(f) = self.m.files.get(id) else { return (NVAL, 0, 0) };
         match f.kind {
             FileKind::Pipe(p, r, w) => {
@@ -1197,13 +1227,21 @@ impl K<'_> {
                 (rd | wr, 0, 0)
             }),
             FileKind::Epoll(e) => {
-                let ready = depth < 3
-                    && self.m.epolls.get(e).is_some_and(|v| {
-                        v.iter().any(|i| {
-                            let (m, r, w) = self.poll_file(i.file, depth + 1);
-                            ep_ready(i, m, r, w) != 0
-                        })
-                    });
+                let known = walk.ready.get(&e).copied();
+                let ready = known.unwrap_or_else(|| {
+                    // Said before the look, so that not even a circle would be followed.
+                    walk.ready.insert(e, false);
+                    let ready = depth <= EP_NESTS
+                        && self.m.epolls.get(e).is_some_and(|v| {
+                            v.iter().any(|i| {
+                                walk.looked = walk.looked.saturating_add(1);
+                                let (m, r, w) = self.poll_file(i.file, depth.saturating_add(1), walk);
+                                ep_ready(i, m, r, w) != 0
+                            })
+                        });
+                    walk.ready.insert(e, ready);
+                    ready
+                });
                 (if ready { RD } else { 0 }, 0, 0)
             }
             FileKind::Tty(t) => self.tty_poll(t, false),
@@ -1213,9 +1251,12 @@ impl K<'_> {
         }
     }
     /// Register the wait channels whose events can change `poll_file(id)`.
-    pub fn wait_file(&mut self, id: u32, events: u32, depth: u32) {
+    pub fn wait_file(&mut self, id: u32, events: u32, depth: u32, walk: &mut Walk) {
         let Some(f) = self.m.files.get(id) else { return };
         let wr = events & WR != 0;
+        if !walk.files.insert((id, wr)) {
+            return;
+        }
         match f.kind {
             FileKind::Pipe(p, r, w) => {
                 if r {
@@ -1232,7 +1273,7 @@ impl K<'_> {
                     self.chans.push(Chan::SockW(s));
                     // A datagram socket also waits for its partner's queue.
                     if let Some(Peer::Sock(p)) = self.m.socks.get(s).filter(|s| s.ty == crate::net::DGRAM).map(|s| s.peer) {
-                        self.chans.push(Chan::SockW(p));
+                        self.chans.push(Chan::SockQ(p));
                     }
                 }
             }
@@ -1249,11 +1290,12 @@ impl K<'_> {
                     self.chans.push(Chan::MqW(q));
                 }
             }
-            FileKind::Epoll(e) if depth < 3 => {
+            FileKind::Epoll(e) if depth <= EP_NESTS && walk.sets.insert(e) => {
                 // What another thread arms in it from now on counts too.
                 self.chans.push(Chan::Event(EP_CHAN | e));
                 for i in self.m.epolls.get(e).cloned().unwrap_or_default() {
-                    self.wait_file(i.file, i.events, depth + 1);
+                    walk.looked = walk.looked.saturating_add(1);
+                    self.wait_file(i.file, i.events, depth.saturating_add(1), walk);
                 }
             }
             FileKind::Tty(t) => {
@@ -1278,7 +1320,8 @@ impl K<'_> {
         Ok(())
     }
     pub fn sys_ppoll(&mut self, fds: u64, n: u64, limit: Limit, mask: u64, size: u64) -> Res {
-        if n > self.fd_limit() as u64 {
+        // The process's limit alone: `nr_open` bounds what is opened, not how much is polled.
+        if n > self.nofile() as u64 {
             return Err(Errno::EINVAL);
         }
         self.timeout(|k| k.rel_timeout(limit))?;
@@ -1287,6 +1330,7 @@ impl K<'_> {
         self.poll_mask(mask, size)?;
         let mut ready = 0;
         let mut waits = Vec::new();
+        let mut walk = Walk::default();
         for e in b.chunks_exact_mut(8) {
             let fd = i32::from_le_bytes([e[0], e[1], e[2], e[3]]);
             let ev = u16::from_le_bytes([e[4], e[5]]) as u32;
@@ -1296,7 +1340,7 @@ impl K<'_> {
                 match self.fd_now(fd as u64) {
                     Ok(id) => {
                         waits.push((id, ev));
-                        self.poll_file(id, 0).0 & (ev | ERR | HUP | NVAL)
+                        self.poll_file(id, 0, &mut walk).0 & (ev | ERR | HUP | NVAL)
                     }
                     Err(_) => NVAL,
                 }
@@ -1304,9 +1348,10 @@ impl K<'_> {
             e[6..8].copy_from_slice(&(r as u16).to_le_bytes());
             ready += (r != 0) as u64;
         }
+        self.cpu.icount = self.cpu.icount.saturating_add(walk.looked);
         if ready == 0 && !self.timed_out() {
             for (id, ev) in waits {
-                self.wait_file(id, ev, 0);
+                self.wait_file(id, ev, 0, &mut walk);
             }
             return Err(BLOCK);
         }
@@ -1335,6 +1380,7 @@ impl K<'_> {
         let mut out = [vec![0u8; bytes], vec![0u8; bytes], vec![0u8; bytes]];
         let mut ready = 0u64;
         let mut waits = Vec::new();
+        let mut walk = Walk::default();
         for fd in 0..n {
             let has = |v: &Vec<u8>| v[fd / 8] >> (fd % 8) & 1 != 0;
             let want = [has(&inp[0]), has(&inp[1]), has(&inp[2])];
@@ -1354,7 +1400,7 @@ impl K<'_> {
                 }
                 Err(e) => return Err(e),
             };
-            let m = self.poll_file(id, 0).0;
+            let m = self.poll_file(id, 0, &mut walk).0;
             for (i, bits) in [RD | HUP | ERR, WR | ERR, PRI].into_iter().enumerate() {
                 if want[i] && m & bits != 0 {
                     out[i][fd / 8] |= 1 << (fd % 8);
@@ -1363,9 +1409,10 @@ impl K<'_> {
             }
             waits.push((id, if want[1] { WR } else { 0 }));
         }
+        self.cpu.icount = self.cpu.icount.saturating_add(walk.looked);
         if ready == 0 && !self.timed_out() {
             for (id, ev) in waits {
-                self.wait_file(id, ev, 0);
+                self.wait_file(id, ev, 0, &mut walk);
             }
             return Err(BLOCK);
         }
@@ -1395,6 +1442,122 @@ impl K<'_> {
             FileKind::Epoll(e) => Some(e),
             _ => None,
         }
+    }
+    /// Edges in the longest chain of sets in sets from `start` down, and more than allowed if `target` is on the way (a circle)
+    /// or the chain is too long. The files met that are no sets go into `n.files`.
+    fn epoll_down(&self, start: u32, target: u32, depth: u32, n: &mut Nest) -> u32 {
+        if start == target || depth > EP_NESTS {
+            return EP_NESTS + 1;
+        }
+        if let Some(&d) = n.down.get(&start) {
+            return d;
+        }
+        n.down.insert(start, EP_NESTS + 1);
+        let mut most = 0;
+        for i in self.m.epolls.get(start).map_or(&[][..], |v| v) {
+            n.looked = n.looked.saturating_add(1);
+            match self.epoll_of(i.file) {
+                Some(next) => most = most.max(self.epoll_down(next, target, depth.saturating_add(1), n).saturating_add(1)),
+                None => _ = n.files.insert(i.file),
+            }
+        }
+        n.down.insert(start, most);
+        most
+    }
+    /// The ways from the set `e` up to sets that nobody holds, by their length. `holders`: who holds each set, once for each
+    /// descriptor it is held by.
+    fn epoll_up(e: u32, holders: &BTreeMap<u32, Vec<u32>>, depth: u32, n: &mut Nest) -> Option<[u32; EP_NESTS as usize + 1]> {
+        if depth > EP_NESTS {
+            return None;
+        }
+        if let Some(&w) = n.up.get(&e) {
+            return w;
+        }
+        n.up.insert(e, None);
+        let ways = (|| {
+            let mut ways = [0u32; EP_NESTS as usize + 1];
+            let Some(above) = holders.get(&e) else {
+                ways[0] = 1;
+                return Some(ways);
+            };
+            for &h in above {
+                n.looked = n.looked.saturating_add(1);
+                let w = Self::epoll_up(h, holders, depth.saturating_add(1), n)?;
+                if w[EP_NESTS as usize] != 0 {
+                    return None;
+                }
+                for (to, from) in ways.iter_mut().skip(1).zip(w) {
+                    *to = to.saturating_add(from);
+                }
+            }
+            Some(ways)
+        })();
+        n.up.insert(e, ways);
+        ways
+    }
+    /// May `file` be added to the set `e`? As Linux: sets in sets make no circle and no chain of more than four edges
+    /// (ELOOP), and the ways from a file up to the outermost sets are limited (EINVAL), which `add` asks for.
+    fn epoll_nesting(&mut self, e: u32, file: u32, add: bool) -> Result<(), Errno> {
+        let inner = self.epoll_of(file);
+        // A file in a set that was never held by another has no ways to count.
+        if inner.is_none() && (!add || !self.m.watched.contains(&e)) {
+            return Ok(());
+        }
+        let mut n = Nest::default();
+        let below = match inner {
+            Some(i) => self.epoll_down(i, e, 0, &mut n),
+            None => {
+                n.files.insert(file);
+                0
+            }
+        };
+        if below > EP_NESTS {
+            self.cpu.icount = self.cpu.icount.saturating_add(n.looked / 4);
+            return Err(Errno::ELOOP);
+        }
+        // Who holds each set, and each of the files below, with the new entry.
+        let (mut sets, mut files) = (BTreeMap::<u32, Vec<u32>>::new(), BTreeMap::<u32, Vec<u32>>::new());
+        for (s, v) in self.m.epolls.iter() {
+            for i in v.iter() {
+                n.looked = n.looked.saturating_add(1);
+                if let Some(x) = self.epoll_of(i.file) {
+                    sets.entry(x).or_default().push(s);
+                } else if n.files.contains(&i.file) {
+                    files.entry(i.file).or_default().push(s);
+                }
+            }
+        }
+        // Charged here, so that a call that is refused pays for the look too.
+        self.cpu.icount = self.cpu.icount.saturating_add(n.looked / 4);
+        if inner.is_some() {
+            // Without the new entry: how far up the chains go from here.
+            let up = Self::epoll_up(e, &sets, 0, &mut n).ok_or(Errno::ELOOP)?;
+            let above = up.iter().rposition(|&w| w != 0).unwrap_or(0) as u32;
+            if above.saturating_add(1).saturating_add(below) > EP_NESTS {
+                return Err(Errno::ELOOP);
+            }
+        }
+        if !add {
+            return Ok(());
+        }
+        match inner {
+            Some(i) => sets.entry(i).or_default().push(e),
+            None => files.entry(file).or_default().push(e),
+        }
+        n.up.clear();
+        for f in std::mem::take(&mut n.files) {
+            let mut all = [0u32; EP_NESTS as usize + 1];
+            for &s in files.get(&f).map_or(&[][..], |v| v) {
+                let ways = Self::epoll_up(s, &sets, 0, &mut n).ok_or(Errno::EINVAL)?;
+                for (to, from) in all.iter_mut().zip(ways) {
+                    *to = to.saturating_add(from);
+                }
+                if all.iter().zip(EP_PATHS).any(|(&ways, limit)| ways > limit) {
+                    return Err(Errno::EINVAL);
+                }
+            }
+        }
+        Ok(())
     }
     pub fn sys_epoll_ctl(&mut self, ep: u64, op: u64, fd: u64, ev: u64) -> Res {
         // In this order: the event, both descriptors, whether one can wait for the thing at all, and then what is asked.
@@ -1431,13 +1594,9 @@ impl K<'_> {
         {
             return Err(Errno::EINVAL);
         }
-        if let FileKind::Epoll(inner) = f.kind {
-            // One level of nesting keeps readiness checks linear.
-            let nested = self.m.epolls.get(inner).is_some_and(|v| v.iter().any(|i| self.epoll_of(i.file).is_some()));
-            let held = self.m.epolls.iter().any(|(_, v)| v.iter().any(|i| self.epoll_of(i.file) == Some(e)));
-            if inner == e || nested || held {
-                return Err(if inner == e { Errno::EINVAL } else { Errno::ELOOP });
-            }
+        let inner = if let FileKind::Epoll(inner) = f.kind { Some(inner) } else { None };
+        if inner == Some(e) {
+            return Err(Errno::EINVAL);
         }
         // Like max_user_watches. Counted only once this set is large.
         let len = self.m.epolls.get(e).map_or(0, |v| v.len());
@@ -1447,8 +1606,12 @@ impl K<'_> {
         if op == 1 && len.saturating_add(1).is_multiple_of(crate::kern::ITEM_STEP) {
             self.m.room_for(crate::kern::epoll_bytes(len.saturating_add(1)).saturating_sub(crate::kern::epoll_bytes(len)))?;
         }
+        let at = self.m.epolls.get(e).ok_or(Errno::EBADF)?.iter().position(|i| i.fd == fd as i32 && i.file == file);
+        // A circle is told before anything else about the entry, too many ways only for one that would go in.
+        if op == 1 && !(full && at.is_none()) {
+            self.epoll_nesting(e, file, at.is_none())?;
+        }
         let v = self.m.epolls.get_mut(e).ok_or(Errno::EBADF)?;
-        let at = v.iter().position(|i| i.fd == fd as i32 && i.file == file);
         match (op, at) {
             (1, None) if full => return Err(Errno::ENOSPC),
             (1, None) => v.push(EpItem { fd: fd as i32, file, events, data, seen: (0, 0) }),
@@ -1461,6 +1624,9 @@ impl K<'_> {
             }
             (2 | 3, None) => return Err(Errno::ENOENT),
             _ => return Err(Errno::EINVAL),
+        }
+        if let Some(i) = inner.filter(|_| op == 1) {
+            self.m.watched.insert(i);
         }
         // Another thread may be waiting on the old set.
         self.m.wake(Chan::Event(EP_CHAN | e));
@@ -1478,9 +1644,10 @@ impl K<'_> {
         let n = self.m.epolls.get(e).map_or(0, |v| v.len());
         self.cpu.icount += n as u64;
         let mut got: Vec<(usize, u32, u64, u64, u64)> = Vec::new();
+        let mut walk = Walk::default();
         for i in 0..n {
             let Some(it) = self.m.epolls.get(e).and_then(|v| v.get(i)) else { break };
-            let (m, r, w) = self.poll_file(it.file, 1);
+            let (m, r, w) = self.poll_file(it.file, 1, &mut walk);
             let ev = ep_ready(it, m, r, w);
             if ev != 0 {
                 got.push((i, ev, it.data, r, w));
@@ -1489,12 +1656,13 @@ impl K<'_> {
                 }
             }
         }
+        self.cpu.icount = self.cpu.icount.saturating_add(walk.looked);
         if got.is_empty() {
             if self.timed_out() {
                 return Ok(0);
             }
             for i in self.m.epolls.get(e).cloned().unwrap_or_default() {
-                self.wait_file(i.file, i.events, 1);
+                self.wait_file(i.file, i.events, 1, &mut walk);
             }
             self.chans.push(Chan::Event(EP_CHAN | e));
             return Err(BLOCK);

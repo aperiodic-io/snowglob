@@ -15,6 +15,10 @@ memory, is for `--store files` only. Test: `the_tree_store_says_it_is_experiment
 with data that differs from Linux: each one is refused openly or differs in a field or a signal. To reproduce, run `run.py --suite SUITE
 --case CASE` (gVisor cases are subtests of the program named). Repaired on the same day, and so not listed: getdents on `O_PATH` and with a
 count above an int, and `mmap` with every bit of the flags set (`upstream_suites_differences_are_gone` in `crates/crystal/tests/abi.rs`).
+Repaired later (`issue168_differences`, `issue168_nr_open_is_writable` and `epoll_nested` in `crates/crystal/tests/abi.rs`):
+an `epoll` set in a set in a set was refused with `ELOOP` one level before Linux would (`EpollTest.CycleOfThreeDisallowed`);
+`getdents` into a buffer shorter than the count said gave `EFAULT`, where Linux returns the entries that fit
+(`GetdentsTest/*.PartialBuffer`); `/proc/sys/fs/nr_open` could not be written (`EROFS`, `RlimitTest.DupLimitedByNROpenSysctl`).
 `rangetypes` and `multirangetypes` of `postgres-regress` came from the setup (`random_page_cost`, see `tests/upstream/README.md`).
 
 * **Refused otherwise:**
@@ -25,11 +29,10 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
   * `CLONE_PARENT` from the machine's own process 1 is allowed, where Linux refuses it to an init (`EINVAL`).
   * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`. Basic `CLONE_PARENT` works (test `clone3_and_clone_parent` in
     `crates/crystal/tests/abi.rs`); what the upstream cases ask for beyond it is not yet identified.
-  * An `epoll` set in a set in a set is refused with `ELOOP` one level before Linux would: `EpollTest.CycleOfThreeDisallowed`.
-  * `chdir` into `/proc/self/fd/N` of a deleted directory gives `ENOENT`: `UnlinkTest.ChdirProcSelfFdParentDeleted`.
-  * `getdents` into a buffer shorter than the count says gives `EFAULT`, where Linux returns the entries that fit:
-    `GetdentsTest/*.PartialBuffer`.
-  * `/proc/sys/fs/nr_open` can't be written (`EROFS`): `RlimitTest.DupLimitedByNROpenSysctl`.
+  * `chdir` into `/proc/self/fd/N/..` or `/proc/self/fd/N/../..`, where `N` is a deleted directory whose parent was deleted
+    too, gives `ENOENT`, where Linux goes there: `UnlinkTest.ChdirProcSelfFdParentDeleted`. Without the `..`, and with the
+    parent still there, the answers are Linux's.
+  * `/proc/sys/fs/nr_open` takes at most 65536, the most descriptors a process may have here (`EINVAL` above); it starts there.
 * **A field or a signal differs:**
   * **No atime moves on `mmap`, `sendfile`, `splice` or `copy_file_range`**, although the mounts say `relatime` (`read`
     moves it): open-posix `mmap_13-1`.
@@ -65,15 +68,6 @@ that was opened before (`status`, `fd`), an `O_PATH` descriptor of it and a work
 another process has it, they show that one, where Linux answers that the process is gone. What may be seen is checked against the new
 process. Reproduce: as `crates/crystal/tests/guest/pidfdreused.c`, with `/proc/PID/status` opened before the process ends and read after its
 number came again.
-
-## No address can be added to a device, not even in a network of its own (29 December 2026, main 0bf8889, open)
-
-Found by running snowglob's tests in snowglob: `a_public_address_of_this_host_is_not_reached` (`crates/mold/src/http.rs`) puts 8.7.6.5 on
-`lo:0` in a network namespace of its own, as `ip addr add ... label lo:0` or `ifconfig lo:0` do. Here `SIOCSIFADDR` gives `ENODEV` for the
-label and `EPERM` for a device itself, and binding to such an address `EADDRNOTAVAIL`: a machine's devices are lo with 127.0.0.1 and eth0
-with its own address, fixed. Linux lets the owner of the network add addresses and labels. A repair is a part of the network model of
-its own, not small. Reproduce: `cargo test --release -p snowglob-crystal --test abi -- --ignored --exact an_address_of_its_own_on_lo`
-(`tests/guest/ifaddr.c`).
 
 ## snowglob doesn't run inside its own machine (29 December 2026, main 0bf8889, open)
 
@@ -177,8 +171,10 @@ after `cargo build --release --workspace --bins --examples`; round 19 of `delta`
 
 550 copies with a program that starts a process each second (`while sleep 1; do date > file; done`), on 4 CPUs: between 520 and 580 machines every command,
 also of idle machines, hits its limit of 30 s, for as long as they run; `/healthz` answers in 1 ms. The same with both stores and with the version
-before. 700 idle copies are no problem. Cause: 700 confined processes can be started in a second, all under one lock, and the queue of machines isn't fair to one
-that has just come. Being repaired in the scheduler. Until then: fewer machines that start processes all the time, about 100 for each CPU.
+before. 700 idle copies are no problem. Cause: 700 confined processes can be started in a second, all under one lock, and the queue of machines was first
+come first served. Since then the queue takes turns between keys, which helps only the machines of other keys than the busy one: those of one key, the
+busy key's idle machines too, still wait behind all of that key that are ready. Not measured again. Until repaired: fewer machines that start processes
+all the time, about 100 for each CPU.
 
 ## What a crash takes back (25 December 2026, commit 84e90c5)
 
@@ -337,22 +333,6 @@ This is within one tenant. With `--multi` another tenant isn't held up: beside o
 together wanted more than the host may give (`--memory-reserve-mib 8000` of 16 GB), a session of a third took at most 5.2 s in the rounds that were kept, and 1.6 to 1.9 s without them.
 If programs outside of snowglob take the host's memory, a session that needs more waits for a minute and is then ended, as documented.
 
-## A send to a full UNIX datagram socket goes on too early (open; found on 4b9fcea1)
-
-A socket connected to itself is full, a `send` waits, and one message is read: here the send goes on, on Linux it sleeps on. Nothing is lost or
-mixed up, as far as we saw. Found on 26 December 2026 by the random sequences on 4b9fcea1 (`SEED=57855656`, 3,000 of them), the same in three runs
-of three. As input for `tests/native/sockets/seq.c`, one call a line, `#1` before and `.` behind them:
-`sock 1 1 2 1`, `bind 1 7 1`, `connect 1 10 1`, `fill 1 100`, `bg send 1 0 100 0`, `recv 1 3 0 8192 -1`, `join`. Linux says `asleep` to the last one,
-we `back: 100`.
-
-## A connect that waits on a listener sleeps on when the listener's queue is made longer (open)
-
-A listening UNIX stream socket with room for no more connects to its own name and waits, as the queue is full; then another thread calls `listen` with a longer
-queue. On Linux the `connect` wakes and says `EINVAL` (a listening socket can't connect), here it sleeps on. Only seen with a socket that connects to itself; whether
-another socket that waits for room is woken by a longer queue isn't tried. Found on 28 December 2026 by the random sequences on 4f06e374 (`SEED=171866606`, 3,000 of
-them), in three runs of three. As input for `tests/native/sockets/seq.c`: `sock 0 1 1 1`, `bind 0 6 0`, `listen 0 0`, `sock 1 1 1 1`, `connect 1 10 0`,
-`bg connect 0 10 0`, `listen 0 5`, `join`. Linux says `back: EINVAL` to the last one, we `asleep`.
-
 ## A socket whose connect was refused says it has a port, once under load (open; not reproduced on main e6eaa011)
 
 `getsockname` of a TCP socket that was never bound, after a `connect` that was refused and a `listen` that failed: Linux says `0.0.0.0:0`, we said
@@ -446,8 +426,6 @@ could not find `examples/fakeserve` and the other programs they start. With the 
 | Where | What | Seen |
 |---|---|---|
 | fork, `crates/base-server` | A fork after a command takes about 510 ms with a 1.6 GB Debian image (33,000 files), 19 ms with Alpine. Branching into two took 88 to 130 ms on an older server, now 440 to 570. Investigated (issue #174): the fork path stores a fork-point template through `Template::store`, which encodes the snapshot's VM against the base template's VM (`Fs::encode_pages` and `Mm::enc` both take the base and write only what differs). The tree store's `fork_point` keeps a second guard in its own `Sink`; the files store relies on the VM's delta encoding alone. Only the code was read: not run, as the project could not be built there. The cause with numbers is still not stated. | commit 24d0464 |
-| `crates/crystal` | `linkat` of an `O_TMPFILE` file through `/proc/self/fd` fails, which apk 3 needs | runtime study |
-| `crates/crystal` | `python3 -m http.server` aborts in `getaddrinfo` (V4MAPPED); unapplied patch in `runtimes/kernel-fixes.patch` | runtime study |
 | files written by an agent | Python runs the **old** code if a `.py` file changes to another text of the same length within one second (27 of 30 tries, natively too): `.pyc` files are checked by whole seconds and size. Fast edits hit this; `write_file` could delete the matching `.pyc` | worker "agent" |
 answer. The same test passed in the next whole run (on 3b4eb6f), and three times alone. It is in `snowglob-dome` now
 (`stub::tests`, crates/dome/src/stub.rs). The cause was the test: its child puts a socket on

@@ -171,9 +171,20 @@ fn tables_of_descriptors_are_stored_as_they_are_shared() {
 }
 /// An address of its own on lo, in a network of its own. Found by running snowglob's tests in snowglob.
 #[test]
-#[ignore = "known issue: docs/KNOWN_ISSUES.md, no address can be added to a device"]
 fn an_address_of_its_own_on_lo() {
     against_linux("ifaddr")
+}
+/// What the addresses of lo are, and do, is what a program finds out from Linux: netmask, scope and order by the class, one of a
+/// subnet after another, what goes with the first, where a connection comes from, and what goes when an address is taken away.
+#[test]
+fn the_addresses_of_lo_are_as_in_linux() {
+    against_linux("ifaddrs")
+}
+/// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
+/// a group there comes from the first address that isn't loopback's.
+#[test]
+fn a_group_in_a_network_of_its_own_is_heard_as_in_linux() {
+    against_linux("ifgroup")
 }
 #[test]
 fn threadnice() {
@@ -242,6 +253,11 @@ fn fd_pipe_read_wakes_on_the_old_file() {
 #[test]
 fn fd_exit_releases_a_sleepers_files() {
     against_linux("fdexit")
+}
+/// A send that waits for room in a queue, and a connect that waits for a listener, go on with the socket they began with.
+#[test]
+fn fd_unix_send_and_connect_keep_their_socket() {
+    against_linux("fdsockq")
 }
 /// A sendmsg that waits for room sends the files that its control message named when it began, as Linux.
 #[test]
@@ -987,6 +1003,16 @@ fn clock() {
 #[test]
 fn net() {
     against_linux("net")
+}
+/// An AF_INET6 UDP socket connected to an IPv4 address shows a v4-mapped source, and connect(AF_UNSPEC) resets it.
+/// python3 -m http.server aborts in getaddrinfo without this. Issue #172.
+#[test]
+fn udp_v4mapped() {
+    // Without IPv6 the host's Linux has no AF_INET6 socket, so there is nothing to compare with.
+    if std::net::UdpSocket::bind("[::]:0").is_err() {
+        return not_run("the host has no IPv6");
+    }
+    against_linux("udp_v4mapped")
 }
 
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.
@@ -1907,6 +1933,24 @@ fn sender_wakes() {
     against_linux("sender_wakes")
 }
 #[test]
+fn room_in_a_queue_wakes_other_senders() {
+    // `net.unix.max_dgram_qlen` is 10 in the kernel and here, but systemd sets 512 (GitHub's runners): there 11 messages fill nothing.
+    let room = |how: &str, end: &str, after: &str| format!("{how}: queued 11, before {end}, after one read {after} 0");
+    let new_old = [("sendto", "1 back"), ("poll", "1 back"), ("epoll", "1 asleep")]
+        .map(|(how, end)| (room(how, end, "asleep"), room(how, "0 asleep", "back")));
+    against_linux_but("queue_room", &new_old.each_ref().map(|(new, old)| (new.as_str(), old.as_str())))
+}
+/// A send that is refused for the partner's full queue is news for who waits for room of the socket since before it had that partner.
+#[test]
+fn a_refused_send_wakes_who_waited_before_the_socket_had_a_partner() {
+    against_linux("lostroom")
+}
+/// A send that is refused is news of the sender's own buffer, not of its queue: who waits for room there sleeps on.
+#[test]
+fn a_refused_send_leaves_who_waits_for_the_refused_sockets_queue_asleep() {
+    against_linux("refused_asleep")
+}
+#[test]
 fn maps_text() {
     against_linux("maps_text")
 }
@@ -1923,6 +1967,68 @@ fn maps_are_shown_to_who_may_look() {
 #[test]
 fn upstream_suites_differences_are_gone() {
     against_linux("abi_upstream")
+}
+/// Issue #168: epoll nesting one level early, chdir into /proc/self/fd of a deleted directory, getdents into a short buffer.
+#[test]
+fn issue168_differences() {
+    against_linux("issue168")
+}
+/// Issue #168: `/proc/sys/fs/nr_open` is writable by the root of the machine, takes what Linux takes up to what we support, bounds
+/// `setrlimit`, and a copy that was read back keeps it. Runs in the machine alone: the host's own setting is not touched.
+#[test]
+fn issue168_nr_open_is_writable() {
+    let Some(bin) = build("issue168_nr_open") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let mut out = run_for(&mut cpu, &mut m, 10_000_000_000);
+    let mut m = reload(&m);
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "nr_open reads: 65536\nwrite 63: EINVAL\nwrite 65537: EINVAL\nwrite 100000: EINVAL\nwrite 64: ok\nwrite 65536: ok\n\
+         write 4096: ok\nnr_open reads: 4096\nsetrlimit 100 8192: EPERM\nsetrlimit 100 4097: EPERM\nsetrlimit 4096 4096: ok\n\
+         nr_open reads: 4096\nsetrlimit 100 4097: EPERM\n"
+    );
+}
+/// Sets in sets as Linux has them: ready through the full depth, and the ways from a file to the outermost sets limited.
+#[test]
+fn epoll_nested() {
+    against_linux("epoll_nested")
+}
+/// A guest builds K^4 ways through five sets. No call may walk them one by one, nor may reading the machine back: it would take
+/// the host's time and memory for minutes. In a process of its own, so that the peak of its memory is its own.
+#[test]
+fn epoll_ways_are_not_walked_one_by_one() {
+    if std::env::var_os("EPOLL_WAYS").is_none() {
+        let me = std::env::current_exe().unwrap();
+        let q = Command::new(me)
+            .args(["epoll_ways_are_not_walked_one_by_one", "--exact", "--nocapture"])
+            .env("EPOLL_WAYS", "1")
+            .output()
+            .unwrap();
+        assert!(q.status.success(), "{}{}", String::from_utf8_lossy(&q.stdout), String::from_utf8_lossy(&q.stderr));
+        return;
+    }
+    let Some(bin) = build("epoll_wide") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let start = std::time::Instant::now();
+    let mut out = run_for(&mut cpu, &mut m, 2_000_000_000);
+    let mut m = reload(&m);
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 2_000_000_000));
+    let took = start.elapsed();
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "built\npoll 0\nwait 0\npipe below: EINVAL\ninput: 0\nwoken 1\npipe below, read back: EINVAL\n"
+    );
+    assert!(took.as_secs() < 4, "{took:?}");
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let peak: u64 = status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap().trim().trim_end_matches(" kB").parse().unwrap();
+    assert!(peak < 512 << 10, "{peak} kB at the peak");
 }
 /// SO_SNDBUF says what is given, not what was asked: a stream takes at least half of it before EAGAIN (Linux doubles a size that is set,
 /// for its overhead), before and after a larger one is asked for. A larger one than ours isn't given (tests/upstream: gVisor's
@@ -2042,7 +2148,7 @@ fn mqzero() {
 /// The files that a sleeping call holds, and those it is about to send, go into a saved machine and come out of it.
 #[test]
 fn fd_saved_asleep_with_files_in_hand() {
-    for name in ["fdscm", "fdscmgrow", "fdstop", "fdreused", "fdmq"] {
+    for name in ["fdscm", "fdscmgrow", "fdstop", "fdreused", "fdsockq", "fdmq"] {
         let Some(bin) = build(name) else { return };
         // A name of its own: the other tests of these programs keep Linux's output in files named after the program.
         let own = bin.with_file_name(format!("snowglob-saved-{name}-{}", std::process::id()));

@@ -79,13 +79,14 @@ macro_rules! fields {
             mounts,
             fscs,
             fdts,
+            nr_open,
             ns_serial
         )
     };
 }
 
 /// Raise the last number when a type below `Machine` is stored in another way; the machine's own fields count by themselves.
-const MAGIC: u64 = 0x6d6f_7465_0027 | layout(NAMES) << 48;
+const MAGIC: u64 = 0x6d6f_7465_002a | layout(NAMES) << 48;
 const NAMES: &str = {
     macro_rules! names { ($($f:ident),*) => { concat!($(stringify!($f), ","),*) }; }
     fields!(names)
@@ -143,7 +144,7 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
     }
     let mms = crate::util::Table::from_raw(slots, Codec::dec(&mut r)?)?;
     let mem_used = mms.iter().map(|m: (u32, &Mm)| m.1.charged).sum();
-    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, #[cfg(feature = "native")] kept: Default::default(), swept: 0, over: Default::default(), xinos: None, generator: Default::default(), #[cfg(feature = "native")] hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), clock_ino: 0, drawn: None, #[cfg(feature = "native")] busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
+    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, #[cfg(feature = "native")] kept: Default::default(), swept: 0, over: Default::default(), xinos: None, generator: Default::default(), #[cfg(feature = "native")] hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), clock_ino: 0, watched: Default::default(), drawn: None, #[cfg(feature = "native")] busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
     let mut m = fields!(get);
     // What limits a queue is what it says it holds.
     if m.socks.iter().any(|(_, s)| s.rq_bytes != s.rq.iter().map(|q| q.data.len() + crate::net::MSG_COST).sum::<usize>())
@@ -166,6 +167,15 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
     recount(&mut m);
     // A version before kept the number of a process that was reaped as it was.
     m.forget_reaped(|m, p| m.procs.get(p).is_none());
+    m.watched = m
+        .epolls
+        .iter()
+        .flat_map(|e| e.1.iter())
+        .filter_map(|i| match m.files.get(i.file)?.kind {
+            FileKind::Epoll(e) => Some(e),
+            _ => None,
+        })
+        .collect();
     m.share_filters();
     m.share_texts();
     m.share_creds();
@@ -265,6 +275,9 @@ fn sane(m: &Machine) -> bool {
             && (p.ppid == 0 || m.procs.get(p.ppid).is_some_and(|q| q.exit.is_none()))
             && spaces_ok(m, p)
     };
+    if !m.nets.iter().all(|(id, n)| n.sane(id)) {
+        return false;
+    }
     // No file is mapped executable here and shared writable there; see `alias_ok`.
     let (mut code, mut data) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
     for v in m.mms.iter().flat_map(|m| m.1.vmas()) {
@@ -305,6 +318,7 @@ fn sane(m: &Machine) -> bool {
         && m.posix_msgqs.iter().all(|(_, q)| q.notify.is_none() || m.procs.get(q.notify_pid).is_some_and(|p| p.exit.is_none()))
         && (m.cur == 0 || m.tasks.get(m.cur).is_some_and(|t| t.run == Run::Ready) && !queued.contains(&m.cur))
         && m.max_procs <= 16384
+        && (crate::vfs::NR_OPEN_MIN..=crate::vfs::NR_OPEN_MAX).contains(&m.nr_open)
         && m.queries.len() <= crate::net::QUERIES_MAX
         // Kernel-internal codes must not come back as a socket's error.
         && m.socks.iter().all(|(id, s)| (0..=crate::net::ERRNO_MAX).contains(&s.err)
@@ -807,6 +821,8 @@ mod tests {
                 }),
             ),
             ("more inotify instances than there are", with(|m| m.inotifies = 1)),
+            ("a limit of descriptors below the least there is", with(|m| m.nr_open = 63)),
+            ("a limit of descriptors past what we support", with(|m| m.nr_open = (1 << 16) + 1)),
             ("a tracer that is not there", with(|m| traced(m, |_, b| b + 1, 0))),
             ("a thread that stands still for nobody", with(|m| traced(m, |_, _| 0, 19))),
             ("a thread that traces itself", with(|m| traced(m, |a, _| a, 0))),
@@ -998,9 +1014,11 @@ mod tests {
             (
                 "epoll",
                 harm(|m| {
-                    let one = epoll(m, &[]);
-                    let two = epoll(m, &[one]);
-                    epoll(m, &[two]);
+                    // Six sets in a chain: one edge more than the four Linux allows.
+                    let mut prev = epoll(m, &[]);
+                    for _ in 0..5 {
+                        prev = epoll(m, &[prev]);
+                    }
                 }),
             ),
             ("threads wait for their turn", harm(|m| m.runq.push_back(tid(m)))),
@@ -1135,10 +1153,38 @@ mod tests {
             m.waiters.extend([(Chan::PipeR(0), t), (Chan::PipeR(0), t)]);
         }));
     }
+    /// A name longer than a device's would be copied past the end of an `ifreq`; the rest no kernel can have made either.
+    #[test]
+    fn addresses_that_no_kernel_gave_are_refused() {
+        use crate::nspace::NetNs;
+        let sane = |net: u32, addrs: &[(&str, [u8; 4])]| {
+            let addrs: Vec<_> = addrs.iter().map(|a| (a.0.as_bytes().into(), a.1)).collect();
+            NetNs { user: 0, serial: 1, up: true, given: !addrs.is_empty(), addrs }.sane(net)
+        };
+        let good: (&str, [u8; 4]) = ("lo:0123456789ab", [8, 7, 6, 5]);
+        assert!(sane(1, &[good, ("lo", [127, 0, 0, 1])]) && sane(0, &[]));
+        assert!(!sane(0, &[good]), "the first network's are fixed");
+        for bad in ["lo:0123456789abc", "eth0", "lo0", "lo:\0"] {
+            assert!(!sane(1, &[(bad, [8, 7, 6, 5])]), "{bad:?}");
+        }
+        for bad in [[0, 1, 2, 3], [0; 4], [224, 0, 0, 1], [255; 4]] {
+            assert!(!sane(1, &[("lo:0", bad)]), "{bad:?}");
+        }
+        assert!(!sane(1, &[good, ("lo:1", good.1)]), "one address twice");
+        let many: Vec<(String, [u8; 4])> = (0..65).map(|i| (format!("lo:{i}"), [8, 0, 0, i])).collect();
+        let many: Vec<(&str, [u8; 4])> = many.iter().map(|a| (a.0.as_str(), a.1)).collect();
+        assert!(sane(1, &many[..64]) && !sane(1, &many));
+    }
+    /// And the whole machine is asked, when it is read.
+    #[test]
+    fn a_stored_machine_with_such_an_address_is_refused() {
+        let lo = |a| move |m: &mut Machine| m.nets.get_mut(0).unwrap().addrs.push((b"lo:0".as_slice().into(), a));
+        assert!(!with(lo([8, 7, 6, 5])));
+    }
     #[test]
     fn another_layout_is_refused() {
         assert_ne!(super::layout("tasks,procs,"), super::layout("tasks,cookie,procs,"));
-        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0027);
+        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_002a);
         assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ns_serial,"));
     }
 }

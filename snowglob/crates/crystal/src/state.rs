@@ -16,6 +16,8 @@ pub enum Chan {
     PipeW(u32),
     SockR(u32),
     SockW(u32),
+    /// Room in the queue of an AF_UNIX message socket, for those who send to it.
+    SockQ(u32),
     Event(u32),
     Timer(u32),
     TtyR(u32),
@@ -43,7 +45,7 @@ pub enum Chan {
 }
 codec!(enum Chan { 0 => PipeR(i), 1 => PipeW(i), 2 => SockR(i), 3 => SockW(i), 4 => Event(i), 5 => Timer(i),
     6 => TtyR(i), 7 => TtyW(i), 8 => Child(i), 9 => Vfork(i), 10 => Signal(i), 11 => Exit(i), 12 => Lock, 13 => Fifo(i),
-    14 => Sem(i), 15 => MsgR(i), 16 => MsgW(i), 17 => MqR(i), 18 => MqW(i), 19 => MqRecv(i) });
+    14 => Sem(i), 15 => MsgR(i), 16 => MsgW(i), 17 => MqR(i), 18 => MqW(i), 19 => MqRecv(i), 20 => SockQ(i) });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FutexKey {

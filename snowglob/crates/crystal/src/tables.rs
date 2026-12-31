@@ -28,7 +28,7 @@ pub(crate) fn fault(m: &Machine) -> Option<&'static str> {
         ("inotify watches and events fit together", |m| {
             m.eventfds.iter().all(|(_, e)| e.notes.as_ref().is_none_or(|n| n.sound() && e.count == n.queued() as u64))
         }),
-        ("epoll sets hold open files, each once under a number, and are nested once", epolls),
+        ("epoll sets hold open files, each once under a number, and nest at most four deep", epolls),
         ("threads wait for their turn once, and nobody is forgotten", turns),
         ("threads of a process are listed once", |m| m.procs.iter().all(|(_, p)| once(p.threads.iter()))),
         ("tables of descriptors are there while threads have them, and count them", |m| {
@@ -87,11 +87,29 @@ pub(crate) fn due(m: &Machine) -> bool {
 
 fn epolls(m: &Machine) -> bool {
     let inner = |f: u32| m.files.get(f).and_then(|f| if let FileKind::Epoll(e) = f.kind { Some(e) } else { None });
-    let nests = |v: &[EpItem]| v.iter().any(|i| inner(i.file).is_some());
-    m.epolls.iter().all(|(_, v)| {
+    // Edges in the longest chain of sets in sets from `start`, or more than allowed. Each set is looked at once: there can be
+    // more ways to it than anybody could walk.
+    const TOO_DEEP: u32 = crate::io::EP_NESTS + 1;
+    fn down(m: &Machine, inner: &impl Fn(u32) -> Option<u32>, start: u32, depth: u32, seen: &mut BTreeMap<u32, u32>) -> u32 {
+        if depth > crate::io::EP_NESTS {
+            return TOO_DEEP;
+        }
+        if let Some(&d) = seen.get(&start) {
+            return d;
+        }
+        // A circle ends here.
+        seen.insert(start, TOO_DEEP);
+        let Some(v) = m.epolls.get(start) else { return TOO_DEEP };
+        let most = v.iter().filter_map(|i| inner(i.file)).map(|next| down(m, inner, next, depth + 1, seen).saturating_add(1)).max();
+        let most = most.unwrap_or(0).min(TOO_DEEP);
+        seen.insert(start, most);
+        most
+    }
+    let mut seen = BTreeMap::new();
+    m.epolls.iter().all(|(id, v)| {
         once(v.iter().map(|i| (i.fd, i.file)))
             && v.iter().all(|i| m.files.get(i.file).is_some())
-            && v.iter().filter_map(|i| inner(i.file)).all(|e| m.epolls.get(e).is_some_and(|v| !nests(v)))
+            && down(m, &inner, id, 0, &mut seen) < TOO_DEEP
     })
 }
 

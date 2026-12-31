@@ -15,6 +15,9 @@ impl snowglob_base_sched::sched::Machine for Cell {
     fn armed(&self) -> &Arc<Armed> {
         &self.armed
     }
+    fn key(&self) -> u16 {
+        self.number
+    }
     fn wake(self: &Arc<Cell>, s: &Sched) {
         self.tick(s)
     }

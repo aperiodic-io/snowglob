@@ -231,6 +231,11 @@ pub struct Machine {
     pub(crate) clocks: crate::queue::Clocks,
     /// The file of the page at `CLOCK_VA`, 0 while no process maps it. Not stored: a copy finds it in a process that maps it.
     pub(crate) clock_ino: Ino,
+    /// The most descriptors a process may have, as `/proc/sys/fs/nr_open` says.
+    pub(crate) nr_open: u32,
+    /// Epoll sets that have been put into a set, so that an add to any other needs no look at all of them. Not stored: found
+    /// again when a machine is read. A set that no longer is in one may stay; it only costs the look.
+    pub(crate) watched: std::collections::BTreeSet<u32>,
     /// Who asked for random bytes, if somebody wants to know; see `watch_random`. Not stored.
     /// The callers noted and the bytes they take, while the host watches.
     pub(crate) drawn: Option<(usize, Vec<crate::Drawn>)>,
@@ -338,7 +343,7 @@ fn forgets(c: Chan) -> bool {
     let [socket, child] =
         *N.get_or_init(|| [read(snowglob_flurry::mem::switch("PK_LOSTWAKE")), read(snowglob_flurry::mem::switch("PK_LOSTCHILD"))]);
     match c {
-        Chan::SockR(_) | Chan::SockW(_) if socket != 0 => AT.fetch_add(1, Relaxed).is_multiple_of(socket),
+        Chan::SockR(_) | Chan::SockW(_) | Chan::SockQ(_) if socket != 0 => AT.fetch_add(1, Relaxed).is_multiple_of(socket),
         Chan::Child(_) if child != 0 => AT.fetch_add(1, Relaxed) >= child,
         _ => false,
     }
@@ -443,7 +448,18 @@ impl Machine {
         }
     }
     pub fn wake(&mut self, c: Chan) {
-        if matches!(c, Chan::SockR(_) | Chan::SockW(_) | Chan::Child(_)) && self.waiters.iter().any(|w| w.0 == c) && forgets(c) {
+        // What stirs a socket concerns those who wait for its queue, too.
+        if let Chan::SockW(i) = c {
+            self.wake(Chan::SockQ(i));
+        }
+        self.wake_only(c);
+    }
+    /// `wake` for these waiters alone: news of a socket's own send buffer is none for who waits for room in its queue.
+    pub fn wake_only(&mut self, c: Chan) {
+        if matches!(c, Chan::SockR(_) | Chan::SockW(_) | Chan::SockQ(_) | Chan::Child(_))
+            && self.waiters.iter().any(|w| w.0 == c)
+            && forgets(c)
+        {
             return;
         }
         // Those who waited for it, the first first, and their other waits in one pass: a thread can wait for every file of
@@ -629,6 +645,7 @@ impl Machine {
                 FileKind::Sock(s) => self.close_sock(s, &mut todo),
                 FileKind::Epoll(e) => {
                     self.epolls.remove(e);
+                    self.watched.remove(&e);
                 }
                 FileKind::Event(e) => self.inotifies -= self.eventfds.remove(e).is_some_and(|e| e.notes.is_some()) as u32,
                 FileKind::Reg | FileKind::Dir => self.note(
@@ -1477,6 +1494,7 @@ impl K<'_> {
             Chan::PipeW(i) => (1, i),
             Chan::SockR(i) => (2, i),
             Chan::SockW(i) => (3, i),
+            Chan::SockQ(i) => (20, i),
             Chan::Event(i) => (4, i),
             Chan::Timer(i) => (5, i),
             Chan::TtyR(i) => (6, i),
@@ -1928,6 +1946,7 @@ mod plain_collections {
         ("Machine.fscs", "at most one per thread"),
         ("Machine.runq", "at most one per thread"),
         ("Machine.halting", "at most one per thread"),
+        ("Machine.watched", "at most one per epoll set"),
         ("Machine.gone", "at most one per process"),
         ("Machine.mms", "charges itself: Mm::cost, counted in mem_used"),
         ("Machine.users", "at most 1,024"),
@@ -1985,6 +2004,7 @@ mod plain_collections {
         ("UserNs.uid", "at most 340 lines"),
         ("UserNs.gid", "at most 340 lines"),
         ("PidNs.map", "at most one per process"),
+        ("NetNs.addrs", "at most 64 addresses with names of at most 15 bytes in each of at most 1,024 networks"),
         ("PlainNs.name", "64 bytes of hostname"),
         ("Mount.source", "a path, for each of at most 8,192 mounts: 32 MiB at most, not charged"),
         ("Proc.threads", "at most one per thread"),
