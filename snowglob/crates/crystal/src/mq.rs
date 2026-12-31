@@ -3,7 +3,7 @@
 //! and each queue is charged to the RLIMIT_MSGQUEUE of the user who made it. A queue outlives the descriptors that opened
 //! it until `mq_unlink`, or until its namespace is gone; then it goes when the last one closes.
 use crate::guest::Reach;
-use snowglob_fs::{cap, Errno};
+use snowglob_fs::{cap, Errno, Kind, Stat};
 
 use crate::kern::{Machine, Res, K};
 use crate::net::MSG_COST;
@@ -40,6 +40,25 @@ fn charge(max_msgs: i64, max_msgsize: i64) -> u64 {
 }
 
 impl PosixMsgQ {
+    /// What `fstat` says of the queue at `id`: all descriptors of it are one inode.
+    pub(crate) fn stat(&self, id: u32) -> Stat {
+        let t = self.times.2 as i64 * 1_000_000_000;
+        Stat {
+            // Apart from the numbers of pipes, sockets and other files without a name.
+            ino: id as u64 | 1 << 42 | 1 << 40,
+            kind: Kind::File,
+            mode: self.mode,
+            nlink: !self.unlinked as u32,
+            uid: self.uid,
+            gid: self.gid,
+            rdev: 0,
+            size: FILE_SIZE,
+            pages: 0,
+            atime: t,
+            mtime: t,
+            ctime: t,
+        }
+    }
     /// Whether this could be a queue that the calls made; a saved machine is not believed.
     pub(crate) fn sound(&self) -> bool {
         (1..=255).contains(&self.name.len())
@@ -133,11 +152,9 @@ impl K<'_> {
         } else {
             0
         };
-        let user = self.mq_ns_user();
-        if q.mode >> shift & want == want
-            || self.capable_in(user, cap::DAC_OVERRIDE)
-            || want == 4 && self.capable_in(user, cap::DAC_READ_SEARCH)
-        {
+        // As for a file: a capability counts only over an owner and group that the caller's user namespace knows.
+        let s = q.stat(0);
+        if q.mode >> shift & want == want || c.has_over(cap::DAC_OVERRIDE, &s) || want == 4 && c.has_over(cap::DAC_READ_SEARCH, &s) {
             Ok(())
         } else {
             Err(Errno::EACCES)
@@ -182,6 +199,10 @@ impl K<'_> {
             return Err(Errno::ENOENT);
         }
         let ns = self.mq_ns();
+        // Queues of all namespaces together are memory of the machine: a short message always fits an empty one.
+        if self.m.no_more_queues() {
+            return Err(Errno::ENFILE);
+        }
         // Unlinked queues count until they are gone.
         if self.m.posix_msgqs.iter().filter(|(_, q)| q.ns == ns).count() >= QUEUES_MAX {
             return Err(Errno::ENOSPC);
@@ -232,10 +253,10 @@ impl K<'_> {
         let Some((id, q)) = self.mq_by_name(&name) else { return Err(Errno::ENOENT) };
         // As in a directory with the sticky bit: the owner of the queue or of the directory, which is who made the
         // namespace.
-        let (owner, user) = (q.uid, self.mq_ns_user());
+        let (s, owner, user) = (q.stat(id), q.uid, self.mq_ns_user());
         let dir = self.m.users.get(user).filter(|_| user != 0).map_or(0, |n| n.owner);
-        let uid = self.files_as().uid;
-        if uid != owner && uid != dir && !self.capable_in(user, cap::FOWNER) {
+        let c = self.files_as();
+        if c.uid != owner && c.uid != dir && !c.has_over(cap::FOWNER, &s) {
             return Err(Errno::EPERM);
         }
         let q = self.m.posix_msgqs.get_mut(id).ok_or(Errno::ENOENT)?;

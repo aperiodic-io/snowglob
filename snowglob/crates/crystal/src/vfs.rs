@@ -797,23 +797,7 @@ impl K<'_> {
             return Ok((*self.m.fs.stat(f.ino)?, self.m.dev_of(f.m)));
         }
         if let FileKind::PosixMsgQ(q) = f.kind {
-            let q = self.m.posix_msgqs.get(q).ok_or(Errno::EBADF)?;
-            let t = q.times.2 as i64 * 1_000_000_000;
-            let s = Stat {
-                ino: id as u64 | 1 << 41 | 1 << 40,
-                kind: Kind::File,
-                mode: q.mode,
-                nlink: !q.unlinked as u32,
-                uid: q.uid,
-                gid: q.gid,
-                rdev: 0,
-                size: crate::mq::FILE_SIZE,
-                pages: 0,
-                atime: t,
-                mtime: t,
-                ctime: t,
-            };
-            return Ok((s, 0xd));
+            return Ok((self.m.posix_msgqs.get(q).ok_or(Errno::EBADF)?.stat(q), 0xd));
         }
         let (kind, mode, size) = match &f.kind {
             FileKind::ProcDir(p) | FileKind::Path(Loc { at: At::Proc(p), .. }) => return Ok((self.proc_stat(f.m, *p), self.m.dev_of(f.m))),

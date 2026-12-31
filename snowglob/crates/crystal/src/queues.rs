@@ -166,9 +166,9 @@ impl Machine {
     fn queue_left(&self) -> usize {
         (self.mem_limit / 4 * 4096).saturating_sub(self.queue_bytes()).min(self.free_frames().saturating_mul(4096))
     }
-    /// No more pipes and sockets: with the least that each may hold they would take more than half of the machine.
+    /// No more pipes, sockets and message queues: with the least that each may hold they would take more than half of the machine.
     pub fn no_more_queues(&self) -> bool {
-        (self.socks.len() + self.pipes.len()) * LEAST >= self.mem_limit * 2048 && !uncounted()
+        (self.socks.len() + self.pipes.len() + self.posix_msgqs.len()) * LEAST >= self.mem_limit * 2048 && !uncounted()
     }
     /// Of `room` that a queue with `held` bytes has: what it may use now. An empty one always gets something, so nobody waits for ever.
     #[inline]
