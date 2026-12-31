@@ -205,6 +205,8 @@ impl Task {
             tried: false,
             until: None,
             done: 0,
+            held: Vec::new(),
+            sending: None,
             vfork: 0,
             check: false,
             trace: Default::default(),

@@ -1263,7 +1263,7 @@ impl K<'_> {
             let r = if fd < 0 {
                 0
             } else {
-                match self.fd(fd as u64) {
+                match self.fd_now(fd as u64) {
                     Ok(id) => {
                         waits.push((id, ev));
                         self.poll_file(id, 0).0 & (ev | ERR | HUP | NVAL)
@@ -1303,7 +1303,7 @@ impl K<'_> {
             self.poll_mask(p, sz)?;
         }
         let mut out = [vec![0u8; bytes], vec![0u8; bytes], vec![0u8; bytes]];
-        let mut ready = 0;
+        let mut ready = 0u64;
         let mut waits = Vec::new();
         for fd in 0..n {
             let has = |v: &Vec<u8>| v[fd / 8] >> (fd % 8) & 1 != 0;
@@ -1311,7 +1311,19 @@ impl K<'_> {
             if want == [false; 3] {
                 continue;
             }
-            let id = self.fd(fd as u64)?;
+            let id = match self.fd_now(fd as u64) {
+                Ok(id) => id,
+                Err(Errno::EBADF) if self.resumed => {
+                    for i in 0..3 {
+                        if want[i] {
+                            out[i][fd / 8] |= 1 << (fd % 8);
+                            ready = ready.saturating_add(1);
+                        }
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             let m = self.poll_file(id, 0).0;
             for (i, bits) in [RD | HUP | ERR, WR | ERR, PRI].into_iter().enumerate() {
                 if want[i] && m & bits != 0 {
@@ -1532,9 +1544,9 @@ impl K<'_> {
             5 | 36 => self.get_lock(id, arg, cmd == 36),
             6 | 7 => {
                 let pid = self.pid();
-                self.set_lock(id, arg, LockOwner::Proc(pid), cmd == 7)
+                self.set_lock(fd, id, arg, LockOwner::Proc(pid), cmd == 7)
             }
-            37 | 38 => self.set_lock(id, arg, LockOwner::File(id), cmd == 38),
+            37 | 38 => self.set_lock(fd, id, arg, LockOwner::File(id), cmd == 38),
             8 | 10 => {
                 let v = arg as i32;
                 if cmd == 10 && !(0..=64).contains(&v) || cmd == 8 && v == i32::MIN {
@@ -1684,7 +1696,7 @@ impl K<'_> {
         }
         Ok(0)
     }
-    fn set_lock(&mut self, id: u32, at: u64, owner: LockOwner, wait: bool) -> Res {
+    fn set_lock(&mut self, fd: u64, id: u32, at: u64, owner: LockOwner, wait: bool) -> Res {
         let (ty, s, e) = self.read_flock(id, at, matches!(owner, LockOwner::File(_)))?;
         let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
         match (ty, f.flags & O_ACCMODE) {
@@ -1692,7 +1704,13 @@ impl K<'_> {
             (0..=2, _) => {}
             _ => return Err(Errno::EINVAL),
         }
-        self.do_lock(f.ino, s, e, ty, owner, wait)
+        let ino = f.ino;
+        let r = self.do_lock(ino, s, e, ty, owner, wait);
+        if wait && ty != 2 && matches!(owner, LockOwner::Proc(_)) && self.resumed && r.is_ok() && self.fd_now(fd) != Ok(id) {
+            let _ = self.do_lock(ino, s, e, 2, owner, false);
+            return Err(Errno::EBADF);
+        }
+        r
     }
     fn do_lock(&mut self, ino: Ino, s: u64, e: u64, ty: i16, owner: LockOwner, wait: bool) -> Res {
         if ty != 2 {
