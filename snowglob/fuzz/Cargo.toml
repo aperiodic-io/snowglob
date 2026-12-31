@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["memmodel"]
+members = ["memmodel", "net", "mold", "edge", "seal"]
 
 [workspace.package]
 version = "0.0.0"
@@ -11,3 +11,13 @@ publish = false
 debug = 1
 panic = "unwind"
 debug-assertions = false
+
+# As the shipped build has it (../Cargo.toml): a slip in arithmetic stops.
+[profile.release.package.snowglob-seal]
+overflow-checks = true
+[profile.release.package.snowglob-base-edge]
+overflow-checks = true
+[profile.release.package.snowglob-mold]
+overflow-checks = true
+[profile.release.package.snowglob-net]
+overflow-checks = true

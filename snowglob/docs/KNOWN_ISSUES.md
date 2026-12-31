@@ -39,16 +39,6 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
 
-## `F_SETOWN_EX` and `F_GETOWN_EX` are refused, and with them glibc's `F_GETOWN` (29 December 2026, main 0bf8889, open)
-
-Found by running snowglob's tests in snowglob (`scripts/dogfood.sh`): `fcntl` 15 and 16 give `EINVAL`, where Linux sets and tells the owner of
-a file. glibc answers `fcntl(fd, F_GETOWN)` with `F_GETOWN_EX`, so every program built with glibc that asks who owns a file gets -1 and
-`EINVAL`, whatever `F_SETOWN` set; the raw call works. Doing it right needs the kind of owner in the stored file: Linux tells a thread
-(`F_OWNER_TID`, also what a file that nobody set says) from a process and from a group, and a 0 that was set from one never set. That
-changes the layout of stored machines, so it waits for a change that changes it anyway, as the floor of `oom_score_adj` below. Reproduce, from
-`snowglob/`: `cargo test --release -p snowglob-crystal --test abi -- --ignored --exact the_owner_of_a_file_is_asked_and_set_with_ex`
-(`crates/crystal/tests/guest/ownex.c`, compared with Linux; it fails until this is repaired).
-
 ## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
 
 Found by review. A pidfd, and the folder `/proc/PID` itself, stay those of their process once it has been reaped. A file or folder below it
@@ -115,13 +105,6 @@ A program written into a memfd runs with `execveat` while the descriptor of `mem
 allows it isn't stored, so that versions with the same `data` line still read each other's machines ([RELEASE.md](RELEASE.md)). After a
 store, also when a session goes on in another server, a memfd made before it counts that descriptor as a writer, and its run gets
 `ETXTBSY` as before; one made after runs. Test: `abi::a_memfd_made_before_a_store`.
-
-## A score raised without the right can't be lowered back (29 December 2026, sec3 after 4dbdf7a4, open)
-
-A process that raises its own `oom_score_adj` (say from 0 to 500) and then lowers it again (to 0) is refused with `EACCES`, where Linux
-allows it down to the floor last set by a process with `CAP_SYS_RESOURCE` (`oom_score_adj_min` in `fs/proc/base.c`, 0 when nobody set
-one). Ours compares with the current score instead. Storing the floor changes the layout of stored machines, so it waits for a change
-that changes it anyway. To reproduce: write 500 and then 0 to `/proc/self/oom_score_adj` as a user without the right; Linux takes both.
 
 ## `a_program_that_cuts_its_memory_to_pieces_lives` could miss its 40 s limit on a slow host (29 December 2026, main 5c33b720; the limit replaced)
 
@@ -211,12 +194,6 @@ The table is from before the repair. With it: `delta` 0 of 480, store `tree` 30 
 3 of 148. What the start can't read is refused by name, and a session whose file is lost answers 409 instead of being an empty machine.
 Since then `tree` is as good as the default, with the same damage for both and three kinds more: arch/hosts/damage. Still: keep the data directory on storage that checks its own data (ZFS, btrfs, a checked RAID), and restore a backup
 as a whole, never single files. Method: `snowglob/arch/faults/report.md` on a branch since removed.
-
-## A silent fault of calls that sleep (25 December 2026, commit 2890a88)
-
-* **A descriptor closed and given out again while a thread sleeps on it:** the sleeper in `recv` gets the data of the NEW connection; on Linux it
-  stays with the old one. A server that closes a connection from another thread can so mix the data of two connections of its own. Shown by
-  `repro/fd-reused.py` on a branch since removed, no real program seen with it. Being repaired.
 
 ## Many copies on one server (25 December 2026, commit 2890a88)
 

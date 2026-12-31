@@ -219,6 +219,18 @@ impl K<'_> {
     // ---- descriptors ----
     #[inline]
     pub fn fd(&self, fd: u64) -> Result<u32, Errno> {
+        if let Some(&(_, file)) = self.task().held.iter().find(|&&(at, _)| at == fd) {
+            return Ok(file);
+        }
+        let file = self.fd_now(fd)?;
+        let mut resolved = self.resolved.borrow_mut();
+        if !resolved.iter().any(|&(at, _)| at == fd) {
+            resolved.push((fd, file));
+        }
+        Ok(file)
+    }
+    #[inline]
+    pub fn fd_now(&self, fd: u64) -> Result<u32, Errno> {
         self.proc().fds.get(fd as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)
     }
     #[inline]

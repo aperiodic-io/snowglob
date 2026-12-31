@@ -248,7 +248,7 @@ x86_musl() {
     cargo build --locked -j "$J" --release --target $t --workspace --bins --examples &&
         cargo test --locked -j "$J" --release --target $t --workspace --no-fail-fast -- --show-output --test-threads="$J"
 }
-fuzz() { fuzz/run-memmodel.sh 20; }
+fuzz() { fuzz/run-memmodel.sh 20 && fuzz/run-decoders.sh 3; }
 ordering() { CARGO_BUILD_JOBS=$J scripts/ordering.sh; }
 # The static one where it was built, as it is shipped: only that runs in an empty directory tree.
 restricted() {

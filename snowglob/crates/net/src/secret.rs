@@ -166,6 +166,13 @@ fn base64(b: &[u8]) -> String {
     s
 }
 
+/// A secret for the fuzz targets, like the one the tests of `http.rs` use.
+#[doc(hidden)]
+pub fn fuzz_secret() -> std::sync::Arc<Secret> {
+    let j = r#"{"name":"k","host":"api.example.com","file":"/x"}"#;
+    std::sync::Arc::new(Secret::new(serde_json::from_str(j).expect("entry"), "sk-0123456789").expect("secret"))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
