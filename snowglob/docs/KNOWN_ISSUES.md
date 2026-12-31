@@ -100,19 +100,6 @@ The guest of `crates/base-server/tests/mapped.rs` maps 22 areas of 24 MiB and un
 
 In the random sequences of `tests/native/test.sh`, about 1 in several thousand sequences differed: `shutdown` on a TCP socket that has no connection yet, then `listen`, then a nonblocking `connect` to it. The entry said 2005 on ours and 4 on Linux; it is the other way round (in `seq.py`'s output `N:` is Linux): Linux gives each new connection the listener's ended directions. With the sending side ended the caller reads its end at once (`poll` 2005), and the accepted socket refuses to send (EPIPE); with both ended, what the caller then sends is answered with a reset. Ours gave a whole connection. It isn't rare and doesn't depend on time: every such sequence differed, but the generator seldom makes one. Repaired in `sys_connect` (`crates/crystal/src/net.rs`), with sequences #368 to #370 of `sockets/seqs` recorded on Linux; seeds 233083114 and 7, 20000 sequences each, now differ in none. The sequence of 28 December (`poll after send`) wasn't kept, so whether it was the same isn't known. Not changed: a connection from outside the machine to such a listener still comes as a whole one; no test sends one.
 
-## `the_image_helper_keeps_to_its_own` fails when TMPDIR is under a directory only root may enter (28 December 2026, open)
-
-The test (`crates/dome/src/sandbox.rs`) makes its folders in `std::env::temp_dir()` and gives the image helper, which is
-not root, the right to write in `unpack`. Under a TMPDIR whose parents are mode 0700 and owned by root it fails at "the page
-file": the helper doesn't get there. Likely the parents, not the walls, keep it out; not checked. Seen on main as well, so
-`check.sh fast` is run without TMPDIR. To reproduce, as root:
-
-```sh
-mkdir -p /root/t/tmp && chmod 700 /root/t
-TMPDIR=/root/t/tmp cargo test -p snowglob-dome --lib the_image_helper_keeps_to_its_own   # fails
-cargo test -p snowglob-dome --lib the_image_helper_keeps_to_its_own                      # passes
-```
-
 ## Machines stored before their answer can still hold every slot (28 December 2026, store-turns, open)
 
 Since `may_store` (crates/base-sched/README.md), a machine that ran unseen is stored with at most every slot but one, and a neighbour
