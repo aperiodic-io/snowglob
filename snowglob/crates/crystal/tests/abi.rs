@@ -125,6 +125,12 @@ fn a_thread_unshares_what_is_its_own() {
 fn an_address_of_its_own_on_lo() {
     against_linux("ifaddr")
 }
+/// What the addresses of lo are, and do, is what a program finds out from Linux: netmask, scope and order by the class, one of a
+/// subnet after another, what goes with the first, where a connection comes from, and what goes when an address is taken away.
+#[test]
+fn the_addresses_of_lo_are_as_in_linux() {
+    against_linux("ifaddrs")
+}
 #[test]
 fn threadnice() {
     against_linux("threadnice")
@@ -148,6 +154,73 @@ fn pipes() {
 #[test]
 fn pipe_partial() {
     against_linux("pipe_partial")
+}
+/// A descriptor closed and given out again while a thread sleeps on it: the sleeper stays with the old open file, as on Linux.
+#[test]
+fn fdreused() {
+    against_linux("fdreused")
+}
+/// `fdreused` many times: the new connection often takes the old file's place in our kernel's table of files as well as its number, the
+/// place freed last being given out first, and a check by number and place then takes it for the old one.
+#[test]
+fn fdreused_often() {
+    let Some(bin) = build("fdreused") else { return };
+    for run in 0..30 {
+        let mut vm = Vm::new(machine(&bin));
+        vm.exec(spawn(&["/t"]));
+        let out = String::from_utf8_lossy(&vm.out);
+        assert!(
+            out.contains("recv = 3") && out.contains("data = OLD"),
+            "run {run}: the sleeper did not get the old connection's data:\n{out}"
+        );
+    }
+}
+#[test]
+fn fd_poll_and_select_relook_at_the_descriptor() {
+    against_linux("fdpoll")
+}
+#[test]
+fn fd_splice_keeps_both_files() {
+    against_linux("fdsplice")
+}
+#[test]
+fn fd_lock_wait_rechecks_the_descriptor() {
+    against_linux("fdlock")
+}
+#[test]
+fn fd_ofd_lock_wait_keeps_the_old_file() {
+    against_linux("fdlockofd")
+}
+#[test]
+fn fd_pipe_read_wakes_on_the_old_file() {
+    against_linux("fdpipe")
+}
+#[test]
+fn fd_exit_releases_a_sleepers_files() {
+    against_linux("fdexit")
+}
+/// A sendmsg that waits for room sends the files that its control message named when it began, as Linux.
+#[test]
+fn fd_sendmsg_reads_its_control_message_once() {
+    against_linux("fdscm")
+}
+/// Rewriting the control message of a sleeping sendmsg doesn't make it hold ever more files.
+#[test]
+fn fd_sendmsg_holds_no_more_files_at_each_wakeup() {
+    against_linux("fdscmgrow")
+}
+/// A stop ends the sleep: the files held for it are let go, and after SIGCONT the call begins again, as Linux.
+#[test]
+fn fd_stop_and_continue_looks_the_number_up_again() {
+    against_linux("fdstop")
+}
+#[test]
+fn fd_signal_ends_or_restarts_the_old_call() {
+    against_linux("fdsignal")
+}
+#[test]
+fn fd_recvmmsg_keeps_linux_message_boundaries() {
+    against_linux("fdmmsg")
 }
 /// Pages punched out of a shared file read as zeroes through every mapping of it, also in a child, while the rest of the file stays
 /// mapped. Our kernel names the pages of such a hole, as runs, since a hole that took the whole file from everybody who mapped it made
@@ -549,6 +622,70 @@ fn the_edges_tools_meet() {
 #[test]
 fn the_calls_supervisors_make() {
     against_linux("proccalls")
+}
+/// `pidfd_getfd`: a descriptor of another process duplicated into one's own, with the ptrace permission rules.
+#[test]
+fn pidfd_getfd_duplicates_a_descriptor() {
+    against_linux("pidfdgetfd")
+}
+/// What Linux 6.18 printed for `pidfdreused.c` and `pidfdreusedns.c`, as root with a pid_max of 32768. Not asked of the host here:
+/// with a larger pid_max the number doesn't come again, and with others starting programs it may go to one of them.
+const PIDFD_OF_THE_REAPED: &str = "a pidfd of a process that runs: ok
+fdinfo Pid:\t-1
+pidfd_getfd of a reaped process: ESRCH
+signal 0: ESRCH
+SIGKILL with siginfo: ESRCH
+SIGKILL: ESRCH
+signal through the folder of /proc: ESRCH
+status through the folder: gone
+waitid: ECHILD
+poll: 1, readable 1
+fdinfo Pid:\t-1
+same inode: 1
+the new process is running: 1
+";
+/// Runs one of them, stored and restored at every sleep if `restored`.
+fn pidfd_of_the_reaped(name: &str, restored: bool) {
+    let Some(bin) = build(name) else { return };
+    let (mut cpu, mut m, mut out, mut restores) = (cpus(), machine(&bin), vec![], 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    let end = std::time::Instant::now() + 2 * PATIENCE;
+    while !m.processes().is_empty() {
+        assert!(std::time::Instant::now() < end, "hung:\n{}", String::from_utf8_lossy(&out));
+        let r = cpu.run(&mut m, 100_000_000, &AtomicBool::new(false));
+        out.extend(text(m.events()));
+        match r {
+            Run::Idle { wake_at: Some(t) } => {
+                if restored {
+                    let n = reload(&m);
+                    assert!(image(&n) == image(&m), "re-encoding differs");
+                    (m, restores) = (n, restores + 1);
+                }
+                m.advance_to(t)
+            }
+            Run::Idle { wake_at: None } => break,
+            _ => {}
+        }
+    }
+    assert_eq!(String::from_utf8_lossy(&out), PIDFD_OF_THE_REAPED);
+    assert!(!restored || restores >= 3, "stored {restores} times");
+    let u = m.usage();
+    assert_eq!((u.procs, u.threads, u.mem_frames, u.open_files), (0, 0, 0, 0), "{name} leaked");
+}
+/// A pidfd of a process that was reaped, whose number another process has now: nothing of that one can be reached through it.
+#[test]
+fn pidfd_of_a_reaped_process() {
+    pidfd_of_the_reaped("pidfdreused", false)
+}
+/// With more than one pid namespace a number that a pidfd named was kept back, unlike on Linux.
+#[test]
+fn pidfd_of_a_reaped_process_with_a_pid_namespace() {
+    pidfd_of_the_reaped("pidfdreusedns", false)
+}
+/// A restored pidfd stays that of the process that is gone.
+#[test]
+fn pidfd_of_a_reaped_process_after_a_restore() {
+    pidfd_of_the_reaped("pidfdreused", true)
 }
 /// The control of the test above: with a memfd's own descriptor counted as a writer (PK_MEMFDWRITER=1), as before, it can't run.
 #[test]
@@ -1710,4 +1847,31 @@ fn the_clock_page_needs_no_memory_once_files_have_all() {
     let out = run_for(&mut cpu, &mut m, 20_000_000_000);
     let out = String::from_utf8_lossy(&out);
     assert!(out.contains("filled") && out.contains("ok clockpage") && !out.contains("ended with"), "{out}");
+}
+/// The files that a sleeping call holds, and those it is about to send, go into a saved machine and come out of it.
+#[test]
+fn fd_saved_asleep_with_files_in_hand() {
+    for name in ["fdscm", "fdscmgrow", "fdstop", "fdreused"] {
+        let Some(bin) = build(name) else { return };
+        // A name of its own: the other tests of these programs keep Linux's output in files named after the program.
+        let own = bin.with_file_name(format!("snowglob-saved-{name}-{}", std::process::id()));
+        std::fs::rename(&bin, &own).unwrap();
+        let bin = own;
+        let q = reference(name, &bin);
+        let mut rnd = Rnd(seed());
+        let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), vec![], 0);
+        m.spawn(spawn(&["/t"])).unwrap();
+        let begun = std::time::Instant::now();
+        while !m.processes().is_empty() {
+            assert!(begun.elapsed() < PATIENCE, "{name} hangs after {saved} saves: {}", String::from_utf8_lossy(&out));
+            // Longer each time, so that a slow host gets to the end.
+            let slice = 1_500_000 << (begun.elapsed().as_secs() / 5).min(8);
+            out.extend(run_for(&mut cpu, &mut m, 20_000 + rnd.next() % slice));
+            m = reload(&m);
+            saved += 1;
+        }
+        out.extend(text(m.events()));
+        assert_eq!(String::from_utf8_lossy(&q.stdout), String::from_utf8_lossy(&out), "{name} after {saved} saves");
+        assert_eq!(m.usage().open_files, 0, "{name} leaked");
+    }
 }

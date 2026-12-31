@@ -61,11 +61,11 @@ impl K<'_> {
         let from = if let Some((_, ip)) = many {
             let s = self.s(id)?;
             as_family(s.family, ip, s.port())
-        } else if self.is_local(net, to.ip()) {
+        } else if self.here(net, to.ip()) {
             let mut from = self.my_end(id, to.ip())?;
             if let Some(ip) = ctl.src {
                 let to = if from.is_ipv6() { v4(to.ip()).map_or(to.ip(), |i| i.to_ipv6_mapped().into()) } else { plain(to.ip()) };
-                from.set_ip(if any(ip) { source(to) } else { ip });
+                from.set_ip(if any(ip) { self.source_from(net, to) } else { ip });
             }
             from
         } else {
@@ -141,13 +141,18 @@ impl K<'_> {
     fn udp_out(&mut self, id: u32, c: Cork) -> Result<(), Errno> {
         let Cork { data, to, from, way, seg } = c;
         let net = self.s(id)?.net;
+        let local = self.here(net, to.ip());
         if data.len() > seg && seg > 0 {
-            let mtu = if self.is_local(net, to.ip()) || way.dev == LO { 65535 } else { 1500 };
+            let mtu = if local || way.dev == LO { 65535 } else { 1500 };
             if seg + 28 > mtu || data.len() > seg * 128 || self.s(id)?.flag(1, 11) {
                 return Err(Errno::EINVAL);
             }
         }
-        if !self.is_local(net, to.ip()) && way.dev == 0 {
+        if !local && way.dev == 0 {
+            // What was corked for an address of its own may find it gone. Nothing leaves a network of a machine's own.
+            if net != 0 {
+                return Err(Errno::ENETUNREACH);
+            }
             if data.len() > QUERY_MAX || seg > 0 && data.len() > seg {
                 return Err(Errno::ENETUNREACH);
             }

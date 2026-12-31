@@ -126,6 +126,10 @@ pub struct Task {
     pub until: Option<u64>,
     /// Progress of the current system call (bytes already moved).
     pub done: u64,
+    /// Descriptors and open files the current call resolved, held across a wait so a reused number is not taken for the old file.
+    pub held: Vec<(u64, u32)>,
+    /// The control message of a sendmsg that waits, on an AF_UNIX socket.
+    pub sending: Option<crate::cmsg::Sending>,
     /// Child whose exec or exit a vfork parent waits for.
     pub vfork: u32,
     /// Set when some signal may be deliverable.
@@ -171,7 +175,7 @@ impl Count {
         (0..4).for_each(|i| self.io[i] = self.io[i].saturating_add(o.io[i]));
     }
 }
-codec!(struct Task { creds, nice, tid, pid, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
+codec!(struct Task { creds, nice, tid, pid, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, held, sending, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct SigAction {
@@ -383,6 +387,10 @@ pub enum FileKind {
     /// uid_map (0), gid_map (1) or setgroups (2) of a user namespace, with the text at opening and who opened it.
     IdMap(u8, u32, Arc<(Arc<[u8]>, Opener)>),
 }
+/// In the number of `FileKind::Pidfd`, and of the folder `P::Pid` of a descriptor: that process has been reaped. No process has
+/// such a number, so who asks for it finds none, also after the number without it has gone to another process.
+pub const REAPED: u32 = 1 << 31;
+
 codec!(enum FileKind { 0 => Reg, 1 => Dir, 2 => Path(l), 3 => ProcDir(p), 4 => Text(t), 5 => Pipe(i, r, wr), 6 => Sock(i),
     7 => Epoll(i), 8 => Event(i), 9 => Timer(i), 10 => Signal(m), 11 => Pidfd(p), 12 => Null, 13 => Zero, 14 => Full,
     15 => Random, 16 => Tty(i), 17 => Ptm(i), 18 => HostOut(p, f),

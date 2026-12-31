@@ -17,6 +17,7 @@ mod creds;
 mod dispatch;
 mod exec;
 mod filter;
+mod ifaddr;
 mod inotify;
 mod io;
 mod kern;

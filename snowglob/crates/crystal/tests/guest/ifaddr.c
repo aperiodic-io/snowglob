@@ -35,7 +35,10 @@ static void address(const char *name) {
     printf("address of %s: %d %s\n", name, e, b);
 }
 int main(void) {
-    printf("unshare: %d\n", unshare(CLONE_NEWUSER | CLONE_NEWNET) ? errno : 0);
+    // Without a network of its own the rest would change the network of whoever runs this.
+    int no = unshare(CLONE_NEWUSER | CLONE_NEWNET) ? errno : 0;
+    printf("unshare: %d\n", no);
+    if (no) return 1;
     s = socket(AF_INET, SOCK_DGRAM, 0);
     printf("lo up: %d\n", req(SIOCSIFFLAGS, "lo", 0, IFF_UP | IFF_LOOPBACK | IFF_RUNNING));
     printf("8.7.6.5 on lo:0: %d\n", req(SIOCSIFADDR, "lo:0", "8.7.6.5", 0));

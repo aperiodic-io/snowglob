@@ -75,10 +75,10 @@ pub struct NetNs {
     pub serial: u32,
     /// The loopback device is up. There is no other device.
     pub up: bool,
-    /// Addresses the owner added by `SIOCSIFADDR` or RTM_NEWADDR, as (name, device index, address).
-    /// A name with a colon is a label (`lo:0`); one without replaces the device's own address.
-    /// Empty in the first network, whose addresses are fixed.
-    pub addrs: Vec<(Arc<[u8]>, u32, [u8; 4])>,
+    /// The IPv4 addresses of lo in a network of the machine's own, as (label, address), in Linux's order: 127.0.0.1 from when it
+    /// first came up, and what `SIOCSIFADDR` gave it under `lo` or a label (`lo:0`). Empty in the first network, whose addresses
+    /// are fixed. See `ifaddr.rs`.
+    pub addrs: Vec<(Arc<[u8]>, [u8; 4])>,
 }
 codec!(struct NetNs { user, serial, up, addrs });
 

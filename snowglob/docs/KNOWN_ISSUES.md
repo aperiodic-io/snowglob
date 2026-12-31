@@ -20,7 +20,6 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
 * **Refused with `ENOSYS`:**
   * `clone3`: glibc falls back to `clone`, but the 11 `CloneTest.Clone3*` cases of `gvisor-abi` `fork` and kselftest's `pidfd_wait` call it
     directly.
-  * `pidfd_getfd`: kselftest's `pidfd_getfd_test`.
   * The POSIX message queues (`mq_open`): open-posix `fork_19-1`.
 * **Refused otherwise:**
   * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`.
@@ -39,6 +38,14 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
   * **A private page copied before its file was cut** stays readable, where Linux sends `SIGBUS`: `MMapDeathTest.TruncateAfterCOWBreak`.
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
+
+## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
+
+Found by review. A pidfd, and the folder `/proc/PID` itself, stay those of their process once it has been reaped. A file or folder below it
+that was opened before (`status`, `fd`), an `O_PATH` descriptor of it and a working directory in it are named by the number alone: once
+another process has it, they show that one, where Linux answers that the process is gone. What may be seen is checked against the new
+process. Reproduce: as `crates/crystal/tests/guest/pidfdreused.c`, with `/proc/PID/status` opened before the process ends and read after its
+number came again.
 
 ## A thread of several can't unshare `CLONE_FS` or `CLONE_FILES` (29 December 2026, main 0bf8889, open)
 
@@ -178,12 +185,6 @@ The table is from before the repair. With it: `delta` 0 of 480, store `tree` 30 
 3 of 148. What the start can't read is refused by name, and a session whose file is lost answers 409 instead of being an empty machine.
 Since then `tree` is as good as the default, with the same damage for both and three kinds more: arch/hosts/damage. Still: keep the data directory on storage that checks its own data (ZFS, btrfs, a checked RAID), and restore a backup
 as a whole, never single files. Method: `snowglob/arch/faults/report.md` on a branch since removed.
-
-## A silent fault of calls that sleep (25 December 2026, commit 2890a88)
-
-* **A descriptor closed and given out again while a thread sleeps on it:** the sleeper in `recv` gets the data of the NEW connection; on Linux it
-  stays with the old one. A server that closes a connection from another thread can so mix the data of two connections of its own. Shown by
-  `repro/fd-reused.py` on a branch since removed, no real program seen with it. Being repaired.
 
 ## Many copies on one server (25 December 2026, commit 2890a88)
 
