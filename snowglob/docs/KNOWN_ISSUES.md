@@ -434,7 +434,6 @@ could not find `examples/fakeserve` and the other programs they start. With the 
 
 | Where | What | Seen |
 |---|---|---|
-| fork, `crates/base-server` | A fork after a command takes about 510 ms with a 1.6 GB Debian image (33,000 files), 19 ms with Alpine. Branching into two took 88 to 130 ms on an older server, now 440 to 570. Investigated (issue #174): the fork path stores a fork-point template through `Template::store`, which encodes the snapshot's VM against the base template's VM (`Fs::encode_pages` and `Mm::enc` both take the base and write only what differs). The tree store's `fork_point` keeps a second guard in its own `Sink`; the files store relies on the VM's delta encoding alone. Only the code was read: not run, as the project could not be built there. The cause with numbers is still not stated. | commit 24d0464 |
 | `crates/base-server` | After a restart, deleted sessions are reported as "failed: its template is missing", more each time. No live session was lost, also not after `kill -9` | commit 24d0464 |
 | `crates/crystal` | `linkat` of an `O_TMPFILE` file through `/proc/self/fd` fails, which apk 3 needs | runtime study |
 | `crates/crystal` | `python3 -m http.server` aborts in `getaddrinfo` (V4MAPPED); unapplied patch in `runtimes/kernel-fixes.patch` | runtime study |
