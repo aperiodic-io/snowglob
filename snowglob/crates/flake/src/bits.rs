@@ -723,7 +723,7 @@ mod tests {
     fn free_cells_behind_many_full_ones_are_found() {
         let touched = || crate::arena_stats().1;
         // Nothing is written, so this takes no memory.
-        let _full: Vec<crate::Frame> = crate::Frame::extent(64 * 4300).collect();
+        let _full: Vec<crate::Frame> = unsafe { crate::Frame::extent(64 * 4300) }.collect();
         drop(crate::Frame::run(64 * 600));
         let before = touched();
         for _ in 0..40 {

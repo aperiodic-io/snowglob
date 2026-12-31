@@ -12,7 +12,7 @@ pub fn main(root: &str) {
     let live = || snowglob_flake::arena_stats().0;
     let (mut seen, mut crashed, mut held) = (vec![], 0, 0);
     for _ in 0..12 {
-        let (s, t) = smp(crate::twin(&m), 4);
+        let (s, t) = smp(unsafe { crate::twin(&m) }, 4);
         s.with(|m, _| {
             m.spawn(spec(
                 &["sh", "-c", "for i in 1 2 3; do while :; do dd if=/dev/zero of=/tmp/f$i bs=1M count=8; done & done 2>/dev/null; wait"]

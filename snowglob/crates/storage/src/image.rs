@@ -450,7 +450,7 @@ mod tests {
         for file in [first, second] {
             let mut pages = Pages::default();
             let last = file.chain(log.iter().cloned()).filter_map(|r| absorb(&r, &mut pages).map(<[u8]>::to_vec)).last().unwrap();
-            let found = last.chunks(8).map(|id| pages.page(u64::from_le_bytes(id.try_into().unwrap())).map(|f| f.bytes()[0]));
+            let found = last.chunks(8).map(|id| pages.page(u64::from_le_bytes(id.try_into().unwrap())).map(|f| unsafe { f.bytes() }[0]));
             assert_eq!(found.collect::<Vec<_>>(), [Some(1), Some(2)]);
         }
     }
@@ -482,7 +482,10 @@ mod tests {
             let ids: Vec<u64> = meta.unwrap().chunks(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
             let missing = ids.iter().filter(|i| !pages.0.contains_key(i)).count();
             assert_eq!((ids.len(), missing), (n, 0), "{how}: pages that are named and stored nowhere");
-            assert!(ids.iter().zip(&frames).all(|(i, f)| pages.0[i].bytes() == f.bytes()), "{how}: another page's contents");
+            assert!(
+                ids.iter().zip(&frames).all(|(i, f)| unsafe { pages.0[i].bytes() } == unsafe { f.bytes() }),
+                "{how}: another page's contents"
+            );
         }
     }
     #[test]
@@ -517,7 +520,7 @@ mod tests {
                         let u = disk::Unpacked::new(dir).unwrap();
                         let f = u.put(&[t + i; 3 * PAGE_SIZE]).unwrap();
                         std::thread::yield_now();
-                        assert!(f.iter().all(|f| f.bytes() == &[t + i; PAGE_SIZE]));
+                        assert!(f.iter().all(|f| unsafe { f.bytes() } == &[t + i; PAGE_SIZE]));
                     }
                 });
             }
@@ -571,8 +574,8 @@ mod tests {
         assert!(cold.0.values().all(Frame::seems_cold));
         let mut b = [0; PAGE_SIZE];
         for (id, f) in &cold.0 {
-            assert!(f.peek(&mut b) && f.seems_cold() && b == *all.0[id].bytes(), "page {id}");
-            assert!(f.bytes() == all.0[id].bytes() && !f.seems_cold(), "page {id}");
+            assert!(f.peek(&mut b) && f.seems_cold() && b == *unsafe { all.0[id].bytes() }, "page {id}");
+            assert!(unsafe { f.bytes() } == unsafe { all.0[id].bytes() } && !f.seems_cold(), "page {id}");
         }
         let good = std::fs::read(&p).unwrap();
         for i in (0..good.len()).step_by(99_991).chain([good.len() - 1]) {
@@ -591,7 +594,7 @@ mod tests {
         }
         for (id, f) in &cold.0 {
             match f.peek(&mut b) {
-                true => assert_eq!(b, *all.0[id].bytes(), "page {id} is another one"),
+                true => assert_eq!(b, *unsafe { all.0[id].bytes() }, "page {id} is another one"),
                 false => hit += 1,
             }
         }
@@ -614,14 +617,14 @@ mod tests {
         let a: Vec<_> = pg.encode(false, |o, s| enc(&frames, o, s)).collect();
         assert_eq!(a.len(), 4);
         f.append(a.clone()).unwrap();
-        frames[3].make_mut()[0] = 200;
+        unsafe { frames[3].make_mut()[0] = 200 };
         let b: Vec<_> = pg.encode(false, |o, s| enc(&frames, o, s)).collect();
         assert_eq!(b[0].len(), 1 + 8 + PAGE_SIZE);
         f.append(b.clone()).unwrap();
         let check = |want: u8| {
             let (_, meta, mut pages) = ImageFile::load(&p).unwrap();
             let id = u64::from_le_bytes(meta[24..32].try_into().unwrap());
-            assert_eq!(pages.page(id).unwrap().bytes()[0], want);
+            assert_eq!(unsafe { pages.page(id).unwrap().bytes() }[0], want);
             assert_eq!(meta.len(), 600 * 8);
         };
         check(200);
@@ -645,7 +648,11 @@ mod tests {
         }
         let read = || {
             let (_, meta, mut pages) = ImageFile::load(&p).ok()?;
-            Some(meta.chunks(8).map(|i| pages.page(u64::from_le_bytes(i.try_into().unwrap())).unwrap().bytes()[0]).collect::<Vec<_>>())
+            Some(
+                meta.chunks(8)
+                    .map(|i| unsafe { pages.page(u64::from_le_bytes(i.try_into().unwrap())).unwrap().bytes() }[0])
+                    .collect::<Vec<_>>(),
+            )
         };
         let good = std::fs::read(&p).unwrap();
         assert_eq!(read(), Some(vec![3, 6, 9]));

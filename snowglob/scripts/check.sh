@@ -185,7 +185,7 @@ controls() {
         walls::tests::a_lock_that_stops_at_version_3_is_noticed walls::tests::a_line_that_claims_walls_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --test limit "${r[@]}" --exact writing_what_was_not_read_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --lib "${r[@]}" --exact \
-        slab::bits::tests::with_the_low_cells_given_out_it_is_noticed || rc=1
+        slab::bits::tests::with_the_low_cells_given_out_it_is_noticed arena::tests::recycled_frames_are_wiped_control || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --test patience "${r[@]}" --exact giving_up_at_once_is_noticed || rc=1
     ! has crystal || cargo test "${how[@]}" -p snowglob-crystal --features hostile --test hostile a_look_at_all_epoll_sets_for_each_file_is_noticed "${r[@]}" || rc=1
     ! has crystal || cargo test "${how[@]}" -p snowglob-crystal --features hostile --test abi "${r[@]}" --exact \

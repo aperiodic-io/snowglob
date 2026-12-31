@@ -364,8 +364,9 @@ impl Fs {
     // ---- images ----
 
     /// Self-contained image; equal filesystems give equal bytes. Freeze first to store identical
-    /// pages once.
+    /// pages once. The caller must have declared the machine at rest; otherwise `may_copy` refuses the read.
     pub fn encode(&self, w: &mut dyn Write) -> io::Result<()> {
+        snowglob_flake::may_copy();
         #[derive(Default)]
         struct Collect {
             ids: HashMap<u32, u64>,
@@ -385,7 +386,8 @@ impl Fs {
         let mut out = Chunks { w, buf: Vec::with_capacity(CHUNK) };
         for f in &c.pages {
             // Trailing zeroes are implied; most of the last page of a file is slack.
-            let b = f.read().map_err(io::Error::other)?;
+            // SAFETY: `may_copy` above refuses a machine whose guests may write these pages.
+            let b = unsafe { f.read() }.map_err(io::Error::other)?;
             let n = b.chunks_exact(8).rposition(|c| c != [0; 8]).map_or(0, |i| 8 * i + 8);
             out.record(PAGE_REC, &b[..n])?;
         }

@@ -360,14 +360,15 @@ impl Staged {
     /// All of them or none.
     fn store<'a>(&self, jobs: impl Iterator<Item = &'a Job>) -> io::Result<()> {
         let jobs: Vec<&Job> = jobs.collect();
-        let changes: Vec<Vec<(u64, Option<&Page>)>> = jobs
+        let changes: Vec<Vec<(u64, Option<Page>)>> = jobs
             .iter()
             .map(|(_, _, t)| Ok(contents(&t.fresh)?.into_iter().chain(t.gone.iter().map(|k| (*k, None))).collect()))
             .collect::<Result<_, snowglob_flake::Unread>>()
             .map_err(io::Error::other)?;
+        let refs: Vec<Vec<(u64, Option<&Page>)>> = changes.iter().map(|c| c.iter().map(|(k, p)| (*k, p.as_ref())).collect()).collect();
         let ops: Vec<Op> = jobs
             .iter()
-            .zip(&changes)
+            .zip(&refs)
             .filter_map(|((s, head, t), c)| match &t.meta {
                 Some(m) => Some(Op::Put(Put { machine: s.key, parent: head.as_ref(), changes: c, meta: m, account: s.payer.account() })),
                 None => head.as_ref().map(|_| Op::Drop(s.key)),
@@ -392,8 +393,18 @@ impl Staged {
 }
 
 /// What is to be stored of new pages: all of them, or nothing if one can't be read.
-pub fn contents(fresh: &HashMap<u64, Frame>) -> Result<Vec<(u64, Option<&Page>)>, snowglob_flake::Unread> {
-    fresh.iter().map(|(k, f)| Ok((*k, Some(f.read()?)))).collect()
+pub fn contents(fresh: &HashMap<u64, Frame>) -> Result<Vec<(u64, Option<Page>)>, snowglob_flake::Unread> {
+    fresh
+        .iter()
+        .map(|(k, f)| {
+            let mut p = [0; PAGE as usize];
+            if f.peek(&mut p) {
+                Ok((*k, Some(p)))
+            } else {
+                Err(snowglob_flake::Unread)
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -434,7 +445,7 @@ mod tests {
         assert_eq!(contents(&bad).unwrap_err(), snowglob_flake::Unread, "the second time as well");
         let good = pages(20..60);
         let v = contents(&good).unwrap();
-        assert!(v.len() == 40 && v.iter().all(|(k, b)| b.unwrap() == &[*k as u8; 4096]));
+        assert!(v.len() == 40 && v.iter().all(|(k, b)| b.as_ref().unwrap() == &[*k as u8; 4096]));
     }
 
     /// The control of the test below: with the oldest stretch forgotten beyond the limit (PK_LOSTFORGETS=1), as before the repair, a

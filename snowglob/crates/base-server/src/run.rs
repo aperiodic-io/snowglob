@@ -111,9 +111,12 @@ pub fn run(cfg: Cfg, spec: Spec, make: MakeSlot, kind: Box<dyn Vm>) -> Result<()
             let img = pull(&spec.image, None, &spec.registries, hub.cfg.largest_image(), u64::MAX, hub.cfg.data.as_deref())?;
             let mut env = crate::tmpl::env_with_home(&img, &img.config.user_spec);
             spec.env.iter().for_each(|(k, v)| crate::session::set_env(&mut env, k, v));
-            let mut m = Real(hub.machine(&img, &Default::default())?);
-            m.seal();
-            let mut t = Template::from_vm(&name, Box::new(m), env, &img.config.workdir);
+            // SAFETY: this image was just pulled and no machine made from it has run.
+            let mut m = Real(unsafe { hub.machine(&img, &Default::default()) }?);
+            // SAFETY: this machine was just made from the image and has never run.
+            unsafe { snowglob_flake::at_rest(|| m.seal()) };
+            // SAFETY: the sealed machine has never run and is stopped before publication and every later copy.
+            let mut t = unsafe { Template::from_vm(&name, Box::new(m), env, &img.config.workdir) };
             t.image = Some(spec.image.clone());
             t.sleep_through = is_postgres(&img) && !spec.keep_timers;
             t.samples = spec.samples.clone();
@@ -121,7 +124,8 @@ pub fn run(cfg: Cfg, spec: Spec, make: MakeSlot, kind: Box<dyn Vm>) -> Result<()
                 t.samples.insert(0, crate::tmpl::SAMPLE_POSTGRES.into());
             }
             t.main = Some((img.config.argv(&spec.args), (img.config.user.uid, img.config.user.gid, img.config.user.groups.clone())));
-            let t = hub.add_template(t)?;
+            // SAFETY: the machine was sealed above and has never run; publication stores only this stopped template.
+            let t = unsafe { hub.add_template(t) }?;
             println!("pulled in {:.1} s; starting", t0.elapsed().as_secs_f64());
             let (c, _, _) = hub.create(Some(&name), &t, &[], Default::default(), None, true, "").map_err(|e| e.1)?;
             c
@@ -144,9 +148,11 @@ pub fn run(cfg: Cfg, spec: Spec, make: MakeSlot, kind: Box<dyn Vm>) -> Result<()
     // Code for the sample commands: before the first start is announced, or behind a resumed machine.
     let compile = || {
         let c = lock(&cell.core);
-        let (vm, env, cwd, t) = (c.s.vm.dup(), c.s.env.clone(), "/".to_string(), &cell.template);
+        // SAFETY: acquiring the core lock waits for `drive` to park the guest between turns.
+        let (vm, env, cwd, t) = (unsafe { c.s.vm.dup() }, c.s.env.clone(), "/".to_string(), &cell.template);
         drop(c);
-        hub.warm_code(vec![WarmUp { vm, env, cwd, shell: t.shell.clone(), rpc: None, samples: t.samples.clone() }])
+        // SAFETY: the source is a stopped copy made between guest turns; only its disposable copies run in the worker.
+        unsafe { hub.warm_code(vec![WarmUp { vm, env, cwd, shell: t.shell.clone(), rpc: None, samples: t.samples.clone() }]) }
     };
     let mut compiling = if resumed { compile().map(|_| None) } else { Ok(None) }.map_err(|e| e.to_string())?;
     let mut compiled = resumed || cell.template.samples.is_empty();
@@ -205,7 +211,8 @@ pub fn run(cfg: Cfg, spec: Spec, make: MakeSlot, kind: Box<dyn Vm>) -> Result<()
         if core.bound.values().any(|b| b.host_port != 0) || hub.cfg.publish.is_empty() {
             if !sealed {
                 // The initialised state becomes the starting point.
-                hub.checkpoint(&cell, &mut core);
+                // SAFETY: acquiring the core lock waits for `drive` to park the guest between turns.
+                unsafe { hub.checkpoint(&cell, &mut core) };
                 sealed = true;
             }
             announced = true;

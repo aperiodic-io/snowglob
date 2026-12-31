@@ -624,6 +624,7 @@ impl Machine {
         vmas.iter().filter(|v| v.ino != 0).filter_map(|v| Some((v.start, v.off, self.fs.path_of(v.ino).ok()?))).collect()
     }
     /// Freeze memory and files into shared base layers. Call once, then clone cheaply.
+    /// The caller must have declared the machine at rest; otherwise `may_copy` refuses the read.
     pub fn seal(&mut self) {
         self.seal_except(&Default::default());
     }

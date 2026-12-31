@@ -43,7 +43,7 @@ engine implements for it is a door.
 
 | Items | Why |
 |---|---|
-| `mm::{PAGE, R, WR, X, SHARED, MAYWRITE, HEAP, STACK, VDSO, NOEXEC, LOCKED, MIN_ADDR, VDSO_VA, VVAR_VA, STACK_TOP, MMAP_TOP, PIE_BASE}` | constants |
+| `mm::{PAGE, R, WR, X, SHARED, MAYWRITE, HEAP, STACK, VDSO, NOEXEC, LOCKED, MIN_ADDR, VDSO_VA, VVAR_VA, CLOCK_VA, STACK_TOP, MMAP_TOP, PIE_BASE}` | constants |
 | `mm::Vma`, `mm::Vma.{start, end, ino, off, shm, prot, flags}`, `mm::Vma::{shared, page_of, told}`, `mm::Vma: Clone` | a description; it counts only once `insert` has accepted it |
 | `mm::Mm`, `mm::Mm::new` | its mappings, pages, name, plans and lists of what is to be told are private |
 | `mm::Mm.{brk0, brk, users, origin, filtered, charged, freed, small, pool_try, full, claimed}` | numbers for Linux's own use; the engine only stores them |
@@ -64,6 +64,7 @@ engine implements for it is a door.
 | Items | Why |
 |---|---|
 | `smp::System`, `smp::System::{Event, nothing, asked, must_stop, on, icount, time_base, now, next_timer, earliest_timer, waiting, pinned, each_waiting, events, news, out_bytes, halted, begin, end, add_busy, count_kept, show}` | implemented by Linux: clocks, queues and wishes. Wrong ones make the machine wait, wake or end. What has to be taken from a process that runs, the engine finds out by itself |
+| `smp::System::clock_word` | implemented by Linux: an owned frame of its shared clock page. The engine holds the frame and uses aligned atomic operations, clamping values that a process forged |
 | `smp::System::turn`, `smp::Shift`, `smp::Shift.{i, me, regs, back, stop, again, leave, bare}` | the thread's registers, and what stopped it: values. The CPU's place is found anew, whatever is written there |
 | `smp::Want` | a wish: the engine points at the space and compares it once more before the guest runs. No such space ends the machine |
 | `smp::Me`, `smp::Me.{cur, start, end}`, `smp::Me: Clone`, `smp::Me: Default` | numbers; its place among the processes is private and cut to what there is |
@@ -85,7 +86,16 @@ engine implements for it is a door.
 | `Access`, `Access: Clone`, `Exit`, `Exit: Clone` | values |
 | `guess::Hints`, `guess::Hints::{begin, end}`, `guess::Hints: Clone`, `guess::Hints: Default`, `guess::Guess`, `guess::Guess: Clone`, `guess::Guess: Default` | lists of page numbers, looked up before use |
 | `mem::{Frame, PageMap, MAX_PAGES}` | `snowglob-flake` counts who has a frame, and nothing safe makes one from a number. One that is written to belongs to its only owner |
-| `mem::{Cost, costs, count_on, counted_on}` | accounts: a wrong number charges the wrong one |
+| `mem::Frame: Clone`, `mem::Frame: Drop`, `mem::Frame::{index, is_unique, zeroed, from_slice, run}` | reference counts and limbo keep a mapped page live; `zeroed`, `from_slice` and `run` fill or wipe every byte; the others are numbers |
+| `mem::Frame::{assign, ready, ptr, own_ptr, copy, peek, seems_cold, is_cold, cold}` | `ready`, `ptr` and `own_ptr` return a raw pointer, whose dereference is unsafe; `copy` and `peek` read each byte once; cold pages come from a checked `Source`; the others are accounting or hints |
+| `mem::Frame::{bytes, read}` | unsafe: the caller keeps the page in memory and nobody writes it while the returned slice is in use; `read` first brings a cold page in |
+| `mem::Frame::make_mut` | unsafe: the page is in memory and the caller keeps every other reader and writer away while the returned slice is in use |
+| `mem::Frame::extent` | unsafe: the caller overwrites every returned page before sharing it or mapping it for a guest |
+| `mem::Frame::from_raw` | unsafe: the source is readable for `len` bytes and `len <= PAGE_SIZE` |
+| `mem::PageMap: Clone`, `mem::PageMap: Default`, `mem::PageMap::{new, get, own_frames, for_each, diff, freeze, insert, remove, remove_range}` | persistent nodes and frame references are counted; a map obtained from `Mm::pages` or `Fs::pages` is already shared with the engine; replacements and removals go through limbo |
+| `mem::PageMap::{own_ptr, is_owned}` | `own_ptr` copies a shared page before returning a raw pointer, whose dereference and cached translations obey the crate contract; `is_owned` is a number |
+| `mem::PageMap::get_mut` | unsafe: the page is in memory and the caller keeps every other reader and writer away while the returned slice is in use |
+| `mem::{Cost, costs, count_on, counted_on}`, `mem::Cost: Default`, `mem::Cost: Drop`, `mem::Cost::{give, set}` | accounts: a wrong number charges the wrong one |
 | `mem::switch` | as `slots::fault` |
 
 ## Tables (`util`)

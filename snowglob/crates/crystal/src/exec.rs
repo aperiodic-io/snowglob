@@ -388,7 +388,7 @@ impl Machine {
         }
         let ino = self.fs.anon_inode(true).ok()?;
         self.fs.incref(ino);
-        if self.fs.truncate(ino, PAGE).and_then(|_| self.fs.page_ptr(ino, 0)).is_err() {
+        if self.fs.add_frames(ino, 0, vec![Frame::zeroed()], PAGE).is_err() {
             self.fs.decref(ino);
             return None;
         }
@@ -412,9 +412,9 @@ impl Machine {
     }
     /// Where the host sees the word that the processes share for their clock: the most that any of them read, in ns of the machine's
     /// monotonic clock. Any process may have written anything there.
-    pub fn clock_word(&mut self) -> Option<*mut u64> {
+    pub fn clock_word(&mut self) -> Option<Frame> {
         let ino = self.clock_ino()?;
-        self.fs.page_ptr(ino, 0).ok().map(|p| p.cast())
+        self.fs.frame(ino, 0)
     }
 }
 /// Code every process sees; see vdso/vdso.S.

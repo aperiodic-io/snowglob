@@ -629,6 +629,7 @@ impl Mm {
         let stamp = Stamp::at(0);
         crate::trace!("K {} {}", self.stamp.name(), stamp.name());
         // This copy is one that `Hands::fork` sees to.
+        // SAFETY: `Hands::fork` tells the process about every shared page before it runs again.
         let copied = self.copied.0.load(Relaxed);
         // It keeps its name.
         let nowhere = crate::slots::At::nowhere();
@@ -652,7 +653,7 @@ impl Mm {
             children: Default::default(),
             #[cfg(feature = "native")]
             parent: Some(self.children.clone()),
-            ..snowglob_flake::seen_to(|| self.clone())
+            ..unsafe { snowglob_flake::seen_to(|| self.clone()) }
         };
         drop(nowhere);
         self.copied.0.store(copied, Relaxed);
@@ -942,16 +943,20 @@ mod tests {
     use crate::ahead::IN_ORDER;
     use crate::util::Table;
     use std::panic::{catch_unwind, AssertUnwindSafe};
+    fn busy_token() -> snowglob_flake::Said {
+        // SAFETY: `false` marks this thread busy and claims no rest state.
+        unsafe { snowglob_flake::working(false) }
+    }
     /// While Linux has its turn, other threads of the guest may run and write to pages that are the machine's alone. A copy made then would go on
     /// changing. `Hands::fork` stops them first, so it may.
     #[test]
     fn no_copy_is_made_in_the_middle_of_a_turn() {
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
         let mut in_turn = |f: &mut dyn FnMut(&mut Mm, &mut Fs)| {
-            let busy = snowglob_flake::working(false);
+            let busy = busy_token();
             let r = catch_unwind(AssertUnwindSafe(|| f(&mut mm, &mut fs)));
             drop(busy);
-            snowglob_flake::at_rest(|| f(&mut mm, &mut fs));
+            unsafe { snowglob_flake::at_rest(|| f(&mut mm, &mut fs)) };
             r.is_ok()
         };
         assert!(!in_turn(&mut |mm, _| drop(mm.clone())), "an address space");
@@ -963,12 +968,15 @@ mod tests {
     fn a_table_is_copied_at_rest_and_divided_in_a_turn() {
         let mut t = Table::default();
         let id = t.insert(Mm::new());
-        let busy = snowglob_flake::working(false);
+        let busy = busy_token();
         assert!(catch_unwind(AssertUnwindSafe(|| drop(t.clone()))).is_err(), "a copy in the middle of a turn");
-        assert!(catch_unwind(AssertUnwindSafe(|| snowglob_flake::at_rest(|| drop(t.clone())))).is_err(), "the host may say what it likes");
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| unsafe { snowglob_flake::at_rest(|| drop(t.clone())) })).is_err(),
+            "the host may say what it likes"
+        );
         drop(busy);
-        let copy = snowglob_flake::at_rest(|| t.clone());
-        let busy = snowglob_flake::working(false);
+        let copy = unsafe { snowglob_flake::at_rest(|| t.clone()) };
+        let busy = busy_token();
         t.get_mut(id).unwrap().brk = 7;
         assert!(catch_unwind(snowglob_flake::may_copy).is_err(), "the turn goes on");
         drop(busy);
@@ -981,8 +989,8 @@ mod tests {
         let mut t = Table::default();
         let id = t.insert(Mm::new());
         t.get_mut(id).unwrap().brk = 7;
-        let copy = snowglob_flake::at_rest(|| t.clone());
-        let busy = snowglob_flake::working(false);
+        let copy = unsafe { snowglob_flake::at_rest(|| t.clone()) };
+        let busy = busy_token();
         assert_eq!(t.remove(id).map(|m| m.brk), Some(7));
         assert!(catch_unwind(AssertUnwindSafe(|| drop(copy.clone()))).is_err(), "the turn goes on");
         drop(busy);
@@ -1004,8 +1012,11 @@ mod tests {
         let on_another = || std::thread::scope(|s| s.spawn(refused).join().unwrap());
         assert!(on_another(), "on another one");
         // At rest is who says it, not whom he starts.
-        assert!(snowglob_flake::at_rest(on_another), "on one started at rest");
-        assert!(snowglob_flake::at_rest(|| catch_unwind(AssertUnwindSafe(|| drop((t.clone(), fs.clone())))).is_ok()), "the control");
+        assert!(unsafe { snowglob_flake::at_rest(on_another) }, "on one started at rest");
+        assert!(
+            unsafe { snowglob_flake::at_rest(|| catch_unwind(AssertUnwindSafe(|| drop((t.clone(), fs.clone())))).is_ok()) },
+            "the control"
+        );
         assert!(refused(), "afterwards");
     }
     /// Whoever sees the map of its pages can keep a page. The process with the right to write to it is told, at the latest when it runs next.

@@ -95,9 +95,11 @@ pub struct Away {
 /// Pages that such files have room for now.
 pub static OUT: AtomicUsize = AtomicUsize::new(0);
 impl Away {
-    /// Write these frames to a file in `dir` and give up their memory. The caller holds them all, nobody else does, nobody has them mapped, and nobody
-    /// looks at them meanwhile. After an error some may be away and the rest are as before.
-    pub(crate) fn put(dir: &Path, frames: Vec<u32>) -> (Away, io::Result<()>) {
+    /// Write these frames to a file in `dir` and give up their memory. After an error some may be away and the rest are as before.
+    ///
+    /// # Safety
+    /// The caller holds every frame, nobody else does, nobody has them mapped, and nobody reads or writes them meanwhile.
+    pub(crate) unsafe fn put(dir: &Path, frames: Vec<u32>) -> (Away, io::Result<()>) {
         if frames.is_empty() {
             return (Away { store: Arc::new(Nothing), frames }, Ok(()));
         }
@@ -124,7 +126,8 @@ impl Away {
             if r.is_err() {
                 break;
             }
-            cold::send(c, &from, done as u64);
+            // SAFETY: `put` requires exclusive, unmapped frames and `put_in` is its only caller; the completed chunks are no longer read or written.
+            unsafe { cold::send(c, &from, done as u64) };
             done += c.len();
         }
         frames.truncate(done);
@@ -173,7 +176,7 @@ mod tests {
     }
     fn all_right(m: &Machine, f: snowglob_fs::Ino, n: u64, but: &[u64]) {
         for i in (0..n).filter(|i| !but.contains(i)) {
-            assert!(m.fs.map_of(f).unwrap().get(i).unwrap().bytes() == &page(i), "page {i}");
+            assert!(unsafe { m.fs.map_of(f).unwrap().get(i).unwrap().bytes() } == &page(i), "page {i}");
         }
     }
     /// What copies share belongs to none of them, on whatever level they share it: the page, a part of the map, the whole file, the list of files.
@@ -181,11 +184,11 @@ mod tests {
     fn only_what_nobody_else_has() {
         let (first, f) = machine(300);
         assert!(first.mine(&[]).len() >= 300, "alone it has all of it");
-        let mut copy = snowglob_flake::at_rest(|| first.clone());
+        let mut copy = unsafe { snowglob_flake::at_rest(|| first.clone()) };
         assert_eq!((first.mine(&[]), copy.only_mine(&[])), (vec![], vec![]));
         copy.fs.write_at(f, 5 * 4096, b"new").unwrap();
         assert_eq!(copy.mine(&[]), [copy.fs.map_of(f).unwrap().get(5).unwrap().index()]);
-        let again = snowglob_flake::at_rest(|| copy.clone());
+        let again = unsafe { snowglob_flake::at_rest(|| copy.clone()) };
         assert_eq!(copy.mine(&[]), Vec::<u32>::new());
         drop(again);
         assert_eq!(copy.mine(&[]).len(), 1);
@@ -206,13 +209,14 @@ mod tests {
         assert!(!m.mine(&[i]).contains(&i), "somebody has it whom the caller doesn't know");
         drop(second);
         let v = m.only_mine(&[i]);
-        let (a, r) = Away::put(&std::env::temp_dir(), v);
+        // SAFETY: this machine has no CPUs, and `only_mine` plus the held reference make these frames exclusive and unmapped.
+        let (a, r) = unsafe { Away::put(&std::env::temp_dir(), v) };
         r.unwrap();
         // The other holder finds the same in it, away or not.
         let mut p = [0; PAGE_SIZE];
         assert!(held.peek(&mut p) && p == page(3));
         a.back(&m.mine(&[i]));
-        assert!(held.bytes() == &page(3) && !cold::seems(i));
+        assert!(unsafe { held.bytes() } == &page(3) && !cold::seems(i));
         all_right(&m, f, 10, &[]);
     }
     #[test]
@@ -222,11 +226,12 @@ mod tests {
         let dir = std::env::temp_dir();
         let v = m.only_mine(&[]);
         let all = v.clone();
-        let (a, r) = Away::put(&dir, v);
+        // SAFETY: this machine has no CPUs, and `only_mine` returns only its exclusive, unmapped frames.
+        let (a, r) = unsafe { Away::put(&dir, v) };
         r.unwrap();
         assert!(a.pages() == all.len() && all.iter().all(|&i| cold::seems(i)));
         // A copy made meanwhile, one page changed, and some looked at.
-        let mut copy = snowglob_flake::at_rest(|| m.clone());
+        let mut copy = unsafe { snowglob_flake::at_rest(|| m.clone()) };
         copy.fs.write_at(f, 7 * 4096, &page(9999)).unwrap();
         all_right(&copy, f, 100, &[7]);
         drop(copy);
@@ -252,7 +257,7 @@ mod tests {
         store.file.write_all_at(flat(&b), at as u64 * 4096).unwrap();
         a.back(&m.mine(&[]));
         all_right(&m, f, 1000, &[600]);
-        assert!(m.fs.map_of(f).unwrap().get(600).unwrap().read().is_err());
+        assert!(unsafe { m.fs.map_of(f).unwrap().get(600).unwrap().read() }.is_err());
     }
     /// No room for all of it: nothing has changed.
     #[test]
@@ -262,7 +267,8 @@ mod tests {
         let v = m.only_mine(&[]);
         // More than any file system of ours has.
         assert!(Store::new(&std::env::temp_dir(), 1 << 34).is_err());
-        let (a, r) = Away::put(Path::new("/nowhere"), v);
+        // SAFETY: this machine has no CPUs, and `only_mine` returns only its exclusive, unmapped frames.
+        let (a, r) = unsafe { Away::put(Path::new("/nowhere"), v) };
         assert!(r.is_err() && a.pages() == 0);
         a.back(&m.mine(&[]));
         all_right(&m, f, 100, &[]);
@@ -275,7 +281,8 @@ mod tests {
         let dir = std::env::temp_dir();
         assert_eq!(OUT.load(Relaxed), 0, "before");
         let send = |m: &mut Machine| {
-            let (a, r) = Away::put(&dir, m.only_mine(&[]));
+            // SAFETY: these machines have no CPUs, and `only_mine` returns only their exclusive, unmapped frames.
+            let (a, r) = unsafe { Away::put(&dir, m.only_mine(&[])) };
             r.unwrap();
             assert!(a.pages() >= 256 && OUT.load(Relaxed) >= a.pages());
             a
@@ -298,7 +305,7 @@ mod tests {
         // Deleted while a copy needs the file.
         let (mut m, f) = machine(256);
         let a = send(&mut m);
-        let copy = snowglob_flake::at_rest(|| m.clone());
+        let copy = unsafe { snowglob_flake::at_rest(|| m.clone()) };
         drop((a, m));
         assert!(OUT.load(Relaxed) >= 256, "the file is still there, for the copy");
         all_right(&copy, f, 256, &[]);

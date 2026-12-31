@@ -213,49 +213,76 @@ def code(root):
 
 
 def surface(root, target):
-    """The public items of snowglob-flurry, without `host`, as rustdoc finds them."""
+    """The public items of snowglob-flurry, without `host`, as rustdoc finds them, including local re-exports."""
     env = {**os.environ, "RUSTC_BOOTSTRAP": "1", "CARGO_TARGET_DIR": target}
-    cmd = "cargo rustdoc -q --offline --locked -p snowglob-flurry --lib -- -Zunstable-options --output-format json --document-hidden-items --cap-lints allow"
-    subprocess.run(cmd.split(), cwd=root, env=env, check=True)
-    d = json.load(open(f"{target}/doc/snowglob_flurry.json"))
-    ix, out, seen = d["index"], set(), set()
-    kind = lambda i: next(iter(ix[str(i)]["inner"].items()))
-    root_id = d["root"]
-    host = {str(i) for i in kind(root_id)[1]["items"] if ix[str(i)]["name"] == "host"}
 
-    def fields(v, q):
+    def rustdoc(package):
+        cmd = ["cargo", "rustdoc", "-q", "--offline", "--locked", "-p", package, "--lib", "--", "-Zunstable-options",
+               "--output-format", "json", "--document-hidden-items", "--cap-lints", "allow"]
+        subprocess.run(cmd, cwd=root, env=env, check=True)
+        return json.load(open(f"{target}/doc/{package.replace('-', '_')}.json"))
+
+    def kind(d, i):
+        return next(iter(d["index"][str(i)]["inner"].items()))
+
+    main = rustdoc("snowglob-flurry")
+    docs, out, seen = {}, set(), set()
+    host = {str(i) for i in kind(main, main["root"])[1]["items"] if main["index"][str(i)]["name"] == "host"}
+
+    def external(d, i):
+        info = d.get("paths", {}).get(str(i))
+        if not info or not info["path"] or not info["path"][0].startswith("snowglob_"):
+            return None
+        name = info["path"][0]
+        if name not in docs:
+            docs[name] = rustdoc(name.replace("_", "-"))
+        ed = docs[name]
+        found = next((x for x, p in ed.get("paths", {}).items() if p["crate_id"] == 0 and p["path"] == info["path"]), None)
+        return ed, found
+
+    def fields(d, v, q):
+        ix = d["index"]
         k = v["kind"]
         ids = k["plain"]["fields"] if isinstance(k, dict) and "plain" in k else k["tuple"] if isinstance(k, dict) and "tuple" in k else []
         out.update(f"{q}.{ix[str(f)]['name']}" for f in ids if f is not None and ix[str(f)]["visibility"] == "public")
 
-    def item(i, pre):
+    def item(d, i, pre):
+        ix = d["index"]
         i = str(i)
-        if i not in ix or i in host or ix[i]["crate_id"] != 0:
+        if i not in ix or d is main and i in host:
             return
-        (k, v), n = kind(i), ix[i]["name"]
+        (k, v), n = kind(d, i), ix[i]["name"]
         if k == "use":
             t = v["id"]
             if t is None or str(t) not in ix:
-                # Of another crate, or of a private module that has nothing.
-                if not v["source"].startswith("crate::") or not v["is_glob"]:
+                loaded = external(d, t) if t is not None else None
+                if loaded and loaded[1] is not None:
+                    ed, x = loaded
+                    if v["is_glob"]:
+                        for y in kind(ed, x)[1].get("items") or kind(ed, x)[1].get("variants", []):
+                            item(ed, y, pre)
+                    else:
+                        item(ed, x, pre)
+                elif not v["source"].startswith("crate::") or not v["is_glob"]:
                     out.add("::".join([*pre, v["name"]]))
             elif v["is_glob"]:
-                for x in kind(t)[1].get("items") or kind(t)[1].get("variants", []):
-                    item(x, pre)
+                for x in kind(d, t)[1].get("items") or kind(d, t)[1].get("variants", []):
+                    item(d, x, pre)
             else:
-                item(t, pre)
+                item(d, t, pre)
             return
-        if i in seen:
+        key = id(d), i
+        if key in seen:
             return
-        seen.add(i)
+        seen.add(key)
         if k == "module":
             for x in v["items"]:
-                item(x, pre + [n])
+                item(d, x, pre + [n])
             return
         q = "::".join([*pre, n + "!" * (k in ("macro", "proc_macro"))])
         out.add(q)
         if k == "struct":
-            fields(v, q)
+            fields(d, v, q)
         for im in v.get("impls", []) if k in ("struct", "enum", "union") else []:
             iv = ix.get(str(im), {}).get("inner", {}).get("impl")
             if not iv or iv["is_synthetic"] or iv["blanket_impl"]:
@@ -267,8 +294,8 @@ def surface(root, target):
         if k == "trait":
             out.update(f"{q}::{ix[str(x)]['name']}" for x in v["items"])
 
-    for x in kind(root_id)[1]["items"]:
-        item(x, [])
+    for x in kind(main, main["root"])[1]["items"]:
+        item(main, x, [])
     return out
 
 
@@ -337,6 +364,8 @@ PLANTS = [
     ("the host's time", LINUX + "/turn.rs", "use crate::smp::{", "fn f() -> std::time::SystemTime { std::time::SystemTime::now() }\nuse crate::smp::{", "`std::time::SystemTime` in turn::f: not among"),
     ("the host's random numbers", LINUX + "/turn.rs", "use crate::smp::{", "fn f() -> usize { std::collections::HashMap::<u8, u8>::new().len() }\nuse crate::smp::{", "in turn::f: with a random hash"),
     ("a page behind the engine's back", LINUX + "/turn.rs", "use crate::smp::{", "fn f(m: &Machine) { let _ = Fs::map_of(&m.fs, 1); }\nuse crate::smp::{", "doesn't hear"),
+    ("a method of a re-exported type", "crates/flake/src/arena.rs", "    pub fn index(&self) -> u32 {", "    pub fn planted(&self) -> u32 { self.0 }\n    pub fn index(&self) -> u32 {", "mem::Frame::planted: public in crates/flurry"),
+    ("a page read without its contract", LINUX + "/turn.rs", "use crate::smp::{", "fn f(f: &snowglob_flurry::mem::Frame) { let _ = f.bytes(); }\nuse crate::smp::{", "snowglob-crystal doesn't build"),
     ("a private field made public", "crates/flurry/src/hands.rs", "    cpu: &'a mut Cpu,\n    slots:", "    pub cpu: &'a mut Cpu,\n    slots:", "hands::Hands.cpu: public"),
     ("a private function made public", "crates/flurry/src/hands.rs", "pub(crate) fn reap(", "pub fn reap(", "hands::Hands::reap: public"),
     ("a private module made public", "crates/flurry/src/lib.rs", "\nmod native;", "\npub mod native;", "public in crates/flurry"),

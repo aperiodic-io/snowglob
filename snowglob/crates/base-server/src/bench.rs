@@ -69,7 +69,8 @@ pub fn bench(cfg: Cfg, make: MakeSlot, kind: Box<dyn Vm>, save: bool) -> Result<
     let mut clone = Vec::new();
     for _ in 0..2000 {
         let t0 = Instant::now();
-        let m = t.vm().dup();
+        // SAFETY: `Template`'s constructors require rest for every copy; only the short-lived copy is mutable.
+        let m = unsafe { t.vm().dup() };
         clone.push(t0.elapsed().as_nanos() as u64);
         drop(m);
     }
