@@ -326,6 +326,23 @@ fn with_the_length_unchecked_a_short_control_message_is_noticed() {
 fn a_clone_that_fails_leaves_nothing() {
     against_linux("clonefail")
 }
+/// `clone3` takes its arguments in a struct, as Linux gives them, and `CLONE_PARENT` makes the child the maker's brother,
+/// but not from process 1 of a nested pid namespace (gVisor's CloneTest.Clone3* and CloneParent*, tests/upstream).
+#[test]
+fn clone3_and_clone_parent() {
+    // Linux 6.9 gives a thread a pidfd; older kernels refuse it, as we do.
+    against_linux_but("clone3", &[("clone3 thread with pidfd: ok", "clone3 thread with pidfd: EINVAL")])
+}
+/// Flags, sizes, pointers and stacks that clone3 must refuse, and a vfork parent that must not read its arguments again.
+#[test]
+fn clone3_attacks() {
+    // CLONE_INTO_CGROUP is not supported (docs/KNOWN_ISSUES.md): Linux looks the descriptor up, we refuse the flag.
+    against_linux_but("clone3attack", &[("into_cgroup bad fd: EBADF", "into_cgroup bad fd: EINVAL")])
+}
+#[test]
+fn clone3_threads_and_namespaces() {
+    against_linux("clone3more")
+}
 /// At the limit of mappings a split is refused as on Linux, and a copy that loses its marked areas still comes to be: half made,
 /// its memory went back, so nothing could show that it leaked (K6 of the first outside review), and the copy failed.
 #[test]

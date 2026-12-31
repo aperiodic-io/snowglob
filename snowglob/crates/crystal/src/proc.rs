@@ -30,6 +30,10 @@ const CLONE_FS: u64 = 0x200;
 const CLONE_FILES: u64 = 0x400;
 const CLONE_SYSVSEM: u64 = 0x40000;
 const CLONE_UNTRACED: u64 = 0x80_0000;
+const CLONE_DETACHED: u64 = 0x40_0000;
+const CLONE_CLEAR_SIGHAND: u64 = 1 << 32;
+/// Where the addresses of a program end (TASK_SIZE_MAX).
+const TASK_SIZE: u64 = 0x7fff_ffff_f000;
 
 impl Machine {
     pub fn spawn_proc(&mut self, s: Spawn) -> Result<Pid, Errno> {
@@ -264,6 +268,71 @@ impl Creds {
 
 impl K<'_> {
     pub fn sys_clone(&mut self, flags: u64, stack: u64, ptid: u64, tls: u64, ctid: u64) -> Res {
+        // clone takes one pointer for both CLONE_PARENT_SETTID and CLONE_PIDFD.
+        // It has 32 bits of flags; Linux doesn't look at the rest, which mean something to clone3 only.
+        self.sys_clone_common(flags & 0xffff_ffff, stack, ptid, tls, ctid, ptid)
+    }
+    /// clone3: the arguments in a struct, as Linux gives them. Whose pid, uid and gid the call takes
+    /// and returns are the caller's own, as for clone: the child is numbered in the caller's pid
+    /// namespace (or a new one, with CLONE_NEWPID), with the caller's user and group (or mapped by a
+    /// new user namespace, with CLONE_NEWUSER), and with the caller's rights. `set_tid` is refused
+    /// with EINVAL, as Linux refuses what it does not support; `cgroup` counts only with
+    /// CLONE_INTO_CGROUP, which is not supported here.
+    pub fn sys_clone3(&mut self, uargs: u64, size: u64) -> Res {
+        // struct clone_args: 64 bytes to tls, 80 with set_tid, 88 with cgroup.
+        const VER0: u64 = 64;
+        const VER2: u64 = 88;
+        // The second pass of a vfork parent (`sys_clone_common`): the child, which shares the memory, may have written over the
+        // arguments or unmapped them. They were read and judged before it was made.
+        if self.task().vfork != 0 {
+            return self.sys_clone_common(0, 0, 0, 0, 0, 0);
+        }
+        if size < VER0 {
+            return Err(Errno::EINVAL);
+        }
+        if size > 4096 {
+            return Err(Errno::E2BIG);
+        }
+        let mut buf = [0u8; 88];
+        let known = size.min(VER2) as usize;
+        self.get(uargs, &mut buf[..known])?;
+        // What lies beyond the newest field must be zero; Linux answers E2BIG for a non-zero byte.
+        if size > VER2 {
+            let mut rest = vec![0u8; (size - VER2) as usize];
+            self.get(uargs + VER2, &mut rest)?;
+            if rest.iter().any(|&b| b != 0) {
+                return Err(Errno::E2BIG);
+            }
+        }
+        let field = |at: usize| u64::from_le_bytes(buf[at..at + 8].try_into().unwrap());
+        let (flags, pidfd, child_tid, parent_tid) = (field(0), field(8), field(16), field(24));
+        let (exit_signal, stack, stack_size, tls) = (field(32), field(40), field(48), field(56));
+        // What the caller did not give is zero in `buf`; a field given in part counts, as on Linux.
+        let (set_tid, set_tid_size) = (field(64), field(72));
+        // CLONE_INTO_CGROUP and flags that Linux doesn't know, and the old CLONE_DETACHED, which only clone ignores.
+        if flags & !(0xffff_ffff | CLONE_CLEAR_SIGHAND) != 0 || flags & CLONE_DETACHED != 0 {
+            return Err(Errno::EINVAL);
+        }
+        if flags & CLONE_CLEAR_SIGHAND != 0 && flags & CLONE_SIGHAND != 0 {
+            return Err(Errno::EINVAL);
+        }
+        // The low byte of flags is not the signal here; exit_signal is. Linux refuses both a non-zero
+        // low byte and CLONE_PARENT with a signal of its own: the child would take the maker's.
+        if flags & 0xff != 0 || exit_signal > 64 || flags & (CLONE_PARENT | CLONE_THREAD) != 0 && exit_signal != 0 {
+            return Err(Errno::EINVAL);
+        }
+        // The stack is the lowest byte and its size; clone takes the top. One without the other is wrong.
+        if (stack == 0) != (stack_size == 0) || stack.checked_add(stack_size).is_none_or(|top| top > TASK_SIZE) {
+            return Err(Errno::EINVAL);
+        }
+        if set_tid_size > 0 || set_tid != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let clone_flags = flags | exit_signal;
+        let clone_stack = if stack == 0 { 0 } else { stack + stack_size };
+        self.sys_clone_common(clone_flags, clone_stack, parent_tid, tls, child_tid, pidfd)
+    }
+    fn sys_clone_common(&mut self, flags: u64, stack: u64, ptid: u64, tls: u64, ctid: u64, pidfd: u64) -> Res {
         if self.task().vfork != 0 {
             // Second pass of a vfork parent: wait until the child is gone or has new memory.
             let c = self.task().vfork;
@@ -280,16 +349,24 @@ impl K<'_> {
             }
             return Ok(self.vp(c) as u64);
         }
-        let r = self.clone_inner(flags, stack, ptid, tls, ctid);
+        let r = self.clone_inner(flags, stack, ptid, tls, ctid, pidfd);
         // Nobody uses what was made for a child that is not to be.
         if flags & NAMESPACES != 0 && r.is_err_and(|e| e != DONE && e != crate::kern::BLOCK) {
             self.m.sweep();
         }
         r
     }
-    fn clone_inner(&mut self, flags: u64, stack: u64, ptid: u64, tls: u64, ctid: u64) -> Res {
+    fn clone_inner(&mut self, flags: u64, stack: u64, ptid: u64, tls: u64, ctid: u64, pidfd: u64) -> Res {
         let thread = flags & CLONE_THREAD != 0;
         if (thread && flags & CLONE_SIGHAND == 0) || (flags & CLONE_SIGHAND != 0 && flags & CLONE_VM == 0) {
+            return Err(Errno::EINVAL);
+        }
+        // One place can't take both numbers; clone has only one for the two. CLONE_DETACHED is kept free beside a pidfd.
+        if flags & CLONE_PIDFD != 0 && (flags & CLONE_DETACHED != 0 || flags & CLONE_PARENT_SETTID != 0 && pidfd == ptid) {
+            return Err(Errno::EINVAL);
+        }
+        // A pidfd stands for a process here, not for one of its threads (Linux before 6.9 refuses this too).
+        if thread && flags & CLONE_PIDFD != 0 {
             return Err(Errno::EINVAL);
         }
         let new = flags & NAMESPACES;
@@ -301,6 +378,8 @@ impl K<'_> {
             || thread != (flags & CLONE_FILES != 0) && flags & (CLONE_THREAD | CLONE_VM | CLONE_UNTRACED) != CLONE_VM | CLONE_UNTRACED
             || (flags & CLONE_FS != 0 && new & (CLONE_NEWNS | CLONE_NEWUSER) != 0)
             || (flags & CLONE_SYSVSEM != 0 && new & CLONE_NEWIPC != 0)
+            // As on Linux, process 1 of a nested pid namespace cannot make its brother. Linux refuses this to the machine's own
+            // process 1 too; we don't (docs/KNOWN_ISSUES.md): its brother has no parent and is reaped as it ends.
             || (flags & CLONE_PARENT != 0 && self.m.is_ns_init(self.proc()))
         {
             return Err(Errno::EINVAL);
@@ -400,7 +479,7 @@ impl K<'_> {
         let mut made = Ok(());
         if flags & CLONE_PIDFD != 0 {
             made = self.new_fd(FileKind::Pidfd(tid), O_RDWR, 0, true).and_then(|fd| {
-                self.put_u32(ptid, fd as u32).inspect_err(|_| {
+                self.put_u32(pidfd, fd as u32).inspect_err(|_| {
                     let _ = self.sys_close(fd);
                 })
             });
@@ -453,6 +532,11 @@ impl K<'_> {
             ns: Spaces { pid: ns.pid_kids, ..ns },
             ..p.clone()
         };
+        if flags & CLONE_CLEAR_SIGHAND != 0 {
+            for a in std::sync::Arc::make_mut(&mut c.actions) {
+                *a = SigAction { handler: if a.handler == SIG_IGN { SIG_IGN } else { 0 }, ..Default::default() };
+            }
+        }
         if c.exit_sig > 64 {
             c.exit_sig = 0;
         }
