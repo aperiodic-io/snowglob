@@ -303,7 +303,10 @@ pub mod disk {
     }
 
     /// As `ImageFile::load`, but the pages stay in the file. Every record is checked once, now.
-    pub(super) fn read(path: &Path) -> io::Result<(Vec<u8>, super::Pages)> {
+    /// The `ImageFile` comes back too, for whoever means to replace the file with a new checkpoint:
+    /// the loaded file is never appended to (each checkpoint is a new file), so a second, read-only
+    /// handle and the file's size as its length do; the first handle stays with the cold source.
+    pub(super) fn read(path: &Path) -> io::Result<(super::ImageFile, Vec<u8>, super::Pages)> {
         let f = File::open(path)?;
         let size = f.metadata()?.len();
         let (mut at, mut b, mut meta) = (0, Vec::new(), None);
@@ -339,7 +342,8 @@ pub mod disk {
         let keys: Vec<u64> = (0..places.len() as u64).collect();
         let from: Arc<dyn Source> = Arc::new(Pages(f, path.into(), RwLock::new(places)));
         let frames = Frame::cold(&from, &keys);
-        Ok((meta, super::Pages(ids.into_iter().zip(frames).collect())))
+        let image = super::ImageFile { path: path.into(), f: File::open(path)?, len: size };
+        Ok((image, meta, super::Pages(ids.into_iter().zip(frames).collect())))
     }
 }
 
@@ -396,12 +400,22 @@ impl ImageFile {
         self.f.sync_data()
     }
     /// As `load`, for whoever wants nothing else. The pages of a large one stay where they are until somebody looks.
-    pub fn read(path: &Path) -> io::Result<(Vec<u8>, Pages)> {
+    /// The `ImageFile` comes back too, for whoever means to replace the file with a new checkpoint.
+    pub fn read(path: &Path) -> io::Result<(ImageFile, Vec<u8>, Pages)> {
         #[cfg(feature = "native")]
         if std::fs::metadata(path)?.len() > in_memory() {
             return disk::read(path);
         }
-        ImageFile::load(path).map(|(_, meta, pages)| (meta, pages))
+        ImageFile::load(path)
+    }
+    /// As `load`, but the pages stay on the disk until somebody looks at them, whatever the file's size.
+    /// For a session's checkpoint, read back at a start: holding every page of every session in memory at
+    /// once is what made a restart lose the sharing between copies. The `ImageFile` comes back as in `read`.
+    pub fn read_cold(path: &Path) -> io::Result<(ImageFile, Vec<u8>, Pages)> {
+        #[cfg(feature = "native")]
+        return disk::read(path);
+        #[cfg(not(feature = "native"))]
+        ImageFile::load(path)
     }
     /// Read the last commit. A file has its name only since it was complete: one that is damaged anywhere is refused, as what stands
     /// before the damage would be an older machine. Nothing is changed, and nothing can be appended: nobody knows whether what was read
@@ -566,7 +580,7 @@ mod tests {
         let enc = |o: &mut Vec<u8>, s: &mut dyn PageSink| frames.iter().for_each(|x| o.extend_from_slice(&s.page(x).to_le_bytes()));
         ImageFile::create(&p).unwrap().append(Pager::default().encode(true, enc)).unwrap();
         let (_, meta, all) = ImageFile::load(&p).unwrap();
-        let (m2, cold) = disk::read(&p).unwrap();
+        let (_f, m2, cold) = disk::read(&p).unwrap();
         assert_eq!((&meta, all.0.len()), (&m2, cold.0.len()));
         assert!(cold.0.values().all(Frame::seems_cold));
         let mut b = [0; PAGE_SIZE];
@@ -583,7 +597,7 @@ mod tests {
         }
         // It changes after it was read, wherever: each page is the one that was read then, or it cannot be read.
         std::fs::write(&p, &good).unwrap();
-        let (_, cold) = disk::read(&p).unwrap();
+        let (_f, _, cold) = disk::read(&p).unwrap();
         let f = File::options().write(true).open(&p).unwrap();
         let mut hit = 0;
         for i in (0..good.len()).step_by(4099) {
@@ -598,9 +612,29 @@ mod tests {
         assert!(hit > 900, "only {hit} of 1000 pages were damaged: the test shows little");
         // It shrinks after it was read: no zeroes in the place of what is gone.
         std::fs::write(&p, &good).unwrap();
-        let (_, cold) = disk::read(&p).unwrap();
+        let (_f, _, cold) = disk::read(&p).unwrap();
         File::options().write(true).open(&p).unwrap().set_len(5000).unwrap();
         assert!(cold.0.values().filter(|f| f.peek(&mut b)).count() <= 1);
+        std::fs::remove_file(p).unwrap();
+    }
+    /// `read_cold` keeps the pages on the disk whatever the file's size, and gives back the `ImageFile`
+    /// as `load` does, so that a session's file can be replaced by a new checkpoint after a start.
+    #[test]
+    #[cfg(feature = "native")]
+    fn read_cold_keeps_pages_on_the_disk() {
+        let p = std::env::temp_dir().join(format!("snowglob-img-cold-{}", std::process::id()));
+        let frames: Vec<Frame> = (1..=100u32).map(|i| Frame::from_slice(&i.to_le_bytes())).collect();
+        let enc = |o: &mut Vec<u8>, s: &mut dyn PageSink| frames.iter().for_each(|x| o.extend_from_slice(&s.page(x).to_le_bytes()));
+        ImageFile::create(&p).unwrap().append(Pager::default().encode(true, enc)).unwrap();
+        let (loaded, meta, pages) = ImageFile::load(&p).unwrap();
+        let (cold_file, meta2, cold) = ImageFile::read_cold(&p).unwrap();
+        assert_eq!((&meta, pages.0.len()), (&meta2, cold.0.len()));
+        assert_eq!(cold_file.path, loaded.path);
+        assert_eq!(cold_file.len(), loaded.len(), "the length is where a new record would go");
+        assert!(cold.0.values().all(Frame::seems_cold), "every page stays on the disk");
+        for (id, f) in &pages.0 {
+            assert_eq!(cold.0[id].bytes(), f.bytes(), "page {id}");
+        }
         std::fs::remove_file(p).unwrap();
     }
     #[test]

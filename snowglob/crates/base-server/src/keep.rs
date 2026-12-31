@@ -953,7 +953,11 @@ fn foreign_record(layout: &mut Option<String>, b: &[u8]) -> io::Result<()> {
 }
 type ById = HashMap<u64, Arc<Template>>;
 fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Result<(Arc<Cell>, Pages)> {
-    let (file, meta, mut pages) = ImageFile::load(p)?;
+    // `read_cold`, not `load`: the pages stay on the disk until somebody looks at them, whatever the
+    // file's size. At a start every session is read back, and holding all their pages in memory at once
+    // is what made a restart lose the sharing between copies. A session is decoded against its template,
+    // so what did not change is the template's pages, shared with every copy; only what changed is read in.
+    let (file, meta, mut pages) = ImageFile::read_cold(p)?;
     let mut d = Dec(&meta);
     let mut head = || {
         Some((
@@ -1218,6 +1222,52 @@ mod tests {
         newest(&cell, &recs, &mut pages).expect("the session is lost");
         let is = lock(&cell.core).s.vm.read_file("/f", 1 << 20).unwrap();
         assert!([1, 3].contains(&is[0]) && is[4096] == 2, "{} {}", is[0], is[4096]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// A session read back at a start through `load_session` is whole and right, also with the pages
+    /// kept on the disk (`ImageFile::read_cold`, not `ImageFile::load`). Before, every page of every
+    /// session came into memory at once during recovery, and a restart lost the sharing between copies
+    /// (1.9 GiB running against 9.6 GiB after it for eight calls with one copy each; 350 copies could not
+    /// start). The scripted guest reads every page during decode, so that the pages stay on the disk is
+    /// proven at the storage level (`image::tests::read_cold_keeps_pages_on_the_disk`); this test proves
+    /// the reading path itself.
+    #[test]
+    #[cfg(feature = "native")]
+    fn a_session_read_back_through_the_cold_path_is_whole() {
+        use crate::vm::{fake::Fake, Slot};
+        let dir = std::env::temp_dir().join(format!("snowglob-cold-session-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: dir.clone(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        };
+        {
+            let mut core = lock(&cell.core);
+            core.s.vm.place("/f", &[[7u8; 4096], [8u8; 4096]].concat()).unwrap();
+            files.mark(&cell, &core, 0);
+        }
+        let frozen = lock(&cell.core).freeze();
+        files.write_checkpoint(&cell, &frozen, wal.end(), false).unwrap();
+        // The host goes down, and the server starts again: the session is read back by `load_session`.
+        let by_id = [(t.id, t.clone())].into_iter().collect();
+        let (read, pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id).unwrap();
+        assert!(!pages.0.is_empty(), "the control: there are pages");
+        assert_eq!(lock(&read.core).s.vm.read_file("/f", 1 << 20).unwrap(), [[7u8; 4096], [8u8; 4096]].concat());
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// A session whose key waits for its share of the log holds no lock that others wait for. The thread for checkpoints, which is one
