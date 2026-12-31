@@ -207,16 +207,6 @@ With 8 at once none failed. snowglob can't know such limits: start no more jobs 
 
 ## Steps of `check.sh full` that fail on main as well (27 December 2026, 2df64cb0, open)
 
-Found by the full run on 3bb25e84 and read on main; neither is in `check.sh full`, and neither concerns a guest.
-
-* `advisories`: `packaging/advisories.sh` checks `Cargo.toml` and `scripts/replay/Cargo.toml`; the second went with `replay`,
-  so `cargo deny` stops with "--manifest-path must point to a Cargo.toml file" after the first says ok.
-  Reproduce: `scripts/check.sh full --only advisories` (needs cargo-deny).
-* `noise-planted`: the fault "content cut short without a word" of `scripts/noise.py` looks in `mold/src/tar.rs` for
-  `if n == 0 { return Err(bad("archive is truncated")); } self.left`, which is no longer there (`tar.rs` names the text `TRUNCATED` now), and
-  says WRONG, "the code to change is there 0 times": that damage is not planted, so whether a test notices it is not known. The other 12 are ok.
-  Reproduce: `scripts/noise.py --plant`.
-
 A test of the real images fails here as well, on main 8667aff7 and on 797ff74e alike, in 3.4 s:
 `no_name_and_no_address_leads_to_this_host` (crates/base-server/tests/real.rs) waits for the template `default`, which says `failed`:
 "network error: registry-1.docker.io: io: failed to lookup address information". The host itself finds that name (`getent hosts`);
@@ -224,15 +214,8 @@ the test starts a name server of its own, as root, and the server it starts then
 Not yet known whether it is the test's setup or the server: the test has not been seen to pass on this host. The other 46 of real.rs pass.
 Reproduce: `SNOWGLOB_REAL_DATA=DIR cargo test --release -p snowglob-base-server --test real -- --exact --ignored no_name_and_no_address_leads_to_this_host`, as root.
 
-Three more steps of `check.sh full` failed on another host (4 CPUs, 15 GB), the same way on main 8667aff7 and on
-797ff74e, each run alone on both:
-* `planted`: `verify/edges/plant_tree.py` looks for `reached(&c, read_end(dir), last.mark)`, which `storage` (crates/storage/src/tree.rs) no longer has; it reads
-  `reached(&c, read_end(dir).filter(|e| e.mark <= HIGHEST), last.mark)`. The step stops there ("END is not read: the text is there 0
-  times"), so the plants after it don't run. Reproduce: `scripts/check.sh full --only planted` (needs Kani).
-* `restricted`: as user nobody without capabilities, "snowglob: cannot start the image helper: Operation not permitted (os error 1)". Not
-  known yet whether it is that host. Reproduce: `scripts/check.sh full --only restricted`. (30 December: the script was not in this tree
-  then, so what ran there is not known. It is now; on another host, as nobody without capabilities, the image helper starts and the
-  guest runs.)
+One more step of `check.sh full` failed on another host (4 CPUs, 15 GB), the same way on main 8667aff7 and on
+797ff74e, run alone on both:
 * `memory`, case "one fill": "Linux had to end nobody FAILED", "and was told why FAILED", "Linux would end a guest's process before the
   server FAILED". Reproduce: `scripts/check.sh full --only memory`. (28 December: the first two hold in every run since; the second
   was the check's, see below.)
