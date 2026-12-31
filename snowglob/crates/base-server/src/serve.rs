@@ -50,10 +50,18 @@ pub fn files() -> usize {
         usize::try_from(r.rlim_cur).unwrap_or(usize::MAX)
     }
 }
-/// Block termination signals in this thread and all it starts, and allow many descriptors.
+/// Block termination signals in this thread and all it starts, allow many descriptors, and take
+/// orphaned descendants back from the host's PID 1. Call it before starting helpers or confining
+/// the process: the setting is not inherited by the helpers, which keep their own wait rules.
 pub fn prepare() {
     // SAFETY: plain libc calls on local data.
     unsafe {
+        assert_eq!(
+            libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0),
+            0,
+            "cannot become the reaper of orphaned descendants: {}",
+            std::io::Error::last_os_error()
+        );
         let s = signals();
         libc::pthread_sigmask(libc::SIG_BLOCK, &s, std::ptr::null_mut());
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
@@ -126,6 +134,11 @@ pub fn restrict(
     }
     // Asked before the walls go up, after which the call is not allowed: the same version that the rules below are made for.
     let v = snowglob_dome::walls::version();
+    // Every helper that needs the default handler has been started. Drain and change the handler
+    // before the filter goes up: waitpid is not one of the confined server's calls.
+    if matches!(role, crate::sandbox::Role::Server | crate::sandbox::Role::Front) {
+        reap_children();
+    }
     if !crate::sandbox::process_and(role, writable, &r, run)? {
         const WHY: &str = "this kernel has no Landlock, so a bug could expose every file of this user, other tenants' included";
         if !lax {
@@ -144,16 +157,20 @@ pub fn restrict(
         );
     }
     writable.iter().try_for_each(|d| may_write(d))?;
-    // The server and the front start helpers (the zygote, the starters of image helpers and of
-    // workers, the outbound launcher) and never wait for them. Only these two roles: the starters
-    // (Role::Starter, Role::Helpers) wait for the children they start themselves and keep the
-    // default handler, which they inherited across the fork from before this was set. Called here,
-    // at the end of the confinement, because by then every helper that needs the default handler
-    // has been started.
-    if matches!(role, crate::sandbox::Role::Server | crate::sandbox::Role::Front) {
-        reap_children();
-    }
     Ok(())
+}
+
+fn drain_children() {
+    loop {
+        let r = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+        if r > 0 {
+            continue;
+        }
+        if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        break;
+    }
 }
 
 /// Reap children automatically so no zombie stays when a helper ends. The server and the front
@@ -161,10 +178,14 @@ pub fn restrict(
 /// never wait for them: without this, each one that ends stays a zombie until the process ends,
 /// and over many restarts the process table fills up until no new process can be started. SIGCHLD
 /// to SIG_IGN lets the kernel reap them at once, as stub.c does for the zygote's own children.
-/// Call it only where nothing waits for a child: a process that does keeps the default handler.
+/// Children that ended before the signal changed are drained explicitly: SIG_IGN does not reap
+/// a zombie that already exists. Call it before confinement, and only where nothing waits for a
+/// child: a process that does keeps the default handler.
 pub fn reap_children() {
+    drain_children();
     // SAFETY: a plain signal call on this process.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    drain_children();
 }
 /// Root's right to write anywhere is gone by now. Better a word about it than `Permission denied` from the first file.
 fn may_write(d: &std::path::Path) -> io::Result<()> {
@@ -506,6 +527,26 @@ mod tests {
             }
         }
     }
+    fn state(pid: i32) -> Option<String> {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(s) => Some(s.rsplit_once(") ").expect("a process name in stat").1.split(' ').next().unwrap().to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => panic!("cannot read /proc/{pid}/stat: {e}"),
+        }
+    }
+    fn zombie(pid: i32) -> bool {
+        state(pid).as_deref() == Some("Z")
+    }
+    fn until(mut done: impl FnMut() -> bool) -> bool {
+        let started = std::time::Instant::now();
+        while !done() {
+            if started.elapsed() >= std::time::Duration::from_secs(5) {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        true
+    }
     /// `restrict` sets SIGCHLD to SIG_IGN for the server and front roles, so a helper that ends
     /// is reaped by the kernel at once and no zombie stays. Without that, every helper the
     /// server starts and never waits for (the zygote, the pull-starter, the front-starter, the
@@ -521,47 +562,147 @@ mod tests {
         const CONTROL: &str = "SNOWGLOB_TEST_REAP_CONTROL";
         if std::env::var_os(ALONE).is_some() {
             let control = std::env::var_os(CONTROL).is_some();
+            let fork = || {
+                let pid = unsafe { libc::fork() };
+                if pid == 0 {
+                    unsafe { libc::_exit(0) };
+                }
+                assert!(pid > 0, "fork failed: {}", std::io::Error::last_os_error());
+                pid
+            };
+            let before = fork();
+            assert!(until(|| zombie(before)), "the child did not become a zombie");
             if !control {
-                // What restrict() does for Role::Server and Role::Front:
                 super::reap_children();
             }
-            // A child that ends at once.
-            // SAFETY: a plain fork; the child only _exit()s.
-            let pid = unsafe { libc::fork() };
-            if pid == 0 {
-                unsafe { libc::_exit(0) };
+            let after = fork();
+            let settled = until(|| if control { zombie(after) } else { state(after).is_none() });
+            let (before_state, after_state) = (state(before), state(after));
+            for pid in [before, after] {
+                unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
             }
-            assert!(pid > 0, "fork failed: {}", std::io::Error::last_os_error());
-            // Give the child a moment to end and be reaped.
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            // On Linux a reaped child leaves no /proc entry; a zombie shows state Z.
-            // The name may hold anything, brackets too: split on the last ") " (crates/children.rs).
-            let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok();
-            let zombie = stat
-                .as_deref()
-                .and_then(|s| s.rsplit_once(") "))
-                .and_then(|(_, after)| after.split(' ').next())
-                .is_some_and(|st| st == "Z");
-            // Leave nothing behind, whatever the outcome.
-            // SAFETY: our own child, ended long ago.
-            unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
             if control {
-                assert!(zombie, "the control found no zombie: the test would prove nothing");
+                assert!(
+                    before_state.as_deref() == Some("Z") && settled && after_state.as_deref() == Some("Z"),
+                    "the control found no zombie: before={before_state:?}, after={after_state:?}"
+                );
             } else {
-                assert!(!zombie, "a zombie stayed: the child was not reaped");
+                assert!(before_state.is_none(), "a child that ended before reap_children stayed: {before_state:?}");
+                assert!(settled && after_state.is_none(), "a child that ended after reap_children stayed: {after_state:?}");
             }
             return;
         }
         // The parent: run the test and the control, each in a process of its own.
         for control in [false, true] {
-            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
-            c.args(["--exact", "serve::tests::the_server_reaps_its_children", "--nocapture", "--test-threads=1"]).env(ALONE, "1");
+            let mut c = alone("the_server_reaps_its_children");
+            c.env(ALONE, "1");
             if control {
                 c.env(CONTROL, "1");
             }
             let o = c.output().unwrap();
             let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
             assert!(o.status.success(), "control={control} failed:\n{out}");
+        }
+    }
+
+    #[test]
+    fn the_server_reaps_orphaned_descendants() {
+        const ROLE: &str = "SNOWGLOB_TEST_REAP_ORPHAN";
+        const CONTROL: &str = "SNOWGLOB_TEST_REAP_ORPHAN_CONTROL";
+        match std::env::var(ROLE).ok().as_deref() {
+            Some("inner") => {
+                let control = std::env::var_os(CONTROL).is_some();
+                if !control {
+                    super::prepare();
+                    super::reap_children();
+                }
+                let mut link = [0; 2];
+                assert_eq!(
+                    unsafe { libc::pipe2(link.as_mut_ptr(), libc::O_CLOEXEC) },
+                    0,
+                    "pipe failed: {}",
+                    std::io::Error::last_os_error()
+                );
+                let child = unsafe { libc::fork() };
+                if child == 0 {
+                    unsafe {
+                        libc::close(link[0]);
+                        let grandchild = libc::fork();
+                        if grandchild == 0 {
+                            libc::close(link[1]);
+                            libc::_exit(0);
+                        }
+                        if grandchild < 0 {
+                            libc::_exit(1);
+                        }
+                        let bytes = grandchild.to_ne_bytes();
+                        let written = libc::write(link[1], bytes.as_ptr().cast(), bytes.len());
+                        libc::close(link[1]);
+                        libc::_exit(if written == bytes.len() as isize { 0 } else { 1 });
+                    }
+                }
+                assert!(child > 0, "fork failed: {}", std::io::Error::last_os_error());
+                unsafe { libc::close(link[1]) };
+                let mut bytes = [0; std::mem::size_of::<i32>()];
+                let mut read = 0;
+                while read < bytes.len() {
+                    let n = unsafe { libc::read(link[0], bytes[read..].as_mut_ptr().cast(), bytes.len() - read) };
+                    if n > 0 {
+                        read += n as usize;
+                        continue;
+                    }
+                    if n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    panic!("could not read the grandchild's pid: {n}");
+                }
+                unsafe { libc::close(link[0]) };
+                let grandchild = i32::from_ne_bytes(bytes);
+                let settled = until(|| {
+                    let (direct, orphaned) = (state(child), state(grandchild));
+                    if control {
+                        direct.as_deref() == Some("Z") && orphaned.as_deref() == Some("Z")
+                    } else {
+                        direct.is_none() && orphaned.is_none()
+                    }
+                });
+                assert!(settled, "control={control}: child={:?}, grandchild={:?}", state(child), state(grandchild));
+            }
+            Some("outer") => {
+                unsafe { assert_eq!(libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0), 0) };
+                for control in [true, false] {
+                    let mut c = alone("the_server_reaps_orphaned_descendants");
+                    c.env(ROLE, "inner");
+                    if control {
+                        c.env(CONTROL, "1");
+                    }
+                    let o = c.output().unwrap();
+                    let mut left = vec![];
+                    loop {
+                        let pid = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+                        if pid > 0 {
+                            left.push(pid);
+                            continue;
+                        }
+                        if pid < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                            continue;
+                        }
+                        break;
+                    }
+                    let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+                    assert!(o.status.success(), "control={control} failed:\n{out}");
+                    if control {
+                        assert!(!left.is_empty(), "the control found no orphaned child: the test would prove nothing");
+                    } else {
+                        assert!(left.is_empty(), "orphaned descendants stayed with the supervisor: {left:?}");
+                    }
+                }
+            }
+            _ => {
+                let o = alone("the_server_reaps_orphaned_descendants").env(ROLE, "outer").output().unwrap();
+                let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+                assert!(o.status.success(), "{out}");
+            }
         }
     }
 }
