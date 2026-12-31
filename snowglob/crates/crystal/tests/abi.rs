@@ -728,6 +728,10 @@ fn net() {
 /// python3 -m http.server aborts in getaddrinfo without this. Issue #172.
 #[test]
 fn udp_v4mapped() {
+    // Without IPv6 the host's Linux has no AF_INET6 socket, so there is nothing to compare with.
+    if std::net::UdpSocket::bind("[::]:0").is_err() {
+        return not_run("the host has no IPv6");
+    }
     against_linux("udp_v4mapped")
 }
 
