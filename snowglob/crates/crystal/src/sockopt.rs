@@ -571,7 +571,11 @@ impl K<'_> {
             (SOCKET, 7) => {
                 let set = if tcp && s.opt(l, n).is_none() { 16384 } else { s.sndbuf() };
                 let given = if s.ty == STREAM {
-                    if s.opt(l, n).is_some() { s.sndbuf() } else { self.m.buf_cap() }
+                    if s.opt(l, n).is_some() {
+                        s.sndbuf()
+                    } else {
+                        self.m.buf_cap()
+                    }
                 } else if s.family == UNIX {
                     self.m.unix_sndbuf(s)
                 } else {
