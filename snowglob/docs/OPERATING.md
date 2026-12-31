@@ -4,6 +4,35 @@ For whoever keeps a server alive. Installing is in [INSTALL.md](INSTALL.md); wha
 Below, `DATA` is the data directory: `~/.local/share/snowglob` if you started `snowglob serve` yourself, `/var/lib/snowglob` as a service,
 `/data` in the container. Stop and start with `systemctl stop snowglob`, `docker stop -t 90 snowglob` or Ctrl-C.
 
+## Numeric flags
+
+`snowglob serve` refuses a numeric value outside its range with exit status 2, before it checks the host or changes the data directory. The error names the flag and its range. A zero is refused unless the table says what it disables. Here 1,048,576 MiB is 1 TiB and 1,048,576 KiB is 1 GiB.
+
+| flag | accepted range | meaning of 0 |
+|---|---:|---|
+| `--slots` | 1 to 1024 | refused |
+| `--store-mib` | 1 to 1048576 | refused |
+| `--memory-mib` | 1 to 1048576 | refused |
+| `--tenant-mib` | 1 to 1048576 | refused |
+| `--pause-mib` | 0 to 1048576 | no disk pause |
+| `--job-mib` | 0 to 1048576 | no memory reservation for a new session |
+| `--image-mib` | 1 to 1048576 | refused |
+| `--image-in-memory-mib` | 0 to 1024 | keep all image files on disk |
+| `--disk-mib` | 0 to 1048576 | allow no files beyond the image |
+| `--max-processes` | 1 to 16384 | refused |
+| `--output-kib` | 1 to 1048576 | refused; a command must be allowed some output |
+| `--key-memory-mib` | 0 to 1048576 | no per-key memory limit |
+| `--memory-reserve-mib` | 0 to 1048576 | do not inspect and reserve host memory |
+| `--session-stored-mib` | 0 to 1048576 | no per-session storage limit |
+| `--key-stored-mib` | 0 to 1048576 | no per-key storage limit |
+| `--cpu-seconds` | 0 to 4294967295 | unlimited CPU time |
+| `--idle-timeout` | 0 to 31536000 | no idle expiry |
+| `--max-lifetime` | 0 to 4294967295 | no lifetime expiry |
+| `--cpus` | 1 to 8 | refused |
+| `--rps` | 0.1 to 1000000 | refused |
+| `--in-flight` | 1 to 100000 | refused |
+| `--network-user` | each UID and GID is 1 to 4294967294 | refused |
+
 ## Update
 
 Machines live on in the store, running programs included, so an update has to read what the older version wrote. It either

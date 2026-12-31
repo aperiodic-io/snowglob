@@ -232,3 +232,109 @@ fn a_size_too_large_for_its_unit_is_refused() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn serve_refuses_numbers_outside_their_ranges() {
+    let d = place("numeric-ranges");
+    for (flag, value) in [
+        ("--slots", "0"),
+        ("--slots", "1025"),
+        ("--memory-mib", "0"),
+        ("--memory-mib", "1048577"),
+        ("--tenant-mib", "0"),
+        ("--tenant-mib", "1048577"),
+        ("--pause-mib", "-1"),
+        ("--pause-mib", "1048577"),
+        ("--job-mib", "-1"),
+        ("--job-mib", "1048577"),
+        ("--image-mib", "0"),
+        ("--image-mib", "1048577"),
+        ("--image-in-memory-mib", "-1"),
+        ("--image-in-memory-mib", "1025"),
+        ("--disk-mib", "-1"),
+        ("--disk-mib", "1048577"),
+        ("--max-processes", "0"),
+        ("--max-processes", "16385"),
+        ("--output-kib", "0"),
+        ("--output-kib", "1048577"),
+        ("--key-memory-mib", "-1"),
+        ("--key-memory-mib", "1048577"),
+        ("--memory-reserve-mib", "-1"),
+        ("--memory-reserve-mib", "1048577"),
+        ("--session-stored-mib", "-1"),
+        ("--session-stored-mib", "1048577"),
+        ("--key-stored-mib", "-1"),
+        ("--key-stored-mib", "1048577"),
+        ("--cpu-seconds", "-1"),
+        ("--cpu-seconds", "4294967296"),
+        ("--idle-timeout", "-1"),
+        ("--idle-timeout", "31536001"),
+        ("--max-lifetime", "-1"),
+        ("--max-lifetime", "4294967296"),
+        ("--cpus", "0"),
+        ("--cpus", "9"),
+        ("--store-mib", "0"),
+        ("--store-mib", "1048577"),
+        ("--rps", "-1"),
+        ("--rps", "0"),
+        ("--rps", "1000000.1"),
+        ("--rps", "NaN"),
+        ("--rps", "inf"),
+        ("--in-flight", "0"),
+        ("--in-flight", "100001"),
+        ("--network-user", "0"),
+        ("--network-user", "4294967295"),
+        ("--network-user", "1:0"),
+        ("--network-user", "1:4294967295"),
+    ] {
+        let mut c = Command::new("timeout");
+        c.arg("2").arg(SNOWGLOB).args(["serve", "--image", "127.0.0.1:1/x:1", "--listen", "127.0.0.1:0", "--data"]).arg(&d);
+        let o = c.args([flag, value]).env_remove("SNOWGLOB_ENGINE").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            o.status.code() == Some(2) && said.contains(flag) && said.contains("at least") && said.contains("at most"),
+            "{flag} {value}: status {:?}, stderr {said}",
+            o.status.code()
+        );
+    }
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "a refused start changed the data directory");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn serve_accepts_zero_where_it_disables_a_limit() {
+    let d = place("numeric-zero");
+    let mut c = Command::new("timeout");
+    c.arg("2").arg(SNOWGLOB).args(["serve", "--image", "127.0.0.1:1/x:1", "--listen", "127.0.0.1:0", "--data"]).arg(&d);
+    let o = c
+        .args([
+            "--pause-mib",
+            "0",
+            "--job-mib",
+            "0",
+            "--image-in-memory-mib",
+            "0",
+            "--disk-mib",
+            "0",
+            "--key-memory-mib",
+            "0",
+            "--memory-reserve-mib",
+            "0",
+            "--session-stored-mib",
+            "0",
+            "--key-stored-mib",
+            "0",
+            "--cpu-seconds",
+            "0",
+            "--idle-timeout",
+            "0",
+            "--max-lifetime",
+            "0",
+        ])
+        .env_remove("SNOWGLOB_ENGINE")
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.code() == Some(124) && said.contains("listening on http://"), "status {:?}, output {said}", o.status.code());
+    let _ = std::fs::remove_dir_all(&d);
+}

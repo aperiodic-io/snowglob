@@ -15,8 +15,8 @@ snowglob: small Linux machines that start and copy in milliseconds
              [--tenant-mib N] [--rps N] [--in-flight N] [--multi]   HTTP API; --console also the web console,
                                              --demo keys for visitors (needs --console); --multi a process per tenant
              [--public-url https://HOST[:PORT]]   where browsers find the console; others may then not use its cookie
-             [--network RULES.json] [--network-user UID[:GID]]   what sessions may reach outside, for those
-                                             that ask; a directory has a TENANT.json for each
+             [--network RULES.json] [--network-user UID[:GID] (each 1 to 4294967294)]
+                                             what sessions may reach outside, for those that ask; a directory has a TENANT.json for each
   snowglob run IMAGE [-e K=V] [-p HOST:GUEST] [--data DIR] [--name NAME] [--keep-timers]
            [--sample COMMAND]...   things it will often do, tried on a copy beforehand
            [-- ARGS...]
@@ -37,21 +37,22 @@ snowglob: small Linux machines that start and copy in milliseconds
   snowglob bench [--image IMAGE] [--save] [--data DIR]
   snowglob check                                 what works on this host, what is slower and what is missing
 
-Common: --slots N   --durability delta|acked|off   --expose IP
+Common: --slots N (1 to 1024)   --durability delta|acked|off   --expose IP
         --store files|tree (where sessions are kept; tree is experimental, outside the promises for 1.0, and may be removed)
-        --store-mib N (size of a new tree, a quarter of what is free)
-        --memory-mib N (per machine, 512)   --tenant-mib N (all together, 8192; with --multi for each tenant, at most half of the host's)
-        --pause-mib N (the most that machines may take on the disk which stand still for want of memory; as much as is free, but for 1 GiB)
-        --job-mib N (what a new session is expected to need, until some of its template have ended; it waits until there is as much)
-        --image-mib N (the largest image, unpacked, 32768, with --multi or --demo 4096; 4096 at most without --data)
-        --image-in-memory-mib N (what stays in memory of an image's files, 1024 at most and by default; the rest is read when looked at)
-        --disk-mib N (beyond the image, 1024)   --max-processes N (1024)   --output-kib N (per command, 8192)
-        --key-memory-mib N (memory of all machines of one key, no limit)
-        --memory-reserve-mib N (what stays free on the host, a tenth: 128 to 2048; 0: don't look)
-        --session-stored-mib N (what a machine and its checkpoints hold on the server's disk, 4 times memory and disk; 0: no limit)
-        --key-stored-mib N (the same for all machines of one key, no limit)
-        --cpu-seconds N   --idle-timeout S   --max-lifetime S (per session, unlimited)
-        --cpus N (per session, 1)
+        --store-mib N (1 to 1048576; size of a new tree, a quarter of what is free)
+        --memory-mib N (1 to 1048576; per machine, 512)   --tenant-mib N (1 to 1048576; all together, 8192; with --multi for each tenant, at most half of the host's)
+        --pause-mib N (0 to 1048576; the most that machines may take on the disk which stand still for want of memory; as much as is free, but for 1 GiB; 0: no disk pause)
+        --job-mib N (0 to 1048576; what a new session is expected to need, until some of its template have ended; 0: no reservation)
+        --image-mib N (1 to 1048576; the largest image, unpacked, 32768, with --multi or --demo 4096; 4096 at most without --data)
+        --image-in-memory-mib N (0 to 1024; what stays in memory of an image's files, 1024 by default; the rest is read when looked at; 0: all on disk)
+        --disk-mib N (0 to 1048576; beyond the image, 1024; 0: none beyond the image)   --max-processes N (1 to 16384; 1024)   --output-kib N (1 to 1048576; per command, 8192)
+        --key-memory-mib N (0 to 1048576; memory of all machines of one key; 0: no limit)
+        --memory-reserve-mib N (0 to 1048576; what stays free on the host, a tenth: 128 to 2048; 0: don't look)
+        --session-stored-mib N (0 to 1048576; what a machine and its checkpoints hold on the server's disk, 4 times memory and disk; 0: no limit)
+        --key-stored-mib N (0 to 1048576; the same for all machines of one key; 0: no limit)
+        --cpu-seconds N (0 to 4294967295; 0: unlimited)   --idle-timeout S (0 to 31536000; 0: unlimited)
+        --max-lifetime S (0 to 4294967295; 0: unlimited)   --cpus N (1 to 8; per session, 1)
+        --rps N (0.1 to 1000000)   --in-flight N (1 to 100000)
         --accept-loss (start although the disk has lost something that was acknowledged; see the message)
         --allow-no-landlock (run where the kernel cannot restrict file access)   --no-sandbox
 
@@ -99,6 +100,60 @@ impl Args {
         }
     }
 }
+
+fn values<'a>(args: &'a [String], flag: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    args.iter().enumerate().filter(move |(_, a)| a.as_str() == flag).filter_map(move |(i, _)| args.get(i + 1).map(String::as_str))
+}
+
+fn validate_serve_numbers(args: &[String]) {
+    for (flag, min, max) in [
+        ("--slots", 1, 1024),
+        ("--memory-mib", 1, 1_048_576),
+        ("--tenant-mib", 1, 1_048_576),
+        ("--pause-mib", 0, 1_048_576),
+        ("--job-mib", 0, 1_048_576),
+        ("--image-mib", 1, 1_048_576),
+        ("--image-in-memory-mib", 0, 1024),
+        ("--disk-mib", 0, 1_048_576),
+        ("--max-processes", 1, 16_384),
+        ("--output-kib", 1, 1_048_576),
+        ("--key-memory-mib", 0, 1_048_576),
+        ("--memory-reserve-mib", 0, 1_048_576),
+        ("--session-stored-mib", 0, 1_048_576),
+        ("--key-stored-mib", 0, 1_048_576),
+        ("--cpu-seconds", 0, 4_294_967_295),
+        ("--idle-timeout", 0, 31_536_000),
+        ("--max-lifetime", 0, 4_294_967_295),
+        ("--cpus", 1, 8),
+        ("--store-mib", 1, 1_048_576),
+        ("--in-flight", 1, 100_000),
+    ] {
+        for value in values(args, flag) {
+            if let Ok(n) = value.parse::<i128>() {
+                if !(min..=max).contains(&n) {
+                    die(&format!("{flag} is at least {min} and at most {max}"));
+                }
+            }
+        }
+    }
+    for value in values(args, "--rps") {
+        if let Ok(n) = value.parse::<f64>() {
+            if !n.is_finite() || !(0.1..=1_000_000.0).contains(&n) {
+                die("--rps is at least 0.1 and at most 1000000");
+            }
+        }
+    }
+    for value in values(args, "--network-user") {
+        for part in value.split(':') {
+            if let Ok(n) = part.parse::<i128>() {
+                if !(1..=4_294_967_294i128).contains(&n) {
+                    die("--network-user is at least 1 and at most 4294967294 for each UID and GID");
+                }
+            }
+        }
+    }
+}
+
 fn die(m: &str) -> ! {
     eprintln!("snowglob: {m}\nRun 'snowglob help' for usage.");
     std::process::exit(2)
@@ -168,6 +223,9 @@ fn main() {
     if cmd != "exec" && a.0.iter().any(|x| x == "--help" || x == "-h") {
         println!("{USAGE}");
         return;
+    }
+    if cmd == "serve" {
+        validate_serve_numbers(&a.0);
     }
     // What workers get from the front's command line: everything but where to listen and store.
     let mut pass = a.0.clone();
