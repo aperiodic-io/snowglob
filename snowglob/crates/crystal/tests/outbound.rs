@@ -150,3 +150,20 @@ fn closing_while_connecting() {
     m.dialed(1, 0);
     assert_eq!(m.clients(), 0);
 }
+
+/// A network of a machine's own has no way out, whether or not the machine has one: also not for a datagram that was put
+/// together for an address of its own, which is gone when it is sent, to where the host's name server is.
+#[test]
+fn a_corked_datagram_does_not_leave_a_network_of_its_own() {
+    let Some(bin) = build("corked") else { return };
+    for (outbound, more) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut m = common::machine(&bin);
+        m.set_outbound(outbound);
+        m.spawn(spawn(if more { &["/t", "more"] } else { &["/t"] })).unwrap();
+        let (out, evs) = go(&mut m);
+        let sent = if more { "send 0\nmove 0\nlast 101\n" } else { "cork 0\nsend 0\nmove 0\nuncork 101\n" };
+        assert_eq!(out, format!("up 0\nadd 0\n{sent}"), "outbound {outbound}");
+        assert!(matches!(evs[..], [Event::Exit { .. }]), "outbound {outbound}: {evs:?}");
+    }
+    let _ = std::fs::remove_file(bin);
+}

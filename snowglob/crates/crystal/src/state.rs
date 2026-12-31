@@ -16,6 +16,8 @@ pub enum Chan {
     PipeW(u32),
     SockR(u32),
     SockW(u32),
+    /// Room in the queue of an AF_UNIX message socket, for those who send to it.
+    SockQ(u32),
     Event(u32),
     Timer(u32),
     TtyR(u32),
@@ -36,10 +38,14 @@ pub enum Chan {
     Sem(u32),
     MsgR(u32),
     MsgW(u32),
+    /// POSIX message queues: who polls for a message, who waits for room, and who waits in a receive.
+    MqR(u32),
+    MqW(u32),
+    MqRecv(u32),
 }
 codec!(enum Chan { 0 => PipeR(i), 1 => PipeW(i), 2 => SockR(i), 3 => SockW(i), 4 => Event(i), 5 => Timer(i),
     6 => TtyR(i), 7 => TtyW(i), 8 => Child(i), 9 => Vfork(i), 10 => Signal(i), 11 => Exit(i), 12 => Lock, 13 => Fifo(i),
-    14 => Sem(i), 15 => MsgR(i), 16 => MsgW(i) });
+    14 => Sem(i), 15 => MsgR(i), 16 => MsgW(i), 17 => MqR(i), 18 => MqW(i), 19 => MqRecv(i), 20 => SockQ(i) });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FutexKey {
@@ -97,6 +103,23 @@ impl Pending {
     }
 }
 
+/// A table of descriptors, as Linux's `files_struct`: what its users open and close, they all see. Its record locks are its own.
+#[derive(Clone)]
+pub struct FdTable {
+    /// The threads that have it.
+    pub users: u32,
+    pub fds: Vec<Option<Fd>>,
+    /// Every descriptor below this is in use.
+    pub fd_hint: usize,
+}
+codec!(struct FdTable { users, fds, fd_hint });
+impl FdTable {
+    /// Up to where descriptors are open.
+    pub(crate) fn used(&self) -> usize {
+        self.fds.iter().rposition(Option::is_some).map_or(0, |i| i + 1)
+    }
+}
+
 #[derive(Clone)]
 pub struct Task {
     /// A thread's own, as in Linux.
@@ -105,6 +128,12 @@ pub struct Task {
     pub creds: Arc<crate::creds::Creds>,
     pub tid: u32,
     pub pid: u32,
+    /// Table of descriptors, in `Machine::fdts`; shared with CLONE_FILES, a thread's own after unshare(CLONE_FILES).
+    pub fdt: u32,
+    /// Working folder, root and umask, in `Machine::fscs`; shared with CLONE_FS, a thread's own after unshare(CLONE_FS).
+    pub fsc: u32,
+    /// While it waits for a record lock: the table that has the one in the way, plus 1, else 0. To find deadlocks.
+    pub lock_on: u32,
     /// Stale for the current task while the machine runs.
     pub regs: snowglob_flurry::RegsPlace,
     pub run: Run,
@@ -175,7 +204,7 @@ impl Count {
         (0..4).for_each(|i| self.io[i] = self.io[i].saturating_add(o.io[i]));
     }
 }
-codec!(struct Task { creds, nice, tid, pid, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, held, sending, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
+codec!(struct Task { creds, nice, tid, pid, fdt, fsc, lock_on, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, held, sending, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct SigAction {
@@ -231,11 +260,13 @@ pub enum P {
     Sys(u8),
     Pid(u32),
     PidFile(u32, u8),
-    FdDir(u32),
-    Fd(u32, u32),
+    /// (process, thread): the thread that was named, or 0 for the process.
+    FdDir(u32, u32),
+    /// (process, thread as above, descriptor).
+    Fd(u32, u32, u32),
     TaskDir(u32),
-    FdInfoDir(u32),
-    FdInfo(u32, u32),
+    FdInfoDir(u32, u32),
+    FdInfo(u32, u32, u32),
     /// The network of a process.
     Net(u32),
     NetFile(u32, u8),
@@ -244,11 +275,11 @@ pub enum P {
     NsDir(u32),
     /// A namespace of a process; the number indexes `nspace::NS_NAMES`.
     Ns(u32, u8),
-    /// `stat`, `status` or `comm` of one thread.
+    /// A file of one thread that says something of the thread itself.
     TaskFile(u32, u32, u8),
 }
 codec!(enum P { 0 => Root, 1 => File(a), 2 => SelfLink, 3 => ThreadSelf, 4 => Sys(a), 5 => Pid(a), 6 => PidFile(a, b),
-    7 => FdDir(a), 8 => Fd(a, b), 9 => TaskDir(a), 10 => FdInfoDir(a), 11 => FdInfo(a, b), 12 => Net(a), 13 => NetFile(a, b), 14 => Task(a, b),
+    7 => FdDir(a, b), 8 => Fd(a, b, c), 9 => TaskDir(a), 10 => FdInfoDir(a, b), 11 => FdInfo(a, b, c), 12 => Net(a), 13 => NetFile(a, b), 14 => Task(a, b),
     15 => NsDir(a), 16 => Ns(a, b), 17 => TaskFile(a, b, c) } if P::known);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -285,11 +316,6 @@ pub struct Proc {
     pub sid: u32,
     pub mm: u32,
     pub threads: Vec<u32>,
-    pub fds: Arc<Vec<Option<Fd>>>,
-    /// Every descriptor below this is in use.
-    pub fd_hint: usize,
-    /// Working folder, root and umask, in `Machine::fscs`.
-    pub fsc: u32,
     pub ns: crate::nspace::Spaces,
     /// Remembered only.
     pub persona: u32,
@@ -311,8 +337,6 @@ pub struct Proc {
     pub nice: i32,
     /// SEM_UNDO: (set, semaphore, adjustment at exit).
     pub sem_undo: Vec<(u32, u32, i32)>,
-    /// Owner of the lock that an F_SETLKW of this process waits for.
-    pub lock_on: u32,
     pub timers: Vec<PosixTimer>,
     pub stopped: bool,
     /// Stop/continue state change not yet reported to the parent: signal, or -1 for continued.
@@ -351,8 +375,8 @@ impl Proc {
         [&self.exe_path, &self.cmdline, &self.environ]
     }
 }
-codec!(struct Proc { pid, ppid, pgid, sid, mm, threads, fds, fd_hint, fsc, ns, persona, left,
-    actions, pending, rlimits, exe, exe_m, exe_path, cmdline, environ, auxv, itimer, cpu_timers, nice, sem_undo, lock_on, timers, stopped, report, exit, exit_sig, pdeathsig,
+codec!(struct Proc { pid, ppid, pgid, sid, mm, threads, ns, persona, left,
+    actions, pending, rlimits, exe, exe_m, exe_path, cmdline, environ, auxv, itimer, cpu_timers, nice, sem_undo, timers, stopped, report, exit, exit_sig, pdeathsig,
     spawned, tty, did_exec, oom_adj, oom_adj_min, core_filter, loginuid, dumpable, subreaper, started, cpu, child_cpu, count, child_count });
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -386,11 +410,17 @@ pub enum FileKind {
     HostOut(u32, u32),
     /// uid_map (0), gid_map (1) or setgroups (2) of a user namespace, with the text at opening and who opened it.
     IdMap(u8, u32, Arc<(Arc<[u8]>, Opener)>),
+    /// A POSIX message queue.
+    PosixMsgQ(u32),
 }
+/// In the number of `FileKind::Pidfd`, and of the folder `P::Pid` of a descriptor: that process has been reaped. No process has
+/// such a number, so who asks for it finds none, also after the number without it has gone to another process.
+pub const REAPED: u32 = 1 << 31;
+
 codec!(enum FileKind { 0 => Reg, 1 => Dir, 2 => Path(l), 3 => ProcDir(p), 4 => Text(t), 5 => Pipe(i, r, wr), 6 => Sock(i),
     7 => Epoll(i), 8 => Event(i), 9 => Timer(i), 10 => Signal(m), 11 => Pidfd(p), 12 => Null, 13 => Zero, 14 => Full,
     15 => Random, 16 => Tty(i), 17 => Ptm(i), 18 => HostOut(p, f),
-    19 => IdMap(k, n, o), 20 => ProcFile(p), 21 => Maps(p, at, rest) });
+    19 => IdMap(k, n, o), 20 => ProcFile(p), 21 => Maps(p, at, rest), 22 => PosixMsgQ(i) });
 
 /// The part of a `Cred` that counts for the maps.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -681,16 +711,49 @@ pub struct Shm {
 }
 codec!(struct Shm { key, ns, ino, size, mode, uid, gid, cuid, cgid, cpid, lpid, atime, dtime, ctime, dead, seq });
 
+/// A POSIX message queue: named, with priorities, and descriptors that send and receive through their own calls.
+#[derive(Clone)]
+pub struct PosixMsgQ {
+    /// The name without the leading slash.
+    pub name: Vec<u8>,
+    /// IPC namespace.
+    pub ns: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u32,
+    /// (priority, data), highest priority first; among equals, oldest first.
+    pub msgs: VecDeque<(u32, Vec<u8>)>,
+    /// Bytes in all messages together.
+    pub bytes: usize,
+    /// mq_maxmsg: how many messages fit.
+    pub max_msgs: i64,
+    /// mq_msgsize: how large one may be.
+    pub max_msgsize: i64,
+    /// Notification registered with mq_notify: (signal, value, sigev_notify).
+    pub notify: Option<(i32, u64, u32)>,
+    /// pid of the process registered for notification.
+    pub notify_pid: u32,
+    /// Times of the last send, receive and change, in seconds.
+    pub times: (u64, u64, u64),
+    /// Set by mq_unlink, or when its namespace ended: gone when the last descriptor closes.
+    pub unlinked: bool,
+    /// Open file descriptions that point here.
+    pub refs: u32,
+    /// Real user who made it, whose RLIMIT_MSGQUEUE it counts against.
+    pub payer: u32,
+}
+codec!(struct PosixMsgQ { name, ns, uid, gid, mode, msgs, bytes, max_msgs, max_msgsize, notify, notify_pid, times, unlinked, refs, payer });
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LockOwner {
     /// fcntl(F_SETLK).
-    Proc(u32),
+    Table(u32),
     /// flock and F_OFD_SETLK.
     File(u32),
     /// flock: independent of byte-range locks.
     Flock(u32),
 }
-codec!(enum LockOwner { 0 => Proc(p), 1 => File(f), 2 => Flock(f) });
+codec!(enum LockOwner { 0 => Table(t), 1 => File(f), 2 => Flock(f) });
 
 #[derive(Clone, Copy, Debug)]
 pub struct Lock {
@@ -700,8 +763,10 @@ pub struct Lock {
     pub end: u64,
     pub excl: bool,
     pub owner: LockOwner,
+    /// Who took a record lock, as F_GETLK says; 0 for the others.
+    pub pid: u32,
 }
-codec!(struct Lock { ino, start, end, excl, owner });
+codec!(struct Lock { ino, start, end, excl, owner, pid });
 #[cfg(test)]
 mod memfd_own {
     use super::*;

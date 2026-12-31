@@ -187,6 +187,7 @@ pub struct Machine {
     pub(crate) mounts: Table<Mount>,
     pub(crate) over: crate::mount::Over,
     pub(crate) fscs: Table<FsCtx>,
+    pub(crate) fdts: Weighed<FdTable>,
     /// Counts all namespaces and mounts ever made; 0: there was never any but the first.
     pub(crate) ns_serial: u32,
     pub(crate) hostname: Arc<[u8]>,
@@ -218,6 +219,7 @@ pub struct Machine {
     pub(crate) shms: Table<Shm>,
     pub(crate) sems: Table<crate::sysv::SemSet>,
     pub(crate) msgqs: Weighed<crate::sysv::MsgQ>,
+    pub(crate) posix_msgqs: Weighed<PosixMsgQ>,
     pub(crate) locks: Arc<Vec<Lock>>,
     /// Files of `memfd_create` and their seals, in order; see `seal`.
     pub(crate) seals: Arc<Vec<(Ino, u8)>>,
@@ -229,6 +231,11 @@ pub struct Machine {
     pub(crate) clocks: crate::queue::Clocks,
     /// The file of the page at `CLOCK_VA`, 0 while no process maps it. Not stored: a copy finds it in a process that maps it.
     pub(crate) clock_ino: Ino,
+    /// The most descriptors a process may have, as `/proc/sys/fs/nr_open` says.
+    pub(crate) nr_open: u32,
+    /// Epoll sets that have been put into a set, so that an add to any other needs no look at all of them. Not stored: found
+    /// again when a machine is read. A set that no longer is in one may stay; it only costs the look.
+    pub(crate) watched: std::collections::BTreeSet<u32>,
     /// Who asked for random bytes, if somebody wants to know; see `watch_random`. Not stored.
     /// The callers noted and the bytes they take, while the host watches.
     pub(crate) drawn: Option<(usize, Vec<crate::Drawn>)>,
@@ -336,7 +343,7 @@ fn forgets(c: Chan) -> bool {
     let [socket, child] =
         *N.get_or_init(|| [read(snowglob_flurry::mem::switch("PK_LOSTWAKE")), read(snowglob_flurry::mem::switch("PK_LOSTCHILD"))]);
     match c {
-        Chan::SockR(_) | Chan::SockW(_) if socket != 0 => AT.fetch_add(1, Relaxed).is_multiple_of(socket),
+        Chan::SockR(_) | Chan::SockW(_) | Chan::SockQ(_) if socket != 0 => AT.fetch_add(1, Relaxed).is_multiple_of(socket),
         Chan::Child(_) if child != 0 => AT.fetch_add(1, Relaxed) >= child,
         _ => false,
     }
@@ -350,6 +357,25 @@ impl Machine {
     }
     pub fn task(&self, tid: u32) -> Option<&Task> {
         self.tasks.get(tid)
+    }
+    /// The leader thread of a process, or the first that is left: whose descriptors and fs context /proc shows.
+    pub fn leader_task(&self, p: &Proc) -> Option<&Task> {
+        p.threads
+            .iter()
+            .find_map(|&id| self.tasks.get(id).filter(|t| t.tid == p.pid))
+            .or_else(|| p.threads.iter().find_map(|&id| self.tasks.get(id)))
+    }
+    /// The thread that /proc shows: the thread `tid` of this process, or for 0 `leader_task`.
+    pub(crate) fn shown_task(&self, p: &Proc, tid: u32) -> Option<&Task> {
+        if tid == 0 {
+            self.leader_task(p)
+        } else {
+            self.tasks.get(tid).filter(|_| p.threads.contains(&tid))
+        }
+    }
+    /// The table of descriptors that /proc shows: that of `shown_task`.
+    pub(crate) fn shown_fdt(&self, p: &Proc, tid: u32) -> Option<&FdTable> {
+        self.fdts.get(self.shown_task(p, tid)?.fdt)
     }
     pub fn emit(&mut self, e: Event) {
         match (&e, self.out.last_mut()) {
@@ -430,7 +456,18 @@ impl Machine {
         }
     }
     pub fn wake(&mut self, c: Chan) {
-        if matches!(c, Chan::SockR(_) | Chan::SockW(_) | Chan::Child(_)) && self.waiters.iter().any(|w| w.0 == c) && forgets(c) {
+        // What stirs a socket concerns those who wait for its queue, too.
+        if let Chan::SockW(i) = c {
+            self.wake(Chan::SockQ(i));
+        }
+        self.wake_only(c);
+    }
+    /// `wake` for these waiters alone: news of a socket's own send buffer is none for who waits for room in its queue.
+    pub fn wake_only(&mut self, c: Chan) {
+        if matches!(c, Chan::SockR(_) | Chan::SockW(_) | Chan::SockQ(_) | Chan::Child(_))
+            && self.waiters.iter().any(|w| w.0 == c)
+            && forgets(c)
+        {
             return;
         }
         // Those who waited for it, the first first, and their other waits in one pass: a thread can wait for every file of
@@ -616,6 +653,7 @@ impl Machine {
                 FileKind::Sock(s) => self.close_sock(s, &mut todo),
                 FileKind::Epoll(e) => {
                     self.epolls.remove(e);
+                    self.watched.remove(&e);
                 }
                 FileKind::Event(e) => self.inotifies -= self.eventfds.remove(e).is_some_and(|e| e.notes.is_some()) as u32,
                 FileKind::Reg | FileKind::Dir => self.note(
@@ -625,6 +663,7 @@ impl Machine {
                 FileKind::Timer(t) => drop(self.timerfds.remove(t)),
                 FileKind::Tty(t) => self.drop_tty(t, false),
                 FileKind::Ptm(t) => self.drop_tty(t, true),
+                FileKind::PosixMsgQ(q) => self.drop_posix_msgq(q),
                 _ => {}
             }
             if f.ino != 0 {
@@ -660,6 +699,14 @@ impl Machine {
             self.wake(Chan::PipeR(id));
         }
     }
+    /// A descriptor of a POSIX message queue is gone: the queue itself goes when it was unlinked and nobody holds it.
+    pub fn drop_posix_msgq(&mut self, id: u32) {
+        let Some(q) = self.posix_msgqs.get_mut(id) else { return };
+        q.refs = q.refs.saturating_sub(1);
+        if q.refs == 0 && q.unlinked {
+            self.mq_remove(id);
+        }
+    }
     /// Buffer size for new pipes and sockets. Shrinks when a guest makes very many.
     pub fn buf_cap(&self) -> usize {
         if self.pipes.len() + self.socks.len() < 512 {
@@ -668,52 +715,88 @@ impl Machine {
             4096
         }
     }
-    pub fn close_fds(&mut self, pid: Pid, pick: impl Fn(usize, &Fd) -> bool) {
-        let Some(p) = self.procs.get_mut(pid) else { return };
+    // ---- tables of descriptors ----
+    pub(crate) fn fdt(&self, id: u32) -> &FdTable {
+        self.fdts.get(id).expect("descriptor table")
+    }
+    /// A copy of a table for one user, which ends where the highest open descriptor is, as Linux makes it. `new_fdt` takes it.
+    pub(crate) fn copy_fdt(&self, id: u32) -> FdTable {
+        let t = self.fdt(id);
+        let len = if t.fds.len() > FREE_FDS { t.used() } else { t.fds.len() };
+        FdTable { users: 1, fds: t.fds[..len].to_vec(), fd_hint: t.fd_hint }
+    }
+    /// A table from a copy: it holds each of its files.
+    pub(crate) fn new_fdt(&mut self, t: FdTable) -> u32 {
+        t.fds.iter().flatten().for_each(|f| self.hold_file(f.file));
+        self.fdts.insert(t)
+    }
+    /// The table of a new thread or process: the copy made for it, or else that of its maker, with one user more.
+    pub(crate) fn child_fdt(&mut self, shared: u32, copy: Option<FdTable>) -> u32 {
+        if let Some(copy) = copy {
+            return self.new_fdt(copy);
+        }
+        if let Some(t) = self.fdts.get_mut(shared) {
+            t.users = t.users.saturating_add(1);
+        }
+        shared
+    }
+    /// One user less. With the last one its files are closed.
+    pub(crate) fn drop_fdt(&mut self, id: u32, pid: Pid) {
+        let Some(t) = self.fdts.get_mut(id) else { return };
+        t.users = t.users.saturating_sub(1);
+        if t.users > 0 {
+            return;
+        }
+        self.close_fds(id, pid, |_, _| true);
+        self.fdts.remove(id);
+        // Its number is given out again: no lock of it may stay.
+        if self.locks.iter().any(|l| l.owner == LockOwner::Table(id)) {
+            Arc::make_mut(&mut self.locks).retain(|l| l.owner != LockOwner::Table(id));
+            self.wake(Chan::Lock);
+        }
+    }
+    /// Close the descriptors of a table that `pick` chooses, as the process `pid`.
+    pub fn close_fds(&mut self, table: u32, pid: Pid, pick: impl Fn(usize, &Fd) -> bool) {
+        let Some(t) = self.fdts.get_mut(table) else { return };
         let mut gone = Vec::new();
-        for (i, f) in Arc::make_mut(&mut p.fds).iter_mut().enumerate() {
+        for (i, f) in t.fds.iter_mut().enumerate() {
             if f.as_ref().is_some_and(|f| pick(i, f)) {
                 gone.extend(f.take());
-                p.fd_hint = p.fd_hint.min(i);
+                t.fd_hint = t.fd_hint.min(i);
             }
         }
         let mut ended = Vec::new();
         for f in gone {
-            self.unlock_fd(pid, f.file);
+            self.unlock_fd(table, pid, f.file);
             self.drop_into(f.file, &mut ended);
         }
         self.unwatch(ended);
     }
     /// What close(2) does beyond emptying the slot.
-    pub fn release_fd(&mut self, pid: Pid, file: u32) {
-        self.unlock_fd(pid, file);
+    pub fn release_fd(&mut self, table: u32, pid: Pid, file: u32) {
+        self.unlock_fd(table, pid, file);
         self.drop_file(file);
     }
-    /// Whoever closes a file loses the locks that its process has on it.
-    fn unlock_fd(&mut self, pid: Pid, file: u32) {
+    /// Whoever closes a file loses the record locks that its table has on it, and its process the notification of a queue.
+    fn unlock_fd(&mut self, table: u32, pid: Pid, file: u32) {
+        self.mq_flush(pid, file);
         let ino = self.files.get(file).map_or(0, |f| f.ino);
-        if ino != 0 && self.locks.iter().any(|l| l.ino == ino && l.owner == LockOwner::Proc(pid)) {
-            Arc::make_mut(&mut self.locks).retain(|l| !(l.ino == ino && l.owner == LockOwner::Proc(pid)));
+        let owner = LockOwner::Table(table);
+        if ino != 0 && self.locks.iter().any(|l| l.ino == ino && l.owner == owner) {
+            Arc::make_mut(&mut self.locks).retain(|l| !(l.ino == ino && l.owner == owner));
             self.wake(Chan::Lock);
         }
     }
 
     // ---- processes ----
-    /// `None`: all are taken. A guest can bring that about with descriptors of processes that have ended.
+    /// `None`: all are taken.
     pub fn new_pid(&mut self) -> Option<u32> {
-        let held: std::collections::BTreeSet<u32> = match self.pidns.len() > 1 {
-            true => self.files.iter().filter_map(|f| if let FileKind::Pidfd(p) = f.1.kind { Some(p) } else { None }).collect(),
-            false => Default::default(),
-        };
         for _ in 0..32768 {
             let p = self.next_pid;
             self.next_pid = if p >= 32767 { 300 } else { p + 1 };
             if !self.pid_in_use(p) {
-                // Neither a number in another namespace nor a pidfd may lead to the new process.
+                // A number in another namespace may not lead to the new process. (Nor a pidfd: see `forget_reaped`.)
                 if self.pidns.len() > 1 {
-                    if held.contains(&p) {
-                        continue;
-                    }
                     for n in self.pidns.iter().map(|n| n.0).collect::<Vec<_>>() {
                         if self.pidns.get(n).is_some_and(|n| n.map.iter().any(|e| e.1 == p)) {
                             if let Some(n) = self.pidns.get_mut(n) {
@@ -780,11 +863,15 @@ impl Machine {
     /// End one thread, and the process with its last thread. `status` is a raw wait status.
     pub fn exit_task(&mut self, tid: u32, status: i32) {
         let Some(t) = self.tasks.get(tid) else { return };
-        let (pid, clear, robust) = (t.pid, t.clear_tid, t.robust);
+        let (pid, clear, robust, fsc, fdt) = (t.pid, t.clear_tid, t.robust, t.fsc, t.fdt);
         if let (Some(p), true) = (self.procs.get(pid), robust != 0) {
             self.robust_exit(p.mm, self.vpid(p.ns.pid, tid), robust);
         }
+        let spawned = self.procs.get(pid).is_some_and(|p| p.spawned);
+        let exit_cwd = if spawned { self.fscs.get(fsc).and_then(|c| self.path_seen(c.cwd, c.root).ok()).map(|p| p.0) } else { None };
+        self.drop_fdt(fdt, pid);
         self.reap_task(tid, status);
+        self.drop_fsc(fsc);
         self.pi_exit(tid);
         let Some(p) = self.procs.get_mut(pid) else { return };
         p.threads.retain(|&t| t != tid);
@@ -801,7 +888,7 @@ impl Machine {
             }
         }
         if last {
-            self.exit_proc(pid, status);
+            self.exit_proc(pid, status, exit_cwd);
         } else {
             self.parent_thread_ended(pid, tid);
         }
@@ -855,18 +942,29 @@ impl Machine {
     }
     pub fn exit_group(&mut self, pid: Pid, status: i32) {
         let Some(p) = self.procs.get(pid) else { return };
-        let (mm, ns) = (p.mm, p.ns.pid);
+        let (mm, ns, spawned) = (p.mm, p.ns.pid, p.spawned);
+        let mut exit_cwd = None;
         for t in p.threads.clone() {
             if let Some(head) = self.tasks.get(t).map(|t| t.robust).filter(|&r| r != 0) {
                 self.robust_exit(mm, self.vpid(ns, t), head);
             }
-            self.reap_task(t, status);
+            if let Some(task) = self.tasks.get(t) {
+                let (fsc, fdt) = (task.fsc, task.fdt);
+                if spawned && exit_cwd.is_none() {
+                    exit_cwd = self.fscs.get(fsc).and_then(|c| self.path_seen(c.cwd, c.root).ok()).map(|p| p.0);
+                }
+                self.drop_fdt(fdt, pid);
+                self.reap_task(t, status);
+                self.drop_fsc(fsc);
+            } else {
+                self.reap_task(t, status);
+            }
             self.pi_exit(t);
         }
         if let Some(p) = self.procs.get_mut(pid) {
             p.threads.clear();
             if p.exit.is_none() {
-                self.exit_proc(pid, status);
+                self.exit_proc(pid, status, exit_cwd);
             }
         }
     }
@@ -878,8 +976,9 @@ impl Machine {
                 && self.procs.get(p.ppid).is_some_and(|q| q.exit.is_none() && q.sid == p.sid && q.pgid != pgid)
         })
     }
-    fn exit_proc(&mut self, pid: Pid, status: i32) {
-        self.close_fds(pid, |_, _| true);
+    fn exit_proc(&mut self, pid: Pid, status: i32, exit_cwd: Option<Vec<u8>>) {
+        // Where others have its table, what it asked of a message queue was not closed with it: no signal for whoever gets its number.
+        self.mq_exec(pid);
         let Some(p) = self.procs.get_mut(pid) else { return };
         p.exit = Some(status);
         p.stopped = false;
@@ -888,10 +987,9 @@ impl Machine {
         p.itimer = Itimer::default();
         p.cpu_timers = Default::default();
         p.pending = Pending::default();
-        p.fds = Default::default();
         let undo = std::mem::take(&mut p.sem_undo);
-        let (mm, ppid, fsc, exe, spawned, exit_sig, tty, ns) = (p.mm, p.ppid, p.fsc, p.exe, p.spawned, p.exit_sig, p.tty, p.ns.pid);
-        (p.mm, p.fsc, p.exe_m) = (u32::MAX, u32::MAX, NO_MOUNT);
+        let (mm, ppid, exe, spawned, exit_sig, tty, ns) = (p.mm, p.ppid, p.exe, p.spawned, p.exit_sig, p.tty, p.ns.pid);
+        (p.mm, p.exe_m) = (u32::MAX, NO_MOUNT);
         self.undo_sems(undo);
         if let (Some(m), Some(p)) = (self.mms.get(mm), self.procs.get_mut(pid)) {
             p.count.peak = p.count.peak.max(m.most() as u64);
@@ -900,10 +998,6 @@ impl Machine {
         self.wake(Chan::Vfork(pid));
         self.wake(Chan::Exit(pid));
         self.gone_ready(pid, status);
-        if self.locks.iter().any(|l| l.owner == LockOwner::Proc(pid)) {
-            Arc::make_mut(&mut self.locks).retain(|l| l.owner != LockOwner::Proc(pid));
-            self.wake(Chan::Lock);
-        }
         if let Some(t) = tty.filter(|&t| self.ttys.get(t).is_some_and(|t| t.sid == pid)) {
             let fg = self.ttys.get(t).map_or(0, |t| t.fg);
             if let Some(t) = self.ttys.get_mut(t) {
@@ -945,12 +1039,10 @@ impl Machine {
             }
         }
         if spawned {
-            let c = self.fscs.get(fsc).map(|c| (c.cwd, c.root));
-            let cwd = c.and_then(|(c, r)| self.path_seen(c, r).ok()).map_or(b"/".to_vec(), |p| p.0);
+            let cwd = exit_cwd.unwrap_or(b"/".to_vec());
             let status = if status & 0x7f != 0 { 128 + (status & 0x7f) } else { status >> 8 & 0xff };
             self.emit(Event::Exit { pid, status, cwd });
         }
-        self.drop_fsc(fsc);
         if exe != 0 {
             self.fs.decref(exe);
         }
@@ -1003,8 +1095,24 @@ impl Machine {
         self.send_sig(ppid, None, SigInfo { sig, code, pid, uid, val: val as u64 });
         self.wake(Chan::Child(ppid));
     }
+    /// A pidfd, or a folder of /proc opened for a process, stays that of this process: once it has been reaped they lead nowhere,
+    /// whoever gets its number. `gone` says of which numbers that is so.
+    pub(crate) fn forget_reaped(&mut self, gone: impl Fn(&Machine, u32) -> bool) {
+        let stale: Vec<u32> = self
+            .files
+            .iter()
+            .filter(|(_, f)| matches!(f.kind, FileKind::Pidfd(p) | FileKind::ProcDir(P::Pid(p)) if p & REAPED == 0 && gone(self, p)))
+            .map(|f| f.0)
+            .collect();
+        for id in stale {
+            if let Some(File { kind: FileKind::Pidfd(p) | FileKind::ProcDir(P::Pid(p)), .. }) = self.files.get_mut(id) {
+                *p |= REAPED;
+            }
+        }
+    }
     pub fn reap_proc(&mut self, pid: Pid) {
         if let Some(p) = self.procs.remove(pid) {
+            self.forget_reaped(|_, p| p == pid);
             if p.left.as_ref().is_some_and(|c| c.cred().groups.len() > FREE_GROUPS) || p.texts().iter().any(|t| text_bytes(t) > 0) {
                 self.count_tables();
             }
@@ -1083,7 +1191,8 @@ impl Machine {
         self.tasks.get(id).map(|t| t.nice).or_else(|| self.procs.get(id).map(|p| p.nice))
     }
     pub(crate) fn mem_tables(&self) -> usize {
-        let held = self.tables.saturating_add(self.epolls.weighed()).saturating_add(self.procs.weighed());
+        let held =
+            self.tables.saturating_add(self.epolls.weighed()).saturating_add(self.procs.weighed()).saturating_add(self.fdts.weighed());
         held.saturating_add(self.ttys.weighed()).saturating_add(wait_bytes(self.waiters.capacity())).div_ceil(4096)
     }
     /// Looks at all processes, so only whoever changed a large table, list or text calls it. A list or text that fork or
@@ -1393,6 +1502,7 @@ impl K<'_> {
             Chan::PipeW(i) => (1, i),
             Chan::SockR(i) => (2, i),
             Chan::SockW(i) => (3, i),
+            Chan::SockQ(i) => (20, i),
             Chan::Event(i) => (4, i),
             Chan::Timer(i) => (5, i),
             Chan::TtyR(i) => (6, i),
@@ -1406,6 +1516,9 @@ impl K<'_> {
             Chan::Sem(i) => (14, i),
             Chan::MsgR(i) => (15, i),
             Chan::MsgW(i) => (16, i),
+            Chan::MqR(i) => (17, i),
+            Chan::MqW(i) => (18, i),
+            Chan::MqRecv(i) => (19, i),
         });
         self.chans.dedup();
         let held = wait_bytes(self.m.waiters.capacity());
@@ -1841,6 +1954,7 @@ mod plain_collections {
         ("Machine.fscs", "at most one per thread"),
         ("Machine.runq", "at most one per thread"),
         ("Machine.halting", "at most one per thread"),
+        ("Machine.watched", "at most one per epoll set"),
         ("Machine.gone", "at most one per process"),
         ("Machine.mms", "charges itself: Mm::cost, counted in mem_used"),
         ("Machine.users", "at most 1,024"),
@@ -1877,11 +1991,13 @@ mod plain_collections {
         ("Sock.opts", "weighed with its queue (queues.rs)"),
         ("Sock.errs", "weighed with its queue (queues.rs)"),
         ("MsgQ.msgs", "weighed with its queue (queues.rs)"),
+        ("PosixMsgQ.name", "at most 255 bytes, weighed with its queue (queues.rs)"),
+        ("PosixMsgQ.msgs", "weighed with its queue (queues.rs)"),
         ("Msg.data", "weighed with its queue (queues.rs)"),
         ("Msg.files", "weighed with its queue (queues.rs)"),
         ("Trouble.data", "weighed with its queue (queues.rs)"),
         ("Cork.data", "weighed with its queue (queues.rs)"),
-        ("Proc.fds", "charged: the weight of its process"),
+        ("FdTable.fds", "charged: the weight of its table"),
         ("Task.held", "at most MAX_HELD_FDS, four"),
         ("Sending.files", "at most SCM_MAX, one list per thread that waits"),
         ("Cred.groups", "charged by count_tables, a list that several share once"),
@@ -1896,6 +2012,7 @@ mod plain_collections {
         ("UserNs.uid", "at most 340 lines"),
         ("UserNs.gid", "at most 340 lines"),
         ("PidNs.map", "at most one per process"),
+        ("NetNs.addrs", "at most 64 addresses with names of at most 15 bytes in each of at most 1,024 networks"),
         ("PlainNs.name", "64 bytes of hostname"),
         ("Mount.source", "a path, for each of at most 8,192 mounts: 32 MiB at most, not charged"),
         ("Proc.threads", "at most one per thread"),

@@ -325,7 +325,8 @@ impl Machine {
         if let Some(s) = self.socks.get_mut(at) {
             s.qgen += 1;
         }
-        self.wake(Chan::SockW(at));
+        // Who waits for room in this queue hears of it at once; who waits for its own buffer waits for the quarter above.
+        self.wake(Chan::SockQ(at));
     }
     fn empty_queue(&mut self, id: u32) {
         let Some(s) = self.socks.get_mut(id) else { return };
@@ -787,6 +788,7 @@ impl K<'_> {
         }
         let now = self.m.syscalls;
         let s = self.s_mut(id)?;
+        let grew = (backlog as u32).min(4096) as usize > s.backlog;
         s.listening = true;
         s.opts.retain(|o| (o.0, o.1) != (PRIVATE, LISTENED));
         s.bound = now;
@@ -797,8 +799,15 @@ impl K<'_> {
             s.peer_cred = cred;
         }
         let (port, dev) = (s.port(), s.dev());
+        if grew {
+            s.wgen = s.wgen.wrapping_add(1);
+        }
         if fam != UNIX && !was && net == 0 && dev != LO {
             self.m.emit(Event::Listen { port });
+        }
+        // A longer queue wakes whoever waits for room in it, as on Linux.
+        if grew {
+            self.m.wake(Chan::SockW(id));
         }
         Ok(0)
     }
@@ -856,7 +865,7 @@ impl K<'_> {
                 self.reach(net, x.ip())?;
                 self.by_dev(id, x.ip())?;
             }
-            if !local(x.ip()) && way.is_none() {
+            if !self.here(net, x.ip()) && way.is_none() {
                 // glibc connects to each address it got, to see which source address it would use.
                 if !v4(x.ip()).is_some_and(|a| a == RESOLVER || made_up(a)) {
                     return Err(Errno::ENETUNREACH);
@@ -928,7 +937,7 @@ impl K<'_> {
                 let v4 = if let IpAddr::V6(v) = x.ip() { v.to_ipv4_mapped().map_or(x.ip(), IpAddr::V4) } else { x.ip() };
                 self.reach(net, v4)?;
                 self.by_dev(id, v4)?;
-                if !local(v4) {
+                if !self.here(net, v4) {
                     let IpAddr::V4(to) = v4 else { return Err(Errno::ENETUNREACH) };
                     if to.is_multicast() {
                         return Err(Errno::ENETUNREACH);
@@ -1620,9 +1629,16 @@ impl K<'_> {
         }
         if self.m.queue_full(id, target) {
             if nb || self.sock_deadline(timeo)? {
+                // As on Linux the refused message gives its room in the send buffer back: news for epoll, and who polls this
+                // socket looks again and waits for the queue of the partner that it has by now.
+                if self.s(id)?.wmem.saturating_mul(4) <= self.m.unix_sndbuf(self.s(id)?) {
+                    let s = self.s_mut(id)?;
+                    s.wgen = s.wgen.wrapping_add(1);
+                    self.m.wake_only(Chan::SockW(id));
+                }
                 return Err(Errno::EAGAIN);
             }
-            return Err(self.block_on(Chan::SockW(target)));
+            return Err(self.block_on(Chan::SockQ(target)));
         }
         if !self.m.message_fits(len, self.s(target)?.rq_bytes) {
             return Err(NOBUFS);

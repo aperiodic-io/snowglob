@@ -381,7 +381,7 @@ impl K<'_> {
     }
     /// A file with several names tells the directory of the one it was reached by.
     pub fn reached_by(&mut self, base: Loc, path: &[u8], follow: bool, l: Loc) {
-        if self.m.inotifies == 0 || !self.m.whole_view(self.proc()) {
+        if self.m.inotifies == 0 || !self.m.is_plain(self.fsc().root) {
             return;
         }
         let (At::Fs(b), At::Fs(ino)) = (base.at, l.at) else { return };

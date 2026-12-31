@@ -358,7 +358,7 @@ inside the host. The log then says "chunk = blob H, range R", so a 100 MB instal
 ## What clients need from the kernel
 
 From the traces of the `net = true` tests in `runtimes/smoke.toml`: non-blocking `connect` with `EINPROGRESS`, `EPOLLOUT` and `SO_ERROR`; `getsockname` and `getpeername`; `TCP_NODELAY` and keep-alive options; `sendmmsg` and `recvmsg` on the
-DNS socket; `IP_RECVERR`; UDP `connect` that may be repeated and undone with `AF_UNSPEC` (broken today for IPv6 sockets, see `runtimes/kernel-fixes.patch`).
+DNS socket; `IP_RECVERR`; UDP `connect` that may be repeated and undone with `AF_UNSPEC`.
 
 Sizes seen there, through a proxy: a small npm install read 0.35 MB over 3 connections, a shallow git clone 1.4 MB over one.
 
@@ -461,7 +461,7 @@ too slow for npm and apt):
 |---|---|---|
 | `python:3.12-alpine` | `pip install six` from PyPI; a request with a secret to a local TLS server, through the CA and through `http://` | works |
 | `alpine/git` | over HTTPS from a local server: clone of 21 MB, `git fsck`, push of 3 MB | works, 9 s in all |
-| `python:3.12-alpine` | `apk add npm`, `npm install express@4` (68 packages, 16 connections) | works, 54 s in all; see below for apk |
+| `python:3.12-alpine` | `apk add npm`, `npm install express@4` (68 packages, 16 connections) | works, 54 s in all; `apk` then ended with "failed to write database" (the `linkat` it needed works now; `apk` was not run again) |
 | `debian:trixie-slim` | `apt-get update`, `apt-get install python3-pip`, `pip install requests`, a request with it | works, 82 s in all |
 
 Unlisted names, ports, literal, private and metadata addresses were refused, as were a path outside `paths` and a reply that repeated the key. A `git clone` from a public host was not tried; the server above is ours.
@@ -477,8 +477,6 @@ cargo run -p snowglob-net --example proxy -- OPERATOR.json SESSION.json STATE-DI
 
 What is missing:
 
-* apk 3 installs packages but ends with "failed to write database: No such file or directory". It is not the network: in this kernel a file opened with `O_TMPFILE` cannot be linked through `/proc/self/fd/N`
-  (`ENOENT`), which is how such files get a name.
 * The search for a key in replies finds it plain, as sent, and split over reads; not when the server encodes it in another way. The end of a reply that looks like the start of
   the key is held back until more arrives or the server closes.
 * After a HelloRetryRequest the client sends a second ClientHello, and its server name is not compared. TLS 1.3 forbids changing it and servers may refuse, but we do not check.
