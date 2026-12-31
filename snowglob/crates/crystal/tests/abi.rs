@@ -663,6 +663,19 @@ fn a_private_page_copied_before_a_cut_is_bus_after_store() {
 fn a_cut_takes_the_copies_from_every_mapping() {
     against_linux("trunc_more")
 }
+/// What a cut of a file that nobody maps costs while 9 address spaces hold many mappings: SNOWGLOB_HOLES (300) holes in each,
+/// SNOWGLOB_PAIRS (20,000) pairs of ftruncate up and down. A measurement, so ignored; it prints the time of one pair.
+#[test]
+#[ignore]
+fn what_a_cut_costs_beside_many_mappings() {
+    let Some(bin) = build("trunc_cost") else { return };
+    let arg = |k: &str, d: &str| std::env::var(k).unwrap_or(d.into());
+    let (holes, pairs) = (arg("SNOWGLOB_HOLES", "300"), arg("SNOWGLOB_PAIRS", "20000"));
+    let mut vm = Vm::new(machine(&bin));
+    assert_eq!(vm.exec(spawn(&["/t", &holes, &pairs])), 0);
+    assert_eq!(vm.out, b"done\n");
+    eprint!("{}", String::from_utf8_lossy(&vm.err));
+}
 /// A clone of the machine made before a cut keeps its copies when the original cuts (rule 2), and cuts by itself as well.
 #[test]
 fn a_clone_keeps_its_copies_when_the_original_cuts() {

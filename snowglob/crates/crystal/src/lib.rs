@@ -316,6 +316,7 @@ impl Machine {
             next_port: 32768,
             next_shm: 0,
             xinos: None,
+            pinos: None,
             #[cfg(feature = "native")]
             hints: Default::default(),
             freed: 0,

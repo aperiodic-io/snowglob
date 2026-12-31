@@ -279,6 +279,9 @@ pub struct Machine {
     pub(crate) next_shm: u32,
     /// Files mapped executable by some process; None when mappings changed since. A cache.
     pub(crate) xinos: Option<Arc<[Ino]>>,
+    /// Files mapped private, which may hold copies of their pages, and by which address space; None when mappings changed since.
+    /// A cache.
+    pub(crate) pinos: Option<Arc<[(Ino, u32)]>>,
     #[cfg(feature = "native")]
     /// See `guess`.
     pub(crate) hints: crate::guess::Hints,
@@ -819,7 +822,7 @@ impl Machine {
         let Some(mm) = self.mms.remove(id) else { return };
         self.hints.end(&mm.guess, mm.first_writes());
         self.freed += mm.freed + mm.present() as u64;
-        self.xinos = None;
+        (self.xinos, self.pinos) = (None, None);
         self.mem_used = self.mem_used.saturating_sub(mm.charged);
         self.share_memory();
         let shm: Vec<u32> = mm.vmas().iter().filter(|v| v.shm != 0).map(|v| v.shm - 1).collect();
@@ -1140,6 +1143,23 @@ impl Machine {
             || ino == 0
             || !(x || w)
             || !(x && w) && self.mms.iter().map(|m| m.1.maps_as(ino)).all(|(mx, mw)| !(x && mw) && !(w && mx))
+    }
+    /// The address spaces that map `ino` private. Some may not any more, but none that does is missing.
+    pub(crate) fn maps_private(&mut self, ino: Ino) -> Vec<u32> {
+        let pi = match &self.pinos {
+            Some(v) => v.clone(),
+            None => {
+                let mut v: Vec<(Ino, u32)> = Vec::new();
+                for (id, mm) in self.mms.iter() {
+                    v.extend(mm.vmas().iter().filter(|v| v.ino != 0 && !v.shared()).map(|v| (v.ino, id)));
+                }
+                v.sort_unstable();
+                v.dedup();
+                self.pinos.insert(v.into()).clone()
+            }
+        };
+        let i = pi.partition_point(|p| p.0 < ino);
+        pi[i..].iter().take_while(|p| p.0 == ino).map(|p| p.1).collect()
     }
     /// File contents changed: whoever maps them executable must see new code.
     pub fn code_changed(&mut self, ino: Ino) {
@@ -1979,6 +1999,7 @@ mod plain_collections {
         ("Machine.stdin", "one per program the host starts"),
         ("Machine.host_ttys", "one per program the host starts"),
         ("Machine.xinos", "made from the mappings: at most one per mapping"),
+        ("Machine.pinos", "made from the mappings: at most one per mapping"),
         ("Machine.out", "256 KiB, then the machine waits for the host"),
         ("Machine.queries", "at most 256 of 512 bytes"),
         ("Machine.drawn", "only while the host watches: a sixteenth of the machine's size at most"),

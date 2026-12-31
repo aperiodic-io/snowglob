@@ -66,6 +66,19 @@ static void regrow(void) {
     assert(!munmap((void *)p, 2 * 4096) && !close(f));
     close(go[0]), close(go[1]), close(back[0]), close(back[1]);
 }
+// A file mapped after another one was cut, with nothing unmapped in between: its copy past the end goes all the same.
+static void mapped_after_a_cut(void) {
+    int f = memfd_create("h", 0), g = memfd_create("i", 0);
+    assert(f >= 0 && g >= 0 && !ftruncate(f, 2 * 4096) && !ftruncate(g, 2 * 4096));
+    volatile char *p = mmap(0, 2 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, f, 0);
+    assert(p != MAP_FAILED && !ftruncate(f, 4096));
+    volatile char *q = mmap(0, 2 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, g, 0);
+    assert(q != MAP_FAILED);
+    q[4096] = 'M';
+    assert(!ftruncate(g, 4096) && !ftruncate(g, 2 * 4096));
+    printf("mapped after a cut: %d\n", q[4096]);
+    assert(!munmap((void *)p, 2 * 4096) && !munmap((void *)q, 2 * 4096) && !close(f) && !close(g));
+}
 // The child copies a page, the parent cuts the file below it, the child reads the page.
 static void after_fork(void) {
     int f = memfd_create("f", 0);
@@ -142,5 +155,6 @@ int main(void) {
     assert(!munmap((void *)p, 8192) && !close(f));
     after_fork();
     regrow();
+    mapped_after_a_cut();
     return 0;
 }

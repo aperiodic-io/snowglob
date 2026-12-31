@@ -55,8 +55,8 @@ impl K<'_> {
         self.touch(&hit);
         let shm: Vec<u32> = hit.iter().filter(|v| v.shm != 0).map(|v| v.shm - 1).collect();
         self.m.mms.get_mut(id).ok_or(Errno::ENOMEM)?.remove(s, e, &mut self.m.fs)?;
-        if self.m.xinos.is_some() {
-            self.m.xinos = None;
+        if self.m.xinos.is_some() || self.m.pinos.is_some() {
+            (self.m.xinos, self.m.pinos) = (None, None);
         }
         self.flush_range(s, e);
         self.m.recharge(id);
@@ -76,7 +76,8 @@ impl K<'_> {
     pub(crate) fn drop_copies_past(&mut self, ino: Ino, size: u64) {
         let first = size.div_ceil(PAGE);
         let here = self.proc().mm;
-        let ids: Vec<u32> = self.m.mms.iter().filter(|m| m.1.maps_ino(ino)).map(|m| m.0).collect();
+        // Not by every mapping of the machine: a cut of a file that nobody maps would cost that much.
+        let ids = self.m.maps_private(ino);
         for id in ids {
             let Some(mm) = self.m.mms.get(id) else { continue };
             // Page ranges past the end, of private mappings of the file that hold a copy there, and whether code may be in them.
@@ -126,6 +127,9 @@ impl K<'_> {
         let id = self.proc().mm;
         if v.prot & X != 0 {
             self.m.xinos = None;
+        }
+        if v.ino != 0 && !v.shared() {
+            self.m.pinos = None;
         }
         let mm = self.m.mms.get_mut(id).ok_or(Errno::ENOMEM)?;
         mm.insert(v, &mut self.m.fs)?;
