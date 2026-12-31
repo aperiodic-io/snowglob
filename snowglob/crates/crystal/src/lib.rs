@@ -74,7 +74,8 @@ pub struct Drawn {
 /// 4: large reads and writes go in steps and may be longer than 128 MiB.
 /// 5: files in memory are part of the memory limit, /dev/shm is a file system of its own, other inode numbers.
 /// 6: one kernel for both engines, and what the second and third train of repairs changed for guests.
-pub const GUEST_VERSION: u32 = 6;
+/// 7: F_SETOWN_EX and F_GETOWN_EX, and the floor of oom_score_adj.
+pub const GUEST_VERSION: u32 = 7;
 
 pub type Pid = u32;
 pub type ConnId = u64;

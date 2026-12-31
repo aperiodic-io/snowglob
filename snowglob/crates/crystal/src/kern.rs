@@ -45,6 +45,9 @@ pub use cost::*;
 pub const PAGE_COST: u64 = 32;
 /// Machine-wide bound on open file descriptions, pipes and sockets.
 pub const MAX_FILES: usize = 16384;
+/// The numbers that one call names and may wait with; no call that waits names more than a few. What a sendmsg passes on is
+/// not among them (`Task::sending`).
+pub(crate) const MAX_HELD_FDS: usize = 4;
 /// What each process has for nothing: tables and lists beyond these are memory of the machine.
 pub(crate) const FREE_FDS: usize = 1024;
 pub(crate) const FREE_GROUPS: usize = 64;
@@ -324,6 +327,8 @@ pub struct K<'a> {
     pub masked: bool,
     /// The host's CPU that runs this.
     pub vcpu: usize,
+    /// Descriptors and files this turn resolved; they are held if the call waits or gives up the lock.
+    pub resolved: std::cell::RefCell<Vec<(u64, u32)>>,
 }
 
 /// Controls of the tests. PK_LOSTWAKE=N: every Nth time that somebody waits on a socket and is to be woken, nobody is. PK_LOSTCHILD=N: from
@@ -561,7 +566,7 @@ impl Machine {
         if ino != 0 {
             self.fs.incref(ino);
         }
-        Ok(self.files.insert(File { refs: 1, flags, pos: 0, ino, m: NO_MOUNT, kind, owner: 0, sig: 0, own: None }))
+        Ok(self.files.insert(File { refs: 1, flags, pos: 0, ino, m: NO_MOUNT, kind, owner: 0, owner_kind: 0, sig: 0, own: None }))
     }
     pub fn hold_file(&mut self, id: u32) {
         if let Some(f) = self.files.get_mut(id) {
@@ -700,21 +705,14 @@ impl Machine {
     }
 
     // ---- processes ----
-    /// `None`: all are taken. A guest can bring that about with descriptors of processes that have ended.
+    /// `None`: all are taken.
     pub fn new_pid(&mut self) -> Option<u32> {
-        let held: std::collections::BTreeSet<u32> = match self.pidns.len() > 1 {
-            true => self.files.iter().filter_map(|f| if let FileKind::Pidfd(p) = f.1.kind { Some(p) } else { None }).collect(),
-            false => Default::default(),
-        };
         for _ in 0..32768 {
             let p = self.next_pid;
             self.next_pid = if p >= 32767 { 300 } else { p + 1 };
             if !self.pid_in_use(p) {
-                // Neither a number in another namespace nor a pidfd may lead to the new process.
+                // A number in another namespace may not lead to the new process. (Nor a pidfd: see `forget_reaped`.)
                 if self.pidns.len() > 1 {
-                    if held.contains(&p) {
-                        continue;
-                    }
                     for n in self.pidns.iter().map(|n| n.0).collect::<Vec<_>>() {
                         if self.pidns.get(n).is_some_and(|n| n.map.iter().any(|e| e.1 == p)) {
                             if let Some(n) = self.pidns.get_mut(n) {
@@ -766,6 +764,7 @@ impl Machine {
                 (p.left, p.nice) = (Some(creds), nice);
             }
         }
+        self.release_files(tid);
         let gone = self.tasks.remove(tid);
         self.forget_waits(|t| t == tid);
         self.futexes.retain(|w| w.tid != tid);
@@ -1003,8 +1002,24 @@ impl Machine {
         self.send_sig(ppid, None, SigInfo { sig, code, pid, uid, val: val as u64 });
         self.wake(Chan::Child(ppid));
     }
+    /// A pidfd, or a folder of /proc opened for a process, stays that of this process: once it has been reaped they lead nowhere,
+    /// whoever gets its number. `gone` says of which numbers that is so.
+    pub(crate) fn forget_reaped(&mut self, gone: impl Fn(&Machine, u32) -> bool) {
+        let stale: Vec<u32> = self
+            .files
+            .iter()
+            .filter(|(_, f)| matches!(f.kind, FileKind::Pidfd(p) | FileKind::ProcDir(P::Pid(p)) if p & REAPED == 0 && gone(self, p)))
+            .map(|f| f.0)
+            .collect();
+        for id in stale {
+            if let Some(File { kind: FileKind::Pidfd(p) | FileKind::ProcDir(P::Pid(p)), .. }) = self.files.get_mut(id) {
+                *p |= REAPED;
+            }
+        }
+    }
     pub fn reap_proc(&mut self, pid: Pid) {
         if let Some(p) = self.procs.remove(pid) {
+            self.forget_reaped(|_, p| p == pid);
             if p.left.as_ref().is_some_and(|c| c.cred().groups.len() > FREE_GROUPS) || p.texts().iter().any(|t| text_bytes(t) > 0) {
                 self.count_tables();
             }
@@ -1199,9 +1214,40 @@ impl K<'_> {
     }
 }
 
+impl Machine {
+    /// The call of this thread lets go of the files it holds.
+    pub(crate) fn release_files(&mut self, tid: u32) {
+        let Some(t) = self.tasks.get_mut(tid) else { return };
+        let (held, sending) = (std::mem::take(&mut t.held), t.sending.take());
+        self.drop_files(held.into_iter().map(|(_, file)| file).chain(sending.into_iter().flat_map(|s| s.files)));
+    }
+    /// A process stops. On Linux that ends the sleeps of its threads, and they begin their calls again when it goes on: they
+    /// let go of their files now, and look their numbers up afresh then. A call that has done a part keeps what it has.
+    pub(crate) fn stop_calls(&mut self, pid: Pid) {
+        for tid in self.procs.get(pid).map_or(vec![], |p| p.threads.clone()) {
+            if self.tasks.get(tid).is_some_and(|t| t.done == 0 && (!t.held.is_empty() || t.sending.is_some())) {
+                self.release_files(tid);
+                // Its wait was for the old file.
+                self.make_ready(tid);
+            }
+        }
+    }
+}
+
 impl<'a> K<'a> {
     pub fn new(m: &'a mut Machine, cpu: Hands<'a>, regs: &'a mut Box<snowglob_flurry::Regs>) -> K<'a> {
-        K { regs, m, cpu, chans: Vec::new(), until: None, done: 0, resumed: false, masked: false, vcpu: 0 }
+        K {
+            regs,
+            m,
+            cpu,
+            chans: Vec::new(),
+            until: None,
+            done: 0,
+            resumed: false,
+            masked: false,
+            vcpu: 0,
+            resolved: std::cell::RefCell::new(Vec::new()),
+        }
     }
 }
 
@@ -1331,6 +1377,23 @@ impl K<'_> {
         self.chans.push(c);
         BLOCK
     }
+    fn keep_resolved(&mut self) {
+        let resolved = std::mem::take(&mut *self.resolved.borrow_mut());
+        let tid = self.m.cur;
+        for (fd, file) in resolved {
+            if self.m.tasks.get(tid).is_none_or(|t| t.held.len() >= MAX_HELD_FDS || t.held.iter().any(|&(at, _)| at == fd)) {
+                continue;
+            }
+            self.m.hold_file(file);
+            if let Some(t) = self.m.tasks.get_mut(tid) {
+                t.held.push((fd, file));
+            }
+        }
+    }
+    pub(crate) fn release_held(&mut self) {
+        self.resolved.borrow_mut().clear();
+        self.m.release_files(self.m.cur);
+    }
     /// Is there room to note what this call waits for? A thread that waits for a few things always may.
     fn may_wait(&self) -> bool {
         let held = wait_bytes(self.m.waiters.capacity());
@@ -1338,6 +1401,7 @@ impl K<'_> {
     }
     fn block(&mut self) {
         let tid = self.m.cur;
+        self.keep_resolved();
         let (until, done) = (self.until, self.done);
         self.chans.sort_unstable_by_key(|c| match *c {
             Chan::PipeR(i) => (0, i),
@@ -1639,10 +1703,12 @@ impl K<'_> {
         self.cpu.icount += SYS_COST;
         self.resumed = resumed;
         self.chans.clear();
+        self.resolved.borrow_mut().clear();
         if resumed {
             let t = self.task();
             (self.until, self.done) = (t.until, t.done);
         } else {
+            self.release_held();
             (self.until, self.done) = (None, 0);
             self.m.syscalls += 1;
         }
@@ -1698,8 +1764,12 @@ impl K<'_> {
                 self.m.tell_event(tid);
                 return;
             }
-            Err(DONE) => return self.call_ends(),
+            Err(DONE) => {
+                self.release_held();
+                return self.call_ends();
+            }
             Err(MORE) => {
+                self.keep_resolved();
                 let (until, done) = (self.until, self.done);
                 let t = self.task_mut();
                 (t.in_sys, t.until, t.done) = (true, until, done);
@@ -1732,6 +1802,7 @@ impl K<'_> {
             t.check |= t.done & BUSY != 0;
             t.done = 0;
         }
+        self.release_held();
         self.call_ends();
     }
     #[inline]
@@ -1827,6 +1898,8 @@ mod plain_collections {
         ("Trouble.data", "weighed with its queue (queues.rs)"),
         ("Cork.data", "weighed with its queue (queues.rs)"),
         ("Proc.fds", "charged: the weight of its process"),
+        ("Task.held", "at most MAX_HELD_FDS, four"),
+        ("Sending.files", "at most SCM_MAX, one list per thread that waits"),
         ("Cred.groups", "charged by count_tables, a list that several share once"),
         ("Mm.vmas", "charged: list_frames in Mm::cost"),
         ("Pending.q", "a share of the machine for signals and timers (K2)"),

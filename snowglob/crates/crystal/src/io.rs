@@ -195,13 +195,18 @@ impl K<'_> {
         match f.kind {
             FileKind::Reg => {
                 // Without `at`, each step starts where the file stands: nothing is read twice, whoever else reads.
-                let (ino, pos) = (f.ino, at.map_or(f.pos, |a| a + did));
+                let (ino, pos, m) = (f.ino, at.map_or(f.pos, |a| a.saturating_add(did)), f.m);
+                let quiet = f.flags & crate::vfs::O_NOATIME != 0;
                 if pos.checked_add((iov.len() - did as usize) as u64).is_none_or(|e| e > i64::MAX as u64) {
                     return Err(Errno::EINVAL);
                 }
                 let n = self.read_reg(ino, iov, pos)?;
                 if n > 0 {
                     self.m.note(ino, crate::inotify::ACCESS);
+                }
+                // A read that finds nothing, at the end or of an empty file, is an access too; one that asks for nothing is none.
+                if len > 0 && !quiet {
+                    self.update_atime(ino, m);
                 }
                 if at.is_none() && n > 0 {
                     if let Some(f) = self.m.files.get_mut(id) {
@@ -391,6 +396,31 @@ impl K<'_> {
         }
         self.cpu.icount += done >> COPY_SHIFT;
         Ok(done)
+    }
+    /// Atime of a file that was read, as the mount's flags say: never under `noatime` or through a read-only mount, not for a
+    /// directory under `nodiratime`, always under `strictatime`, and under `relatime` (the default)
+    /// only when atime is behind mtime or ctime or a day old. ctime does not move, as on Linux.
+    fn update_atime(&mut self, ino: Ino, m: u32) {
+        use crate::mount::{MS_NOATIME, MS_NODIRATIME, MS_RDONLY, MS_RELATIME, MS_STRICTATIME};
+        let flags = self.m.mnt_flags(m);
+        if flags & (MS_NOATIME | MS_RDONLY) != 0 {
+            return;
+        }
+        let Ok(s) = self.m.fs.stat(ino) else { return };
+        if flags & MS_NODIRATIME != 0 && s.kind == snowglob_fs::Kind::Dir {
+            return;
+        }
+        let now = self.wall() as i64;
+        if flags & MS_STRICTATIME == 0 {
+            // Relatime (also when no atime flag is set at all): only what is behind or a day old.
+            let relatime = flags & MS_RELATIME != 0 || flags & (MS_NOATIME | MS_STRICTATIME) == 0;
+            if relatime && s.atime > s.mtime && s.atime > s.ctime && now.saturating_sub(s.atime) < 24 * 60 * 60 * 1_000_000_000 {
+                return;
+            }
+        }
+        if s.atime != now {
+            let _ = self.fsw().touch_atime(ino);
+        }
     }
     /// Writing removes the file's set-id bits, unless the writer has CAP_FSETID in the first user
     /// namespace. A root of a user namespace of its own does not keep them, as Linux's capable() asks
@@ -1290,7 +1320,7 @@ impl K<'_> {
             let r = if fd < 0 {
                 0
             } else {
-                match self.fd(fd as u64) {
+                match self.fd_now(fd as u64) {
                     Ok(id) => {
                         waits.push((id, ev));
                         self.poll_file(id, 0, &mut walk).0 & (ev | ERR | HUP | NVAL)
@@ -1331,7 +1361,7 @@ impl K<'_> {
             self.poll_mask(p, sz)?;
         }
         let mut out = [vec![0u8; bytes], vec![0u8; bytes], vec![0u8; bytes]];
-        let mut ready = 0;
+        let mut ready = 0u64;
         let mut waits = Vec::new();
         let mut walk = Walk::default();
         for fd in 0..n {
@@ -1340,7 +1370,19 @@ impl K<'_> {
             if want == [false; 3] {
                 continue;
             }
-            let id = self.fd(fd as u64)?;
+            let id = match self.fd_now(fd as u64) {
+                Ok(id) => id,
+                Err(Errno::EBADF) if self.resumed => {
+                    for i in 0..3 {
+                        if want[i] {
+                            out[i][fd / 8] |= 1 << (fd % 8);
+                            ready = ready.saturating_add(1);
+                        }
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             let m = self.poll_file(id, 0, &mut walk).0;
             for (i, bits) in [RD | HUP | ERR, WR | ERR, PRI].into_iter().enumerate() {
                 if want[i] && m & bits != 0 {
@@ -1682,9 +1724,9 @@ impl K<'_> {
             5 | 36 => self.get_lock(id, arg, cmd == 36),
             6 | 7 => {
                 let pid = self.pid();
-                self.set_lock(id, arg, LockOwner::Proc(pid), cmd == 7)
+                self.set_lock(fd, id, arg, LockOwner::Proc(pid), cmd == 7)
             }
-            37 | 38 => self.set_lock(id, arg, LockOwner::File(id), cmd == 38),
+            37 | 38 => self.set_lock(fd, id, arg, LockOwner::File(id), cmd == 38),
             8 | 10 => {
                 let v = arg as i32;
                 if cmd == 10 && !(0..=64).contains(&v) || cmd == 8 && v == i32::MIN {
@@ -1698,12 +1740,51 @@ impl K<'_> {
                     return Err(Errno::ESRCH);
                 }
                 if let Some(f) = self.m.files.get_mut(id) {
-                    *(if cmd == 8 { &mut f.owner } else { &mut f.sig }) = v;
+                    if cmd == 8 {
+                        f.owner = v;
+                        f.owner_kind = if v < 0 { 2 } else { 1 };
+                    } else {
+                        f.sig = v;
+                    }
                 }
                 Ok(0)
             }
             9 => Ok(if f.owner < 0 { -(self.vp(f.owner.unsigned_abs()) as i64) } else { self.vp(f.owner as u32) as i64 } as u64),
             11 => Ok(f.sig as u64),
+            // F_SETOWN_EX and F_GETOWN_EX. The kinds are a thread (0), a process (1) and a group (2); a group's number is stored negated.
+            15 => {
+                let b: [u8; 8] = self.get_n(arg)?;
+                let kind = i32::from_le_bytes(b[0..4].try_into().unwrap());
+                let pid = i32::from_le_bytes(b[4..8].try_into().unwrap());
+                if !(0..=2).contains(&kind) {
+                    return Err(Errno::EINVAL);
+                }
+                if pid < 0 {
+                    return Err(Errno::ESRCH);
+                }
+                let v = if kind == 2 { (pid as i64).wrapping_neg() } else { pid as i64 } as i32;
+                let v = if v == i32::MIN { return Err(Errno::EINVAL) } else { self.rp_signed(v)? };
+                let there = v == 0
+                    || self.m.tasks.get(v.unsigned_abs()).is_some()
+                    || self.m.procs.iter().any(|(p, q)| if v > 0 { p == v as u32 } else { q.pgid == v.unsigned_abs() });
+                if !there {
+                    return Err(Errno::ESRCH);
+                }
+                if let Some(f) = self.m.files.get_mut(id) {
+                    f.owner = v;
+                    f.owner_kind = kind as u8;
+                }
+                Ok(0)
+            }
+            16 => {
+                let kind = i32::from(f.owner_kind);
+                let pid = if f.owner == 0 { 0 } else { self.vp(f.owner.unsigned_abs()) as i32 };
+                let mut b = [0u8; 8];
+                b[0..4].copy_from_slice(&kind.to_le_bytes());
+                b[4..8].copy_from_slice(&pid.to_le_bytes());
+                self.put(arg, &b)?;
+                Ok(0)
+            }
             // Seals are accepted but not enforced.
             1031 | 1032 => {
                 let FileKind::Pipe(p, ..) = f.kind else { return Err(Errno::EBADF) };
@@ -1795,7 +1876,7 @@ impl K<'_> {
         }
         Ok(0)
     }
-    fn set_lock(&mut self, id: u32, at: u64, owner: LockOwner, wait: bool) -> Res {
+    fn set_lock(&mut self, fd: u64, id: u32, at: u64, owner: LockOwner, wait: bool) -> Res {
         let (ty, s, e) = self.read_flock(id, at, matches!(owner, LockOwner::File(_)))?;
         let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
         match (ty, f.flags & O_ACCMODE) {
@@ -1803,7 +1884,13 @@ impl K<'_> {
             (0..=2, _) => {}
             _ => return Err(Errno::EINVAL),
         }
-        self.do_lock(f.ino, s, e, ty, owner, wait)
+        let ino = f.ino;
+        let r = self.do_lock(ino, s, e, ty, owner, wait);
+        if wait && ty != 2 && matches!(owner, LockOwner::Proc(_)) && self.resumed && r.is_ok() && self.fd_now(fd) != Ok(id) {
+            let _ = self.do_lock(ino, s, e, 2, owner, false);
+            return Err(Errno::EBADF);
+        }
+        r
     }
     fn do_lock(&mut self, ino: Ino, s: u64, e: u64, ty: i16, owner: LockOwner, wait: bool) -> Res {
         if ty != 2 {
