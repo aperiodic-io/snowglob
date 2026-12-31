@@ -605,7 +605,8 @@ impl Fs {
                 }
                 *m = PageMap::new();
                 i.pages = 0;
-            } else if size < i.size {
+            } else if size <= i.size {
+                // To the size it has too: pages past the end, reserved by `fallocate`, go, as on Linux.
                 moved.edge(m, size, size.next_multiple_of(PAGE))?;
                 drop_pages(i, m, size.div_ceil(PAGE)..MAX_PAGES, &mut moved);
             } else {
@@ -648,19 +649,32 @@ impl Fs {
         let end = off.checked_add(len).filter(|&e| e <= MAX_SIZE).ok_or(Errno::EFBIG)?;
         let first = off / PAGE;
         let last = end.div_ceil(PAGE);
+        // Of the pages in the range at most `there` exist: one that can't fit is refused before anyone looks at each page.
+        let i = self.node(ino)?;
+        let (size, there) = (i.stat.size, i.stat.pages);
+        if last - first > self.room(ino).saturating_add(there) {
+            return Err(Errno::ENOSPC);
+        }
         let missing = (first..last).filter(|&idx| !self.has_page(ino, idx)).count() as u64;
         if missing > self.room(ino) {
             return Err(Errno::ENOSPC);
         }
         let now = self.now;
         let mut added = 0u64;
+        // A hole below the end may be mapped, as the page of zeroes: whoever maps it has to look again, as in `write_raw`.
+        let mut filled = vec![];
         let mut unread = None;
         let Some(i) = self.inode_mut(ino) else { return Err(Errno::ENOENT) };
         let Body::File(m) = &mut i.body else { return Err(Errno::EINVAL) };
         for idx in first..last {
             if m.get(idx).is_none() {
                 match m.own_ptr(idx) {
-                    Ok(_) => added += 1,
+                    Ok(_) => {
+                        added += 1;
+                        if idx * PAGE < size {
+                            filled.push(idx);
+                        }
+                    }
                     Err(e) => {
                         unread = Some(e);
                         break;
@@ -673,6 +687,8 @@ impl Fs {
             (i.stat.mtime, i.stat.ctime) = (now, now);
         }
         self.charge(ino, added, 0);
+        self.epoch += filled.len() as u64;
+        filled.into_iter().for_each(|p| self.note_moved(ino, p));
         self.seen(unread.map_or(Ok(()), Err))
     }
     /// Run `f`, which reports which pages moved or vanished, and settle the accounts. After an error any may have moved.

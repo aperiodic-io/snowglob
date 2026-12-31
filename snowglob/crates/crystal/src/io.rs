@@ -166,12 +166,16 @@ impl K<'_> {
             FileKind::Reg => {
                 // Without `at`, each step starts where the file stands: nothing is read twice, whoever else reads.
                 let (ino, pos, m) = (f.ino, at.map_or(f.pos, |a| a.saturating_add(did)), f.m);
+                let quiet = f.flags & crate::vfs::O_NOATIME != 0;
                 if pos.checked_add((iov.len() - did as usize) as u64).is_none_or(|e| e > i64::MAX as u64) {
                     return Err(Errno::EINVAL);
                 }
                 let n = self.read_reg(ino, iov, pos)?;
                 if n > 0 {
                     self.m.note(ino, crate::inotify::ACCESS);
+                }
+                // A read that finds nothing, at the end or of an empty file, is an access too; one that asks for nothing is none.
+                if len > 0 && !quiet {
                     self.update_atime(ino, m);
                 }
                 if at.is_none() && n > 0 {
@@ -363,13 +367,13 @@ impl K<'_> {
         self.cpu.icount += done >> COPY_SHIFT;
         Ok(done)
     }
-    /// Atime of a file that was read, as the mount's flags say: never under `noatime`, not for a
+    /// Atime of a file that was read, as the mount's flags say: never under `noatime` or through a read-only mount, not for a
     /// directory under `nodiratime`, always under `strictatime`, and under `relatime` (the default)
     /// only when atime is behind mtime or ctime or a day old. ctime does not move, as on Linux.
     fn update_atime(&mut self, ino: Ino, m: u32) {
-        use crate::mount::{MS_NOATIME, MS_NODIRATIME, MS_RELATIME, MS_STRICTATIME};
+        use crate::mount::{MS_NOATIME, MS_NODIRATIME, MS_RDONLY, MS_RELATIME, MS_STRICTATIME};
         let flags = self.m.mnt_flags(m);
-        if flags & MS_NOATIME != 0 {
+        if flags & (MS_NOATIME | MS_RDONLY) != 0 {
             return;
         }
         let Ok(s) = self.m.fs.stat(ino) else { return };

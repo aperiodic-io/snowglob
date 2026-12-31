@@ -454,6 +454,31 @@ fn statx_gives_the_mount_id() {
 fn fallocate_reserves_blocks() {
     against_linux("fallocate_blocks")
 }
+/// atime stays with `O_NOATIME` and on read-only and `noatime` mounts, and moves on a read that gets nothing.
+#[test]
+fn atime_moves_only_where_linux_moves_it() {
+    against_linux("atime_flags")
+}
+/// Pipes, sockets and memfds are on no mount of the guest, and get no mount id of one.
+#[test]
+fn statx_gives_no_mount_id_that_is_not_the_files() {
+    against_linux("statx_no_mnt")
+}
+/// A mapped hole that `fallocate` fills shows what is written there later.
+#[test]
+fn a_mapping_sees_what_is_written_after_fallocate() {
+    against_linux("fallocate_mapped")
+}
+/// `fallocate` keeps to `RLIMIT_FSIZE`, and blocks past the end can be given back.
+#[test]
+fn fallocate_keeps_to_the_limit_and_gives_back() {
+    against_linux("fallocate_limits")
+}
+/// A reservation beyond the room is refused before its pages are looked at.
+#[test]
+fn a_reservation_beyond_the_room_is_refused_at_once() {
+    against_linux("fallocate_refuses")
+}
 /// The options about how the kernel counts time are answered, as Linux answers them.
 #[test]
 fn the_options_about_time_are_answered() {
