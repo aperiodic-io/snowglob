@@ -1517,25 +1517,93 @@ impl K<'_> {
                 self.set_lock(id, arg, LockOwner::Proc(pid), cmd == 7)
             }
             37 | 38 => self.set_lock(id, arg, LockOwner::File(id), cmd == 38),
-            8 | 10 => {
+            8 => {
                 let v = arg as i32;
-                if cmd == 10 && !(0..=64).contains(&v) || cmd == 8 && v == i32::MIN {
+                if v == i32::MIN {
                     return Err(Errno::EINVAL);
                 }
-                let v = if cmd == 8 { self.rp_signed(v)? } else { v };
+                let v = self.rp_signed(v)?;
                 let there = v == 0
                     || self.m.tasks.get(v.unsigned_abs()).is_some()
                     || self.m.procs.iter().any(|(p, q)| if v > 0 { p == v as u32 } else { q.pgid == v.unsigned_abs() });
-                if cmd == 8 && !there {
+                if !there {
                     return Err(Errno::ESRCH);
                 }
+                let owner = if v > 0 {
+                    FileOwner { kind: F_OWNER_PID, pid: v as u32 }
+                } else if v < 0 {
+                    FileOwner { kind: F_OWNER_PGRP, pid: v.unsigned_abs() }
+                } else {
+                    FileOwner::default()
+                };
                 if let Some(f) = self.m.files.get_mut(id) {
-                    *(if cmd == 8 { &mut f.owner } else { &mut f.sig }) = v;
+                    f.owner = owner;
                 }
                 Ok(0)
             }
-            9 => Ok(if f.owner < 0 { -(self.vp(f.owner.unsigned_abs()) as i64) } else { self.vp(f.owner as u32) as i64 } as u64),
+            10 => {
+                let v = arg as i32;
+                if !(0..=64).contains(&v) {
+                    return Err(Errno::EINVAL);
+                }
+                if let Some(f) = self.m.files.get_mut(id) {
+                    f.sig = v;
+                }
+                Ok(0)
+            }
+            9 => {
+                let o = f.owner;
+                let v = match o.kind {
+                    F_OWNER_PGRP => -(self.vp(o.pid) as i64),
+                    _ => self.vp(o.pid) as i64,
+                };
+                Ok(v as u64)
+            }
             11 => Ok(f.sig as u64),
+            15 => {
+                let b: [u8; 8] = self.get_n(arg)?;
+                let kind = i32::from_le_bytes(b[0..4].try_into().unwrap());
+                let pid = i32::from_le_bytes(b[4..8].try_into().unwrap());
+                let kind = match kind {
+                    1 => F_OWNER_TID,
+                    2 => F_OWNER_PID,
+                    3 => F_OWNER_PGRP,
+                    _ => return Err(Errno::EINVAL),
+                };
+                if pid < 0 {
+                    return Err(Errno::EINVAL);
+                }
+                let real = if pid == 0 { 0 } else { self.rp(pid as u32)? };
+                let there = real == 0
+                    || match kind {
+                        F_OWNER_TID => self.m.tasks.get(real).is_some(),
+                        F_OWNER_PID => self.m.procs.iter().any(|(p, _)| p == real),
+                        F_OWNER_PGRP => self.m.procs.iter().any(|(_, q)| q.pgid == real),
+                        _ => false,
+                    };
+                if !there {
+                    return Err(Errno::ESRCH);
+                }
+                if let Some(f) = self.m.files.get_mut(id) {
+                    f.owner = FileOwner { kind, pid: real };
+                }
+                Ok(0)
+            }
+            16 => {
+                let o = f.owner;
+                let kind = match o.kind {
+                    F_OWNER_TID => 1i32,
+                    F_OWNER_PID => 2i32,
+                    F_OWNER_PGRP => 3i32,
+                    _ => return Err(Errno::EINVAL),
+                };
+                let pid = if o.pid == 0 { 0 } else { self.vp(o.pid) as i32 };
+                let mut b = [0u8; 8];
+                b[0..4].copy_from_slice(&kind.to_le_bytes());
+                b[4..8].copy_from_slice(&pid.to_le_bytes());
+                self.put(arg, &b)?;
+                Ok(0)
+            }
             // Seals are accepted but not enforced.
             1031 | 1032 => {
                 let FileKind::Pipe(p, ..) = f.kind else { return Err(Errno::EBADF) };

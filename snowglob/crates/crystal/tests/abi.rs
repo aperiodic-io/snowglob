@@ -111,7 +111,6 @@ fn leftovers2() {
 }
 /// F_SETOWN_EX and F_GETOWN_EX, and so glibc's F_GETOWN, which asks with the latter. Found by running snowglob's tests in snowglob.
 #[test]
-#[ignore = "known issue: docs/KNOWN_ISSUES.md, F_SETOWN_EX and F_GETOWN_EX are refused"]
 fn the_owner_of_a_file_is_asked_and_set_with_ex() {
     against_linux("ownex")
 }

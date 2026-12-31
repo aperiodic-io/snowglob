@@ -323,6 +323,8 @@ pub struct Proc {
     pub tty: Option<u32>,
     pub did_exec: bool,
     pub oom_adj: i32,
+    /// The floor below which a process without `CAP_SYS_RESOURCE` can't lower `oom_adj`; set by a process with the right.
+    pub oom_adj_min: i32,
     /// /proc/PID/coredump_filter.
     pub core_filter: u32,
     /// Who logged in, for /proc/PID/loginuid; -1 for nobody. Children inherit it.
@@ -347,7 +349,7 @@ impl Proc {
 }
 codec!(struct Proc { pid, ppid, pgid, sid, mm, threads, fds, fd_hint, fsc, ns, persona, left,
     actions, pending, rlimits, exe, exe_m, exe_path, cmdline, environ, auxv, itimer, cpu_timers, nice, sem_undo, lock_on, timers, stopped, report, exit, exit_sig, pdeathsig,
-    spawned, tty, did_exec, oom_adj, core_filter, loginuid, dumpable, subreaper, started, cpu, child_cpu, count, child_count });
+    spawned, tty, did_exec, oom_adj, oom_adj_min, core_filter, loginuid, dumpable, subreaper, started, cpu, child_cpu, count, child_count });
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum FileKind {
@@ -400,6 +402,26 @@ pub const NO_MOUNT: u32 = u32::MAX;
 /// the memfd is run (the program a runtime wrote into it); one opened again through /proc does.
 pub const MEMFD_OWN: u32 = 1 << 30;
 
+/// The kinds of owner `F_SETOWN_EX` takes, as Linux numbers them.
+pub const F_OWNER_TID: u8 = 1;
+pub const F_OWNER_PID: u8 = 2;
+pub const F_OWNER_PGRP: u8 = 3;
+
+/// Who gets SIGIO for a file: the kind of owner and the number, as the kernel sees it. A file that nobody set says
+/// `F_OWNER_TID` with 0, as on Linux.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FileOwner {
+    pub kind: u8,
+    pub pid: u32,
+}
+codec!(struct FileOwner { kind, pid });
+
+impl Default for FileOwner {
+    fn default() -> Self {
+        FileOwner { kind: F_OWNER_TID, pid: 0 }
+    }
+}
+
 /// Open file description.
 #[derive(Clone)]
 pub struct File {
@@ -411,8 +433,8 @@ pub struct File {
     /// The mount it was opened through, or `NO_MOUNT`.
     pub m: u32,
     pub kind: FileKind,
-    /// F_SETOWN / F_SETSIG.
-    pub owner: i32,
+    /// F_SETOWN / F_SETOWN_EX / F_SETSIG.
+    pub owner: FileOwner,
     pub sig: i32,
     /// Owner, group and mode of a pipe or socket: its maker's until somebody sets them. Each end has its own.
     pub own: Option<(u32, u32, u32)>,
@@ -718,7 +740,7 @@ mod memfd_own {
     /// Stored without its mark, and a stored file that has it is refused: no version writes one.
     #[test]
     fn the_mark_of_a_memfd_is_not_stored() {
-        let f = File { refs: 1, flags: 2 | MEMFD_OWN, pos: 0, ino: 5, m: NO_MOUNT, kind: FileKind::Reg, owner: 0, sig: 0, own: None };
+        let f = File { refs: 1, flags: 2 | MEMFD_OWN, pos: 0, ino: 5, m: NO_MOUNT, kind: FileKind::Reg, owner: FileOwner::default(), sig: 0, own: None };
         let plain = enc(&f);
         assert_eq!(dec(&plain).expect("refused").flags, 2);
         let head = [enc(&f.refs), enc(&2u32)].concat();
