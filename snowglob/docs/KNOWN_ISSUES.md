@@ -54,6 +54,9 @@ threads is refused with `EINVAL`: they belong to a process here.
 * `RLIMIT_MSGQUEUE` is counted for each real user, not also for the users that made its user namespace.
 * Messages take of the quarter of the machine that all queues share, 640 bytes each and their data: `mq_send` gets `ENOMEM` there, also
   where the queue has room.
+* The cookie of `SIGEV_THREAD` takes room in the netlink socket when it is sent, not when `mq_notify` registers it as on Linux: when that
+  quarter is used up and the socket already holds a message, the cookie is dropped and the thread is not started. Linux makes
+  `mq_notify` wait instead while the socket's receive buffer is full.
 
 ## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
 
