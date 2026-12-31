@@ -488,7 +488,9 @@ impl snowglob_flurry::util::Codec for File {
     }
 }
 fn held(f: &File) -> bool {
-    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && f.owner_kind <= 2
+    // The mark only as `memfd_create` makes it: on a regular file open for reading and writing.
+    let mark = f.flags & MEMFD_OWN == 0 || matches!(f.kind, FileKind::Reg) && f.flags & 3 == 2;
+    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && mark && f.owner_kind <= 2
 }
 
 #[derive(Clone, Default)]
@@ -807,5 +809,27 @@ mod memfd_own {
         assert_eq!(back.flags, 2 | MEMFD_OWN, "the mark survives a store");
         let plain = File { flags: 2, ..f };
         assert_eq!(dec(&enc(&plain)).expect("accepted").flags, 2, "without the mark, too");
+    }
+    /// Only `memfd_create` makes the mark, on a regular file open for reading and writing; a stored mark anywhere else is damage, and
+    /// would let a writer's file be run.
+    #[test]
+    fn a_mark_no_memfd_has_is_refused() {
+        let f = File {
+            refs: 1,
+            flags: 2 | MEMFD_OWN,
+            pos: 0,
+            ino: 5,
+            m: NO_MOUNT,
+            kind: FileKind::Reg,
+            owner: 0,
+            owner_kind: 0,
+            sig: 0,
+            own: None,
+        };
+        assert!(dec(&enc(&File { flags: 1 | MEMFD_OWN, ..f.clone() })).is_none(), "on a file open for writing only");
+        assert!(dec(&enc(&File { flags: MEMFD_OWN, ..f.clone() })).is_none(), "on a file open for reading only");
+        assert!(dec(&enc(&File { kind: FileKind::Dir, ..f.clone() })).is_none(), "on a directory");
+        assert!(dec(&enc(&File { flags: 1, ..f.clone() })).is_some(), "the control: the same without the mark");
+        assert!(dec(&enc(&File { flags: 2 | MEMFD_OWN | 0o2000, ..f })).is_some(), "the control: a memfd set to append");
     }
 }
