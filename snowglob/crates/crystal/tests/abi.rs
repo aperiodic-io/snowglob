@@ -205,6 +205,11 @@ fn fd_pipe_read_wakes_on_the_old_file() {
 fn fd_exit_releases_a_sleepers_files() {
     against_linux("fdexit")
 }
+/// A send that waits for room in a queue, and a connect that waits for a listener, go on with the socket they began with.
+#[test]
+fn fd_unix_send_and_connect_keep_their_socket() {
+    against_linux("fdsockq")
+}
 /// A sendmsg that waits for room sends the files that its control message named when it began, as Linux.
 #[test]
 fn fd_sendmsg_reads_its_control_message_once() {
@@ -1879,6 +1884,24 @@ fn sender_wakes() {
     against_linux("sender_wakes")
 }
 #[test]
+fn room_in_a_queue_wakes_other_senders() {
+    // `net.unix.max_dgram_qlen` is 10 in the kernel and here, but systemd sets 512 (GitHub's runners): there 11 messages fill nothing.
+    let room = |how: &str, end: &str, after: &str| format!("{how}: queued 11, before {end}, after one read {after} 0");
+    let new_old = [("sendto", "1 back"), ("poll", "1 back"), ("epoll", "1 asleep")]
+        .map(|(how, end)| (room(how, end, "asleep"), room(how, "0 asleep", "back")));
+    against_linux_but("queue_room", &new_old.each_ref().map(|(new, old)| (new.as_str(), old.as_str())))
+}
+/// A send that is refused for the partner's full queue is news for who waits for room of the socket since before it had that partner.
+#[test]
+fn a_refused_send_wakes_who_waited_before_the_socket_had_a_partner() {
+    against_linux("lostroom")
+}
+/// A send that is refused is news of the sender's own buffer, not of its queue: who waits for room there sleeps on.
+#[test]
+fn a_refused_send_leaves_who_waits_for_the_refused_sockets_queue_asleep() {
+    against_linux("refused_asleep")
+}
+#[test]
 fn maps_text() {
     against_linux("maps_text")
 }
@@ -2076,7 +2099,7 @@ fn mqzero() {
 /// The files that a sleeping call holds, and those it is about to send, go into a saved machine and come out of it.
 #[test]
 fn fd_saved_asleep_with_files_in_hand() {
-    for name in ["fdscm", "fdscmgrow", "fdstop", "fdreused", "fdmq"] {
+    for name in ["fdscm", "fdscmgrow", "fdstop", "fdreused", "fdsockq", "fdmq"] {
         let Some(bin) = build(name) else { return };
         // A name of its own: the other tests of these programs keep Linux's output in files named after the program.
         let own = bin.with_file_name(format!("snowglob-saved-{name}-{}", std::process::id()));

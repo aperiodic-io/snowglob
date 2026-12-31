@@ -342,7 +342,7 @@ fn forgets(c: Chan) -> bool {
     let [socket, child] =
         *N.get_or_init(|| [read(snowglob_flurry::mem::switch("PK_LOSTWAKE")), read(snowglob_flurry::mem::switch("PK_LOSTCHILD"))]);
     match c {
-        Chan::SockR(_) | Chan::SockW(_) if socket != 0 => AT.fetch_add(1, Relaxed).is_multiple_of(socket),
+        Chan::SockR(_) | Chan::SockW(_) | Chan::SockQ(_) if socket != 0 => AT.fetch_add(1, Relaxed).is_multiple_of(socket),
         Chan::Child(_) if child != 0 => AT.fetch_add(1, Relaxed) >= child,
         _ => false,
     }
@@ -436,7 +436,18 @@ impl Machine {
         }
     }
     pub fn wake(&mut self, c: Chan) {
-        if matches!(c, Chan::SockR(_) | Chan::SockW(_) | Chan::Child(_)) && self.waiters.iter().any(|w| w.0 == c) && forgets(c) {
+        // What stirs a socket concerns those who wait for its queue, too.
+        if let Chan::SockW(i) = c {
+            self.wake(Chan::SockQ(i));
+        }
+        self.wake_only(c);
+    }
+    /// `wake` for these waiters alone: news of a socket's own send buffer is none for who waits for room in its queue.
+    pub fn wake_only(&mut self, c: Chan) {
+        if matches!(c, Chan::SockR(_) | Chan::SockW(_) | Chan::SockQ(_) | Chan::Child(_))
+            && self.waiters.iter().any(|w| w.0 == c)
+            && forgets(c)
+        {
             return;
         }
         // Those who waited for it, the first first, and their other waits in one pass: a thread can wait for every file of
@@ -1419,6 +1430,7 @@ impl K<'_> {
             Chan::PipeW(i) => (1, i),
             Chan::SockR(i) => (2, i),
             Chan::SockW(i) => (3, i),
+            Chan::SockQ(i) => (20, i),
             Chan::Event(i) => (4, i),
             Chan::Timer(i) => (5, i),
             Chan::TtyR(i) => (6, i),
