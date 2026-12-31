@@ -21,11 +21,14 @@ an `epoll` set in a set in a set was refused with `ELOOP` one level before Linux
 (`GetdentsTest/*.PartialBuffer`); `/proc/sys/fs/nr_open` could not be written (`EROFS`, `RlimitTest.DupLimitedByNROpenSysctl`).
 `rangetypes` and `multirangetypes` of `postgres-regress` came from the setup (`random_page_cost`, see `tests/upstream/README.md`).
 
-* **Refused with `ENOSYS`:**
-  * `clone3`: glibc falls back to `clone`, but the 11 `CloneTest.Clone3*` cases of `gvisor-abi` `fork` and kselftest's `pidfd_wait` call it
-    directly.
 * **Refused otherwise:**
-  * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`.
+  * `clone3` with `set_tid` (a child with a chosen number): `EINVAL`.
+  * `clone3` with `CLONE_INTO_CGROUP` (a child born in a given cgroup): `EINVAL`, also where the descriptor is bad and Linux says
+    `EBADF`.
+  * `clone` and `clone3` with `CLONE_PIDFD` and `CLONE_THREAD` (a pidfd of a thread, Linux 6.9): `EINVAL`, as older kernels say.
+  * `CLONE_PARENT` from the machine's own process 1 is allowed, where Linux refuses it to an init (`EINVAL`).
+  * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`. Basic `CLONE_PARENT` works (test `clone3_and_clone_parent` in
+    `crates/crystal/tests/abi.rs`); what the upstream cases ask for beyond it is not yet identified.
   * `chdir` into `/proc/self/fd/N/..` or `/proc/self/fd/N/../..`, where `N` is a deleted directory whose parent was deleted
     too, gives `ENOENT`, where Linux goes there: `UnlinkTest.ChdirProcSelfFdParentDeleted`. Without the `..`, and with the
     parent still there, the answers are Linux's.
