@@ -79,25 +79,11 @@ Also refused for want of them: the walls of `crates/dome` (its unit tests), the 
 starts a machine (`crates/base-server`, `crystal` but its unit tests, `scene`, `pk`, `flurry`). Reproduce: in a machine with snowglob's
 build, `target/debug/snowglob check`.
 
-## `commits_at_the_same_time_share_flushes` fails on tmpfs (29 December 2026, main 0bf8889, open)
-
-`crates/storage/tests/tree.rs` asks that 800 commits of 16 threads need fewer than 400 flushes. Where a flush costs nothing nobody waits
-for another, and it fails: in 2 of 3 runs on Linux with `TMPDIR` on `/dev/shm` (405 and 421 flushes), and in a snowglob machine, whose
-`fsync` returns at once: what it asks for is stored within a second, and not waited for (478). On a disk it passes. Reproduce:
-`TMPDIR=/dev/shm/x cargo test -p snowglob-storage --test tree commits_at_the_same_time_share_flushes`, a few times.
-
 ## `check.sh fast` fails at clippy on toolchains newer than the pinned one (27 December 2026, fc97ac4)
 
 Only on toolchains newer than the pinned one (packaging/toolchain, 1.97.0): with 1.97.0 the step `clippy` passes on fc97ac4 and on
 d87413a. With rustc 1.100.1 it finds 20 places, new lints of that version (`clippy::chunks_exact_to_as_chunks`, `deprecated` for
 `fetch_update`). Reproduce: `RUSTUP_TOOLCHAIN=$(cat packaging/toolchain) scripts/check.sh fast --only clippy`.
-
-## Clippy with the feature `tape` or `model` fails in `staged.rs` (29 December 2026, main aa16a7d6)
-
-`check.sh` runs clippy without these features, so nothing gates on it. With either, the store's own tests don't pass `-D warnings`:
-`crates/storage/src/staged.rs:400`, "struct `Free` is never constructed" (dead code under those features). The test programs pass,
-`tests/power.rs` among them. Reproduce, from `snowglob/`, with the pinned toolchain:
-`cargo clippy --release -p snowglob-storage --features tape --lib --tests -- -D warnings`.
 
 ## A memfd made before a store can't run while its own descriptor is open (29 December 2026, open)
 

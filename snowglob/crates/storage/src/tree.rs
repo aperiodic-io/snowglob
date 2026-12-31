@@ -1454,6 +1454,21 @@ impl Tree {
                 continue;
             }
             g.flushing = true;
+            drop(g);
+            // Where a write returns at once, give threads that commit at the same time a chance to
+            // append their records, so that one flush covers them all and not each its own.
+            std::thread::yield_now();
+            g = self.lock();
+            if g.pos + g.buf.len() as u64 + 8192 > self.log_size {
+                g.flushing = false;
+                self.done.notify_all();
+                drop(g);
+                if self.compact().is_err() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                g = self.lock();
+                continue;
+            }
             let mut recs = std::mem::take(&mut g.buf);
             small_rec(&mut recs, MARK, g.mark(), 0);
             let (end, pos, log) = (g.end, g.pos, g.log.clone());
