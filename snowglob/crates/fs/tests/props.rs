@@ -529,3 +529,22 @@ fn epoch_tracks_moved_pages() {
         }
     }
 }
+
+/// A hole below the end may be mapped, as the page of zeroes. A page that `reserve` puts there is a move that whoever
+/// follows the pages has to hear of, or the mapping goes on showing zeroes. Past the end nothing is mapped.
+#[test]
+fn reserving_a_mapped_hole_is_told() {
+    let mut fs = Fs::new();
+    let f = fs.create(ROOT, b"f", 0o644, &root()).unwrap();
+    fs.truncate(f, 3 * 4096).unwrap();
+    let (epoch, at) = (fs.epoch(), fs.moved_len());
+    fs.reserve(f, 4096, 4 * 4096).unwrap();
+    assert_ne!(fs.epoch(), epoch);
+    let moved: Vec<_> = fs.moved_since(at).unwrap().map(|(i, e)| (i, moved_pages(e))).collect();
+    let pages: Vec<u64> = moved.into_iter().flat_map(|(i, r)| r.filter(|_| i == f).unwrap()).collect();
+    assert_eq!(pages, [1, 2]);
+    let (epoch, at) = (fs.epoch(), fs.moved_len());
+    fs.reserve(f, 0, 0x1000).unwrap();
+    fs.reserve(f, 4096, 4 * 4096).unwrap();
+    assert_eq!((fs.epoch(), fs.moved_len()), (epoch + 1, at + 1), "only what was a hole");
+}

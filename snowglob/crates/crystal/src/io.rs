@@ -148,6 +148,7 @@ impl K<'_> {
                     | FileKind::IdMap(..)
                     | FileKind::Zero
                     | FileKind::Null
+                    | FileKind::PosixMsgQ(_)
             )
         {
             return Err(Errno::ESPIPE);
@@ -165,13 +166,18 @@ impl K<'_> {
         match f.kind {
             FileKind::Reg => {
                 // Without `at`, each step starts where the file stands: nothing is read twice, whoever else reads.
-                let (ino, pos) = (f.ino, at.map_or(f.pos, |a| a + did));
+                let (ino, pos, m) = (f.ino, at.map_or(f.pos, |a| a.saturating_add(did)), f.m);
+                let quiet = f.flags & crate::vfs::O_NOATIME != 0;
                 if pos.checked_add((iov.len() - did as usize) as u64).is_none_or(|e| e > i64::MAX as u64) {
                     return Err(Errno::EINVAL);
                 }
                 let n = self.read_reg(ino, iov, pos)?;
                 if n > 0 {
                     self.m.note(ino, crate::inotify::ACCESS);
+                }
+                // A read that finds nothing, at the end or of an empty file, is an access too; one that asks for nothing is none.
+                if len > 0 && !quiet {
+                    self.update_atime(ino, m);
                 }
                 if at.is_none() && n > 0 {
                     if let Some(f) = self.m.files.get_mut(id) {
@@ -224,12 +230,13 @@ impl K<'_> {
                 self.fill(iov, len, |_, b| b.copy_from_slice(&z[..b.len()]))
             }
             FileKind::Random => self.fill(iov, len, |k, b| k.m.rng.fill(b)),
-            FileKind::Text(_) | FileKind::ProcFile(_) | FileKind::IdMap(..) => {
+            FileKind::Text(_) | FileKind::ProcFile(_) | FileKind::IdMap(..) | FileKind::PosixMsgQ(_) => {
                 let pos = at.unwrap_or(f.pos);
                 let t = match &f.kind {
                     FileKind::Text(t) => t.clone(),
                     FileKind::IdMap(_, _, o) => o.0.clone(),
                     FileKind::ProcFile(p) => self.proc_text(f.m, *p)?.into(),
+                    FileKind::PosixMsgQ(q) => self.mq_status(*q)?.into(),
                     _ => return Err(Errno::EBADF),
                 };
                 let n = self.scatter(iov, 0, t.get(pos as usize..).unwrap_or(&[]))?;
@@ -361,6 +368,31 @@ impl K<'_> {
         }
         self.cpu.icount += done >> COPY_SHIFT;
         Ok(done)
+    }
+    /// Atime of a file that was read, as the mount's flags say: never under `noatime` or through a read-only mount, not for a
+    /// directory under `nodiratime`, always under `strictatime`, and under `relatime` (the default)
+    /// only when atime is behind mtime or ctime or a day old. ctime does not move, as on Linux.
+    fn update_atime(&mut self, ino: Ino, m: u32) {
+        use crate::mount::{MS_NOATIME, MS_NODIRATIME, MS_RDONLY, MS_RELATIME, MS_STRICTATIME};
+        let flags = self.m.mnt_flags(m);
+        if flags & (MS_NOATIME | MS_RDONLY) != 0 {
+            return;
+        }
+        let Ok(s) = self.m.fs.stat(ino) else { return };
+        if flags & MS_NODIRATIME != 0 && s.kind == snowglob_fs::Kind::Dir {
+            return;
+        }
+        let now = self.wall() as i64;
+        if flags & MS_STRICTATIME == 0 {
+            // Relatime (also when no atime flag is set at all): only what is behind or a day old.
+            let relatime = flags & MS_RELATIME != 0 || flags & (MS_NOATIME | MS_STRICTATIME) == 0;
+            if relatime && s.atime > s.mtime && s.atime > s.ctime && now.saturating_sub(s.atime) < 24 * 60 * 60 * 1_000_000_000 {
+                return;
+            }
+        }
+        if s.atime != now {
+            let _ = self.fsw().touch_atime(ino);
+        }
     }
     /// Writing removes the file's set-id bits, unless the writer has CAP_FSETID in the first user
     /// namespace. A root of a user namespace of its own does not keep them, as Linux's capable() asks
@@ -574,7 +606,9 @@ impl K<'_> {
             FileKind::Tty(t) => self.tty_write(t, iov, nb),
             FileKind::Ptm(t) => self.ptm_write(t, iov),
             FileKind::Dir | FileKind::ProcDir(_) | FileKind::Pipe(..) | FileKind::Path(_) => Err(Errno::EBADF),
-            FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) | FileKind::Pidfd(_) => Err(Errno::EINVAL),
+            FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) | FileKind::Pidfd(_) | FileKind::PosixMsgQ(_) => {
+                Err(Errno::EINVAL)
+            }
         }
     }
     /// Add the number at `va` to an eventfd; false if there is no room for it.
@@ -656,6 +690,7 @@ impl K<'_> {
             FileKind::IdMap(_, _, o) => o.0.len() as u64,
             FileKind::Null | FileKind::Zero | FileKind::Full | FileKind::Random => return Ok(0),
             FileKind::Event(_) | FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) => return Ok(0),
+            FileKind::PosixMsgQ(_) => crate::mq::FILE_SIZE,
             FileKind::Path(_) => return Err(Errno::EBADF),
             _ => return Err(Errno::ESPIPE),
         };
@@ -1095,6 +1130,7 @@ impl K<'_> {
                     FileKind::Timer(i) => drop(self.m.timerfds.remove(i)),
                     FileKind::Epoll(i) => drop(self.m.epolls.remove(i)),
                     FileKind::Sock(i) => drop(self.m.socks.remove(i)),
+                    FileKind::PosixMsgQ(i) => self.m.drop_posix_msgq(i),
                     _ => {}
                 }
                 Err(e)
@@ -1155,6 +1191,11 @@ impl K<'_> {
                 (if set != 0 { IN } else { 0 }, set, 0)
             }
             FileKind::Pidfd(p) => (if self.m.procs.get(p).is_none_or(|p| p.exit.is_some()) { RD } else { 0 }, 0, 0),
+            FileKind::PosixMsgQ(q) => self.m.posix_msgqs.get(q).map_or((ERR, 0, 0), |q| {
+                let rd = if q.msgs.is_empty() { 0 } else { RD };
+                let wr = if q.msgs.len() as i64 >= q.max_msgs { 0 } else { WR };
+                (rd | wr, 0, 0)
+            }),
             FileKind::Epoll(e) => {
                 let ready = depth < 3
                     && self.m.epolls.get(e).is_some_and(|v| {
@@ -1202,6 +1243,12 @@ impl K<'_> {
                 self.chans.push(Chan::Signal(pid));
             }
             FileKind::Pidfd(p) => self.chans.push(Chan::Exit(p)),
+            FileKind::PosixMsgQ(q) => {
+                self.chans.push(Chan::MqR(q));
+                if wr {
+                    self.chans.push(Chan::MqW(q));
+                }
+            }
             FileKind::Epoll(e) if depth < 3 => {
                 // What another thread arms in it from now on counts too.
                 self.chans.push(Chan::Event(EP_CHAN | e));
@@ -1513,6 +1560,7 @@ impl K<'_> {
                             | FileKind::Timer(_)
                             | FileKind::Signal(_)
                             | FileKind::Pidfd(_)
+                            | FileKind::PosixMsgQ(_)
                     );
                 Ok((f.flags & !crate::state::MEMFD_OWN | if named && f.flags & O_PATH == 0 { 0o100000 } else { 0 }) as u64)
             }

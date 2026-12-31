@@ -38,10 +38,14 @@ pub enum Chan {
     Sem(u32),
     MsgR(u32),
     MsgW(u32),
+    /// POSIX message queues: who polls for a message, who waits for room, and who waits in a receive.
+    MqR(u32),
+    MqW(u32),
+    MqRecv(u32),
 }
 codec!(enum Chan { 0 => PipeR(i), 1 => PipeW(i), 2 => SockR(i), 3 => SockW(i), 4 => Event(i), 5 => Timer(i),
     6 => TtyR(i), 7 => TtyW(i), 8 => Child(i), 9 => Vfork(i), 10 => Signal(i), 11 => Exit(i), 12 => Lock, 13 => Fifo(i),
-    14 => Sem(i), 15 => MsgR(i), 16 => MsgW(i), 20 => SockQ(i) });
+    14 => Sem(i), 15 => MsgR(i), 16 => MsgW(i), 17 => MqR(i), 18 => MqW(i), 19 => MqRecv(i), 20 => SockQ(i) });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FutexKey {
@@ -388,11 +392,17 @@ pub enum FileKind {
     HostOut(u32, u32),
     /// uid_map (0), gid_map (1) or setgroups (2) of a user namespace, with the text at opening and who opened it.
     IdMap(u8, u32, Arc<(Arc<[u8]>, Opener)>),
+    /// A POSIX message queue.
+    PosixMsgQ(u32),
 }
+/// In the number of `FileKind::Pidfd`, and of the folder `P::Pid` of a descriptor: that process has been reaped. No process has
+/// such a number, so who asks for it finds none, also after the number without it has gone to another process.
+pub const REAPED: u32 = 1 << 31;
+
 codec!(enum FileKind { 0 => Reg, 1 => Dir, 2 => Path(l), 3 => ProcDir(p), 4 => Text(t), 5 => Pipe(i, r, wr), 6 => Sock(i),
     7 => Epoll(i), 8 => Event(i), 9 => Timer(i), 10 => Signal(m), 11 => Pidfd(p), 12 => Null, 13 => Zero, 14 => Full,
     15 => Random, 16 => Tty(i), 17 => Ptm(i), 18 => HostOut(p, f),
-    19 => IdMap(k, n, o), 20 => ProcFile(p), 21 => Maps(p, at, rest) });
+    19 => IdMap(k, n, o), 20 => ProcFile(p), 21 => Maps(p, at, rest), 22 => PosixMsgQ(i) });
 
 /// The part of a `Cred` that counts for the maps.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -682,6 +692,39 @@ pub struct Shm {
     pub seq: u32,
 }
 codec!(struct Shm { key, ns, ino, size, mode, uid, gid, cuid, cgid, cpid, lpid, atime, dtime, ctime, dead, seq });
+
+/// A POSIX message queue: named, with priorities, and descriptors that send and receive through their own calls.
+#[derive(Clone)]
+pub struct PosixMsgQ {
+    /// The name without the leading slash.
+    pub name: Vec<u8>,
+    /// IPC namespace.
+    pub ns: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u32,
+    /// (priority, data), highest priority first; among equals, oldest first.
+    pub msgs: VecDeque<(u32, Vec<u8>)>,
+    /// Bytes in all messages together.
+    pub bytes: usize,
+    /// mq_maxmsg: how many messages fit.
+    pub max_msgs: i64,
+    /// mq_msgsize: how large one may be.
+    pub max_msgsize: i64,
+    /// Notification registered with mq_notify: (signal, value, sigev_notify).
+    pub notify: Option<(i32, u64, u32)>,
+    /// pid of the process registered for notification.
+    pub notify_pid: u32,
+    /// Times of the last send, receive and change, in seconds.
+    pub times: (u64, u64, u64),
+    /// Set by mq_unlink, or when its namespace ended: gone when the last descriptor closes.
+    pub unlinked: bool,
+    /// Open file descriptions that point here.
+    pub refs: u32,
+    /// Real user who made it, whose RLIMIT_MSGQUEUE it counts against.
+    pub payer: u32,
+}
+codec!(struct PosixMsgQ { name, ns, uid, gid, mode, msgs, bytes, max_msgs, max_msgsize, notify, notify_pid, times, unlinked, refs, payer });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LockOwner {
