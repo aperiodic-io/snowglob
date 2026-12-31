@@ -308,8 +308,9 @@ pub mod disk {
 
     /// As `ImageFile::load`, but the pages stay in the file. Every record is checked once, now.
     /// The `ImageFile` comes back too, for whoever means to replace the file with a new checkpoint:
-    /// the loaded file is never appended to (each checkpoint is a new file), so a second, read-only
-    /// handle and the file's size as its length do; the first handle stays with the cold source. `whose` is told the metadata
+    /// the loaded file is never appended to (each checkpoint is a new file), so it needs no handle of
+    /// its own, only the file's size as its length; the one handle stays with the cold source. A
+    /// second one would be a descriptor more for each session read at a start, for as long as it lives. `whose` is told the metadata
     /// before any page is made, and names on whom the pages count once they are read: `None`, nobody's, as for an image.
     pub(super) fn read(path: &Path, whose: impl FnOnce(&[u8]) -> Option<u16>) -> io::Result<(super::ImageFile, Vec<u8>, super::Pages)> {
         let f = File::open(path)?;
@@ -348,7 +349,7 @@ pub mod disk {
         let of = whose(&meta);
         let from: Arc<dyn Source> = Arc::new(Pages(f, path.into(), RwLock::new(places), of));
         let frames = Frame::cold(&from, &keys);
-        let image = super::ImageFile { path: path.into(), f: File::open(path)?, len: size };
+        let image = super::ImageFile { path: path.into(), f: None, len: size };
         Ok((image, meta, super::Pages(ids.into_iter().zip(frames).collect())))
     }
 }
@@ -370,15 +371,15 @@ pub fn meta(path: &Path) -> Option<Vec<u8>> {
     }
     last
 }
-/// An image file open for appending.
+/// An image file open for appending. One whose pages stay on the disk (`disk::read`) has no handle here: nobody appends to it.
 pub struct ImageFile {
     pub path: PathBuf,
-    f: File,
+    f: Option<File>,
     len: u64,
 }
 impl ImageFile {
     pub fn create(path: &Path) -> io::Result<ImageFile> {
-        Ok(ImageFile { path: path.into(), f: create_private(path)?, len: 0 })
+        Ok(ImageFile { path: path.into(), f: Some(create_private(path)?), len: 0 })
     }
     pub fn rename(&mut self, to: PathBuf) -> io::Result<()> {
         std::fs::rename(&self.path, &to)?;
@@ -391,19 +392,20 @@ impl ImageFile {
     }
     /// Append records and make them durable. On failure the file must be abandoned.
     pub fn append(&mut self, recs: impl IntoIterator<Item = impl AsRef<[u8]>>) -> io::Result<()> {
+        let f = self.f.as_ref().ok_or_else(|| io::Error::other("a file that was read is never appended to"))?;
         let mut buf = Vec::new();
         for r in recs {
             let at = self.len + buf.len() as u64;
             frame(&mut buf, at, r.as_ref());
             if buf.len() > 4 << 20 {
-                self.f.write_all_at(&buf, self.len)?;
+                f.write_all_at(&buf, self.len)?;
                 self.len += buf.len() as u64;
                 buf.clear();
             }
         }
-        self.f.write_all_at(&buf, self.len)?;
+        f.write_all_at(&buf, self.len)?;
         self.len += buf.len() as u64;
-        self.f.sync_data()
+        f.sync_data()
     }
     /// As `load`, for whoever wants nothing else. The pages of a large one stay where they are until somebody looks.
     /// The `ImageFile` comes back too, for whoever means to replace the file with a new checkpoint.
@@ -445,7 +447,7 @@ impl ImageFile {
         let whole = meta.filter(|_| end == b.len());
         let meta =
             whole.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("damaged behind byte {end} of {}", b.len())))?.to_vec();
-        Ok((ImageFile { path: path.into(), f, len: end as u64 }, meta, pages))
+        Ok((ImageFile { path: path.into(), f: Some(f), len: end as u64 }, meta, pages))
     }
 }
 
@@ -645,6 +647,28 @@ mod tests {
         }
         std::fs::remove_file(p).unwrap();
     }
+    /// A session read back keeps one descriptor of its file open, for its pages on the disk, as `load` kept one: not two. Each session
+    /// read at a start holds it for as long as it has such pages, and descriptors are what limits the confined processes of the host.
+    /// What comes back as the `ImageFile` is never appended to, and is refused if somebody tries.
+    #[test]
+    #[cfg(feature = "native")]
+    fn a_file_read_cold_is_open_once() {
+        let p = std::env::temp_dir().join(format!("snowglob-img-once-{}", std::process::id()));
+        let frames: Vec<Frame> = (1..=10u32).map(|i| Frame::from_slice(&i.to_le_bytes())).collect();
+        let enc = |o: &mut Vec<u8>, s: &mut dyn PageSink| frames.iter().for_each(|x| o.extend_from_slice(&s.page(x).to_le_bytes()));
+        ImageFile::create(&p).unwrap().append(Pager::default().encode(true, enc)).unwrap();
+        // Other tests open their own files meanwhile, never this one.
+        let open =
+            || std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter(|e| std::fs::read_link(e.path()).is_ok_and(|l| l == p)).count();
+        let (mut file, _, cold) = ImageFile::read_cold(&p, |_| 0).unwrap();
+        assert_eq!(open(), 1, "descriptors of the file while its pages are on the disk");
+        assert!(file.append([b"more"]).is_err(), "a file that was read is never appended to");
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), file.len(), "and is unchanged");
+        drop(cold);
+        assert_eq!(open(), 0);
+        drop(file);
+        std::fs::remove_file(p).unwrap();
+    }
     #[test]
     fn incremental_and_torn() {
         let p = std::env::temp_dir().join(format!("snowglob-img-{}", std::process::id()));
@@ -669,7 +693,7 @@ mod tests {
         check(200);
         // Never the state of before, as if that were the machine: a file is whole or it is none. And it is left as it was found.
         let n = f.len();
-        f.f.set_len(n - 5).unwrap();
+        f.f.as_ref().unwrap().set_len(n - 5).unwrap();
         assert!(ImageFile::load(&p).is_err());
         assert_eq!(std::fs::metadata(&p).unwrap().len(), n - 5);
         std::fs::remove_file(p).unwrap();
