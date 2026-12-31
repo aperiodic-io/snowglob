@@ -217,13 +217,6 @@ Found by the full run on 3bb25e84 and read on main; neither is in `check.sh full
   says WRONG, "the code to change is there 0 times": that damage is not planted, so whether a test notices it is not known. The other 12 are ok.
   Reproduce: `scripts/noise.py --plant`.
 
-A test of the real images fails here as well, on main 8667aff7 and on 797ff74e alike, in 3.4 s:
-`no_name_and_no_address_leads_to_this_host` (crates/base-server/tests/real.rs) waits for the template `default`, which says `failed`:
-"network error: registry-1.docker.io: io: failed to lookup address information". The host itself finds that name (`getent hosts`);
-the test starts a name server of its own, as root, and the server it starts then can't reach the registry to pull `python:3.12-alpine`.
-Not yet known whether it is the test's setup or the server: the test has not been seen to pass on this host. The other 46 of real.rs pass.
-Reproduce: `SNOWGLOB_REAL_DATA=DIR cargo test --release -p snowglob-base-server --test real -- --exact --ignored no_name_and_no_address_leads_to_this_host`, as root.
-
 Three more steps of `check.sh full` failed on another host (4 CPUs, 15 GB), the same way on main 8667aff7 and on
 797ff74e, each run alone on both:
 * `planted`: `verify/edges/plant_tree.py` looks for `reached(&c, read_end(dir), last.mark)`, which `storage` (crates/storage/src/tree.rs) no longer has; it reads
