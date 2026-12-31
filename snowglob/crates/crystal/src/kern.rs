@@ -694,21 +694,14 @@ impl Machine {
     }
 
     // ---- processes ----
-    /// `None`: all are taken. A guest can bring that about with descriptors of processes that have ended.
+    /// `None`: all are taken.
     pub fn new_pid(&mut self) -> Option<u32> {
-        let held: std::collections::BTreeSet<u32> = match self.pidns.len() > 1 {
-            true => self.files.iter().filter_map(|f| if let FileKind::Pidfd(p) = f.1.kind { Some(p) } else { None }).collect(),
-            false => Default::default(),
-        };
         for _ in 0..32768 {
             let p = self.next_pid;
             self.next_pid = if p >= 32767 { 300 } else { p + 1 };
             if !self.pid_in_use(p) {
-                // Neither a number in another namespace nor a pidfd may lead to the new process.
+                // A number in another namespace may not lead to the new process. (Nor a pidfd: see `forget_reaped`.)
                 if self.pidns.len() > 1 {
-                    if held.contains(&p) {
-                        continue;
-                    }
                     for n in self.pidns.iter().map(|n| n.0).collect::<Vec<_>>() {
                         if self.pidns.get(n).is_some_and(|n| n.map.iter().any(|e| e.1 == p)) {
                             if let Some(n) = self.pidns.get_mut(n) {
@@ -997,8 +990,24 @@ impl Machine {
         self.send_sig(ppid, None, SigInfo { sig, code, pid, uid, val: val as u64 });
         self.wake(Chan::Child(ppid));
     }
+    /// A pidfd, or a folder of /proc opened for a process, stays that of this process: once it has been reaped they lead nowhere,
+    /// whoever gets its number. `gone` says of which numbers that is so.
+    pub(crate) fn forget_reaped(&mut self, gone: impl Fn(&Machine, u32) -> bool) {
+        let stale: Vec<u32> = self
+            .files
+            .iter()
+            .filter(|(_, f)| matches!(f.kind, FileKind::Pidfd(p) | FileKind::ProcDir(P::Pid(p)) if p & REAPED == 0 && gone(self, p)))
+            .map(|f| f.0)
+            .collect();
+        for id in stale {
+            if let Some(File { kind: FileKind::Pidfd(p) | FileKind::ProcDir(P::Pid(p)), .. }) = self.files.get_mut(id) {
+                *p |= REAPED;
+            }
+        }
+    }
     pub fn reap_proc(&mut self, pid: Pid) {
         if let Some(p) = self.procs.remove(pid) {
+            self.forget_reaped(|_, p| p == pid);
             if p.left.as_ref().is_some_and(|c| c.cred().groups.len() > FREE_GROUPS) || p.texts().iter().any(|t| text_bytes(t) > 0) {
                 self.count_tables();
             }
