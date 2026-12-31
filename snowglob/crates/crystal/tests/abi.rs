@@ -1875,6 +1875,11 @@ fn room_in_a_queue_wakes_other_senders() {
 fn a_refused_send_wakes_who_waited_before_the_socket_had_a_partner() {
     against_linux("lostroom")
 }
+/// A send that is refused is news of the sender's own buffer, not of its queue: who waits for room there sleeps on.
+#[test]
+fn a_refused_send_leaves_who_waits_for_the_refused_sockets_queue_asleep() {
+    against_linux("refused_asleep")
+}
 #[test]
 fn maps_text() {
     against_linux("maps_text")

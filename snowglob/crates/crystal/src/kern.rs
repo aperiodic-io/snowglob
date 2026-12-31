@@ -440,6 +440,10 @@ impl Machine {
         if let Chan::SockW(i) = c {
             self.wake(Chan::SockQ(i));
         }
+        self.wake_only(c);
+    }
+    /// `wake` for these waiters alone: news of a socket's own send buffer is none for who waits for room in its queue.
+    pub fn wake_only(&mut self, c: Chan) {
         if matches!(c, Chan::SockR(_) | Chan::SockW(_) | Chan::SockQ(_) | Chan::Child(_))
             && self.waiters.iter().any(|w| w.0 == c)
             && forgets(c)

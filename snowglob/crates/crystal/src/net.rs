@@ -1634,7 +1634,7 @@ impl K<'_> {
                 if self.s(id)?.wmem.saturating_mul(4) <= self.m.unix_sndbuf(self.s(id)?) {
                     let s = self.s_mut(id)?;
                     s.wgen = s.wgen.wrapping_add(1);
-                    self.m.wake(Chan::SockW(id));
+                    self.m.wake_only(Chan::SockW(id));
                 }
                 return Err(Errno::EAGAIN);
             }
