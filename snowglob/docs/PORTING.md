@@ -2,7 +2,7 @@
 
 **Linux on amd64 (x86-64), and nothing else.** Guest programs run natively, so images are `linux/amd64` too. On another processor the build stops
 with a message that says so. arm64 was tried under emulation only: the engine carries over with about 800 added lines, 4 KiB pages only;
-nothing of it is in the product. Until December 2026 an interpreter for RISC-V programs also ran on arm64
+nothing of it is in the product. See the [current port experiments](ARM64.md). Until December 2026 an interpreter for RISC-V programs also ran on arm64
 hosts; it is gone, and with it every test on such a host.
 
 | target | status |
