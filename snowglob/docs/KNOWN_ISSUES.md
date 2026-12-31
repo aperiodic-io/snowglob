@@ -29,10 +29,8 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
     `GetdentsTest/*.PartialBuffer`.
   * `/proc/sys/fs/nr_open` can't be written (`EROFS`): `RlimitTest.DupLimitedByNROpenSysctl`.
 * **A field or a signal differs:**
-  * **No atime moves on a read** (`read`, `mmap`), although the mounts say `relatime`: open-posix `mmap_13-1`.
-  * **`statx` gives no mount id**, and its mask says so: `StatTest.StatxMntId*`.
-  * **`fallocate` checks the room but doesn't reserve it**, so `st_blocks` counts only pages that were written:
-    `StatSparseTest.TmpfsSparseBlocks`, `StatSparseTest.MemfdGrowSealedFallocateNoBlocks`.
+  * **No atime moves on `mmap`, `sendfile`, `splice` or `copy_file_range`**, although the mounts say `relatime` (`read`
+    moves it): open-posix `mmap_13-1`.
   * **A send buffer larger than snowglob's own** isn't given (and `getsockopt` says so), so writes that it would let through still wait:
     the 12 `StreamUnixSocketPairTest.IncreasedSocketSendBufUnblocksWrites` cases of `socket_unix_stream`.
   * **A private page copied before its file was cut** stays readable, where Linux sends `SIGBUS`: `MMapDeathTest.TruncateAfterCOWBreak`.

@@ -488,6 +488,68 @@ fn an_ordinary_task_has_no_round_robin_interval() {
 fn stat_says_which_signals_are_blocked() {
     against_linux("statmasks")
 }
+/// A read moves atime under relatime, as Linux does; the mounts say relatime.
+#[test]
+fn a_read_moves_atime_under_relatime() {
+    against_linux("atime")
+}
+/// The speed cost of the atime check: times 100,000 reads of one byte and prints ns per read.
+/// Not a gate; run with `--nocapture` to see the number.
+#[test]
+fn atime_check_cost() {
+    let Some(bin) = build("atime_bench") else { return };
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        let mut vm = Vm::new(machine(&bin));
+        let start = std::time::Instant::now();
+        let st = vm.exec(spawn(&["/t"]));
+        times.push(start.elapsed());
+        assert_eq!(st, 0);
+    }
+    times.sort();
+    let p50 = times[2];
+    eprintln!("atime_check_cost: p50 {:?} over 5 rounds, 100000 reads each: {:?} per read", p50, p50 / 100_000);
+}
+/// `statx` gives the mount id and says so in its mask, as Linux does.
+#[test]
+fn statx_gives_the_mount_id() {
+    against_linux("statx_mnt")
+}
+/// `fallocate` reserves blocks, so `st_blocks` counts them before anything is written, as on Linux's tmpfs.
+#[test]
+fn fallocate_reserves_blocks() {
+    against_linux("fallocate_blocks")
+}
+/// atime stays with `O_NOATIME` and on read-only and `noatime` mounts, and moves on a read that gets nothing.
+#[test]
+fn atime_moves_only_where_linux_moves_it() {
+    against_linux("atime_flags")
+}
+/// Pipes, sockets and memfds are on no mount of the guest, and get no mount id of one.
+#[test]
+fn statx_gives_no_mount_id_that_is_not_the_files() {
+    against_linux("statx_no_mnt")
+}
+/// A mapped hole that `fallocate` fills shows what is written there later.
+#[test]
+fn a_mapping_sees_what_is_written_after_fallocate() {
+    against_linux("fallocate_mapped")
+}
+/// A mapped hole that was cut off shows what is written there once the file is long again.
+#[test]
+fn a_mapping_sees_what_is_written_after_a_cut() {
+    against_linux("fallocate_cut")
+}
+/// `fallocate` keeps to `RLIMIT_FSIZE`, and blocks past the end can be given back.
+#[test]
+fn fallocate_keeps_to_the_limit_and_gives_back() {
+    against_linux("fallocate_limits")
+}
+/// A reservation beyond the room is refused before its pages are looked at.
+#[test]
+fn a_reservation_beyond_the_room_is_refused_at_once() {
+    against_linux("fallocate_refuses")
+}
 /// The options about how the kernel counts time are answered, as Linux answers them.
 #[test]
 fn the_options_about_time_are_answered() {

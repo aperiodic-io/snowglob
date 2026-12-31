@@ -868,16 +868,37 @@ impl K<'_> {
         let l = self.at_path(dfd, path, flags)?;
         self.stat_loc(l, flags & AT_SYMLINK_NOFOLLOW == 0)
     }
+    /// The mount of the file that `do_stat` finds, for STATX_MNT_ID; `None` for one that lies on no mount (a pipe, a
+    /// socket, a memfd), where any id would be another file's.
+    fn stat_mount(&mut self, dfd: u64, path: u64, flags: u64) -> Result<Option<u32>, Errno> {
+        let m = if flags & AT_EMPTY_PATH != 0 && (path == 0 || self.get_n::<1>(path)? == [0]) && dfd as i32 != AT_FDCWD {
+            let f = self.fd(dfd)?;
+            self.m.files.get(f).ok_or(Errno::EBADF)?.m
+        } else {
+            let l = self.at_path(dfd, path, flags)?;
+            match l.at {
+                At::Proc(P::Fd(pid, n)) if flags & AT_SYMLINK_NOFOLLOW == 0 => {
+                    let f = self.m.proc_fd(self.me(), l.m, pid, n)?;
+                    self.m.files.get(f).ok_or(Errno::EBADF)?.m
+                }
+                // A namespace file, too, is on no mount of the guest.
+                At::Proc(P::Ns(..)) if flags & AT_SYMLINK_NOFOLLOW == 0 => NO_MOUNT,
+                _ => l.m,
+            }
+        };
+        Ok((m != NO_MOUNT).then_some(m))
+    }
     pub fn sys_statx(&mut self, dfd: u64, path: u64, flags: u64, mask: u64, out: u64) -> Res {
         // Bit 31 is kept for later. AT_NO_AUTOMOUNT and how fresh the answer shall be (FORCE_SYNC or DONT_SYNC, not both) change nothing here.
         if mask & 1 << 31 != 0 || flags & 0x6000 == 0x6000 || flags & 0xffff_ffff & !(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW | 0x6800) != 0 {
             return Err(Errno::EINVAL);
         }
         let (s, dev) = self.do_stat(dfd, path, flags)?;
+        let mnt = self.stat_mount(dfd, path, flags)?;
         let (uid, gid) = (self.vuid(s.uid), self.vgid(s.gid));
         let mut b = [0u8; 256];
         let mut w = |o: usize, d: &[u8]| b[o..o + d.len()].copy_from_slice(d);
-        w(0, &0x7ffu32.to_le_bytes());
+        w(0, &(if mnt.is_some() { 0x17ffu32 } else { 0x7ff }).to_le_bytes());
         w(4, &4096u32.to_le_bytes());
         w(16, &s.nlink.to_le_bytes());
         w(20, &uid.to_le_bytes());
@@ -893,6 +914,8 @@ impl K<'_> {
         w(128, &((s.rdev >> 8) as u32).to_le_bytes());
         w(132, &((s.rdev & 0xff) as u32).to_le_bytes());
         w(140, &(dev as u32).to_le_bytes());
+        // Shown as in `/proc/PID/mountinfo` and `fdinfo`: the internal id plus one.
+        w(144, &mnt.map_or(0, |m| m as u64 + 1).to_le_bytes());
         self.put(out, &b)?;
         Ok(0)
     }
@@ -1343,21 +1366,36 @@ impl K<'_> {
         let ino = f.ino;
         let end = off.checked_add(len).filter(|&e| e <= snowglob_fs::MAX_SIZE).ok_or(Errno::EFBIG)?;
         let size = self.m.fs.stat(ino)?.size;
+        // Also with the size kept, as Linux's tmpfs does: nothing is reserved past what the process may write.
+        if mode <= 1 && end > size && end > self.proc().rlimits.get(1).map_or(u64::MAX, |r| r.0) {
+            return Err(self.too_long());
+        }
         if mode & 0x12 != 0 && self.m.sealed(ino, crate::seal::FIXED)
             || mode & 2 == 0 && end > size && self.m.sealed(ino, crate::seal::GROW)
         {
             return Err(Errno::EPERM);
         }
         match mode {
-            // KEEP_SIZE only reserves space, which memory does not need. What there is not is not promised either.
-            1 if end.saturating_sub(size.max(off)) / 4096 > self.m.fs.room(ino) => return Err(Errno::ENOSPC),
-            1 => {}
+            // KEEP_SIZE reserves space without changing the size.
+            1 => {
+                let e = self.m.fs.epoch();
+                self.fsw().reserve(ino, off, len)?;
+                self.sync_tlb(e);
+                self.code_changed(ino);
+                self.m.note(ino, MODIFY);
+            }
             0 => {
+                // Reserve first: if the room does not suffice, nothing has changed.
+                let e = self.m.fs.epoch();
+                self.fsw().reserve(ino, off, len)?;
+                // Before `truncate`, which knows only of what it moves itself.
+                self.sync_tlb(e);
                 if end > size {
-                    if (end - size) / 4096 > self.m.fs.room(ino) {
-                        return Err(Errno::ENOSPC);
-                    }
-                    return self.truncate(ino, end);
+                    // `truncate` clears translations, notes the change and drops set-id bits.
+                    self.truncate(ino, end)?;
+                } else {
+                    self.code_changed(ino);
+                    self.m.note(ino, MODIFY);
                 }
             }
             // PUNCH_HOLE | KEEP_SIZE, ZERO_RANGE
@@ -1367,7 +1405,9 @@ impl K<'_> {
                     self.truncate(ino, end)?;
                 }
                 let e = self.m.fs.epoch();
-                self.fsw().punch_hole(ino, off, len.min(size.saturating_sub(off)))?;
+                // A punch reaches past the end, where reserved pages may be; zeroing stops at it.
+                let n = if mode == 3 { len } else { len.min(size.saturating_sub(off)) };
+                self.fsw().punch_hole(ino, off, n)?;
                 self.sync_tlb(e);
                 self.code_changed(ino);
             }
