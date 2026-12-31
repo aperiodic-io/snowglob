@@ -245,7 +245,10 @@ pub fn kept(p: i32, page: u64, frame: u32) {
     if super::arena::is_free(e.frame) || b.all[&p].inside > 0 {
         return;
     }
-    let new = Entry { use_: b.entry(e.frame, e.write).use_, ..e };
+    // Mapped from now on, as by `taken`: who had the frame while it was away doesn't count against this page for (b). A right to write
+    // keeps its age, for (c).
+    let now = b.entry(e.frame, e.write);
+    let new = Entry { use_: now.use_, since: if e.write { e.since } else { now.since }, ..e };
     b.lose(p, e);
     b.have(p, new);
     b.all.get_mut(&p).unwrap().pages.insert(page, new);
