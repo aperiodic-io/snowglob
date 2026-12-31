@@ -223,7 +223,7 @@ impl<'a> Client<'a> {
         let mut found: Vec<Challenge> = all.iter().filter_map(|v| v.to_str().ok()).filter_map(parse_challenge).collect();
         // Prefer a token over sending the password with every request.
         found.sort_by_key(|c| *c == Challenge::Basic);
-        let denied = |s: &str| Error::Unauthorized(format!("{}: {s}", self.repo));
+        let denied = |s: &str| Error::Unauthorized(format!("access denied: {}: {s}", self.repo));
         let basic = || match self.creds {
             Auth::Basic { username, password } => Some(format!("Basic {}", base64(format!("{username}:{password}").as_bytes()))),
             _ => None,
