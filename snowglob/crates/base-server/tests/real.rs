@@ -2537,6 +2537,23 @@ fn tenants_have_their_own_rules() {
         if st != 200 {
             return format!("{st} {}", String::from_utf8_lossy(&b));
         }
+        // The session's rules go to the broker with the first connection (Outbound::announce), not with the session's creation.
+        // Under load the broker can be slow to take them, and a connection asked before it has them is refused with EACCES
+        // (PermissionError): issue #77. Ask until the rules are in place; the RPC answer is the signal, not a sleep. Any other
+        // error (gaierror, a refusal the rules want) is left for the test below to report.
+        let warm =
+            format!("try:\n    sys.c('{name}.example.com').close()\n    print('ok')\nexcept OSError as e:\n    print(type(e).__name__)");
+        let t = Instant::now();
+        loop {
+            let (_, b) =
+                c.call("POST", "/v1/sessions/s/rpc", snowglob_base_server::obj! {"code" => warm.clone()}.to_string().as_bytes()).unwrap();
+            let out = J::parse(&b).unwrap().get("result").get("output").str().unwrap_or("?").to_string();
+            if out == "ok\n" || !out.starts_with("PermissionError") {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(120), "the rules never reached the broker: {out}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let code = format!("try: print(sys.say(sys.c('{name}.example.com'), 'I am {i}'))\nexcept OSError as e: print(type(e).__name__)");
         let (_, b) = c.call("POST", "/v1/sessions/s/rpc", snowglob_base_server::obj! {"code" => code}.to_string().as_bytes()).unwrap();
         J::parse(&b).unwrap().get("result").get("output").str().unwrap_or("?").into()
