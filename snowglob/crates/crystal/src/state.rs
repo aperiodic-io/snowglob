@@ -323,6 +323,8 @@ pub struct Proc {
     pub tty: Option<u32>,
     pub did_exec: bool,
     pub oom_adj: i32,
+    /// The floor below which a process without `CAP_SYS_RESOURCE` can't lower `oom_adj`; set by a process with the right.
+    pub oom_adj_min: i32,
     /// /proc/PID/coredump_filter.
     pub core_filter: u32,
     /// Who logged in, for /proc/PID/loginuid; -1 for nobody. Children inherit it.
@@ -347,7 +349,7 @@ impl Proc {
 }
 codec!(struct Proc { pid, ppid, pgid, sid, mm, threads, fds, fd_hint, fsc, ns, persona, left,
     actions, pending, rlimits, exe, exe_m, exe_path, cmdline, environ, auxv, itimer, cpu_timers, nice, sem_undo, lock_on, timers, stopped, report, exit, exit_sig, pdeathsig,
-    spawned, tty, did_exec, oom_adj, core_filter, loginuid, dumpable, subreaper, started, cpu, child_cpu, count, child_count });
+    spawned, tty, did_exec, oom_adj, oom_adj_min, core_filter, loginuid, dumpable, subreaper, started, cpu, child_cpu, count, child_count });
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum FileKind {
