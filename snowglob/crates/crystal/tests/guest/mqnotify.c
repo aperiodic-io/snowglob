@@ -11,6 +11,14 @@ static mqd_t mk(const char *n, int fl) {
     mq_unlink(n);
     return mq_open(n, fl | O_CREAT, 0600, &a);
 }
+static void rd(int nl, const char *what) {
+    unsigned char b[64];
+    int n = recv(nl, b, sizeof b, 0), same = 1;
+    for (int i = 0; i < n - 1; i++) same &= b[i] == i + 1;
+    printf("%s: recv %d %s", what, n, n < 0 ? strerrorname_np(errno) : "");
+    if (n > 0) printf("cookie %d last %d", same, b[n - 1]);
+    printf("\n");
+}
 static volatile int hits;
 static volatile int got_val;
 static void on_thread(union sigval v) { hits++; got_val = v.sival_int; }
@@ -68,7 +76,40 @@ int main(void) {
     int uv[2]; P(socketpair(AF_UNIX, SOCK_DGRAM, 0, uv) == 0);
     raw.sigev_signo = uv[0];
     P(RAWNOTIFY(q, &raw));
-    close(pfd[0]); close(pfd[1]); close(uv[0]); close(uv[1]); close(nl);
+    // The cookie is read first: a bad one is EFAULT whatever the descriptors are.
+    int fds[] = {nl, -1, 9999, pfd[0], uv[0], q};
+    for (int i = 0; i < 6; i++) {
+        raw.sigev_signo = fds[i]; raw.sigev_value.sival_ptr = (void *)8;
+        printf("descriptor %d, bad cookie: ", i); P(RAWNOTIFY(q, &raw));
+        printf("descriptor %d, bad cookie, bad queue: ", i); P(RAWNOTIFY(9998, &raw));
+        raw.sigev_value.sival_ptr = cookie;
+        printf("descriptor %d, bad queue: ", i); P(RAWNOTIFY(9998, &raw));
+    }
+    close(pfd[0]); close(pfd[1]); close(uv[0]); close(uv[1]);
+    // Removing the registration sends the cookie with 2: by mq_notify(NULL), by the owner's close, by the owner's exit.
+    for (int i = 0; i < 32; i++) cookie[i] = i + 1;
+    raw.sigev_signo = nl;
+    tv.tv_sec = 0; tv.tv_usec = 200000;
+    setsockopt(nl, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    P(RAWNOTIFY(q, &raw)); P(RAWNOTIFY(q, 0)); rd(nl, "removed");
+    P(RAWNOTIFY(q, 0)); rd(nl, "removed again");
+    P(RAWNOTIFY(q, &raw)); P(mq_close(q)); rd(nl, "closed");
+    q = mq_open("/n_b", O_RDWR | O_NONBLOCK);
+    P(RAWNOTIFY(q, &raw));
+    KID(close(q); RAWNOTIFY(q, 0));
+    rd(nl, "a child that closes");
+    KID(mq_send(q, "c", 1, 0));
+    rd(nl, "a child that sends");
+    P(mq_receive(q, buf, 16, &pr));
+    KID(P(RAWNOTIFY(q, &raw)));
+    rd(nl, "a child that exits");
+    // A socket closed is not told, nor the one that takes its place.
+    P(RAWNOTIFY(q, &raw)); P(close(nl));
+    nl = socket(AF_NETLINK, SOCK_RAW, 0);
+    setsockopt(nl, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    P(mq_send(q, "y", 1, 0)); rd(nl, "in its place");
+    P(mq_receive(q, buf, 16, &pr));
+    close(nl);
     mq_close(q); mq_unlink("/n_b");
     puts("== SIGEV_THREAD_ID raw");
     q = mk("/n_c", O_RDWR | O_NONBLOCK);

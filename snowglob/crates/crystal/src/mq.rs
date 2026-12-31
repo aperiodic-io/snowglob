@@ -408,6 +408,9 @@ impl K<'_> {
                 SIGEV_NONE => MqNotify::NoNotify,
                 SIGEV_THREAD => {
                     // glibc puts the number of a netlink socket in sigev_signo and a 32-byte cookie in sigev_value.sival_ptr.
+                    // Linux reads the cookie first: a bad one is EFAULT whatever the descriptor is.
+                    let mut cookie = [0u8; 32];
+                    self.get(val, &mut cookie)?;
                     if sig < 0 {
                         return Err(Errno::EBADF);
                     }
@@ -420,8 +423,6 @@ impl K<'_> {
                         }
                         s.serial
                     };
-                    let mut cookie = [0u8; 32];
-                    self.get(val, &mut cookie)?;
                     MqNotify::Thread(sock, serial, cookie)
                 }
                 _ => return Err(Errno::EINVAL),
