@@ -141,7 +141,7 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
     }
     let mms = crate::util::Table::from_raw(slots, Codec::dec(&mut r)?)?;
     let mem_used = mms.iter().map(|m: (u32, &Mm)| m.1.charged).sum();
-    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, #[cfg(feature = "native")] kept: Default::default(), swept: 0, over: Default::default(), xinos: None, generator: Default::default(), #[cfg(feature = "native")] hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), clock_ino: 0, drawn: None, #[cfg(feature = "native")] busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
+    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, #[cfg(feature = "native")] kept: Default::default(), swept: 0, over: Default::default(), xinos: None, generator: Default::default(), #[cfg(feature = "native")] hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), clock_ino: 0, nr_open: 65536, drawn: None, #[cfg(feature = "native")] busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
     let mut m = fields!(get);
     // What limits a queue is what it says it holds.
     if m.socks.iter().any(|(_, s)| s.rq_bytes != s.rq.iter().map(|q| q.data.len() + crate::net::MSG_COST).sum::<usize>())
@@ -805,9 +805,11 @@ mod tests {
             (
                 "epoll",
                 harm(|m| {
-                    let one = epoll(m, &[]);
-                    let two = epoll(m, &[one]);
-                    epoll(m, &[two]);
+                    // Six sets in a chain: one edge more than the four Linux allows.
+                    let mut prev = epoll(m, &[]);
+                    for _ in 0..5 {
+                        prev = epoll(m, &[prev]);
+                    }
                 }),
             ),
             ("threads wait for their turn", harm(|m| m.runq.push_back(tid(m)))),

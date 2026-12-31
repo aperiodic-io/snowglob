@@ -287,6 +287,7 @@ impl Machine {
             runq: Default::default(),
             clocks: Default::default(),
             clock_ino: 0,
+            nr_open: 65536,
             drawn: None,
             on: Default::default(),
             attn: false,

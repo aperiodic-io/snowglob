@@ -1156,7 +1156,7 @@ impl K<'_> {
             }
             FileKind::Pidfd(p) => (if self.m.procs.get(p).is_none_or(|p| p.exit.is_some()) { RD } else { 0 }, 0, 0),
             FileKind::Epoll(e) => {
-                let ready = depth < 3
+                let ready = depth < 4
                     && self.m.epolls.get(e).is_some_and(|v| {
                         v.iter().any(|i| {
                             let (m, r, w) = self.poll_file(i.file, depth + 1);
@@ -1202,7 +1202,7 @@ impl K<'_> {
                 self.chans.push(Chan::Signal(pid));
             }
             FileKind::Pidfd(p) => self.chans.push(Chan::Exit(p)),
-            FileKind::Epoll(e) if depth < 3 => {
+            FileKind::Epoll(e) if depth < 4 => {
                 // What another thread arms in it from now on counts too.
                 self.chans.push(Chan::Event(EP_CHAN | e));
                 for i in self.m.epolls.get(e).cloned().unwrap_or_default() {
@@ -1337,6 +1337,40 @@ impl K<'_> {
             _ => None,
         }
     }
+    /// Whether `target` is reachable from `start` by following set-in-set edges; the chains stay short (at most four edges).
+    fn epoll_reaches(&self, start: u32, target: u32) -> bool {
+        if start == target {
+            return true;
+        }
+        self.m
+            .epolls
+            .get(start)
+            .is_some_and(|v| v.iter().any(|i| self.epoll_of(i.file).is_some_and(|next| self.epoll_reaches(next, target))))
+    }
+    /// Edges in the longest chain of sets ending at `target`, following set-in-set edges backwards.
+    fn epoll_chain_up(&self, target: u32) -> u32 {
+        self.m
+            .epolls
+            .iter()
+            .filter(|(_, v)| v.iter().any(|i| self.epoll_of(i.file) == Some(target)))
+            .map(|(id, _)| 1u32.saturating_add(self.epoll_chain_up(id)))
+            .max()
+            .unwrap_or(0)
+    }
+    /// Edges in the longest chain of sets starting from `start`, following set-in-set edges forwards.
+    fn epoll_chain_down(&self, start: u32) -> u32 {
+        self.m
+            .epolls
+            .get(start)
+            .map(|v| {
+                v.iter()
+                    .filter_map(|i| self.epoll_of(i.file))
+                    .map(|next| 1u32.saturating_add(self.epoll_chain_down(next)))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0)
+    }
     pub fn sys_epoll_ctl(&mut self, ep: u64, op: u64, fd: u64, ev: u64) -> Res {
         // In this order: the event, both descriptors, whether one can wait for the thing at all, and then what is asked.
         let (events, data) = if op as u32 == 2 {
@@ -1373,11 +1407,16 @@ impl K<'_> {
             return Err(Errno::EINVAL);
         }
         if let FileKind::Epoll(inner) = f.kind {
-            // One level of nesting keeps readiness checks linear.
-            let nested = self.m.epolls.get(inner).is_some_and(|v| v.iter().any(|i| self.epoll_of(i.file).is_some()));
-            let held = self.m.epolls.iter().any(|(_, v)| v.iter().any(|i| self.epoll_of(i.file) == Some(e)));
-            if inner == e || nested || held {
-                return Err(if inner == e { Errno::EINVAL } else { Errno::ELOOP });
+            if inner == e {
+                return Err(Errno::EINVAL);
+            }
+            // As Linux (EP_MAX_NESTING = 4): a chain of sets in sets may be four edges long, and no cycle is allowed.
+            // Adding `inner` to `e` must not close a cycle, and the longest chain through the new edge must fit.
+            if self.epoll_reaches(inner, e) {
+                return Err(Errno::ELOOP);
+            }
+            if self.epoll_chain_up(e).saturating_add(1).saturating_add(self.epoll_chain_down(inner)) > 4 {
+                return Err(Errno::ELOOP);
             }
         }
         // Like max_user_watches. Counted only once this set is large.

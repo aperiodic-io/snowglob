@@ -338,6 +338,27 @@ pub trait Reach {
         }
         Ok(())
     }
+    /// As `put`, but stops at the first page that may not be written and returns how many bytes were written;
+    /// the error is returned only when nothing was written. The bytes past the count may hold a part of what did not fit.
+    #[inline]
+    fn put_partial(&mut self, mut va: u64, mut data: &[u8]) -> Result<usize, Errno> {
+        let mut written = 0;
+        while !data.is_empty() {
+            let p = match page(self, va, Access::Write) {
+                Ok(p) => p,
+                Err(e) => return if written == 0 { Err(e) } else { Ok(written) },
+            };
+            // SAFETY: a live page, exclusive to this machine as it is asked for writing.
+            let piece = unsafe { Piece::new(p, va, data.len()) };
+            let n = piece.len();
+            // SAFETY: as above.
+            unsafe { piece.copy_from(&data[..n]) };
+            written = written.saturating_add(n);
+            va = va.wrapping_add(n as u64);
+            data = &data[n..];
+        }
+        Ok(written)
+    }
     fn get_n<const N: usize>(&mut self, va: u64) -> Result<[u8; N], Errno> {
         let mut b = [0; N];
         self.get(va, &mut b)?;
