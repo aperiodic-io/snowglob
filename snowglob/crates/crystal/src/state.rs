@@ -126,8 +126,8 @@ pub struct Task {
     pub until: Option<u64>,
     /// Progress of the current system call (bytes already moved).
     pub done: u64,
-    /// The descriptor and file the current call resolved first, kept across a wait so a reused number is not taken for the old file.
-    pub fd_anchor: (u64, u32),
+    /// The descriptor, file and file generation the current call resolved first, kept across a wait so a reused number is not taken for the old file.
+    pub fd_anchor: (u64, u32, u64),
     /// Child whose exec or exit a vfork parent waits for.
     pub vfork: u32,
     /// Set when some signal may be deliverable.
@@ -418,12 +418,13 @@ pub struct File {
     pub sig: i32,
     /// Owner, group and mode of a pipe or socket: its maker's until somebody sets them. Each end has its own.
     pub own: Option<(u32, u32, u32)>,
+    pub gen: u64,
 }
 // By hand for one bit: `MEMFD_OWN` stays out, so that an older version with the same data line reads the machine as it is
 // (RELEASE.md) and never shows it. After a store a memfd made before it counts its own descriptor as a writer, as before.
 impl snowglob_flurry::util::Codec for File {
     fn enc(&self, w: &mut snowglob_flurry::util::W) {
-        let File { refs, flags, pos, ino, m, kind, owner, sig, own } = self;
+        let File { refs, flags, pos, ino, m, kind, owner, sig, own, gen } = self;
         refs.enc(w);
         (flags & !MEMFD_OWN).enc(w);
         pos.enc(w);
@@ -433,10 +434,12 @@ impl snowglob_flurry::util::Codec for File {
         owner.enc(w);
         sig.enc(w);
         own.enc(w);
+        gen.enc(w);
     }
     fn dec(r: &mut snowglob_flurry::util::R) -> Option<Self> {
         use snowglob_flurry::util::Codec;
-        let (refs, flags, pos, ino, m, kind, owner, sig, own) = (
+        let (refs, flags, pos, ino, m, kind, owner, sig, own, gen) = (
+            Codec::dec(r)?,
             Codec::dec(r)?,
             Codec::dec(r)?,
             Codec::dec(r)?,
@@ -447,12 +450,12 @@ impl snowglob_flurry::util::Codec for File {
             Codec::dec(r)?,
             Codec::dec(r)?,
         );
-        let f = File { refs, flags, pos, ino, m, kind, owner, sig, own };
+        let f = File { refs, flags, pos, ino, m, kind, owner, sig, own, gen };
         held(&f).then_some(f)
     }
 }
 fn held(f: &File) -> bool {
-    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && f.flags & MEMFD_OWN == 0
+    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && f.flags & MEMFD_OWN == 0 && f.gen != 0
 }
 
 #[derive(Clone, Default)]
@@ -720,7 +723,8 @@ mod memfd_own {
     /// Stored without its mark, and a stored file that has it is refused: no version writes one.
     #[test]
     fn the_mark_of_a_memfd_is_not_stored() {
-        let f = File { refs: 1, flags: 2 | MEMFD_OWN, pos: 0, ino: 5, m: NO_MOUNT, kind: FileKind::Reg, owner: 0, sig: 0, own: None };
+        let f =
+            File { refs: 1, flags: 2 | MEMFD_OWN, pos: 0, ino: 5, m: NO_MOUNT, kind: FileKind::Reg, owner: 0, sig: 0, own: None, gen: 1 };
         let plain = enc(&f);
         assert_eq!(dec(&plain).expect("refused").flags, 2);
         let head = [enc(&f.refs), enc(&2u32)].concat();

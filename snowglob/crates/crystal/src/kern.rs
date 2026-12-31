@@ -199,6 +199,7 @@ pub struct Machine {
     pub(crate) procs: WeighedMap<Proc>,
     pub(crate) mms: Table<Mm>,
     pub(crate) files: Table<File>,
+    pub(crate) next_file_gen: u64,
     pub(crate) pipes: Weighed<Pipe>,
     pub(crate) socks: Weighed<Sock>,
     pub(crate) epolls: Weighed<Vec<EpItem>>,
@@ -319,8 +320,8 @@ pub struct K<'a> {
     pub masked: bool,
     /// The host's CPU that runs this.
     pub vcpu: usize,
-    /// The descriptor and file this call resolved first; kept across a wait so a reused number is not taken for the old file.
-    pub fd_anchor: std::cell::Cell<(u64, u32)>,
+    /// The descriptor, file and generation this call resolved first; kept across a wait so a reused number is not taken for the old file.
+    pub fd_anchor: std::cell::Cell<(u64, u32, u64)>,
 }
 
 /// Controls of the tests. PK_LOSTWAKE=N: every Nth time that somebody waits on a socket and is to be woken, nobody is. PK_LOSTCHILD=N: from
@@ -555,10 +556,12 @@ impl Machine {
         if self.files.len() >= MAX_FILES {
             return Err(Errno::ENFILE);
         }
+        let gen = self.next_file_gen;
+        self.next_file_gen = self.next_file_gen.checked_add(1).ok_or(Errno::ENFILE)?;
         if ino != 0 {
             self.fs.incref(ino);
         }
-        Ok(self.files.insert(File { refs: 1, flags, pos: 0, ino, m: NO_MOUNT, kind, owner: 0, sig: 0, own: None }))
+        Ok(self.files.insert(File { refs: 1, flags, pos: 0, ino, m: NO_MOUNT, kind, owner: 0, sig: 0, own: None, gen }))
     }
     pub fn hold_file(&mut self, id: u32) {
         if let Some(f) = self.files.get_mut(id) {
@@ -1207,7 +1210,7 @@ impl<'a> K<'a> {
             resumed: false,
             masked: false,
             vcpu: 0,
-            fd_anchor: std::cell::Cell::new((0, 0)),
+            fd_anchor: std::cell::Cell::new((0, 0, 0)),
         }
     }
 }
@@ -1342,13 +1345,13 @@ impl K<'_> {
     /// another call (sigreturn, say) leaves it for the interrupted call that owns it.
     fn release_anchor(&mut self) {
         let anchor = self.fd_anchor.get();
-        if anchor.1 == 0 {
+        if anchor.2 == 0 {
             return;
         }
-        self.fd_anchor.set((0, 0));
+        self.fd_anchor.set((0, 0, 0));
         let tid = self.m.cur;
         if let Some(t) = self.m.tasks.get_mut(tid) {
-            t.fd_anchor = (0, 0);
+            t.fd_anchor = (0, 0, 0);
         }
     }
     /// Is there room to note what this call waits for? A thread that waits for a few things always may.
@@ -1668,7 +1671,7 @@ impl K<'_> {
             self.fd_anchor.set(anchor);
         } else {
             (self.until, self.done) = (None, 0);
-            self.fd_anchor.set((0, 0));
+            self.fd_anchor.set((0, 0, 0));
             self.m.syscalls += 1;
         }
         let x = &regs!(self).x;
@@ -1729,11 +1732,10 @@ impl K<'_> {
             }
             Err(MORE) => {
                 let (until, done) = (self.until, self.done);
-                {
-                    let t = self.task_mut();
-                    (t.in_sys, t.until, t.done) = (true, until, done);
-                }
-                self.release_anchor();
+                let anchor = self.fd_anchor.get();
+                let t = self.task_mut();
+                (t.in_sys, t.until, t.done) = (true, until, done);
+                t.fd_anchor = anchor;
                 return;
             }
             Err(e) => -(e.0 as i64) as u64,

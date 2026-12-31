@@ -24,6 +24,7 @@ macro_rules! fields {
             tasks,
             procs,
             files,
+            next_file_gen,
             pipes,
             socks,
             epolls,
@@ -83,7 +84,7 @@ macro_rules! fields {
 }
 
 /// Raise the last number when a type below `Machine` is stored in another way; the machine's own fields count by themselves.
-const MAGIC: u64 = 0x6d6f_7465_0016 | layout(NAMES) << 48;
+const MAGIC: u64 = 0x6d6f_7465_0017 | layout(NAMES) << 48;
 const NAMES: &str = {
     macro_rules! names { ($($f:ident),*) => { concat!($(stringify!($f), ","),*) }; }
     fields!(names)
@@ -321,7 +322,7 @@ fn counts_ok(m: &Machine) -> bool {
     let short = |v: &[u32]| v.iter().all(|&n| n < 1 << 30);
     let sem = |v: i32, least: i32| (least..=crate::sysv::SEM_MAX).contains(&v);
     let runs = |v: &[(u32, u32, u32)]| v.iter().all(|r| r.0.checked_add(r.2).is_some() && r.1.checked_add(r.2).is_some());
-    long(&[m.icount, m.time_base, m.slice_start, m.next_conn, m.next_query, m.syscalls])
+    long(&[m.icount, m.time_base, m.slice_start, m.next_conn, m.next_query, m.next_file_gen, m.syscalls])
         // They are counted in pages and in bytes.
         && m.mem_limit < 1 << 50
         && m.out_bytes < 1 << 50
@@ -371,6 +372,25 @@ pub(crate) fn count_fault(m: &Machine) -> Option<String> {
 /// would leave descriptors that lead to whatever gets its number next. A count that is too high only keeps something for too long.
 fn files_ok(m: &Machine) -> bool {
     use std::collections::BTreeMap;
+    if m.next_file_gen == 0 {
+        return false;
+    }
+    let mut identities = BTreeMap::<u64, u32>::new();
+    for (id, f) in m.files.iter() {
+        if f.gen == 0 || f.gen >= m.next_file_gen || identities.insert(f.gen, id).is_some() {
+            return false;
+        }
+    }
+    for (_, t) in m.tasks.iter() {
+        let anchor = t.fd_anchor;
+        if anchor == (0, 0, 0) {
+            continue;
+        }
+        if anchor.2 == 0 || anchor.2 >= m.next_file_gen || identities.get(&anchor.2).is_some_and(|id| *id != anchor.1) {
+            return false;
+        }
+        identities.insert(anchor.2, anchor.1);
+    }
     let (mut held, mut ends, mut alone) =
         (BTreeMap::<u32, u32>::new(), BTreeMap::<(u32, u8), u32>::new(), std::collections::BTreeSet::new());
     holders(m).for_each(|f| *held.entry(f).or_default() += 1);
@@ -528,10 +548,11 @@ mod tests {
             Fs::new(),
             crate::Config { hostname: "t".into(), mem_limit_frames: 16384, max_procs: 100, seed: [7; 32], wall_ns: 0 },
         );
-        let file = |kind| File { refs: 1, flags: 0, pos: 0, ino: 0, m: NO_MOUNT, kind, owner: 0, sig: 0, own: None };
+        let file = |gen, kind| File { refs: 1, flags: 0, pos: 0, ino: 0, m: NO_MOUNT, kind, owner: 0, sig: 0, own: None, gen };
         m.pipes.insert(Pipe { readers: 1, writers: 1, cap: 4096, ..Default::default() });
-        m.files.insert(file(FileKind::Pipe(0, true, true)));
-        m.files.insert(file(FileKind::ProcFile(P::PidFile(1, 3))));
+        m.files.insert(file(1, FileKind::Pipe(0, true, true)));
+        m.files.insert(file(2, FileKind::ProcFile(P::PidFile(1, 3))));
+        m.next_file_gen = 3;
         let mut mm = Mm::new();
         mm.users = 0;
         mm.vmas_mut().push(Vma { start: 1 << 30, end: (1 << 30) + (64 << 20), ino: 0, off: 0, shm: 0, prot: READ | WR, flags: 0 });
@@ -672,6 +693,24 @@ mod tests {
             ("an eventfd that is not there", kind(FileKind::Event(0))),
             ("a timer that is not there", kind(FileKind::Timer(0))),
             ("a terminal that is not there", kind(FileKind::Tty(0))),
+            ("a file generation of zero", with(|m| m.files.get_mut(1).unwrap().gen = 0)),
+            (
+                "a file generation used twice",
+                with(|m| {
+                    let gen = m.files.get(0).unwrap().gen;
+                    m.files.get_mut(1).unwrap().gen = gen;
+                }),
+            ),
+            ("the next file generation at zero", with(|m| m.next_file_gen = 0)),
+            ("the next file generation among those in use", with(|m| m.next_file_gen = 2)),
+            (
+                "an anchor for another file's generation",
+                with(|m| {
+                    traced(m, |_, _| 0, 0);
+                    let t = m.tasks.iter().next().unwrap().0;
+                    m.tasks.get_mut(t).unwrap().fd_anchor = (0, 1, 1);
+                }),
+            ),
             ("a file that nobody holds", with(|m| m.files.get_mut(1).unwrap().refs = 0)),
             ("a pipe with fewer readers than files", with(|m| m.pipes.get_mut(0).unwrap().readers = 0)),
             (
@@ -943,7 +982,7 @@ mod tests {
     #[test]
     fn another_layout_is_refused() {
         assert_ne!(super::layout("tasks,procs,"), super::layout("tasks,cookie,procs,"));
-        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0016);
+        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0017);
         assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ns_serial,"));
     }
 }

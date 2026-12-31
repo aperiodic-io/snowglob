@@ -163,6 +163,18 @@ fn fdreused() {
     assert!(!out.contains("data = NEW"), "the sleeper got the new connection's data:\n{out}");
     assert!(out.contains("recv = "), "the sleeper did not answer:\n{out}");
 }
+/// `fdreused` many times: the new connection often takes the old file's place in our kernel's table of files as well as its number, the
+/// place freed last being given out first, and a check by number and place then takes it for the old one.
+#[test]
+fn fdreused_often() {
+    let Some(bin) = build("fdreused") else { return };
+    for run in 0..30 {
+        let mut vm = Vm::new(machine(&bin));
+        vm.exec(spawn(&["/t"]));
+        let out = String::from_utf8_lossy(&vm.out);
+        assert!(!out.contains("data = NEW"), "run {run}: the sleeper got the new connection's data:\n{out}");
+    }
+}
 /// Pages punched out of a shared file read as zeroes through every mapping of it, also in a child, while the rest of the file stays
 /// mapped. Our kernel names the pages of such a hole, as runs, since a hole that took the whole file from everybody who mapped it made
 /// a slab that gives cells back by MADV_REMOVE 88 times slower than on Linux.
