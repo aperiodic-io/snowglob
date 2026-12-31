@@ -520,6 +520,11 @@ impl K<'_> {
                     FileKind::Timer(_) => b"anon_inode:[timerfd]".to_vec(),
                     FileKind::Signal(_) => b"anon_inode:[signalfd]".to_vec(),
                     FileKind::Pidfd(_) => b"anon_inode:[pidfd]".to_vec(),
+                    FileKind::PosixMsgQ(q) => self
+                        .m
+                        .posix_msgqs
+                        .get(*q)
+                        .map_or_else(Vec::new, |q| [&b"/"[..], &q.name, if q.unlinked { b" (deleted)" } else { b"" }].concat()),
                     FileKind::ProcFile(p) | FileKind::Maps(p, ..) => self.loc_path(Loc::proc(f.m, *p)),
                     FileKind::Text(_) | FileKind::IdMap(..) => b"/proc".to_vec(),
                     FileKind::Tty(t) if self.m.ttys.get(*t).is_some_and(|t| t.host != 0) => b"/dev/console".to_vec(),

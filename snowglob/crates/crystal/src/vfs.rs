@@ -598,6 +598,11 @@ impl K<'_> {
                         return Ok(n);
                     }
                     FileKind::Sock(_) => return Err(Errno::ENXIO),
+                    FileKind::PosixMsgQ(q) => {
+                        self.mq_reopen(q, acc)?;
+                        let n = self.m.new_file(FileKind::PosixMsgQ(q), keep, 0);
+                        return n.inspect_err(|_| self.m.drop_posix_msgq(q));
+                    }
                     FileKind::Tty(t) => return self.open_tty(t, keep, f.ino),
                     FileKind::Epoll(_) | FileKind::Event(_) | FileKind::Timer(_) | FileKind::Ptm(_) => return Err(Errno::EACCES),
                     k => {
@@ -790,6 +795,9 @@ impl K<'_> {
         let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
         if f.ino != 0 {
             return Ok((*self.m.fs.stat(f.ino)?, self.m.dev_of(f.m)));
+        }
+        if let FileKind::PosixMsgQ(q) = f.kind {
+            return Ok((self.m.posix_msgqs.get(q).ok_or(Errno::EBADF)?.stat(q), 0xd));
         }
         let (kind, mode, size) = match &f.kind {
             FileKind::ProcDir(p) | FileKind::Path(Loc { at: At::Proc(p), .. }) => return Ok((self.proc_stat(f.m, *p), self.m.dev_of(f.m))),
@@ -1187,7 +1195,8 @@ impl K<'_> {
     /// A pipe or socket, which has an owner although no file system holds it.
     pub fn unnamed(&self, fd: u64) -> Option<u32> {
         let (id, f) = self.file(fd).ok()?;
-        (f.ino == 0 && matches!(f.kind, FileKind::Pipe(..) | FileKind::HostOut(..) | FileKind::Sock(_))).then_some(id)
+        (f.ino == 0 && matches!(f.kind, FileKind::Pipe(..) | FileKind::HostOut(..) | FileKind::Sock(_) | FileKind::PosixMsgQ(_)))
+            .then_some(id)
     }
     /// The same by its path in /proc, as for `chown mongodb /proc/self/fd/1`.
     pub fn unnamed_at(&mut self, dfd: u64, path: u64, flags: u64) -> Result<Option<u32>, Errno> {
@@ -1204,7 +1213,9 @@ impl K<'_> {
             .m
             .files
             .get(f)
-            .filter(|f| f.ino == 0 && matches!(f.kind, FileKind::Pipe(..) | FileKind::HostOut(..) | FileKind::Sock(_)))
+            .filter(|f| {
+                f.ino == 0 && matches!(f.kind, FileKind::Pipe(..) | FileKind::HostOut(..) | FileKind::Sock(_) | FileKind::PosixMsgQ(_))
+            })
             .map(|_| f))
     }
     /// A new pipe or socket belongs to who makes it, also after that one has become somebody else.
@@ -1227,6 +1238,12 @@ impl K<'_> {
             return Err(Errno::EPERM);
         }
         let own = Some((u, g, mode.map_or(s.mode, |m| m as u32 & 0o7777)));
+        // All open files of a queue are one inode, with what it says about who may open it.
+        if let Some(&FileKind::PosixMsgQ(q)) = self.m.files.get(id).map(|f| &f.kind) {
+            let q = self.m.posix_msgqs.get_mut(q).ok_or(Errno::EBADF)?;
+            (q.uid, q.gid, q.mode) = (u, g, mode.map_or(q.mode, |m| m as u32 & 0o7777));
+            return Ok(0);
+        }
         // Both ends of a pipe are one inode.
         let ends: Vec<u32> = match self.m.files.get(id).ok_or(Errno::EBADF)?.kind {
             FileKind::Pipe(p, ..) => {

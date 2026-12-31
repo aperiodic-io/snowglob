@@ -616,6 +616,11 @@ fn semaphore_undo_is_memory() {
     assert!((10..56).contains(&made) && out.contains("then ENOMEM"), "{out}");
     assert!(out.ends_with("after they ended: 0, value 1\n"), "{out}");
 }
+/// POSIX message queues: open, send, receive, attributes, unlink; a queue survives fork.
+#[test]
+fn posix_message_queues() {
+    against_linux("posixmq")
+}
 #[test]
 fn empty_lines_take_room() {
     against_linux("empty_lines")
@@ -1905,10 +1910,73 @@ fn the_clock_page_needs_no_memory_once_files_have_all() {
     let out = String::from_utf8_lossy(&out);
     assert!(out.contains("filled") && out.contains("ok clockpage") && !out.contains("ended with"), "{out}");
 }
+/// Message queues against Linux: rights, limits, notification, errnos.
+#[test]
+fn mqreview() {
+    against_linux("mqreview")
+}
+/// A descriptor whose IPC namespace ended never leads to another one's queue.
+#[test]
+fn mqspace() {
+    against_linux("mqspace")
+}
+/// A notification asked for by one user is not a signal to a setuid program that its process becomes.
+#[test]
+fn mqkill() {
+    against_linux("mqkill")
+}
+#[test]
+fn mqmore() {
+    against_linux("mqmore")
+}
+/// A namespace of one's own gives no right over another's queue: not by opening it again through /proc, not by changing its
+/// mode or owner. The two descriptors of a queue are one inode.
+#[test]
+fn mqattack2() {
+    // SAFETY: plain libc call.
+    if unsafe { libc::geteuid() } != 0 {
+        return not_run("mqattack2: needs root to become another user on the host");
+    }
+    against_linux("mqattack2")
+}
+/// Queues of all namespaces together are memory of the machine: their number ends before a message in each fills it. Not
+/// compared with Linux, as `mqzero`.
+#[test]
+fn mqspaces() {
+    let Some(bin) = build("mqspaces") else { return };
+    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, ..config() }));
+    assert_eq!(vm.exec(spawn(&["/t"])), 0);
+    let out = String::from_utf8_lossy(&vm.out);
+    let accepted: u64 = out.lines().last().and_then(|l| l.split(' ').next()).and_then(|n| n.parse().ok()).expect("a count");
+    // With one message of 4 KiB in each, at most half of the machine.
+    assert!(out.contains("ended by ENFILE") && accepted > 1000 && accepted * 4096 <= 16 << 20, "{out}");
+}
+/// A call that sleeps on a queue keeps it, although its descriptor is closed and the number given out again.
+#[test]
+fn fd_mq_calls_keep_their_queue() {
+    against_linux("fdmq")
+}
+/// Messages without bytes count against the memory of the machine, so that their number ends. Not compared with Linux: the
+/// limits of the user have to be raised first, which needs a right that the host may not give.
+#[test]
+fn mqzero() {
+    let Some(bin) = build("mqzero") else { return };
+    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, ..config() }));
+    assert_eq!(vm.exec(spawn(&["/t"])), 0);
+    let out = String::from_utf8_lossy(&vm.out);
+    assert!(out.starts_with("mq_open(\"/z\", O_CREAT | O_RDWR, 0600, &a) = -1 EMFILE\n"), "{out}");
+    let n: u64 = out.rsplit(' ').nth(1).and_then(|n| n.parse().ok()).expect("a count");
+    // A quarter of the machine is for queues, and a message costs more than 64 bytes of it.
+    assert!(out.contains("ended with ENOMEM after") && n > 1000 && n < (32 << 20) / 4 / 64, "{out}");
+}
 /// The files that a sleeping call holds, and those it is about to send, go into a saved machine and come out of it.
 #[test]
 fn fd_saved_asleep_with_files_in_hand() {
-    for name in ["fdscm", "fdscmgrow", "fdstop", "fdreused"] {
+    for name in ["fdscm", "fdscmgrow", "fdstop", "fdreused", "fdmq"] {
         let Some(bin) = build(name) else { return };
         // A name of its own: the other tests of these programs keep Linux's output in files named after the program.
         let own = bin.with_file_name(format!("snowglob-saved-{name}-{}", std::process::id()));
