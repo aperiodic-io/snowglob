@@ -575,12 +575,13 @@ impl K<'_> {
                 if !(-1000..=1000).contains(&v) {
                     return Err(Errno::EINVAL);
                 }
-                if v < q.oom_adj_min && !self.capable_in(0, snowglob_fs::cap::SYS_RESOURCE) {
+                let capable = self.capable_in(0, snowglob_fs::cap::SYS_RESOURCE);
+                if v < q.oom_adj_min && !capable {
                     return Err(Errno::EACCES);
                 }
                 if let Some(q) = self.m.procs.get_mut(pid) {
                     q.oom_adj = v;
-                    if self.capable_in(0, snowglob_fs::cap::SYS_RESOURCE) {
+                    if capable {
                         q.oom_adj_min = v;
                     }
                 }
