@@ -92,12 +92,12 @@ Only on toolchains newer than the pinned one (packaging/toolchain, 1.97.0): with
 d87413a. With rustc 1.100.1 it finds 20 places, new lints of that version (`clippy::chunks_exact_to_as_chunks`, `deprecated` for
 `fetch_update`). Reproduce: `RUSTUP_TOOLCHAIN=$(cat packaging/toolchain) scripts/check.sh fast --only clippy`.
 
-## A memfd made before a store can't run while its own descriptor is open (29 December 2026, open)
+## Clippy with the feature `tape` or `model` fails in `staged.rs` (29 December 2026, main aa16a7d6)
 
-A program written into a memfd runs with `execveat` while the descriptor of `memfd_create` is still open, as on Linux. The mark that
-allows it isn't stored, so that versions with the same `data` line still read each other's machines ([RELEASE.md](RELEASE.md)). After a
-store, also when a session goes on in another server, a memfd made before it counts that descriptor as a writer, and its run gets
-`ETXTBSY` as before; one made after runs. Test: `abi::a_memfd_made_before_a_store`.
+`check.sh` runs clippy without these features, so nothing gates on it. With either, the store's own tests don't pass `-D warnings`:
+`crates/storage/src/staged.rs:400`, "struct `Free` is never constructed" (dead code under those features). The test programs pass,
+`tests/power.rs` among them. Reproduce, from `snowglob/`, with the pinned toolchain:
+`cargo clippy --release -p snowglob-storage --features tape --lib --tests -- -D warnings`.
 
 ## `a_program_that_cuts_its_memory_to_pieces_lives` could miss its 40 s limit on a slow host (29 December 2026, main 5c33b720; the limit replaced)
 
