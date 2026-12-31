@@ -26,8 +26,8 @@ pub const MS_NOSUID: u32 = 2;
 pub const MS_NODEV: u32 = 4;
 pub const MS_NOEXEC: u32 = 8;
 const MS_REMOUNT: u32 = 32;
-const MS_NOATIME: u32 = 1 << 10;
-const MS_NODIRATIME: u32 = 1 << 11;
+pub const MS_NOATIME: u32 = 1 << 10;
+pub const MS_NODIRATIME: u32 = 1 << 11;
 const MS_BIND: u32 = 1 << 12;
 const MS_MOVE: u32 = 1 << 13;
 const MS_REC: u32 = 1 << 14;
@@ -36,8 +36,8 @@ const MS_UNBINDABLE: u32 = 1 << 17;
 const MS_PRIVATE: u32 = 1 << 18;
 const MS_SLAVE: u32 = 1 << 19;
 const MS_SHARED: u32 = 1 << 20;
-const MS_RELATIME: u32 = 1 << 21;
-const MS_STRICTATIME: u32 = 1 << 24;
+pub const MS_RELATIME: u32 = 1 << 21;
+pub const MS_STRICTATIME: u32 = 1 << 24;
 const ATIMES: u32 = MS_NOATIME | MS_NODIRATIME | MS_RELATIME;
 const KEPT: u32 = MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC;
 
@@ -191,8 +191,14 @@ impl Machine {
     }
 
     // ---- working folder and root ----
+    /// The fs context of a process, as /proc shows it: its leader thread's, or the first that is left.
     pub fn fsc(&self, p: &Proc) -> &FsCtx {
-        self.fscs.get(p.fsc).expect("fs context")
+        let t = self.leader_task(p).expect("fs context");
+        self.fscs.get(t.fsc).expect("fs context")
+    }
+    /// The same of the thread `tid`, or of the process for 0.
+    pub fn fsc_of(&self, p: &Proc, tid: u32) -> Option<&FsCtx> {
+        self.fscs.get(self.shown_task(p, tid)?.fsc)
     }
     pub fn new_fsc(&mut self, c: FsCtx) -> u32 {
         self.hold(c.cwd.at);
@@ -431,7 +437,9 @@ impl Machine {
                     }
                 }
                 // The folder of a process that has ended, which some take for a root because it leads nowhere.
-                At::Proc(P::FdDir(i) | P::FdInfoDir(i)) if self.procs.get(i).is_none_or(|p| p.exit.is_some()) => return Err(Errno::ESRCH),
+                At::Proc(P::FdDir(i, _) | P::FdInfoDir(i, _)) if self.procs.get(i).is_none_or(|p| p.exit.is_some()) => {
+                    return Err(Errno::ESRCH)
+                }
                 At::Proc(p) if c == b".." => {
                     if self.proc_kind(p) != Kind::Dir {
                         return Err(Errno::ENOTDIR);
@@ -517,14 +525,13 @@ impl Machine {
         }
         Some([&p[..], name, b" (deleted)"].concat())
     }
-    /// The name by which a namespace knows a file that a program has mapped.
-    pub fn name_seen(&self, p: &Proc, i: Ino) -> Option<Vec<u8>> {
-        let root = self.fsc(p).root;
-        if self.mntns.get(p.ns.mnt).is_some_and(|n| n.plain) && root == Loc::fs(M_ROOT, ROOT) {
+    /// The name by which a namespace knows a file that a program has mapped, as seen from `root`.
+    pub fn name_seen(&self, ns: u32, root: Loc, i: Ino) -> Option<Vec<u8>> {
+        if self.mntns.get(ns).is_some_and(|n| n.plain) && root == Loc::fs(M_ROOT, ROOT) {
             return self.fs.path_of(i).ok();
         }
         self.fs.path_of(i).ok()?;
-        let hit = self.mounts.iter().filter(|m| m.1.ns == p.ns.mnt).find_map(|(k, m)| {
+        let hit = self.mounts.iter().filter(|m| m.1.ns == ns).find_map(|(k, m)| {
             let At::Fs(top) = m.root else { return None };
             if !self.fs.path_under(i, top).ok()?.1 {
                 return None;
@@ -535,12 +542,13 @@ impl Machine {
     }
 
     // ---- /proc/PID/mounts and mountinfo ----
-    pub fn mounts_text(&self, p: &Proc, info: bool) -> String {
+    /// What the thread `tid` of the process sees, or the process for 0.
+    pub fn mounts_text(&self, p: &Proc, tid: u32, info: bool) -> String {
         let mut s = String::new();
         if p.exit.is_some() {
             return s;
         }
-        let root = self.fsc(p).root;
+        let Some(root) = self.fsc_of(p, tid).map(|c| c.root) else { return s };
         let esc = |b: &[u8]| -> String {
             let one =
                 |c: &u8| if matches!(c, b' ' | b'\t' | b'\n' | b'\\' | b'#') { format!("\\{c:03o}") } else { (*c as char).to_string() };
@@ -589,14 +597,14 @@ impl K<'_> {
         Me { pid: self.pid(), tid: self.m.cur }
     }
     pub fn fsc(&self) -> &FsCtx {
-        self.m.fsc(self.proc())
+        self.m.fscs.get(self.task().fsc).expect("fs context")
     }
     /// Stop sharing the working folder with others.
     pub fn own_fsc(&mut self) {
         if self.fsc().users > 1 {
             let c = self.fsc().clone();
-            let (old, new) = (self.proc().fsc, self.m.new_fsc(c));
-            self.proc_mut().fsc = new;
+            let (old, new) = (self.task().fsc, self.m.new_fsc(c));
+            self.task_mut().fsc = new;
             self.m.drop_fsc(old);
         }
     }
@@ -835,9 +843,9 @@ impl K<'_> {
         match from.at {
             At::Fs(i) if self.m.fs.stat(i)?.nlink == 0 => return Err(Errno::ENOENT),
             // An open file without a name, or no file of a folder at all: not the entry in /proc that leads to it.
-            At::Proc(P::Fd(i, n)) => {
+            At::Proc(P::Fd(i, t, n)) => {
                 let me = self.me();
-                let f = self.m.proc_fd(me, from.m, i, n).ok().and_then(|f| self.m.files.get(f));
+                let f = self.m.proc_fd(me, from.m, i, t, n).ok().and_then(|f| self.m.files.get(f));
                 return Err(if f.is_some_and(|f| f.kind == FileKind::Reg && f.m != NO_MOUNT) { Errno::ENOENT } else { Errno::EINVAL });
             }
             _ => {}

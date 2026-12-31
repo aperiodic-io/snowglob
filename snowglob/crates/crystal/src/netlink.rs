@@ -1,10 +1,11 @@
 //! Route netlink: links, addresses and routes, as `getifaddrs`, `if_nameindex` and `ip` ask for them, and the little that a
 //! sandbox needs to bring up the loopback device of its own network namespace. Each request is answered at once into the
 //! asking socket's own queue. What a socket sees is its own namespace: the first has loopback and one more device, any
-//! other has loopback alone, which is down at first. Nothing else can be changed.
+//! other has loopback alone, which is down at first, and whose IPv4 addresses its owner may change (`ifaddr.rs`).
 use crate::guest::Iov;
+use crate::ifaddr::{IfAddr, NAME};
 use crate::kern::*;
-use crate::net::GUEST_IP;
+use crate::net::INET;
 use crate::nspace::*;
 use crate::state::*;
 use snowglob_fs::{cap, Errno};
@@ -92,9 +93,11 @@ fn link(l: &Link) -> Vec<u8> {
     attr(&mut b, 6, if l.3 & 1 == 0 { b"noop\0" } else { b"noqueue\0" });
     b
 }
-fn addr(index: u32, ip: &[u8], bits: u8) -> Vec<u8> {
+fn addr(index: u32, ip: &[u8], bits: u8, label: &[u8], secondary: bool) -> Vec<u8> {
     // Permanent; scope host for loopback.
-    let mut b = vec![if ip.len() == 4 { 2 } else { 10 }, bits, 0x80, if index == 1 { 254 } else { 0 }];
+    let flags = 0x80 | secondary as u8;
+    let host = if ip.len() == 4 { ip[0] == 127 } else { index == 1 };
+    let mut b = vec![if ip.len() == 4 { 2 } else { 10 }, bits, flags, if host { 254 } else { 0 }];
     b.extend(index.to_le_bytes());
     attr(&mut b, 1, ip);
     if ip.len() == 4 {
@@ -102,13 +105,13 @@ fn addr(index: u32, ip: &[u8], bits: u8) -> Vec<u8> {
         if index != 1 {
             attr(&mut b, 4, &[ip[0], ip[1], ip[2], 255]);
         }
-        attr(&mut b, 3, &[LINKS[index as usize - 1].1.as_bytes(), &[0]].concat());
+        attr(&mut b, 3, &[label, &[0]].concat());
     }
-    attr(&mut b, 8, &0x80u32.to_le_bytes());
+    attr(&mut b, 8, &u32::from(flags).to_le_bytes());
     b
 }
 /// Replies to one request body: (type, payload), or an error.
-fn answer(links: &[Link], ty: u16, flags: u16, p: &[u8]) -> Result<Vec<(u16, Vec<u8>)>, Errno> {
+fn answer(links: &[Link], addrs: &[IfAddr], ty: u16, flags: u16, p: &[u8]) -> Result<Vec<(u16, Vec<u8>)>, Errno> {
     let family = p.first().copied().unwrap_or(0);
     let dump = flags & DUMP != 0;
     match ty {
@@ -128,14 +131,17 @@ fn answer(links: &[Link], ty: u16, flags: u16, p: &[u8]) -> Result<Vec<(u16, Vec
             Ok(vec![(16, link(l.ok_or(NODEV)?))]) // ENODEV
         }
         22 if dump => {
-            let all: [(u32, &[u8], u8); 3] =
-                [(1, &[127, 0, 0, 1], 8), (2, &GUEST_IP.octets(), 24), (1, &std::net::Ipv6Addr::LOCALHOST.octets(), 128)];
-            let want = |ip: &[u8]| family == 0 || family == if ip.len() == 4 { 2 } else { 10 };
-            Ok(all
-                .iter()
-                .filter(|a| want(a.1) && links.iter().any(|l| l.0 == a.0 && l.3 & 1 != 0))
-                .map(|a| (20, addr(a.0, a.1, a.2)))
-                .collect())
+            let up = |index: u32| links.iter().any(|l| l.0 == index && l.3 & 1 != 0);
+            let mut out: Vec<(u16, Vec<u8>)> = vec![];
+            if matches!(family, 0 | 2) {
+                // As Linux, also those of a device that is down.
+                let shown = addrs.iter().filter(|a| links.iter().any(|l| l.0 == a.index));
+                out.extend(shown.map(|a| (20, addr(a.index, &a.ip, a.bits, a.label, a.secondary))));
+            }
+            if matches!(family, 0 | 10) && up(1) {
+                out.push((20, addr(1, &std::net::Ipv6Addr::LOCALHOST.octets(), 128, b"lo", false)));
+            }
+            Ok(out)
         }
         // Routes, neighbours, rules, queueing: none.
         26 | 30 | 34 | 38 | 42 | 46 if dump => Ok(vec![]),
@@ -189,19 +195,21 @@ impl K<'_> {
     }
     /// The same by `ioctl` on any socket, which is how Java and older programs ask.
     pub fn if_ioctl(&mut self, id: u32, cmd: u32, arg: u64) -> Res {
-        let ip = |l: &Link| if l.0 == 1 { [127, 0, 0, 1] } else { GUEST_IP.octets() };
         let inet = |a: [u8; 4]| [&[2, 0, 0, 0][..], &a, &[0; 8]].concat();
-        let entry = |l: &Link, v: &[u8]| {
+        let entry = |name: &[u8], v: &[u8]| {
             let mut b = [0u8; 40];
-            b[..l.1.len()].copy_from_slice(l.1.as_bytes());
+            b[..name.len()].copy_from_slice(name);
             b[16..16 + v.len()].copy_from_slice(v);
             b
         };
         let links = self.nl_links(id)?;
+        let net = self.s(id)?.net;
         if cmd == 0x8912 {
             // SIOCGIFCONF: a length and a place for all of them; without a place only the length.
             let (room, to) = (self.get_u32(arg)? as usize, self.get_u64(arg.wrapping_add(8))?);
-            let all: Vec<u8> = links.iter().filter(|l| l.3 & 1 != 0).flat_map(|l| entry(l, &inet(ip(l)))).collect();
+            let addrs = self.m.nets.get(net).ok_or(Errno::EINVAL)?.ifaddrs(net);
+            let shown = addrs.iter().filter(|a| links.iter().any(|l| l.0 == a.index));
+            let all: Vec<u8> = shown.flat_map(|a| entry(a.label, &inet(a.ip))).collect();
             let n = if to == 0 { all.len() } else { all.len().min(room / 40 * 40) };
             if to != 0 {
                 self.put(to, &all[..n])?;
@@ -213,28 +221,62 @@ impl K<'_> {
         if cmd == 0x8910 {
             let index = u32::from_le_bytes([b[16], b[17], b[18], b[19]]);
             let l = links.iter().find(|l| l.0 == index).ok_or(NODEV)?;
-            self.put(arg, &entry(l, &index.to_le_bytes())[..20])?;
+            self.put(arg, &entry(l.1.as_bytes(), &index.to_le_bytes())[..20])?;
             return Ok(0);
         }
-        let name = b[..16].split(|c| *c == 0).next().unwrap_or(&[]);
-        let l = links.iter().find(|l| l.1.as_bytes() == name).ok_or(NODEV)?;
-        // SIOCSIFFLAGS: `ifconfig lo up`, which a new network needs. As NEWLINK does it.
-        if cmd == 0x8914 && l.0 == 1 {
-            let net = self.s(id)?.net;
-            if !self.capable_in(self.m.nets.get(net).map_or(0, |n| n.user), cap::NET_ADMIN) {
+        // As Linux, the last byte counts as the end.
+        let name = b[..NAME].split(|c| *c == 0).next().unwrap_or(&[]);
+        // A name with a colon is a label; the device is the part before it.
+        let device = name.split(|c| *c == b':').next().unwrap_or(name);
+        let may = self.capable_in(self.m.nets.get(net).map_or(0, |n| n.user), cap::NET_ADMIN);
+        // SIOCSIFADDR: the address of a device, or one more under a label, in a network of the machine's own.
+        if cmd == 0x8916 {
+            // Those of the first are tied to the host's connection.
+            if net == 0 || !may {
                 return Err(Errno::EPERM);
             }
-            if let Some(n) = self.m.nets.get_mut(net) {
+            if u16::from_le_bytes([b[16], b[17]]) != INET {
+                return Err(Errno::EINVAL);
+            }
+            links.iter().find(|l| l.1.as_bytes() == device).ok_or(NODEV)?;
+            self.m.nets.get_mut(net).ok_or(Errno::EINVAL)?.set_addr(name, [b[20], b[21], b[22], b[23]])?;
+            return Ok(0);
+        }
+        let l = links.iter().find(|l| l.1.as_bytes() == device).ok_or(NODEV)?;
+        // SIOCSIFFLAGS: `ifconfig lo up`, which a new network needs. As NEWLINK does it. Of a label, only that it goes when down.
+        if cmd == 0x8914 && l.0 == 1 {
+            if !may {
+                return Err(Errno::EPERM);
+            }
+            let n = self.m.nets.get_mut(net).ok_or(Errno::EINVAL)?;
+            if name != device {
+                if b[16] & 1 == 0 {
+                    n.remove_label(name)?;
+                } else if !n.addrs.iter().any(|a| a.0.as_ref() == name) {
+                    return Err(Errno(99)); // EADDRNOTAVAIL
+                }
+            } else if net == 0 {
                 n.up = b[16] & 1 != 0;
+            } else {
+                n.set_up(b[16] & 1 != 0);
             }
             return Ok(0);
         }
         let v = match cmd {
             0x8913 => (l.3 as u16).to_le_bytes().to_vec(),
-            0x8915 | 0x8919 | 0x891b if l.3 & 1 == 0 => return Err(Errno(99)), // EADDRNOTAVAIL
-            0x8915 => inet(ip(l)),
-            0x8919 => inet(if l.0 == 1 { [0; 4] } else { [ip(l)[0], ip(l)[1], ip(l)[2], 255] }),
-            0x891b => inet(if l.0 == 1 { [255, 0, 0, 0] } else { [255, 255, 255, 0] }),
+            0x8915 | 0x8919 | 0x891b => {
+                let addrs = self.m.nets.get(net).ok_or(Errno::EINVAL)?.ifaddrs(net);
+                // Of several with one name, the one that the caller names.
+                let named = || addrs.iter().filter(|a| a.label == name);
+                let a = named().find(|a| b[16] == 2 && a.ip == b[20..24]).or_else(|| named().next()).ok_or(Errno(99))?;
+                let mask = u32::MAX.checked_shl(32 - u32::from(a.bits)).unwrap_or(0);
+                inet(match cmd {
+                    0x8915 => a.ip,
+                    0x8919 if a.index == 1 => [0; 4],
+                    0x8919 => (u32::from_be_bytes(a.ip) | !mask).to_be_bytes(),
+                    _ => mask.to_be_bytes(),
+                })
+            }
             0x891d => vec![0; 4],
             0x8921 => l.6.to_le_bytes().to_vec(),
             0x8927 => [&l.2.to_le_bytes()[..], &l.4].concat(),
@@ -299,7 +341,9 @@ impl K<'_> {
             } else if n == 16 && ty >= 16 {
                 Ok(flags & ACK != 0)
             } else if ty >= 16 && ty % 4 == 2 {
-                answer(&self.nl_links(id)?, ty, flags, &msg[16..]).map(|v| {
+                let net = self.s(id)?.net;
+                let addrs = self.m.nets.get(net).ok_or(Errno::EINVAL)?.ifaddrs(net);
+                answer(&self.nl_links(id)?, &addrs, ty, flags, &msg[16..]).map(|v| {
                     let many = if flags & DUMP != 0 { MULTI } else { 0 };
                     v.iter().for_each(|(t, p)| put(*t, many, p));
                     if many != 0 {
@@ -338,7 +382,8 @@ impl K<'_> {
     fn nl_do(&mut self, id: u32, msg: &[u8]) -> Result<(), Errno> {
         let net = self.m.socks.get(id).ok_or(Errno::EBADF)?.net;
         let n = self.m.nets.get(net).ok_or(Errno::EINVAL)?;
-        let (up, user) = (n.up, n.user);
+        let user = n.user;
+        let has_loopback = n.ifaddrs(net).iter().any(|a| a.ip == [127, 0, 0, 1]);
         let ty = u16_at(msg, 4);
         // Below 16 are messages about messages, which nobody answers.
         if ty < 16 {
@@ -355,10 +400,10 @@ impl K<'_> {
                     return Err(EOPNOTSUPP);
                 }
                 // The device gets this address when it comes up, asked for or not.
-                if up {
+                if has_loopback {
                     Err(Errno::EEXIST)
                 } else {
-                    Ok(())
+                    self.m.nets.get_mut(net).ok_or(Errno::EINVAL)?.add_loopback()
                 }
             }
             NEWLINK if msg.len() >= 32 => {
@@ -370,7 +415,11 @@ impl K<'_> {
                     return Err(EOPNOTSUPP);
                 }
                 if let Some(n) = self.m.nets.get_mut(net) {
-                    n.up = flags & 1 != 0;
+                    if net == 0 {
+                        n.up = flags & 1 != 0;
+                    } else {
+                        n.set_up(flags & 1 != 0);
+                    }
                 }
                 Ok(())
             }

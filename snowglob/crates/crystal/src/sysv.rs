@@ -527,9 +527,17 @@ impl Machine {
             let mut seen = std::collections::BTreeSet::new();
             v.into_iter().all(|(ns, key)| self.ipcs.get(ns).is_some() && (key == 0 || seen.insert((ns, key))))
         };
+        let names = {
+            let mut seen = std::collections::BTreeSet::new();
+            self.posix_msgqs
+                .iter()
+                .filter(|(_, q)| !q.unlinked)
+                .all(|(_, q)| self.ipcs.get(q.ns).is_some() && seen.insert((q.ns, q.name.clone())))
+        };
         one(self.sems.iter().map(|s| (s.1.perm.ns, s.1.perm.key)).collect())
             && one(self.msgqs.iter().map(|q| (q.1.perm.ns, q.1.perm.key)).collect())
             && one(self.shms.iter().filter(|s| !s.1.dead).map(|s| (s.1.ns, s.1.key)).collect())
+            && names
     }
     /// Remove all objects of an IPC namespace that nobody is in any more.
     pub fn drop_ipc(&mut self, ns: u32) {
@@ -541,6 +549,15 @@ impl Machine {
             self.msgqs.remove(i);
             self.wake(Chan::MsgR(i));
             self.wake(Chan::MsgW(i));
+        }
+        for i in self.posix_msgqs.iter().filter(|q| q.1.ns == ns).map(|q| q.0).collect::<Vec<_>>() {
+            // Who still has a descriptor goes on using it; the name and the slot are what go.
+            if let Some(q) = self.posix_msgqs.get_mut(i) {
+                (q.unlinked, q.ns) = (true, u32::MAX);
+                if q.refs == 0 {
+                    self.mq_remove(i);
+                }
+            }
         }
         let shm: Vec<u32> = self.shms.iter().filter(|s| s.1.ns == ns).map(|s| s.0).collect();
         for &i in &shm {
@@ -637,17 +654,17 @@ impl Machine {
     }
 }
 
-/// Whether waiting for a lock of `owner` would close a cycle back to `me`.
+/// Whether waiting for a lock of the table `owner` would close a cycle back to the table `me`.
 pub fn lock_cycle(m: &Machine, me: u32, owner: u32) -> bool {
-    let waits = |p: &Proc| m.waiters.iter().any(|w| w.0 == Chan::Lock && p.threads.contains(&w.1));
     let mut at = owner;
     for _ in 0..1000 {
         if at == me {
             return true;
         }
-        match m.procs.get(at) {
-            Some(p) if p.lock_on != 0 && waits(p) => at = p.lock_on,
-            _ => return false,
+        let waits = m.waiters.iter().filter(|w| w.0 == Chan::Lock).filter_map(|w| m.tasks.get(w.1));
+        match waits.filter(|t| t.fdt == at).find_map(|t| t.lock_on.checked_sub(1)) {
+            Some(next) => at = next,
+            None => return false,
         }
     }
     false

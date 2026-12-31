@@ -151,9 +151,21 @@ impl Machine {
 }
 
 impl K<'_> {
-    /// An address of this machine in this namespace: only the first has one besides loopback.
+    /// An address of this machine in this namespace: the first has loopback and its own, any other what its lo has.
     pub fn here(&self, net: u32, ip: IpAddr) -> bool {
-        local(ip) && (net == 0 || v4(ip) != Some(GUEST_IP))
+        match v4(ip) {
+            Some(a) if net != 0 => a.is_unspecified() || self.m.nets.get(net).is_some_and(|n| n.holds(a)),
+            _ => local(ip),
+        }
+    }
+    /// The address that a packet to `to` leaves network `net` from, if the socket has none of its own.
+    pub(super) fn source_from(&self, net: u32, to: IpAddr) -> IpAddr {
+        let own = v4(to).filter(|_| net != 0).and_then(|a| self.m.nets.get(net)?.source_on_lo(a));
+        match own {
+            Some(a) if to.is_ipv6() => a.to_ipv6_mapped().into(),
+            Some(a) => a.into(),
+            None => source(to),
+        }
     }
     pub fn net_up(&self, net: u32) -> bool {
         self.m.nets.get(net).is_some_and(|n| n.up)
@@ -168,9 +180,11 @@ impl K<'_> {
     }
     /// The device a socket is bound to leads there: loopback to this machine only, the other one to all else.
     pub(super) fn by_dev(&self, id: u32, ip: IpAddr) -> Result<(), Errno> {
+        let net = self.s(id)?.net;
+        let local = local(ip) || self.here(net, ip);
         match self.s(id)?.dev() {
             0 => Ok(()),
-            d if (d == LO) == local(ip) => Ok(()),
+            d if (d == LO) == local => Ok(()),
             _ => Err(Errno::ENETUNREACH),
         }
     }
@@ -192,13 +206,14 @@ impl K<'_> {
     pub(super) fn my_end(&mut self, id: u32, to: IpAddr) -> Result<SocketAddr, Errno> {
         let s = self.s(id)?;
         let to = if s.family == INET6 { v4(to).map_or(to, |i| i.to_ipv6_mapped().into()) } else { plain(to) };
+        let from = self.source_from(s.net, to);
         Ok(match s.local {
             // A group is where it listens, not where it sends from.
-            Addr::Inet(a) if group(a.ip()).is_some() => (source(to), a.port()).into(),
+            Addr::Inet(a) if group(a.ip()).is_some() => (from, a.port()).into(),
             Addr::Inet(a) if !any(a.ip()) && s.bound != 0 => a,
             Addr::Inet(a) if !any(a.ip()) => (a.ip(), self.m.free_port(s.net, s.ty)?).into(),
-            Addr::Inet(a) if s.bound != 0 => (source(to), a.port()).into(),
-            _ => (source(to), self.m.free_port(s.net, s.ty)?).into(),
+            Addr::Inet(a) if s.bound != 0 => (from, a.port()).into(),
+            _ => (from, self.m.free_port(s.net, s.ty)?).into(),
         })
     }
     /// TCP has a way to where it connects: a new attempt, which forgets how an earlier one ended. Without a way nothing has happened.
@@ -220,10 +235,11 @@ impl K<'_> {
     }
     /// Give a socket that talks to the outside a source address.
     pub(super) fn bind_out(&mut self, id: u32) -> Result<(), Errno> {
-        if !self.m.outbound {
+        let s = self.s(id)?;
+        // A network of a machine's own has no way out.
+        if !self.m.outbound || s.net != 0 {
             return Err(Errno::ENETUNREACH);
         }
-        let s = self.s(id)?;
         let port = match &s.local {
             Addr::Inet(a) if s.bound != 0 && (any(a.ip()) || v4(a.ip()) == Some(GUEST_IP)) => a.port(),
             l if *l == Addr::None || s.bound == 0 => {

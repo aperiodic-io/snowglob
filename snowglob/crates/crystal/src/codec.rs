@@ -43,6 +43,7 @@ macro_rules! fields {
             shms,
             sems,
             msgqs,
+            posix_msgqs,
             locks,
             seals,
             waiters,
@@ -77,13 +78,15 @@ macro_rules! fields {
             mntns,
             mounts,
             fscs,
+            fdts,
+            nr_open,
             ns_serial
         )
     };
 }
 
 /// Raise the last number when a type below `Machine` is stored in another way; the machine's own fields count by themselves.
-const MAGIC: u64 = 0x6d6f_7465_0019 | layout(NAMES) << 48;
+const MAGIC: u64 = 0x6d6f_7465_002a | layout(NAMES) << 48;
 const NAMES: &str = {
     macro_rules! names { ($($f:ident),*) => { concat!($(stringify!($f), ","),*) }; }
     fields!(names)
@@ -141,11 +144,12 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
     }
     let mms = crate::util::Table::from_raw(slots, Codec::dec(&mut r)?)?;
     let mem_used = mms.iter().map(|m: (u32, &Mm)| m.1.charged).sum();
-    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, #[cfg(feature = "native")] kept: Default::default(), swept: 0, over: Default::default(), xinos: None, generator: Default::default(), #[cfg(feature = "native")] hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), clock_ino: 0, drawn: None, #[cfg(feature = "native")] busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
+    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, #[cfg(feature = "native")] kept: Default::default(), swept: 0, over: Default::default(), xinos: None, generator: Default::default(), #[cfg(feature = "native")] hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), clock_ino: 0, watched: Default::default(), drawn: None, #[cfg(feature = "native")] busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
     let mut m = fields!(get);
     // What limits a queue is what it says it holds.
     if m.socks.iter().any(|(_, s)| s.rq_bytes != s.rq.iter().map(|q| q.data.len() + crate::net::MSG_COST).sum::<usize>())
         || m.msgqs.iter().any(|(_, q)| q.bytes != q.msgs.iter().map(|x| x.1.len()).sum::<usize>())
+        || m.posix_msgqs.iter().any(|(_, q)| !q.sound())
     {
         return None;
     }
@@ -161,6 +165,17 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
         return None;
     }
     recount(&mut m);
+    // A version before kept the number of a process that was reaped as it was.
+    m.forget_reaped(|m, p| m.procs.get(p).is_none());
+    m.watched = m
+        .epolls
+        .iter()
+        .flat_map(|e| e.1.iter())
+        .filter_map(|i| match m.files.get(i.file)?.kind {
+            FileKind::Epoll(e) => Some(e),
+            _ => None,
+        })
+        .collect();
     m.share_filters();
     m.share_texts();
     m.share_creds();
@@ -260,6 +275,9 @@ fn sane(m: &Machine) -> bool {
             && (p.ppid == 0 || m.procs.get(p.ppid).is_some_and(|q| q.exit.is_none()))
             && spaces_ok(m, p)
     };
+    if !m.nets.iter().all(|(id, n)| n.sane(id)) {
+        return false;
+    }
     // No file is mapped executable here and shared writable there; see `alias_ok`.
     let (mut code, mut data) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
     for v in m.mms.iter().flat_map(|m| m.1.vmas()) {
@@ -289,15 +307,18 @@ fn sane(m: &Machine) -> bool {
         }
         ends.extend(path);
     }
-    let shares = |id: u32| m.procs.iter().filter(|p| p.1.exit.is_none() && p.1.fsc == id).count();
+    let shares = |id: u32| m.tasks.iter().filter(|t| m.procs.get(t.1.pid).is_some_and(|p| p.exit.is_none()) && t.1.fsc == id).count();
     if !counts_ok(m) || !trees_end(m) || !m.fscs.iter().all(|(id, c)| c.users as usize == shares(id) && c.users > 0) {
         return false;
     }
     let queued: &VecDeque<u32> = &m.runq;
     m.tasks.iter().all(task_ok)
         && m.procs.iter().all(proc_ok)
+        // Who is to be told about a message lives.
+        && m.posix_msgqs.iter().all(|(_, q)| q.notify.is_none() || m.procs.get(q.notify_pid).is_some_and(|p| p.exit.is_none()))
         && (m.cur == 0 || m.tasks.get(m.cur).is_some_and(|t| t.run == Run::Ready) && !queued.contains(&m.cur))
         && m.max_procs <= 16384
+        && (crate::vfs::NR_OPEN_MIN..=crate::vfs::NR_OPEN_MAX).contains(&m.nr_open)
         && m.queries.len() <= crate::net::QUERIES_MAX
         // Kernel-internal codes must not come back as a socket's error.
         && m.socks.iter().all(|(id, s)| (0..=crate::net::ERRNO_MAX).contains(&s.err)
@@ -343,7 +364,7 @@ fn counts_ok(m: &Machine) -> bool {
 /// Every descriptor that stands for an open file: in a process's table, on its way over a socket, or held by a call that waits.
 fn holders(m: &Machine) -> impl Iterator<Item = u32> + '_ {
     let sent = m.socks.iter().flat_map(|(_, s)| s.anc.iter().flat_map(|a| &a.1).chain(s.rq.iter().flat_map(|q| &q.files)));
-    let open = m.procs.iter().flat_map(|p| p.1.fds.iter().flatten().map(|f| &f.file));
+    let open = m.fdts.iter().flat_map(|(_, t)| t.fds.iter().flatten().map(|f| &f.file));
     let waited = m.tasks.iter().flat_map(|(_, t)| t.held.iter().map(|h| &h.1).chain(t.sending.iter().flat_map(|s| &s.files)));
     sent.chain(open).chain(waited).copied()
 }
@@ -363,7 +384,11 @@ pub(crate) fn count_fault(m: &Machine) -> Option<String> {
     }
     let weigh: usize = m.procs.iter().map(|(_, p)| crate::util::Weight::weight(p)).sum();
     if m.procs.weighed() != weigh {
-        return Some(format!("descriptor tables: {} bytes charged, {weigh} held", m.procs.weighed()));
+        return Some(format!("process tables: {} bytes charged, {weigh} held", m.procs.weighed()));
+    }
+    let weigh: usize = m.fdts.iter().map(|(_, t)| crate::util::Weight::weight(t)).sum();
+    if m.fdts.weighed() != weigh {
+        return Some(format!("descriptor tables: {} bytes charged, {weigh} held", m.fdts.weighed()));
     }
     if let Some(rule) = crate::tables::due(m).then(|| crate::tables::fault(m)).flatten() {
         return Some(format!("no longer true: {rule}"));
@@ -393,6 +418,10 @@ fn files_ok(m: &Machine) -> bool {
             }
             // Only of the two files made as they are read, and never more left over than a record can be.
             FileKind::Maps(p, _, ref rest) => crate::kern::K::is_maps(p).is_some() && rest.len() <= 1 << 16,
+            FileKind::PosixMsgQ(i) => {
+                end(i, 4);
+                m.posix_msgqs.get(i).is_some()
+            }
             FileKind::Tty(i) => {
                 end(i, 2);
                 m.ttys.get(i).is_some()
@@ -416,6 +445,7 @@ fn files_ok(m: &Machine) -> bool {
         0 => m.pipes.get(i).is_some_and(|p| p.readers >= n),
         1 => m.pipes.get(i).is_some_and(|p| p.writers >= n),
         2 => m.ttys.get(i).is_some_and(|t| t.slaves >= n),
+        4 => m.posix_msgqs.get(i).is_some_and(|q| q.refs >= n),
         _ => m.ttys.get(i).is_some_and(|t| t.masters >= n),
     };
     there
@@ -473,7 +503,7 @@ fn spaces_ok(m: &Machine, p: &Proc) -> bool {
         && m.pidns.get(s.pid_kids).is_some()
         && m.nets.get(s.net).is_some()
         && (p.exit.is_some()
-            || m.fscs.get(p.fsc).is_some()
+            || p.threads.iter().filter_map(|&t| m.tasks.get(t)).all(|t| m.fscs.get(t.fsc).is_some())
                 && m.utses.get(s.uts).is_some()
                 && m.ipcs.get(s.ipc).is_some()
                 && m.cgroups.get(s.cgroup).is_some()
@@ -550,6 +580,21 @@ mod tests {
     }
     fn kind(k: FileKind) -> bool {
         with(|m| m.files.get_mut(1).unwrap().kind = k)
+    }
+    /// A machine stored by a version that kept the number of a reaped process in its pidfds: they don't lead to whoever gets it.
+    #[test]
+    fn a_stored_pidfd_of_no_process_is_read_as_reaped() {
+        let mut m = Machine::new(
+            Fs::new(),
+            crate::Config { hostname: "t".into(), mem_limit_frames: 16384, max_procs: 100, seed: [7; 32], wall_ns: 0 },
+        );
+        let kinds = [FileKind::Pidfd(1000), FileKind::ProcDir(P::Pid(1000))];
+        let ids = kinds.map(|k| m.new_file(k, 0, 0).unwrap());
+        let (mut v, mut pages) = (vec![], Pages::default());
+        m.encode(None, &mut v, &mut pages);
+        let m = Machine::decode(None, &v, &mut pages).unwrap();
+        let read = ids.map(|i| m.files.get(i).unwrap().kind.clone());
+        assert_eq!(read, [FileKind::Pidfd(1000 | REAPED), FileKind::ProcDir(P::Pid(1000 | REAPED))]);
     }
     /// Counts that are only shown stay at their end, and don't begin again: a stored machine may bring any, and is not refused for them.
     #[test]
@@ -776,6 +821,8 @@ mod tests {
                 }),
             ),
             ("more inotify instances than there are", with(|m| m.inotifies = 1)),
+            ("a limit of descriptors below the least there is", with(|m| m.nr_open = 63)),
+            ("a limit of descriptors past what we support", with(|m| m.nr_open = (1 << 16) + 1)),
             ("a tracer that is not there", with(|m| traced(m, |_, b| b + 1, 0))),
             ("a thread that stands still for nobody", with(|m| traced(m, |_, _| 0, 19))),
             ("a thread that traces itself", with(|m| traced(m, |a, _| a, 0))),
@@ -824,6 +871,74 @@ mod tests {
         assert!(with(|m| _ = m.pidns.insert(ns(1, 0))) && with(|m| m.files.get_mut(0).unwrap().refs = 2));
         assert!(with(|m| m.next_pid = 32767) && kind(FileKind::ProcFile(P::TaskFile(1, 1, PID_FILES.len() as u8 - 1))));
     }
+    #[test]
+    fn mq_damaged_queues_are_refused() {
+        fn q() -> crate::state::PosixMsgQ {
+            crate::state::PosixMsgQ {
+                name: b"q".to_vec(),
+                ns: 0,
+                uid: 0,
+                gid: 0,
+                mode: 0o600,
+                msgs: Default::default(),
+                bytes: 0,
+                max_msgs: 10,
+                max_msgsize: 16,
+                notify: None,
+                notify_pid: 0,
+                times: (0, 0, 0),
+                unlinked: false,
+                refs: 1,
+                payer: 0,
+            }
+        }
+        let made = |f: fn(&mut crate::state::PosixMsgQ)| {
+            with(|m| {
+                let mut x = q();
+                f(&mut x);
+                let i = m.posix_msgqs.insert(x);
+                m.files.get_mut(1).unwrap().kind = FileKind::PosixMsgQ(i);
+            })
+        };
+        assert!(made(|_| ()), "a sound one is refused");
+        let all = [
+            ("a queue that is not there", kind(FileKind::PosixMsgQ(7))),
+            ("fewer references than files", made(|q| q.refs = 0)),
+            ("fewer bytes than it holds", made(|q| q.msgs.push_back((0, vec![0; 16])))),
+            ("more bytes than it holds", made(|q| q.bytes = usize::MAX)),
+            ("negative limits", made(|q| (q.max_msgs, q.max_msgsize) = (-1, -1))),
+            ("limits beyond the hard ones", made(|q| q.max_msgs = 65537)),
+            (
+                "more messages than fit",
+                made(|q| {
+                    q.max_msgs = 1;
+                    q.msgs.push_back((0, vec![]));
+                    q.msgs.push_back((0, vec![]))
+                }),
+            ),
+            (
+                "priorities out of order",
+                made(|q| {
+                    q.msgs.push_back((0, vec![]));
+                    q.msgs.push_back((5, vec![]))
+                }),
+            ),
+            ("a priority that there is not", made(|q| q.msgs.push_back((32768, vec![])))),
+            ("a notification for nobody", made(|q| q.notify = Some((10, 0, 0)))),
+            ("a notification for one that is not there", made(|q| (q.notify, q.notify_pid) = (Some((10, 0, 0)), 999))),
+            ("a signal that there is not", made(|q| (q.notify, q.notify_pid) = (Some((65, 0, 0)), 1))),
+            (
+                "an unlinked queue that nobody holds",
+                with(|m| {
+                    let mut x = q();
+                    (x.refs, x.unlinked) = (0, true);
+                    m.posix_msgqs.insert(x);
+                }),
+            ),
+        ];
+        let bad: Vec<&str> = all.iter().filter(|a| a.1).map(|a| a.0).collect();
+        assert!(bad.is_empty(), "accepted: {bad:#?}");
+    }
     /// One damaged example at least for each rule of `tables`, refused for that rule.
     #[test]
     fn tables_that_do_not_fit_together_are_refused() {
@@ -831,6 +946,14 @@ mod tests {
         fn first(m: &mut Machine) -> &mut Proc {
             let id = m.procs.iter().next().unwrap().0;
             m.procs.get_mut(id).unwrap()
+        }
+        fn first_task(m: &mut Machine) -> &mut Task {
+            let id = m.tasks.iter().next().unwrap().0;
+            m.tasks.get_mut(id).unwrap()
+        }
+        fn first_table(m: &mut Machine) -> &mut FdTable {
+            let id = m.tasks.iter().next().unwrap().1.fdt;
+            m.fdts.get_mut(id).unwrap()
         }
         fn tid(m: &Machine) -> u32 {
             m.tasks.iter().next().unwrap().0
@@ -858,7 +981,7 @@ mod tests {
             })
         }
         fn lock(m: &mut Machine, start: u64, end: u64, excl: bool, owner: LockOwner) {
-            std::sync::Arc::make_mut(&mut m.locks).push(Lock { ino: 1, start, end, excl, owner });
+            std::sync::Arc::make_mut(&mut m.locks).push(Lock { ino: 1, start, end, excl, owner, pid: 0 });
         }
         fn futex(tid: u32) -> FutexWait {
             FutexWait { key: FutexKey { shared: false, space: 0, off: 64 }, tid, mask: 1, pi: 0 }
@@ -891,9 +1014,11 @@ mod tests {
             (
                 "epoll",
                 harm(|m| {
-                    let one = epoll(m, &[]);
-                    let two = epoll(m, &[one]);
-                    epoll(m, &[two]);
+                    // Six sets in a chain: one edge more than the four Linux allows.
+                    let mut prev = epoll(m, &[]);
+                    for _ in 0..5 {
+                        prev = epoll(m, &[prev]);
+                    }
                 }),
             ),
             ("threads wait for their turn", harm(|m| m.runq.push_back(tid(m)))),
@@ -906,13 +1031,15 @@ mod tests {
                     p.threads.push(p.threads[0]);
                 }),
             ),
-            ("descriptors", harm(|m| first(m).fd_hint = 4)),
+            ("descriptors", harm(|m| first_table(m).fd_hint = 4)),
+            ("tables of descriptors", harm(|m| first_table(m).users += 1)),
+            ("tables of descriptors", harm(|m| first_task(m).fdt = 7)),
             (
                 "descriptors",
                 harm(|m| {
-                    let f = first(m).fds[1].unwrap().file;
+                    let f = first_table(m).fds[1].unwrap().file;
                     m.files.get_mut(f).unwrap().refs += 1; // too high a count is no fault
-                    std::sync::Arc::make_mut(&mut first(m).fds)[1] = None;
+                    first_table(m).fds[1] = None;
                 }),
             ),
             (
@@ -948,7 +1075,7 @@ mod tests {
             ("a key", harm(|m| m.two_with_key(5))),
             ("mounts", harm(|m| m.mounts.get_mut(0).unwrap().ns = 3)),
             ("mounts", harm(|m| m.mntns.get_mut(0).unwrap().root = 999)),
-            ("locks", harm(|m| lock(m, 0, 9, true, LockOwner::Proc(9999)))),
+            ("locks", harm(|m| lock(m, 0, 9, true, LockOwner::Table(9999)))),
             ("locks", harm(|m| lock(m, 0, 9, true, LockOwner::File(99)))),
             (
                 "locks",
@@ -1026,10 +1153,38 @@ mod tests {
             m.waiters.extend([(Chan::PipeR(0), t), (Chan::PipeR(0), t)]);
         }));
     }
+    /// A name longer than a device's would be copied past the end of an `ifreq`; the rest no kernel can have made either.
+    #[test]
+    fn addresses_that_no_kernel_gave_are_refused() {
+        use crate::nspace::NetNs;
+        let sane = |net: u32, addrs: &[(&str, [u8; 4])]| {
+            let addrs: Vec<_> = addrs.iter().map(|a| (a.0.as_bytes().into(), a.1)).collect();
+            NetNs { user: 0, serial: 1, up: true, given: !addrs.is_empty(), addrs }.sane(net)
+        };
+        let good: (&str, [u8; 4]) = ("lo:0123456789ab", [8, 7, 6, 5]);
+        assert!(sane(1, &[good, ("lo", [127, 0, 0, 1])]) && sane(0, &[]));
+        assert!(!sane(0, &[good]), "the first network's are fixed");
+        for bad in ["lo:0123456789abc", "eth0", "lo0", "lo:\0"] {
+            assert!(!sane(1, &[(bad, [8, 7, 6, 5])]), "{bad:?}");
+        }
+        for bad in [[0, 1, 2, 3], [0; 4], [224, 0, 0, 1], [255; 4]] {
+            assert!(!sane(1, &[("lo:0", bad)]), "{bad:?}");
+        }
+        assert!(!sane(1, &[good, ("lo:1", good.1)]), "one address twice");
+        let many: Vec<(String, [u8; 4])> = (0..65).map(|i| (format!("lo:{i}"), [8, 0, 0, i])).collect();
+        let many: Vec<(&str, [u8; 4])> = many.iter().map(|a| (a.0.as_str(), a.1)).collect();
+        assert!(sane(1, &many[..64]) && !sane(1, &many));
+    }
+    /// And the whole machine is asked, when it is read.
+    #[test]
+    fn a_stored_machine_with_such_an_address_is_refused() {
+        let lo = |a| move |m: &mut Machine| m.nets.get_mut(0).unwrap().addrs.push((b"lo:0".as_slice().into(), a));
+        assert!(!with(lo([8, 7, 6, 5])));
+    }
     #[test]
     fn another_layout_is_refused() {
         assert_ne!(super::layout("tasks,procs,"), super::layout("tasks,cookie,procs,"));
-        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0019);
+        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_002a);
         assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ns_serial,"));
     }
 }
