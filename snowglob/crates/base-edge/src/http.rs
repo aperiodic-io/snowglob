@@ -561,21 +561,39 @@ impl<S: Read + Write> Conn<S> {
         self.flush();
     }
     pub fn json(&mut self, status: u16, body: &J) {
-        let mut extra = Vec::new();
-        if status == 429 || status == 503 {
-            extra.push(("Retry-After", body.get("retry_after_s").u64().unwrap_or(1).max(1).to_string()));
-        }
-        self.json_with(status, &extra, body)
+        self.json_with(status, &[], body)
     }
     pub fn json_with(&mut self, status: u16, extra: &[(&str, String)], body: &J) {
-        self.reply(status, "application/json", extra, body.to_string().as_bytes())
+        let retry = (status == 429 || status == 503).then(|| {
+            body.get("retry_after_s")
+                .u64()
+                .or_else(|| extra.iter().find(|(k, _)| k.eq_ignore_ascii_case("Retry-After")).and_then(|(_, v)| v.parse().ok()))
+                .unwrap_or(1)
+                .max(1)
+        });
+        let normalized;
+        let body = if status >= 400 {
+            normalized = error_envelope(status, body, retry);
+            &normalized
+        } else {
+            body
+        };
+        let mut extra = extra.to_vec();
+        if let Some(after) = retry {
+            if let Some((_, value)) = extra.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case("Retry-After")) {
+                *value = after.to_string();
+            } else {
+                extra.push(("Retry-After", after.to_string()));
+            }
+        }
+        self.reply(status, "application/json", &extra, body.to_string().as_bytes())
     }
     /// Close the connection after the next reply.
     pub fn close(&mut self) {
         self.keep = false;
     }
     pub fn error(&mut self, status: u16, msg: &str) {
-        self.json(status, &crate::obj! {"ok" => false, "error" => msg})
+        self.json(status, &crate::obj! {"error" => msg})
     }
     pub fn start_stream(&mut self, ctype: &str) {
         // Without chunks only the end of the connection can mark the end of the body.
@@ -605,6 +623,39 @@ impl<S: Read + Write> Conn<S> {
         self.flush();
     }
 }
+
+fn error_envelope(status: u16, body: &J, retry: Option<u64>) -> J {
+    let message = body.get("error").str().map(str::to_owned).unwrap_or_else(|| reason(status).into());
+    let mut fields = vec![("ok".into(), J::Bool(false)), ("error".into(), J::Str(message))];
+    if let Some(after) = retry {
+        fields.push(("retry_after_s".into(), J::from(after.max(1))));
+    }
+    if let J::Obj(old) = body {
+        fields.extend(old.iter().filter(|(k, _)| !matches!(k.as_str(), "ok" | "error" | "retry_after_s")).cloned());
+    }
+    J::Obj(fields)
+}
+
+pub(crate) fn error_response(status: u16, message: &str, retry_after_s: Option<u64>) -> Vec<u8> {
+    debug_assert!(status >= 400);
+    let retry = (status == 429 || status == 503).then(|| retry_after_s.unwrap_or(1).max(1));
+    let body = error_envelope(status, &crate::obj! {"error" => message}, retry).to_string();
+    let retry = retry.map_or(String::new(), |after| format!("Retry-After: {after}\r\n"));
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\n{retry}Connection: close\r\nContent-Length: {}\r\n\r\n",
+        reason(status),
+        body.len()
+    );
+    let mut response = head.into_bytes();
+    response.extend_from_slice(body.as_bytes());
+    response
+}
+
+pub(crate) fn busy_reply() -> &'static [u8] {
+    static REPLY: OnceLock<Vec<u8>> = OnceLock::new();
+    REPLY.get_or_init(|| error_response(503, "too many requests at once", Some(1)))
+}
+
 fn reason(s: u16) -> &'static str {
     match s {
         200 => "OK",
@@ -617,6 +668,7 @@ fn reason(s: u16) -> &'static str {
         405 => "Method Not Allowed",
         408 => "Request Timeout",
         409 => "Conflict",
+        411 => "Length Required",
         413 => "Payload Too Large",
         421 => "Misdirected Request",
         429 => "Too Many Requests",
@@ -750,7 +802,7 @@ impl Pool {
     fn give(&self, c: Client) {
         if self.live.load(Relaxed) >= self.max {
             // It does not wait: one thread does this for everybody.
-            return c.s.say(BUSY);
+            return c.s.say(busy_reply());
         }
         CROWDED.store((self.live.fetch_add(1, Relaxed) + 1) * 2 > self.max, Relaxed);
         let mut q = lock(&self.q);
@@ -780,8 +832,6 @@ impl Pool {
         }
     }
 }
-pub const BUSY: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-
 /// Threads that answer HTTP requests with `handler`. Clients that `gate` turns away get its error
 /// instead, if they want to send more than a small body.
 pub fn serve(

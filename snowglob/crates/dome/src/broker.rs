@@ -110,7 +110,21 @@ fn filter() -> Filter {
     ];
     on(SYS_socket, &socket);
     // A pair of streams stays connected to each other. One of datagrams could be connected anew, to a name.
-    on(SYS_socketpair, &[load(arg(1)), and(0xf), is(SOCK_STREAM as u32, 0, 1), ret(ALLOW), ret(KILL)]);
+    // Of Unix only, by protocol 0: another family is more of the kernel (TIPC makes pairs where its module loads).
+    let pair = [
+        /* 0 */ load(arg(0)),
+        /* 1 */ is(AF_UNIX as u32, 0, 8), // 2, 10
+        /* 2 */ load(arg(1)),
+        /* 3 */ and(0xf),
+        /* 4 */ is(SOCK_STREAM as u32, 0, 4), // 5, 9
+        /* 5 */ load(arg(2)),
+        /* 6 */ is(0, 0, 1), // 7, 8
+        /* 7 */ ret(ALLOW),
+        /* 8 */ ret(errno(EPROTONOSUPPORT)),
+        /* 9 */ ret(KILL),
+        /* 10 */ ret(errno(EAFNOSUPPORT)),
+    ];
+    on(SYS_socketpair, &pair);
     // Threads, not processes. The flags of clone3 cannot be seen from here; without it libraries use clone.
     on(SYS_clone3, &[ret(errno(ENOSYS))]);
     on(SYS_clone, &[load(arg(0)), has(CLONE_THREAD as u32, 0, 1), ret(ALLOW), ret(KILL)]);
@@ -272,6 +286,37 @@ mod tests {
             assert_eq!(child(&dir, || std::net::ToSocketAddrs::to_socket_addrs("localhost:80").is_err() as i32), 0);
         }
         assert_eq!(run(|| std::thread::spawn(|| 5).join().unwrap()), -5);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// A pair of sockets is one of Unix streams: any other family is more of the kernel (TIPC makes pairs where its module loads),
+    /// and is refused as a family the broker doesn't have; another protocol as Linux refuses one. One of datagrams ends it, as before.
+    #[test]
+    fn a_pair_is_one_of_unix_streams() {
+        let dir = std::env::temp_dir().join(format!("snowglob-net-pairs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        const TIPC: i32 = 30;
+        let pair = |family: i32, kind: i32, proto: i32| {
+            move || {
+                let mut p = [0; 2];
+                // SAFETY: the call fills in two numbers.
+                e(unsafe { socketpair(family, kind, proto, p.as_mut_ptr()) }.into())
+            }
+        };
+        let mut wrong = vec![];
+        for (what, f, want) in [
+            ("TIPC", pair(TIPC, SOCK_STREAM, 0), -EAFNOSUPPORT),
+            ("TIPC of messages", pair(TIPC, SOCK_SEQPACKET, 0), -EAFNOSUPPORT),
+            ("the internet", pair(AF_INET, SOCK_STREAM, 0), -EAFNOSUPPORT),
+            ("netlink", pair(AF_NETLINK, SOCK_STREAM, 0), -EAFNOSUPPORT),
+            ("Unix with a protocol", pair(AF_UNIX, SOCK_STREAM, 1), -EPROTONOSUPPORT),
+            ("Unix streams", pair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0), 0),
+        ] {
+            let got = child(&dir, f);
+            if got != want {
+                wrong.push((what, got, want, forked(f)));
+            }
+        }
+        assert!(wrong.is_empty(), "(what, behind the walls, wanted, outside): {wrong:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// A broker started with capabilities (by root without `--user`, from a program with file capabilities, as root of a container)

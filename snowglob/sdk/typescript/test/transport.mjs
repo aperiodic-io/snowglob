@@ -95,6 +95,17 @@ export function transport(sdk) {
     eq([e.status, e.reason, e.retryAfterMs, e.name], [429, "x", 30_000, "RateLimited"]);
   });
 
+  script("503 Retry-After is exposed", [
+    reply(503, { ok: false, error: "later", retry_after_s: 2 }),
+    reply(503, { ok: false, error: "later" }, { "Retry-After": "3" }),
+  ], { maxRetries: 0 }, async (c, s) => {
+    for (const after of [2000, 3000]) {
+      const e = await throws(sdk.ServerError, () => c.health());
+      eq([e.status, e.reason, e.retryAfterMs], [503, "later", after]);
+    }
+    eq(s.requests.length, 2);
+  });
+
   script("retries are limited", Array(9).fill(busy), { maxRetries: 2 }, async (c, s) => {
     await throws(sdk.RateLimited, () => c.health());
     eq(s.requests.length, 3);

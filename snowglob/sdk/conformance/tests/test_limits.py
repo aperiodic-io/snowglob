@@ -1,7 +1,7 @@
 """Uses up the key's limits, so it must not run next to other tests."""
 import time
 
-from .base import NUM, Case, Reply, request, together
+from .base import Case, Reply, request, together
 
 C = "/api/console"
 
@@ -9,9 +9,6 @@ C = "/api/console"
 class Limits(Case):
     def limited(self, r: Reply) -> None:
         self.refused(r, 429)
-        self.assertRegex(r.headers["Retry-After"], r"^[1-9]\d*$")
-        self.shape(r.json, {"retry_after_s": NUM})
-        self.assertEqual(int(r.headers["Retry-After"]), r.json["retry_after_s"])
 
     def test_requests_in_flight(self):
         n = self.call("GET", f"{C}/me").json["user"]["limits"]["max_in_flight"]

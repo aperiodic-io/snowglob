@@ -6,7 +6,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::http::{whole, PEEK};
+use crate::http::{error_response, whole, PEEK};
 use crate::util::lock;
 use snowglob_dome::foreign::{Foreign, Strict};
 
@@ -158,7 +158,7 @@ impl Door {
         for id in old {
             let Some(w) = r.remove(id) else { continue };
             if w.begun {
-                w.c.s.say(b"HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                w.c.s.say(&error_response(408, "request timed out", None));
             }
         }
     }

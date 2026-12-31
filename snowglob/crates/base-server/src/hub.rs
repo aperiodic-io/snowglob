@@ -412,7 +412,7 @@ impl Hub {
                 h.sched.work(|c| crate::session::drive(&h, &c, Mode::Worker));
             })?;
         }
-        // Compile again what the last process had compiled, the default template first.
+        // Warm the samples again in this process, the default template first.
         let mut known: Vec<_> = lock(&hub.templates).values().filter_map(|e| e.t.clone()).filter(|t| t.main.is_none()).collect();
         known.sort_by_key(|t| t.name != "default");
         if !known.is_empty() {

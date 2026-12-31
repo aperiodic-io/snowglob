@@ -253,7 +253,9 @@ Three more steps of `check.sh full` failed on another host (4 CPUs, 15 GB), the 
   `reached(&c, read_end(dir).filter(|e| e.mark <= HIGHEST), last.mark)`. The step stops there ("END is not read: the text is there 0
   times"), so the plants after it don't run. Reproduce: `scripts/check.sh full --only planted` (needs Kani).
 * `restricted`: as user nobody without capabilities, "snowglob: cannot start the image helper: Operation not permitted (os error 1)". Not
-  known yet whether it is that host. Reproduce: `scripts/check.sh full --only restricted`.
+  known yet whether it is that host. Reproduce: `scripts/check.sh full --only restricted`. (30 December: the script was not in this tree
+  then, so what ran there is not known. It is now; on another host, as nobody without capabilities, the image helper starts and the
+  guest runs.)
 * `memory`, case "one fill": "Linux had to end nobody FAILED", "and was told why FAILED", "Linux would end a guest's process before the
   server FAILED". Reproduce: `scripts/check.sh full --only memory`. (28 December: the first two hold in every run since; the second
   was the check's, see below.)

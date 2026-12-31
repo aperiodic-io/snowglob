@@ -210,7 +210,7 @@ controls() {
     # which `--test` doesn't build.
     cargo build "${how[@]}" -p snowglob-base-server --features hostile --examples || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --test fair --test mapped --test copies --test review3_shared --test server_crash --test server_store --test server_stops \
-        --test server_access --test server_backtrace --test server_walls "${r[@]}" --exact \
+        --test server_access --test server_backtrace --test server_walls --test server_errors "${r[@]}" --exact \
         other_orders_are_late_or_unfair other_limits_hold_and_without_them_it_is_noticed a_kernel_that_writes_to_shared_pages_is_noticed \
         a_copy_beside_a_turn_ends_the_machine review3_a_copy_that_leaves_rights_to_write_through_shared_mappings_is_noticed \
         review3_rights_left_to_waiting_processes_at_a_copy_are_noticed \
@@ -220,7 +220,8 @@ controls() {
         disk::each::a_loss_on_a_nearly_full_disk_is_found a_log_that_loses_its_number_is_noticed a_console_that_says_too_much_is_noticed \
         a_server_that_cuts_late_is_noticed acked_shows_what_was_synced_before_it_is_stored acked_reads_only_what_is_stored \
         opening_a_whole_long_log_is_noticed a_log_that_changes_between_recovery_reads_is_refused \
-        a_panic_behind_the_walls_prints_named_frames a_server_that_does_not_know_what_it_was_started_with_does_not_start || rc=1
+        a_panic_behind_the_walls_prints_named_frames a_server_that_does_not_know_what_it_was_started_with_does_not_start \
+        internal_errors_share_the_envelope || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
         outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed tmpl::tests::tuning_through_a_link_is_noticed \
         keep::tests::a_share_for_each_session_is_noticed front::tests::a_front_that_reads_the_tenants_data_is_noticed \
@@ -251,8 +252,6 @@ fuzz() { fuzz/run-memmodel.sh 20; }
 ordering() { CARGO_BUILD_JOBS=$J scripts/ordering.sh; }
 # The static one where it was built, as it is shipped: only that runs in an empty directory tree.
 restricted() {
-    # docs/PORTING.md names it, but it was never brought into this tree: say so, as for queue-test.py, instead of "not found".
-    [ -f scripts/restricted.sh ] || { echo "NOT RUN: scripts/restricted.sh: not in this tree"; return $SKIPPED; }
     local s=target/x86_64-unknown-linux-musl/release/snowglob
     [ -x $s ] || { s=target/release/snowglob; echo "skipped: the static program, it was not built"; }
     scripts/restricted.sh $s
@@ -284,8 +283,8 @@ memory() { # one customer against the memory of all, in a control group as the h
     # And with many tenants, if the front doesn't split the host among them (crates/base-sched/src/split.rs). Ends processes in two runs of two.
     cargo build --locked -j "$J" --release --target-dir target/hostile -p snowglob-base-server --features hostile --bin snowglob || return 1
     # It must fail for that reason, not for another.
-    if ! PK_NOSPLIT=1 packaging/memory.py target/hostile/release/snowglob --multi --tenants 8 --machines 48 --times 2 | tee /dev/stderr |
-        grep -q "Linux had to end nobody .*FAILED"; then
+    if ! grep -q "Linux had to end nobody .*FAILED" < <(PK_NOSPLIT=1 packaging/memory.py target/hostile/release/snowglob --multi --tenants 8 \
+        --machines 48 --times 2 | tee /dev/stderr); then
         echo "the control of the split did not fail: Linux ended nobody"
         rc=1
     fi
@@ -355,7 +354,7 @@ for s in ${only//,/ } ${skip//,/ }; do
         if listed "$only" "$s" || [ -z "$(git ls-files "$s" "*/$s")" ]; then echo "check: no file '$s' to skip" >&2; exit 2; fi
         continue ;;
     esac
-    printf '%s\n' "${names[@]}" | grep -qxF -- "$s" || { echo "check: no step '$s' in mode $mode (see --list)" >&2; exit 2; }
+    grep -qxF -- "$s" < <(printf '%s\n' "${names[@]}") || { echo "check: no step '$s' in mode $mode (see --list)" >&2; exit 2; }
 done
 
 # ---- scheduler ---------------------------------------------------------------------------------

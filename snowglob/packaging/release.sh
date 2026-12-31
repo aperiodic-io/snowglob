@@ -66,7 +66,7 @@ build() { # directory target: builds DIR/bin/TARGET/{snowglob,snowglob.debug}
     local bin=$1/target/$t/release/snowglob
     objcopy --only-keep-debug "$bin" "$1/bin/$t/snowglob.debug"
     (cd "$1/bin/$t" && objcopy --strip-all --add-gnu-debuglink=snowglob.debug "$bin" snowglob)
-    if readelf -lW "$1/bin/$t/snowglob" | grep -q INTERP || readelf -dW "$1/bin/$t/snowglob" | grep -q NEEDED; then
+    if grep -q INTERP < <(readelf -lW "$1/bin/$t/snowglob") || grep -q NEEDED < <(readelf -dW "$1/bin/$t/snowglob"); then
         die "the $t binary is not static"
     fi
     python3 -I "$SNOWGLOB/scripts/switches.py" --program "$bin" || die "the $t binary has switches of the tests"
@@ -104,7 +104,7 @@ for t in $targets; do
     "$src/packaging/docs.sh" "$src" "$stage" || die "a text of the archive leads to one that isn't in it"
     mkdir "$stage/python"
     for p in sdk/python mcp; do python3 -I "$src/packaging/wheel.py" "$src/$p" "$epoch" "$stage/python"; done
-    cp -r "$src/sdk/examples" "$stage/examples"
+    cp -R "$src/sdk/examples" "$stage/examples"
     python3 "$src/packaging/inventory.py" "$t" "$version" "$epoch" "$stage/sbom.cdx.json" "$stage/THIRD-PARTY.txt"
     tar -C "$work/stage" --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner --format=ustar -cf - "$name" | gzip -n9 > "$dist/$name.tar.gz"
     cp "$stage/sbom.cdx.json" "$dist/$name.sbom.cdx.json"

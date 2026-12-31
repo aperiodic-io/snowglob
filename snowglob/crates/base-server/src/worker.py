@@ -77,6 +77,9 @@ def _serve():
             cwd = os.getcwd()
         except OSError:
             cwd = "/"
+        # The end of the call. Its number (q["n"], new for each call) keeps output that only looks like this from ending it. The
+        # code of the call can read the number (its frame is the caller's), and so end its own call early, with a status and a
+        # directory of its choice: what it could do anyway with sys.exit, os.chdir and a thread or a child that goes on running.
         os.write(2, ("\0%s %d %s\n" % (q["n"], code, cwd)).encode())
 
 
