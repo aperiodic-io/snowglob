@@ -557,6 +557,11 @@ fn the_calls_supervisors_make() {
 fn pidfd_getfd_duplicates_a_descriptor() {
     against_linux("pidfdgetfd")
 }
+/// A pidfd of a process that was reaped, whose number another process has now: no descriptor of that one.
+#[test]
+fn pidfd_getfd_of_a_reaped_process() {
+    against_linux("pidfdreused")
+}
 /// The control of the test above: with a memfd's own descriptor counted as a writer (PK_MEMFDWRITER=1), as before, it can't run.
 #[test]
 #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
