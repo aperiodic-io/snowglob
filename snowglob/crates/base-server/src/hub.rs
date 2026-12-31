@@ -28,7 +28,7 @@ use crate::wal::{Dec, Enc};
 pub const ENGINE: &str = concat!("snowglob-", env!("CARGO_PKG_VERSION"), "/", env!("SNOWGLOB_ENGINE_ID"));
 /// Checkpoints and templates hold plain state, which later engines can continue.
 // The number counts what the rest cannot see (layout.rs): a header with other parts, a field that means something else.
-const STATE: &str = concat!("state/8/", env!("SNOWGLOB_STATE_ID"));
+const STATE: &str = concat!("state/9/", env!("SNOWGLOB_STATE_ID"));
 /// The name of that layout. A machine holds registers as the processor lays them out, so its name says
 /// how: another processor may not be able to load them.
 pub fn state() -> &'static str {
