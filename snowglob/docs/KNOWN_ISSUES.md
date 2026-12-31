@@ -92,13 +92,6 @@ Only on toolchains newer than the pinned one (packaging/toolchain, 1.97.0): with
 d87413a. With rustc 1.100.1 it finds 20 places, new lints of that version (`clippy::chunks_exact_to_as_chunks`, `deprecated` for
 `fetch_update`). Reproduce: `RUSTUP_TOOLCHAIN=$(cat packaging/toolchain) scripts/check.sh fast --only clippy`.
 
-## Clippy with the feature `tape` or `model` fails in `staged.rs` (29 December 2026, main aa16a7d6)
-
-`check.sh` runs clippy without these features, so nothing gates on it. With either, the store's own tests don't pass `-D warnings`:
-`crates/storage/src/staged.rs:400`, "struct `Free` is never constructed" (dead code under those features). The test programs pass,
-`tests/power.rs` among them. Reproduce, from `snowglob/`, with the pinned toolchain:
-`cargo clippy --release -p snowglob-storage --features tape --lib --tests -- -D warnings`.
-
 ## A memfd made before a store can't run while its own descriptor is open (29 December 2026, open)
 
 A program written into a memfd runs with `execveat` while the descriptor of `memfd_create` is still open, as on Linux. The mark that
@@ -411,8 +404,6 @@ could not find `examples/fakeserve` and the other programs they start. With the 
 |---|---|---|
 | fork, `crates/base-server` | A fork after a command takes about 510 ms with a 1.6 GB Debian image (33,000 files), 19 ms with Alpine. Branching into two took 88 to 130 ms on an older server, now 440 to 570. Investigated (issue #174): the fork path stores a fork-point template through `Template::store`, which encodes the snapshot's VM against the base template's VM (`Fs::encode_pages` and `Mm::enc` both take the base and write only what differs). The tree store's `fork_point` keeps a second guard in its own `Sink`; the files store relies on the VM's delta encoding alone. Only the code was read: not run, as the project could not be built there. The cause with numbers is still not stated. | commit 24d0464 |
 | files written by an agent | Python runs the **old** code if a `.py` file changes to another text of the same length within one second (27 of 30 tries, natively too): `.pyc` files are checked by whole seconds and size. Fast edits hit this; `write_file` could delete the matching `.pyc` | worker "agent" |
-answer. The same test passed in the next whole run (on 3b4eb6f), and three times alone. It is in `snowglob-dome` now
-(`stub::tests`, crates/dome/src/stub.rs). The cause was the test: its child puts a socket on
 
 `python/kernel.patch` (keeping a started Python as an image inside the machine) is not applied on purpose: it changes the format of saved state, and the
 architecture is not settled.
