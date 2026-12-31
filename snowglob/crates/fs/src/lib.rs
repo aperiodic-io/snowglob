@@ -612,12 +612,13 @@ impl Fs {
             } else {
                 moved.edge(m, i.size, i.size.next_multiple_of(PAGE))?;
             }
-            i.size = size;
-            (i.mtime, i.ctime) = (now, now);
-            // Past the end even a hole that was mapped, as zeroes, is wrong now: whoever maps the file looks again.
-            if !moved.runs.is_empty() {
+            // Past the end even a hole that was mapped, as zeroes, is wrong now: whoever maps the file looks again. A cut
+            // says so also where it had no page to drop: the hole may be filled past the end, where nobody is told.
+            if size < i.size || !moved.runs.is_empty() {
                 moved.any();
             }
+            i.size = size;
+            (i.mtime, i.ctime) = (now, now);
             Ok(moved)
         })
     }

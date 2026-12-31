@@ -469,6 +469,11 @@ fn statx_gives_no_mount_id_that_is_not_the_files() {
 fn a_mapping_sees_what_is_written_after_fallocate() {
     against_linux("fallocate_mapped")
 }
+/// A mapped hole that was cut off shows what is written there once the file is long again.
+#[test]
+fn a_mapping_sees_what_is_written_after_a_cut() {
+    against_linux("fallocate_cut")
+}
 /// `fallocate` keeps to `RLIMIT_FSIZE`, and blocks past the end can be given back.
 #[test]
 fn fallocate_keeps_to_the_limit_and_gives_back() {
