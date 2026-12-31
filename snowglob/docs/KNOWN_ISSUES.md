@@ -15,30 +15,49 @@ memory, is for `--store files` only. Test: `the_tree_store_says_it_is_experiment
 with data that differs from Linux: each one is refused openly or differs in a field or a signal. To reproduce, run `run.py --suite SUITE
 --case CASE` (gVisor cases are subtests of the program named). Repaired on the same day, and so not listed: getdents on `O_PATH` and with a
 count above an int, and `mmap` with every bit of the flags set (`upstream_suites_differences_are_gone` in `crates/crystal/tests/abi.rs`).
+Repaired later (`issue168_differences`, `issue168_nr_open_is_writable` and `epoll_nested` in `crates/crystal/tests/abi.rs`):
+an `epoll` set in a set in a set was refused with `ELOOP` one level before Linux would (`EpollTest.CycleOfThreeDisallowed`);
+`getdents` into a buffer shorter than the count said gave `EFAULT`, where Linux returns the entries that fit
+(`GetdentsTest/*.PartialBuffer`); `/proc/sys/fs/nr_open` could not be written (`EROFS`, `RlimitTest.DupLimitedByNROpenSysctl`).
 `rangetypes` and `multirangetypes` of `postgres-regress` came from the setup (`random_page_cost`, see `tests/upstream/README.md`).
 
-* **Refused with `ENOSYS`:**
-  * `clone3`: glibc falls back to `clone`, but the 11 `CloneTest.Clone3*` cases of `gvisor-abi` `fork` and kselftest's `pidfd_wait` call it
-    directly.
-  * `pidfd_getfd`: kselftest's `pidfd_getfd_test`.
-  * The POSIX message queues (`mq_open`): open-posix `fork_19-1`.
 * **Refused otherwise:**
-  * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`.
-  * An `epoll` set in a set in a set is refused with `ELOOP` one level before Linux would: `EpollTest.CycleOfThreeDisallowed`.
-  * `chdir` into `/proc/self/fd/N` of a deleted directory gives `ENOENT`: `UnlinkTest.ChdirProcSelfFdParentDeleted`.
-  * `getdents` into a buffer shorter than the count says gives `EFAULT`, where Linux returns the entries that fit:
-    `GetdentsTest/*.PartialBuffer`.
-  * `/proc/sys/fs/nr_open` can't be written (`EROFS`): `RlimitTest.DupLimitedByNROpenSysctl`.
+  * `clone3` with `set_tid` (a child with a chosen number): `EINVAL`.
+  * `clone3` with `CLONE_INTO_CGROUP` (a child born in a given cgroup): `EINVAL`, also where the descriptor is bad and Linux says
+    `EBADF`.
+  * `clone` and `clone3` with `CLONE_PIDFD` and `CLONE_THREAD` (a pidfd of a thread, Linux 6.9): `EINVAL`, as older kernels say.
+  * `CLONE_PARENT` from the machine's own process 1 is allowed, where Linux refuses it to an init (`EINVAL`).
+  * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`. Basic `CLONE_PARENT` works (test `clone3_and_clone_parent` in
+    `crates/crystal/tests/abi.rs`); what the upstream cases ask for beyond it is not yet identified.
+  * `chdir` into `/proc/self/fd/N/..` or `/proc/self/fd/N/../..`, where `N` is a deleted directory whose parent was deleted
+    too, gives `ENOENT`, where Linux goes there: `UnlinkTest.ChdirProcSelfFdParentDeleted`. Without the `..`, and with the
+    parent still there, the answers are Linux's.
+  * `/proc/sys/fs/nr_open` takes at most 65536, the most descriptors a process may have here (`EINVAL` above); it starts there.
 * **A field or a signal differs:**
-  * **No atime moves on a read** (`read`, `mmap`), although the mounts say `relatime`: open-posix `mmap_13-1`.
-  * **`statx` gives no mount id**, and its mask says so: `StatTest.StatxMntId*`.
-  * **`fallocate` checks the room but doesn't reserve it**, so `st_blocks` counts only pages that were written:
-    `StatSparseTest.TmpfsSparseBlocks`, `StatSparseTest.MemfdGrowSealedFallocateNoBlocks`.
+  * **No atime moves on `mmap`, `sendfile`, `splice` or `copy_file_range`**, although the mounts say `relatime` (`read`
+    moves it): open-posix `mmap_13-1`.
   * **A send buffer larger than snowglob's own** isn't given (and `getsockopt` says so), so writes that it would let through still wait:
     the 12 `StreamUnixSocketPairTest.IncreasedSocketSendBufUnblocksWrites` cases of `socket_unix_stream`.
   * **A private page copied before its file was cut** stays readable, where Linux sends `SIGBUS`: `MMapDeathTest.TruncateAfterCOWBreak`.
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
+
+## POSIX message queues: what is left out (31 December 2026, open)
+
+* `mq_notify` with `SIGEV_THREAD`, which glibc builds on a netlink socket, gets `EINVAL`. `SIGEV_SIGNAL` and `SIGEV_NONE` work.
+* There is no `mqueue` file system to mount (`/dev/mqueue`) and no `/proc/sys/fs/mqueue`: the limits are Linux's defaults.
+* A namespace has at most 256 queues also for a process with `CAP_SYS_RESOURCE`, which Linux lets have more.
+* `RLIMIT_MSGQUEUE` is counted for each real user, not also for the users that made its user namespace.
+* Messages take of the quarter of the machine that all queues share, 640 bytes each and their data: `mq_send` gets `ENOMEM` there, also
+  where the queue has room.
+
+## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
+
+Found by review. A pidfd, and the folder `/proc/PID` itself, stay those of their process once it has been reaped. A file or folder below it
+that was opened before (`status`, `fd`), an `O_PATH` descriptor of it and a working directory in it are named by the number alone: once
+another process has it, they show that one, where Linux answers that the process is gone. What may be seen is checked against the new
+process. Reproduce: as `crates/crystal/tests/guest/pidfdreused.c`, with `/proc/PID/status` opened before the process ends and read after its
+number came again.
 
 ## A thread of several can't unshare `CLONE_FS` or `CLONE_FILES` (29 December 2026, main 0bf8889, open)
 
@@ -188,12 +207,6 @@ The table is from before the repair. With it: `delta` 0 of 480, store `tree` 30 
 Since then `tree` is as good as the default, with the same damage for both and three kinds more: arch/hosts/damage. Still: keep the data directory on storage that checks its own data (ZFS, btrfs, a checked RAID), and restore a backup
 as a whole, never single files. Method: `snowglob/arch/faults/report.md` on a branch since removed.
 
-## A silent fault of calls that sleep (25 December 2026, commit 2890a88)
-
-* **A descriptor closed and given out again while a thread sleeps on it:** the sleeper in `recv` gets the data of the NEW connection; on Linux it
-  stays with the old one. A server that closes a connection from another thread can so mix the data of two connections of its own. Shown by
-  `repro/fd-reused.py` on a branch since removed, no real program seen with it. Being repaired.
-
 ## Many copies on one server (25 December 2026, commit 2890a88)
 
 Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` (the restart also with the default store: 10.5 GiB and 14.5 s); scripts in `snowglob/bench/demos/pg100` on a branch since removed.
@@ -222,13 +235,6 @@ Found by the full run on 3bb25e84 and read on main; neither is in `check.sh full
   `if n == 0 { return Err(bad("archive is truncated")); } self.left`, which is no longer there (`tar.rs` names the text `TRUNCATED` now), and
   says WRONG, "the code to change is there 0 times": that damage is not planted, so whether a test notices it is not known. The other 12 are ok.
   Reproduce: `scripts/noise.py --plant`.
-
-A test of the real images fails here as well, on main 8667aff7 and on 797ff74e alike, in 3.4 s:
-`no_name_and_no_address_leads_to_this_host` (crates/base-server/tests/real.rs) waits for the template `default`, which says `failed`:
-"network error: registry-1.docker.io: io: failed to lookup address information". The host itself finds that name (`getent hosts`);
-the test starts a name server of its own, as root, and the server it starts then can't reach the registry to pull `python:3.12-alpine`.
-Not yet known whether it is the test's setup or the server: the test has not been seen to pass on this host. The other 46 of real.rs pass.
-Reproduce: `SNOWGLOB_REAL_DATA=DIR cargo test --release -p snowglob-base-server --test real -- --exact --ignored no_name_and_no_address_leads_to_this_host`, as root.
 
 Three more steps of `check.sh full` failed on another host (4 CPUs, 15 GB), the same way on main 8667aff7 and on
 797ff74e, each run alone on both:
@@ -441,7 +447,6 @@ could not find `examples/fakeserve` and the other programs they start. With the 
 | Where | What | Seen |
 |---|---|---|
 | fork, `crates/base-server` | A fork after a command takes about 510 ms with a 1.6 GB Debian image (33,000 files), 19 ms with Alpine. Branching into two took 88 to 130 ms on an older server, now 440 to 570. Investigated (issue #174): the fork path stores a fork-point template through `Template::store`, which encodes the snapshot's VM against the base template's VM (`Fs::encode_pages` and `Mm::enc` both take the base and write only what differs). The tree store's `fork_point` keeps a second guard in its own `Sink`; the files store relies on the VM's delta encoding alone. Only the code was read: not run, as the project could not be built there. The cause with numbers is still not stated. | commit 24d0464 |
-| `crates/base-server` | After a restart, deleted sessions are reported as "failed: its template is missing", more each time. No live session was lost, also not after `kill -9` | commit 24d0464 |
 | files written by an agent | Python runs the **old** code if a `.py` file changes to another text of the same length within one second (27 of 30 tries, natively too): `.pyc` files are checked by whole seconds and size. Fast edits hit this; `write_file` could delete the matching `.pyc` | worker "agent" |
 answer. The same test passed in the next whole run (on 3b4eb6f), and three times alone. It is in `snowglob-dome` now
 (`stub::tests`, crates/dome/src/stub.rs). The cause was the test: its child puts a socket on

@@ -9,6 +9,9 @@ use crate::kern::{Res, K};
 use crate::mount::*;
 use crate::state::*;
 
+/// What `/proc/sys/fs/nr_open` takes: from Linux's least to the most descriptors we support, which is where it starts.
+pub const NR_OPEN_MIN: u32 = 64;
+pub const NR_OPEN_MAX: u32 = 1 << 16;
 pub const O_ACCMODE: u32 = 3;
 /// Mode 3 is for ioctls alone: neither reading nor writing.
 pub fn no_read(flags: u32) -> bool {
@@ -219,6 +222,18 @@ impl K<'_> {
     // ---- descriptors ----
     #[inline]
     pub fn fd(&self, fd: u64) -> Result<u32, Errno> {
+        if let Some(&(_, file)) = self.task().held.iter().find(|&&(at, _)| at == fd) {
+            return Ok(file);
+        }
+        let file = self.fd_now(fd)?;
+        let mut resolved = self.resolved.borrow_mut();
+        if !resolved.iter().any(|&(at, _)| at == fd) {
+            resolved.push((fd, file));
+        }
+        Ok(file)
+    }
+    #[inline]
+    pub fn fd_now(&self, fd: u64) -> Result<u32, Errno> {
         self.proc().fds.get(fd as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)
     }
     #[inline]
@@ -227,7 +242,11 @@ impl K<'_> {
         Ok((id, self.m.files.get(id).ok_or(Errno::EBADF)?))
     }
     pub fn fd_limit(&self) -> usize {
-        self.proc().rlimits.get(7).map_or(1024, |r| r.0.min(65536) as usize)
+        self.nofile().min(self.m.nr_open as usize)
+    }
+    /// The process's `RLIMIT_NOFILE`.
+    pub fn nofile(&self) -> usize {
+        self.proc().rlimits.get(7).map_or(1024, |r| r.0.min(NR_OPEN_MAX as u64) as usize)
     }
     /// EMFILE if no slot is left. Asked before anything is made, emptied or taken from a queue, which nobody could then use.
     pub fn slot_left(&self) -> Result<(), Errno> {
@@ -586,6 +605,11 @@ impl K<'_> {
                         return Ok(n);
                     }
                     FileKind::Sock(_) => return Err(Errno::ENXIO),
+                    FileKind::PosixMsgQ(q) => {
+                        self.mq_reopen(q, acc)?;
+                        let n = self.m.new_file(FileKind::PosixMsgQ(q), keep, 0);
+                        return n.inspect_err(|_| self.m.drop_posix_msgq(q));
+                    }
                     FileKind::Tty(t) => return self.open_tty(t, keep, f.ino),
                     FileKind::Epoll(_) | FileKind::Event(_) | FileKind::Timer(_) | FileKind::Ptm(_) => return Err(Errno::EACCES),
                     k => {
@@ -628,8 +652,8 @@ impl K<'_> {
                         return Err(Errno::EACCES);
                     }
                     self.m.rw(loc.m)?;
-                    // As in a container: /proc/sys is mounted read-only, and most entries take no writes.
-                    if matches!(p, P::Sys(_)) {
+                    // As in a container: /proc/sys is mounted read-only, but for the few entries Linux lets root write.
+                    if matches!(p, P::Sys(_)) && !self.sys_file_writable(p) {
                         return Err(Errno::EROFS);
                     }
                     if !over && !(self.proc_writable(p) && s.uid == c.uid) {
@@ -779,6 +803,9 @@ impl K<'_> {
         if f.ino != 0 {
             return Ok((*self.m.fs.stat(f.ino)?, self.m.dev_of(f.m)));
         }
+        if let FileKind::PosixMsgQ(q) = f.kind {
+            return Ok((self.m.posix_msgqs.get(q).ok_or(Errno::EBADF)?.stat(q), 0xd));
+        }
         let (kind, mode, size) = match &f.kind {
             FileKind::ProcDir(p) | FileKind::Path(Loc { at: At::Proc(p), .. }) => return Ok((self.proc_stat(f.m, *p), self.m.dev_of(f.m))),
             FileKind::Pipe(..) | FileKind::HostOut(..) => (Kind::Fifo, 0o600, 0),
@@ -801,7 +828,7 @@ impl K<'_> {
             FileKind::Sock(s) => s as u64 * 2 + 2,
             // All of these are one inode, on Linux too.
             FileKind::Event(_) | FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) => 0,
-            FileKind::Pidfd(p) => p as u64, // on a device of its own
+            FileKind::Pidfd(p) => (p & !REAPED) as u64, // on a device of its own
             // Not a number that a pipe or socket has: programs take two files with one number for the same file.
             _ => id as u64 | 1 << 41,
         } | 1 << 40;
@@ -856,16 +883,37 @@ impl K<'_> {
         let l = self.at_path(dfd, path, flags)?;
         self.stat_loc(l, flags & AT_SYMLINK_NOFOLLOW == 0)
     }
+    /// The mount of the file that `do_stat` finds, for STATX_MNT_ID; `None` for one that lies on no mount (a pipe, a
+    /// socket, a memfd), where any id would be another file's.
+    fn stat_mount(&mut self, dfd: u64, path: u64, flags: u64) -> Result<Option<u32>, Errno> {
+        let m = if flags & AT_EMPTY_PATH != 0 && (path == 0 || self.get_n::<1>(path)? == [0]) && dfd as i32 != AT_FDCWD {
+            let f = self.fd(dfd)?;
+            self.m.files.get(f).ok_or(Errno::EBADF)?.m
+        } else {
+            let l = self.at_path(dfd, path, flags)?;
+            match l.at {
+                At::Proc(P::Fd(pid, n)) if flags & AT_SYMLINK_NOFOLLOW == 0 => {
+                    let f = self.m.proc_fd(self.me(), l.m, pid, n)?;
+                    self.m.files.get(f).ok_or(Errno::EBADF)?.m
+                }
+                // A namespace file, too, is on no mount of the guest.
+                At::Proc(P::Ns(..)) if flags & AT_SYMLINK_NOFOLLOW == 0 => NO_MOUNT,
+                _ => l.m,
+            }
+        };
+        Ok((m != NO_MOUNT).then_some(m))
+    }
     pub fn sys_statx(&mut self, dfd: u64, path: u64, flags: u64, mask: u64, out: u64) -> Res {
         // Bit 31 is kept for later. AT_NO_AUTOMOUNT and how fresh the answer shall be (FORCE_SYNC or DONT_SYNC, not both) change nothing here.
         if mask & 1 << 31 != 0 || flags & 0x6000 == 0x6000 || flags & 0xffff_ffff & !(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW | 0x6800) != 0 {
             return Err(Errno::EINVAL);
         }
         let (s, dev) = self.do_stat(dfd, path, flags)?;
+        let mnt = self.stat_mount(dfd, path, flags)?;
         let (uid, gid) = (self.vuid(s.uid), self.vgid(s.gid));
         let mut b = [0u8; 256];
         let mut w = |o: usize, d: &[u8]| b[o..o + d.len()].copy_from_slice(d);
-        w(0, &0x7ffu32.to_le_bytes());
+        w(0, &(if mnt.is_some() { 0x17ffu32 } else { 0x7ff }).to_le_bytes());
         w(4, &4096u32.to_le_bytes());
         w(16, &s.nlink.to_le_bytes());
         w(20, &uid.to_le_bytes());
@@ -881,6 +929,8 @@ impl K<'_> {
         w(128, &((s.rdev >> 8) as u32).to_le_bytes());
         w(132, &((s.rdev & 0xff) as u32).to_le_bytes());
         w(140, &(dev as u32).to_le_bytes());
+        // Shown as in `/proc/PID/mountinfo` and `fdinfo`: the internal id plus one.
+        w(144, &mnt.map_or(0, |m| m as u64 + 1).to_le_bytes());
         self.put(out, &b)?;
         Ok(0)
     }
@@ -1152,7 +1202,8 @@ impl K<'_> {
     /// A pipe or socket, which has an owner although no file system holds it.
     pub fn unnamed(&self, fd: u64) -> Option<u32> {
         let (id, f) = self.file(fd).ok()?;
-        (f.ino == 0 && matches!(f.kind, FileKind::Pipe(..) | FileKind::HostOut(..) | FileKind::Sock(_))).then_some(id)
+        (f.ino == 0 && matches!(f.kind, FileKind::Pipe(..) | FileKind::HostOut(..) | FileKind::Sock(_) | FileKind::PosixMsgQ(_)))
+            .then_some(id)
     }
     /// The same by its path in /proc, as for `chown mongodb /proc/self/fd/1`.
     pub fn unnamed_at(&mut self, dfd: u64, path: u64, flags: u64) -> Result<Option<u32>, Errno> {
@@ -1169,7 +1220,9 @@ impl K<'_> {
             .m
             .files
             .get(f)
-            .filter(|f| f.ino == 0 && matches!(f.kind, FileKind::Pipe(..) | FileKind::HostOut(..) | FileKind::Sock(_)))
+            .filter(|f| {
+                f.ino == 0 && matches!(f.kind, FileKind::Pipe(..) | FileKind::HostOut(..) | FileKind::Sock(_) | FileKind::PosixMsgQ(_))
+            })
             .map(|_| f))
     }
     /// A new pipe or socket belongs to who makes it, also after that one has become somebody else.
@@ -1192,6 +1245,12 @@ impl K<'_> {
             return Err(Errno::EPERM);
         }
         let own = Some((u, g, mode.map_or(s.mode, |m| m as u32 & 0o7777)));
+        // All open files of a queue are one inode, with what it says about who may open it.
+        if let Some(&FileKind::PosixMsgQ(q)) = self.m.files.get(id).map(|f| &f.kind) {
+            let q = self.m.posix_msgqs.get_mut(q).ok_or(Errno::EBADF)?;
+            (q.uid, q.gid, q.mode) = (u, g, mode.map_or(q.mode, |m| m as u32 & 0o7777));
+            return Ok(0);
+        }
         // Both ends of a pipe are one inode.
         let ends: Vec<u32> = match self.m.files.get(id).ok_or(Errno::EBADF)?.kind {
             FileKind::Pipe(p, ..) => {
@@ -1331,21 +1390,36 @@ impl K<'_> {
         let ino = f.ino;
         let end = off.checked_add(len).filter(|&e| e <= snowglob_fs::MAX_SIZE).ok_or(Errno::EFBIG)?;
         let size = self.m.fs.stat(ino)?.size;
+        // Also with the size kept, as Linux's tmpfs does: nothing is reserved past what the process may write.
+        if mode <= 1 && end > size && end > self.proc().rlimits.get(1).map_or(u64::MAX, |r| r.0) {
+            return Err(self.too_long());
+        }
         if mode & 0x12 != 0 && self.m.sealed(ino, crate::seal::FIXED)
             || mode & 2 == 0 && end > size && self.m.sealed(ino, crate::seal::GROW)
         {
             return Err(Errno::EPERM);
         }
         match mode {
-            // KEEP_SIZE only reserves space, which memory does not need. What there is not is not promised either.
-            1 if end.saturating_sub(size.max(off)) / 4096 > self.m.fs.room(ino) => return Err(Errno::ENOSPC),
-            1 => {}
+            // KEEP_SIZE reserves space without changing the size.
+            1 => {
+                let e = self.m.fs.epoch();
+                self.fsw().reserve(ino, off, len)?;
+                self.sync_tlb(e);
+                self.code_changed(ino);
+                self.m.note(ino, MODIFY);
+            }
             0 => {
+                // Reserve first: if the room does not suffice, nothing has changed.
+                let e = self.m.fs.epoch();
+                self.fsw().reserve(ino, off, len)?;
+                // Before `truncate`, which knows only of what it moves itself.
+                self.sync_tlb(e);
                 if end > size {
-                    if (end - size) / 4096 > self.m.fs.room(ino) {
-                        return Err(Errno::ENOSPC);
-                    }
-                    return self.truncate(ino, end);
+                    // `truncate` clears translations, notes the change and drops set-id bits.
+                    self.truncate(ino, end)?;
+                } else {
+                    self.code_changed(ino);
+                    self.m.note(ino, MODIFY);
                 }
             }
             // PUNCH_HOLE | KEEP_SIZE, ZERO_RANGE
@@ -1355,7 +1429,9 @@ impl K<'_> {
                     self.truncate(ino, end)?;
                 }
                 let e = self.m.fs.epoch();
-                self.fsw().punch_hole(ino, off, len.min(size.saturating_sub(off)))?;
+                // A punch reaches past the end, where reserved pages may be; zeroing stops at it.
+                let n = if mode == 3 { len } else { len.min(size.saturating_sub(off)) };
+                self.fsw().punch_hole(ino, off, n)?;
                 self.sync_tlb(e);
                 self.code_changed(ino);
             }
@@ -1389,11 +1465,29 @@ impl K<'_> {
             out[at + 18..end].rotate_left(1);
             at = end;
         }
-        self.put(buf, &out)?;
-        if let Some(f) = self.m.files.get_mut(id) {
-            f.pos = pos;
+        // As Linux: entries are written one by one, and what does not fit in the pages mapped is left off,
+        // not refused; only when nothing at all was written is the fault reported.
+        let written = self.put_partial(buf, &out)?;
+        // Only whole entries count: cut back to the last that lies wholly in what was written.
+        let mut keep = 0;
+        let mut at = 0;
+        let mut kept_pos = start;
+        while at < written {
+            let end = at + u16::from_le_bytes([out[at + 16], out[at + 17]]) as usize;
+            if end > written {
+                break;
+            }
+            keep = end;
+            kept_pos = u64::from_le_bytes(out[at + 8..at + 16].try_into().unwrap());
+            at = end;
         }
-        Ok(out.len() as u64)
+        if keep == 0 && !out.is_empty() {
+            return Err(Errno::EFAULT);
+        }
+        if let Some(f) = self.m.files.get_mut(id) {
+            f.pos = if keep == out.len() { pos } else { kept_pos };
+        }
+        Ok(keep as u64)
     }
     /// Entries from `start` on that fit into `len` bytes, the position after them, and whether one did not fit.
     pub fn dirents(&mut self, kind: FileKind, (ino, m): (Ino, u32), start: u64, len: usize) -> Result<(Vec<u8>, u64, bool), Errno> {

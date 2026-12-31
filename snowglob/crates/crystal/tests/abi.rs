@@ -150,6 +150,73 @@ fn pipes() {
 fn pipe_partial() {
     against_linux("pipe_partial")
 }
+/// A descriptor closed and given out again while a thread sleeps on it: the sleeper stays with the old open file, as on Linux.
+#[test]
+fn fdreused() {
+    against_linux("fdreused")
+}
+/// `fdreused` many times: the new connection often takes the old file's place in our kernel's table of files as well as its number, the
+/// place freed last being given out first, and a check by number and place then takes it for the old one.
+#[test]
+fn fdreused_often() {
+    let Some(bin) = build("fdreused") else { return };
+    for run in 0..30 {
+        let mut vm = Vm::new(machine(&bin));
+        vm.exec(spawn(&["/t"]));
+        let out = String::from_utf8_lossy(&vm.out);
+        assert!(
+            out.contains("recv = 3") && out.contains("data = OLD"),
+            "run {run}: the sleeper did not get the old connection's data:\n{out}"
+        );
+    }
+}
+#[test]
+fn fd_poll_and_select_relook_at_the_descriptor() {
+    against_linux("fdpoll")
+}
+#[test]
+fn fd_splice_keeps_both_files() {
+    against_linux("fdsplice")
+}
+#[test]
+fn fd_lock_wait_rechecks_the_descriptor() {
+    against_linux("fdlock")
+}
+#[test]
+fn fd_ofd_lock_wait_keeps_the_old_file() {
+    against_linux("fdlockofd")
+}
+#[test]
+fn fd_pipe_read_wakes_on_the_old_file() {
+    against_linux("fdpipe")
+}
+#[test]
+fn fd_exit_releases_a_sleepers_files() {
+    against_linux("fdexit")
+}
+/// A sendmsg that waits for room sends the files that its control message named when it began, as Linux.
+#[test]
+fn fd_sendmsg_reads_its_control_message_once() {
+    against_linux("fdscm")
+}
+/// Rewriting the control message of a sleeping sendmsg doesn't make it hold ever more files.
+#[test]
+fn fd_sendmsg_holds_no_more_files_at_each_wakeup() {
+    against_linux("fdscmgrow")
+}
+/// A stop ends the sleep: the files held for it are let go, and after SIGCONT the call begins again, as Linux.
+#[test]
+fn fd_stop_and_continue_looks_the_number_up_again() {
+    against_linux("fdstop")
+}
+#[test]
+fn fd_signal_ends_or_restarts_the_old_call() {
+    against_linux("fdsignal")
+}
+#[test]
+fn fd_recvmmsg_keeps_linux_message_boundaries() {
+    against_linux("fdmmsg")
+}
 /// Pages punched out of a shared file read as zeroes through every mapping of it, also in a child, while the rest of the file stays
 /// mapped. Our kernel names the pages of such a hole, as runs, since a hole that took the whole file from everybody who mapped it made
 /// a slab that gives cells back by MADV_REMOVE 88 times slower than on Linux.
@@ -209,6 +276,23 @@ fn with_the_length_unchecked_a_short_control_message_is_noticed() {
 #[test]
 fn a_clone_that_fails_leaves_nothing() {
     against_linux("clonefail")
+}
+/// `clone3` takes its arguments in a struct, as Linux gives them, and `CLONE_PARENT` makes the child the maker's brother,
+/// but not from process 1 of a nested pid namespace (gVisor's CloneTest.Clone3* and CloneParent*, tests/upstream).
+#[test]
+fn clone3_and_clone_parent() {
+    // Linux 6.9 gives a thread a pidfd; older kernels refuse it, as we do.
+    against_linux_but("clone3", &[("clone3 thread with pidfd: ok", "clone3 thread with pidfd: EINVAL")])
+}
+/// Flags, sizes, pointers and stacks that clone3 must refuse, and a vfork parent that must not read its arguments again.
+#[test]
+fn clone3_attacks() {
+    // CLONE_INTO_CGROUP is not supported (docs/KNOWN_ISSUES.md): Linux looks the descriptor up, we refuse the flag.
+    against_linux_but("clone3attack", &[("into_cgroup bad fd: EBADF", "into_cgroup bad fd: EINVAL")])
+}
+#[test]
+fn clone3_threads_and_namespaces() {
+    against_linux("clone3more")
 }
 /// At the limit of mappings a split is refused as on Linux, and a copy that loses its marked areas still comes to be: half made,
 /// its memory went back, so nothing could show that it leaked (K6 of the first outside review), and the copy failed.
@@ -421,6 +505,68 @@ fn an_ordinary_task_has_no_round_robin_interval() {
 fn stat_says_which_signals_are_blocked() {
     against_linux("statmasks")
 }
+/// A read moves atime under relatime, as Linux does; the mounts say relatime.
+#[test]
+fn a_read_moves_atime_under_relatime() {
+    against_linux("atime")
+}
+/// The speed cost of the atime check: times 100,000 reads of one byte and prints ns per read.
+/// Not a gate; run with `--nocapture` to see the number.
+#[test]
+fn atime_check_cost() {
+    let Some(bin) = build("atime_bench") else { return };
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        let mut vm = Vm::new(machine(&bin));
+        let start = std::time::Instant::now();
+        let st = vm.exec(spawn(&["/t"]));
+        times.push(start.elapsed());
+        assert_eq!(st, 0);
+    }
+    times.sort();
+    let p50 = times[2];
+    eprintln!("atime_check_cost: p50 {:?} over 5 rounds, 100000 reads each: {:?} per read", p50, p50 / 100_000);
+}
+/// `statx` gives the mount id and says so in its mask, as Linux does.
+#[test]
+fn statx_gives_the_mount_id() {
+    against_linux("statx_mnt")
+}
+/// `fallocate` reserves blocks, so `st_blocks` counts them before anything is written, as on Linux's tmpfs.
+#[test]
+fn fallocate_reserves_blocks() {
+    against_linux("fallocate_blocks")
+}
+/// atime stays with `O_NOATIME` and on read-only and `noatime` mounts, and moves on a read that gets nothing.
+#[test]
+fn atime_moves_only_where_linux_moves_it() {
+    against_linux("atime_flags")
+}
+/// Pipes, sockets and memfds are on no mount of the guest, and get no mount id of one.
+#[test]
+fn statx_gives_no_mount_id_that_is_not_the_files() {
+    against_linux("statx_no_mnt")
+}
+/// A mapped hole that `fallocate` fills shows what is written there later.
+#[test]
+fn a_mapping_sees_what_is_written_after_fallocate() {
+    against_linux("fallocate_mapped")
+}
+/// A mapped hole that was cut off shows what is written there once the file is long again.
+#[test]
+fn a_mapping_sees_what_is_written_after_a_cut() {
+    against_linux("fallocate_cut")
+}
+/// `fallocate` keeps to `RLIMIT_FSIZE`, and blocks past the end can be given back.
+#[test]
+fn fallocate_keeps_to_the_limit_and_gives_back() {
+    against_linux("fallocate_limits")
+}
+/// A reservation beyond the room is refused before its pages are looked at.
+#[test]
+fn a_reservation_beyond_the_room_is_refused_at_once() {
+    against_linux("fallocate_refuses")
+}
 /// The options about how the kernel counts time are answered, as Linux answers them.
 #[test]
 fn the_options_about_time_are_answered() {
@@ -487,6 +633,11 @@ fn semaphore_undo_is_memory() {
     assert!((10..56).contains(&made) && out.contains("then ENOMEM"), "{out}");
     assert!(out.ends_with("after they ended: 0, value 1\n"), "{out}");
 }
+/// POSIX message queues: open, send, receive, attributes, unlink; a queue survives fork.
+#[test]
+fn posix_message_queues() {
+    against_linux("posixmq")
+}
 #[test]
 fn empty_lines_take_room() {
     against_linux("empty_lines")
@@ -550,6 +701,70 @@ fn the_edges_tools_meet() {
 #[test]
 fn the_calls_supervisors_make() {
     against_linux("proccalls")
+}
+/// `pidfd_getfd`: a descriptor of another process duplicated into one's own, with the ptrace permission rules.
+#[test]
+fn pidfd_getfd_duplicates_a_descriptor() {
+    against_linux("pidfdgetfd")
+}
+/// What Linux 6.18 printed for `pidfdreused.c` and `pidfdreusedns.c`, as root with a pid_max of 32768. Not asked of the host here:
+/// with a larger pid_max the number doesn't come again, and with others starting programs it may go to one of them.
+const PIDFD_OF_THE_REAPED: &str = "a pidfd of a process that runs: ok
+fdinfo Pid:\t-1
+pidfd_getfd of a reaped process: ESRCH
+signal 0: ESRCH
+SIGKILL with siginfo: ESRCH
+SIGKILL: ESRCH
+signal through the folder of /proc: ESRCH
+status through the folder: gone
+waitid: ECHILD
+poll: 1, readable 1
+fdinfo Pid:\t-1
+same inode: 1
+the new process is running: 1
+";
+/// Runs one of them, stored and restored at every sleep if `restored`.
+fn pidfd_of_the_reaped(name: &str, restored: bool) {
+    let Some(bin) = build(name) else { return };
+    let (mut cpu, mut m, mut out, mut restores) = (cpus(), machine(&bin), vec![], 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    let end = std::time::Instant::now() + 2 * PATIENCE;
+    while !m.processes().is_empty() {
+        assert!(std::time::Instant::now() < end, "hung:\n{}", String::from_utf8_lossy(&out));
+        let r = cpu.run(&mut m, 100_000_000, &AtomicBool::new(false));
+        out.extend(text(m.events()));
+        match r {
+            Run::Idle { wake_at: Some(t) } => {
+                if restored {
+                    let n = reload(&m);
+                    assert!(image(&n) == image(&m), "re-encoding differs");
+                    (m, restores) = (n, restores + 1);
+                }
+                m.advance_to(t)
+            }
+            Run::Idle { wake_at: None } => break,
+            _ => {}
+        }
+    }
+    assert_eq!(String::from_utf8_lossy(&out), PIDFD_OF_THE_REAPED);
+    assert!(!restored || restores >= 3, "stored {restores} times");
+    let u = m.usage();
+    assert_eq!((u.procs, u.threads, u.mem_frames, u.open_files), (0, 0, 0, 0), "{name} leaked");
+}
+/// A pidfd of a process that was reaped, whose number another process has now: nothing of that one can be reached through it.
+#[test]
+fn pidfd_of_a_reaped_process() {
+    pidfd_of_the_reaped("pidfdreused", false)
+}
+/// With more than one pid namespace a number that a pidfd named was kept back, unlike on Linux.
+#[test]
+fn pidfd_of_a_reaped_process_with_a_pid_namespace() {
+    pidfd_of_the_reaped("pidfdreusedns", false)
+}
+/// A restored pidfd stays that of the process that is gone.
+#[test]
+fn pidfd_of_a_reaped_process_after_a_restore() {
+    pidfd_of_the_reaped("pidfdreused", true)
 }
 /// The control of the test above: with a memfd's own descriptor counted as a writer (PK_MEMFDWRITER=1), as before, it can't run.
 #[test]
@@ -1670,6 +1885,68 @@ fn maps_are_shown_to_who_may_look() {
 fn upstream_suites_differences_are_gone() {
     against_linux("abi_upstream")
 }
+/// Issue #168: epoll nesting one level early, chdir into /proc/self/fd of a deleted directory, getdents into a short buffer.
+#[test]
+fn issue168_differences() {
+    against_linux("issue168")
+}
+/// Issue #168: `/proc/sys/fs/nr_open` is writable by the root of the machine, takes what Linux takes up to what we support, bounds
+/// `setrlimit`, and a copy that was read back keeps it. Runs in the machine alone: the host's own setting is not touched.
+#[test]
+fn issue168_nr_open_is_writable() {
+    let Some(bin) = build("issue168_nr_open") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let mut out = run_for(&mut cpu, &mut m, 10_000_000_000);
+    let mut m = reload(&m);
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "nr_open reads: 65536\nwrite 63: EINVAL\nwrite 65537: EINVAL\nwrite 100000: EINVAL\nwrite 64: ok\nwrite 65536: ok\n\
+         write 4096: ok\nnr_open reads: 4096\nsetrlimit 100 8192: EPERM\nsetrlimit 100 4097: EPERM\nsetrlimit 4096 4096: ok\n\
+         nr_open reads: 4096\nsetrlimit 100 4097: EPERM\n"
+    );
+}
+/// Sets in sets as Linux has them: ready through the full depth, and the ways from a file to the outermost sets limited.
+#[test]
+fn epoll_nested() {
+    against_linux("epoll_nested")
+}
+/// A guest builds K^4 ways through five sets. No call may walk them one by one, nor may reading the machine back: it would take
+/// the host's time and memory for minutes. In a process of its own, so that the peak of its memory is its own.
+#[test]
+fn epoll_ways_are_not_walked_one_by_one() {
+    if std::env::var_os("EPOLL_WAYS").is_none() {
+        let me = std::env::current_exe().unwrap();
+        let q = Command::new(me)
+            .args(["epoll_ways_are_not_walked_one_by_one", "--exact", "--nocapture"])
+            .env("EPOLL_WAYS", "1")
+            .output()
+            .unwrap();
+        assert!(q.status.success(), "{}{}", String::from_utf8_lossy(&q.stdout), String::from_utf8_lossy(&q.stderr));
+        return;
+    }
+    let Some(bin) = build("epoll_wide") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let start = std::time::Instant::now();
+    let mut out = run_for(&mut cpu, &mut m, 2_000_000_000);
+    let mut m = reload(&m);
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 2_000_000_000));
+    let took = start.elapsed();
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "built\npoll 0\nwait 0\npipe below: EINVAL\ninput: 0\nwoken 1\npipe below, read back: EINVAL\n"
+    );
+    assert!(took.as_secs() < 4, "{took:?}");
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let peak: u64 = status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap().trim().trim_end_matches(" kB").parse().unwrap();
+    assert!(peak < 512 << 10, "{peak} kB at the peak");
+}
 /// SO_SNDBUF says what is given, not what was asked: a stream takes at least half of it before EAGAIN (Linux doubles a size that is set,
 /// for its overhead), before and after a larger one is asked for. A larger one than ours isn't given (tests/upstream: gVisor's
 /// IncreasedSocketSendBufUnblocksWrites), and then it isn't told either.
@@ -1721,4 +1998,94 @@ fn the_clock_page_needs_no_memory_once_files_have_all() {
     let out = run_for(&mut cpu, &mut m, 20_000_000_000);
     let out = String::from_utf8_lossy(&out);
     assert!(out.contains("filled") && out.contains("ok clockpage") && !out.contains("ended with"), "{out}");
+}
+/// Message queues against Linux: rights, limits, notification, errnos.
+#[test]
+fn mqreview() {
+    against_linux("mqreview")
+}
+/// A descriptor whose IPC namespace ended never leads to another one's queue.
+#[test]
+fn mqspace() {
+    against_linux("mqspace")
+}
+/// A notification asked for by one user is not a signal to a setuid program that its process becomes.
+#[test]
+fn mqkill() {
+    against_linux("mqkill")
+}
+#[test]
+fn mqmore() {
+    against_linux("mqmore")
+}
+/// A namespace of one's own gives no right over another's queue: not by opening it again through /proc, not by changing its
+/// mode or owner. The two descriptors of a queue are one inode.
+#[test]
+fn mqattack2() {
+    // SAFETY: plain libc call.
+    if unsafe { libc::geteuid() } != 0 {
+        return not_run("mqattack2: needs root to become another user on the host");
+    }
+    against_linux("mqattack2")
+}
+/// Queues of all namespaces together are memory of the machine: their number ends before a message in each fills it. Not
+/// compared with Linux, as `mqzero`.
+#[test]
+fn mqspaces() {
+    let Some(bin) = build("mqspaces") else { return };
+    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, ..config() }));
+    assert_eq!(vm.exec(spawn(&["/t"])), 0);
+    let out = String::from_utf8_lossy(&vm.out);
+    let accepted: u64 = out.lines().last().and_then(|l| l.split(' ').next()).and_then(|n| n.parse().ok()).expect("a count");
+    // With one message of 4 KiB in each, at most half of the machine.
+    assert!(out.contains("ended by ENFILE") && accepted > 1000 && accepted * 4096 <= 16 << 20, "{out}");
+}
+/// A call that sleeps on a queue keeps it, although its descriptor is closed and the number given out again.
+#[test]
+fn fd_mq_calls_keep_their_queue() {
+    against_linux("fdmq")
+}
+/// Messages without bytes count against the memory of the machine, so that their number ends. Not compared with Linux: the
+/// limits of the user have to be raised first, which needs a right that the host may not give.
+#[test]
+fn mqzero() {
+    let Some(bin) = build("mqzero") else { return };
+    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, ..config() }));
+    assert_eq!(vm.exec(spawn(&["/t"])), 0);
+    let out = String::from_utf8_lossy(&vm.out);
+    assert!(out.starts_with("mq_open(\"/z\", O_CREAT | O_RDWR, 0600, &a) = -1 EMFILE\n"), "{out}");
+    let n: u64 = out.rsplit(' ').nth(1).and_then(|n| n.parse().ok()).expect("a count");
+    // A quarter of the machine is for queues, and a message costs more than 64 bytes of it.
+    assert!(out.contains("ended with ENOMEM after") && n > 1000 && n < (32 << 20) / 4 / 64, "{out}");
+}
+/// The files that a sleeping call holds, and those it is about to send, go into a saved machine and come out of it.
+#[test]
+fn fd_saved_asleep_with_files_in_hand() {
+    for name in ["fdscm", "fdscmgrow", "fdstop", "fdreused", "fdmq"] {
+        let Some(bin) = build(name) else { return };
+        // A name of its own: the other tests of these programs keep Linux's output in files named after the program.
+        let own = bin.with_file_name(format!("snowglob-saved-{name}-{}", std::process::id()));
+        std::fs::rename(&bin, &own).unwrap();
+        let bin = own;
+        let q = reference(name, &bin);
+        let mut rnd = Rnd(seed());
+        let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), vec![], 0);
+        m.spawn(spawn(&["/t"])).unwrap();
+        let begun = std::time::Instant::now();
+        while !m.processes().is_empty() {
+            assert!(begun.elapsed() < PATIENCE, "{name} hangs after {saved} saves: {}", String::from_utf8_lossy(&out));
+            // Longer each time, so that a slow host gets to the end.
+            let slice = 1_500_000 << (begun.elapsed().as_secs() / 5).min(8);
+            out.extend(run_for(&mut cpu, &mut m, 20_000 + rnd.next() % slice));
+            m = reload(&m);
+            saved += 1;
+        }
+        out.extend(text(m.events()));
+        assert_eq!(String::from_utf8_lossy(&q.stdout), String::from_utf8_lossy(&out), "{name} after {saved} saves");
+        assert_eq!(m.usage().open_files, 0, "{name} leaked");
+    }
 }

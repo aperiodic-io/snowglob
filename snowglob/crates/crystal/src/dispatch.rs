@@ -28,7 +28,7 @@ impl K<'_> {
         // Changing the list of mappings, or copying it, takes time in proportion to its length. So
         // does replacing the list of file locks.
         match nr {
-            214..=216 | 220 | 222 | 226 | 233 => self.cpu.icount += self.mm().vmas().len() as u64 / 2,
+            214..=216 | 220 | 222 | 226 | 233 | 435 => self.cpu.icount += self.mm().vmas().len() as u64 / 2,
             25 | 32 => self.cpu.icount += self.m.locks.len() as u64 / 2,
             // Addresses are looked up among all sockets.
             200 | 203 | 206 if nr != 206 || a[4] != 0 => self.cpu.icount += self.m.socks.len() as u64 / 2,
@@ -298,6 +298,7 @@ impl K<'_> {
             Ok(0)
         },
         220 clone => k.sys_clone(a[0], a[1], a[2], a[3], a[4]),
+        435 clone3 => k.sys_clone3(a[0], a[1]),
         221 execve => k.sys_execve(AT_FDCWD as i64 as u64, a[0], a[1], a[2], 0),
         260 wait4 => k.sys_wait4(a[0] as i32, a[1], a[2], a[3]),
         261 prlimit64 => k.sys_prlimit(a[0], a[1], a[2], a[3]),
@@ -333,6 +334,28 @@ impl K<'_> {
             let me = k.pid();
             k.m.kill_target(p as i32, a[1] as i32, Some(me))?;
             Ok(0)
+        },
+        // POSIX message queues
+        180 mq_open => k.sys_mq_open(a[0], a[1], a[2], a[3]),
+        181 mq_unlink => k.sys_mq_unlink(a[0]),
+        182 mq_timedsend => k.sys_mq_timedsend(a[0], a[1], a[2], a[3], a[4]),
+        183 mq_timedreceive => k.sys_mq_timedreceive(a[0], a[1], a[2], a[3], a[4]),
+        184 mq_notify => k.sys_mq_notify(a[0], a[1]),
+        185 mq_getsetattr => k.sys_mq_getsetattr(a[0], a[1], a[2]),
+        438 pidfd_getfd => {
+            if a[2] != 0 { return Err(Errno::EINVAL) }
+            let p = match k.file(a[0])?.1.kind { FileKind::Pidfd(p) => p, _ => return Err(Errno::EBADF) };
+            let file = {
+                let target = k.m.procs.get(p).ok_or(Errno::ESRCH)?;
+                // The same right as ptrace attach with the real ids (PTRACE_MODE_ATTACH_REALCREDS). Linux asks it first, also of
+                // a process that ended and is not yet reaped.
+                if !k.may_access(target, k.m.creds_of(target), true) { return Err(Errno::EPERM) }
+                if target.exit.is_some() { return Err(Errno::ESRCH) }
+                target.fds.get(a[1] as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)?
+            };
+            k.m.files.get(file).ok_or(Errno::EBADF)?;
+            k.m.hold_file(file);
+            k.install(file, 0, true)
         },
         // memory
         186 msgget => k.sys_msgget(a[0], a[1]),
@@ -381,7 +404,6 @@ impl K<'_> {
         269 sendmmsg => k.sys_mmsg(a[0], a[1], a[2], a[3], true),
         // declined on purpose; callers fall back
         293 rseq => Err(Errno::ENOSYS),
-        435 clone3 => Err(Errno::ENOSYS),
         270 process_vm_readv => k.sys_process_vm_readv(a),
         437 openat2 => Err(Errno::ENOSYS),
         425 io_uring_setup => Err(Errno::ENOSYS),

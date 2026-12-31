@@ -16,6 +16,48 @@ fn the_scripted_server_is_found() {
     assert!(bin.is_file(), "no scripted server at {}", bin.display());
 }
 #[test]
+fn deleted_sessions_stay_deleted_after_log_cuts() {
+    let mut s = Server::new("deleted-restart", "delta");
+    exec(&mut s.client(), "live", "append /work/f start").unwrap();
+    for round in 0..6 {
+        let gone = format!("gone{round}");
+        let body = format!("{{\"session_id\":\"{gone}\"}}");
+        assert_eq!(fork(&mut s.client(), "live", &body).0, 200);
+        exec(&mut s.client(), &gone, "append /work/f gone").unwrap();
+        assert_eq!(s.client().call("DELETE", &format!("/v1/sessions/{gone}"), b"").unwrap().0, 200);
+        for n in 0..8 {
+            exec(&mut s.client(), "live", &format!("append /work/f {round}-{n},")).unwrap();
+        }
+        for restart in 0..3 {
+            s.crash();
+            s.restart();
+            let (st, body) = s.client().call("GET", "/v1/sessions", b"").unwrap();
+            let listing = J::parse(&body).unwrap();
+            assert_eq!(st, 200, "{listing}");
+            assert!(listing.get("damaged").arr().is_empty(), "round {round}, restart {restart}: {listing}\n{}", log_of(&s.dir));
+            assert!(listing.get("sessions").arr().iter().all(|s| s.get("session_id").str() == Some("live")), "{listing}");
+            assert_eq!(s.client().call("GET", &format!("/v1/sessions/{gone}"), b"").unwrap().0, 404);
+            assert_eq!(exec(&mut s.client(), "live", "echo alive").unwrap(), (0, "alive\n".into()));
+            assert!(!log_of(&s.dir).contains("its template is missing"), "round {round}, restart {restart}: {}", log_of(&s.dir));
+        }
+    }
+    let oldest = || std::fs::read_dir(&s.dir).unwrap().flatten().filter_map(|e| wal::segment_of(e.file_name().to_str()?)).min();
+    let started = Instant::now();
+    while oldest().is_none_or(|at| at == 0) {
+        assert!(started.elapsed() < Duration::from_secs(5), "the log was never cut: {}", log_of(&s.dir));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.crash();
+    s.restart();
+    let (_, body) = s.client().call("GET", "/v1/sessions", b"").unwrap();
+    let listing = J::parse(&body).unwrap();
+    assert!(listing.get("damaged").arr().is_empty(), "{listing}\n{}", log_of(&s.dir));
+    assert!(listing.get("sessions").arr().iter().all(|s| s.get("session_id").str() == Some("live")), "{listing}");
+    assert_eq!(exec(&mut s.client(), "live", "echo alive").unwrap(), (0, "alive\n".into()));
+    assert!(!log_of(&s.dir).contains("its template is missing"), "{}", log_of(&s.dir));
+}
+
+#[test]
 fn one_bad_file_does_not_stop_the_server() {
     for mode in ["delta", "tree"] {
         one_bad_file(mode);

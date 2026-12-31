@@ -34,7 +34,7 @@ pub const SIGMASK: u64 = 24;
 const CWD: u64 = -100i64 as u64;
 
 /// amd64 numbers of calls that exist in the generic table with the same arguments.
-const SAME: [(u16, u16); 170] = [
+const SAME: [(u16, u16); 176] = [
     // setxattr to fremovexattr.
     (188, 5),
     (189, 6),
@@ -202,6 +202,12 @@ const SAME: [(u16, u16); 170] = [
     (231, 94),
     (233, 21),
     (234, 131),
+    (240, 180),
+    (241, 181),
+    (242, 182),
+    (243, 183),
+    (244, 184),
+    (245, 185),
     (247, 95),
     (251, 30),
     (252, 31),
@@ -277,7 +283,7 @@ fn table() -> &'static [u16; 512] {
 const TYPES: &str = "0:u 1:u 2:-ih 3:u 5:u 7:-ui 8:u-u 9:----u 13:i 14:i 16:uu 17:u 18:u 19:u-u 20:u-u 21:-i 23:i 26:--i 28:--i 29:i-i 30:i-i 31:ii 32:u 33:uu 36:i 37:u 38:i 40:ii \
 41:iii 42:i-i 43:i 44:i--u-i 45:i--u 46:i-u 47:i-u 48:ii 49:i-i 50:ii 51:i 52:i 53:iii 54:iii-i 55:iii 60:i 61:i-i 62:ii 64:iii 65:i-u 66:iii 68:ii 69:i--i 70:i---i 71:ii 72:uu 73:uu 74:u 75:u 77:u \
 78:u-u 81:u 83:-h 85:-h 89:--i 90:-h 91:uh 92:-uu 93:uuu 94:-uu 95:i 97:u 98:i 103:i-i 105:u 106:u 109:ii 113:uu 114:uu 115:i 116:i 117:uuu 119:uuu 121:i 122:u 123:u 124:i 129:ii 133:-hu 135:u 138:u \
-140:ii 141:iii 142:i 143:i 144:ii 145:i 146:i 147:i 148:i 151:i 157:i 158:i 160:u 166:-i 169:iiu 170:-i 171:-i 187:i 188:----i 189:----i 190:i---i 193:i 196:i 199:i 200:ii 202:-iu--u 203:iu 204:iu 206:u \
+140:ii 141:iii 142:i 143:i 144:ii 145:i 146:i 147:i 148:i 151:i 157:i 158:i 160:u 166:-i 169:iiu 170:-i 171:-i 180:-ih- 181:- 182:i--u- 183:i---- 184:i- 185:i-- 187:i 188:----i 189:----i 190:i---i 193:i 196:i 199:i 200:ii 202:-iu--u 203:iu 204:iu 206:u \
 213:i 217:u-u 220:i-u 221:i--i 222:i 223:ii 224:i 225:i 226:i 227:i 228:i 229:i 230:ii 231:i 232:i-ii 233:iii 234:iii 247:ii-i 250:i 251:iii 252:ii 254:i-u 255:ii 257:i-ih 258:i-h 259:i-hu 260:i-uui 261:i \
 262:i--i 263:i-i 264:i-i 265:i-i-i 266:-i 267:i--i 268:i-h 269:i-i 270:i 271:-u 274:i 275:i-i--u 276:ii-u 277:i--u 278:i--u 280:i--i 281:i-ii 282:i 283:ii 284:u 285:ii 286:ii 287:i 288:i--i 289:i--i 290:ui \
 291:i 292:uui 293:-i 294:i 295:u-u 296:u-u 297:iii 299:i-uu 302:iu 306:i 307:i-uu 308:ii 310:i 311:i 314:i-u 315:i-uu 316:i-i-u 317:uu 318:--u 319:-u 322:i---i 324:iui 325:--i 326:i-i--u 327:u-u--i 328:u-u--i \

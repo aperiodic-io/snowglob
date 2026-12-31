@@ -15,7 +15,8 @@ mod dial;
 mod dns;
 mod filter;
 mod hello;
-mod http;
+#[doc(hidden)]
+pub mod http;
 mod leak;
 pub mod ledger;
 mod limits;
@@ -39,6 +40,8 @@ pub use hello::{server_name, BadHello};
 pub use limits::{Limits, Questions, SESSION};
 pub use name::Name;
 pub use policy::{Effective, Operator, Policy};
+#[doc(hidden)]
+pub use secret::fuzz_secret;
 pub use secret::Secret;
 
 /// Why a connection was not made or was cut.

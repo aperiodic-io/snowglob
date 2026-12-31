@@ -2557,9 +2557,23 @@ fn tenants_have_their_own_rules() {
     assert!(!root.join("network/c").exists());
 }
 
+/// The nameservers of the host's own `/etc/resolv.conf`. The test below replaces that file for the server it starts, so the
+/// server's own pulls (the default template) would no longer resolve; its name server forwards what it does not know to these.
+fn original_nameservers() -> Vec<String> {
+    std::fs::read_to_string("/etc/resolv.conf")
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| l.trim().strip_prefix("nameserver "))
+                .map(|ns| ns.trim().to_string())
+                .filter(|ns| !ns.is_empty() && *ns != "127.0.0.77")
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A name server on 127.0.0.77 for the broker. Names below `flip` get the first address for one connection, the second for the
-/// next, and so on.
-fn name_server(names: Vec<(&'static str, Vec<std::net::IpAddr>)>) {
+/// next, and so on. What is not in the list is forwarded to the host's own nameservers, so the server can still pull images.
+fn name_server(names: Vec<(&'static str, Vec<std::net::IpAddr>)>, forward: Vec<String>) {
     let s = std::net::UdpSocket::bind("127.0.0.77:53").unwrap();
     std::thread::spawn(move || {
         let (mut b, mut asked) = ([0; 512], std::collections::HashMap::<String, usize>::new());
@@ -2570,7 +2584,33 @@ fn name_server(names: Vec<(&'static str, Vec<std::net::IpAddr>)>) {
                 at += 1 + b[at] as usize;
             }
             let (name, v6) = (name.join("."), b[at + 2] == 28);
-            let all = names.iter().find(|x| x.0 == name).map_or(vec![], |x| x.1.clone());
+            let found = names.iter().find(|x| x.0 == name);
+            if found.is_none() {
+                let mut answered = false;
+                for ns in &forward {
+                    let Ok(fwd) = std::net::UdpSocket::bind("0.0.0.0:0") else { continue };
+                    let _ = fwd.set_read_timeout(Some(Duration::from_secs(2)));
+                    if fwd.send_to(&b[..n], (ns.as_str(), 53)).is_err() {
+                        continue;
+                    }
+                    let mut resp = [0; 512];
+                    if let Ok((rn, _)) = fwd.recv_from(&mut resp) {
+                        let _ = s.send_to(&resp[..rn], from);
+                        answered = true;
+                        break;
+                    }
+                }
+                if !answered {
+                    let mut p = b[..n].to_vec();
+                    if p.len() >= 4 {
+                        p[2] |= 0x80;
+                        p[3] = (p[3] & 0xf0) | 2;
+                    }
+                    let _ = s.send_to(&p, from);
+                }
+                continue;
+            }
+            let all = found.map(|x| x.1.clone()).unwrap_or_default();
             let all: Vec<_> = if name.starts_with("flip") {
                 let k = asked.entry(name).or_default();
                 *k += !v6 as usize;
@@ -2643,7 +2683,7 @@ fn no_name_and_no_address_leads_to_this_host() {
         ("both.example.com", vec![ip("169.254.169.254"), ip("127.0.0.1"), ip("127.0.0.9")], true),
     ];
     let flip = ("flip.example.com", vec![ip("127.0.0.9"), ip("127.0.0.1"), own, ip("169.254.169.254")]);
-    name_server(names.iter().map(|(n, a, _)| (*n, a.clone())).chain([flip]).collect());
+    name_server(names.iter().map(|(n, a, _)| (*n, a.clone())).chain([flip]).collect(), original_nameservers());
     let resolv = dir.join("lib-resolv");
     std::fs::write(&resolv, "nameserver 127.0.0.77\noptions timeout:2 attempts:1\n").unwrap();
     let rules = dir.join("lib-rules.json");

@@ -340,7 +340,7 @@ impl Machine {
     }
     /// The path of an entry, with the numbers that this process namespace has.
     pub fn proc_path(&self, ns: u32, p: P) -> Vec<u8> {
-        let v = |i: u32| self.vpid(ns, i);
+        let v = |i: u32| self.vpid(ns, i & !REAPED);
         let f = |l: &[&str], i: u8| l.get(i as usize).copied().unwrap_or("").to_string();
         match p {
             P::Root => "/".into(),
@@ -374,6 +374,10 @@ impl K<'_> {
     /// The settings of the machine belong to its root alone.
     pub fn sys_write_denied(&self, p: P) -> bool {
         matches!(p, P::Sys(_)) && self.creds().cred().ns != 0
+    }
+    /// The few entries under `/proc/sys` that Linux lets the root of the machine write.
+    pub fn sys_file_writable(&self, p: P) -> bool {
+        matches!(p, P::Sys(i) if SYS.get(i as usize).is_some_and(|s| s.0 == "fs/nr_open"))
     }
     pub fn loc_path(&self, l: Loc) -> Vec<u8> {
         let root = self.fsc().root;
@@ -431,7 +435,7 @@ impl K<'_> {
             _ => 0o444,
         };
         let t = self.wall() as i64;
-        let ino = 2 << 40 | (a as u64) << 56 | (pid as u64) << 16 | (b as u64 & 0xffff);
+        let ino = 2 << 40 | (a as u64) << 56 | ((pid & !REAPED) as u64) << 16 | (b as u64 & 0xffff);
         let nlink = match p {
             // Chromium's sandbox counts its threads this way.
             P::TaskDir(i) => 2 + self.m.procs.get(i).map_or(0, |p| p.threads.len() as u32),
@@ -520,6 +524,11 @@ impl K<'_> {
                     FileKind::Timer(_) => b"anon_inode:[timerfd]".to_vec(),
                     FileKind::Signal(_) => b"anon_inode:[signalfd]".to_vec(),
                     FileKind::Pidfd(_) => b"anon_inode:[pidfd]".to_vec(),
+                    FileKind::PosixMsgQ(q) => self
+                        .m
+                        .posix_msgqs
+                        .get(*q)
+                        .map_or_else(Vec::new, |q| [&b"/"[..], &q.name, if q.unlinked { b" (deleted)" } else { b"" }].concat()),
                     FileKind::ProcFile(p) | FileKind::Maps(p, ..) => self.loc_path(Loc::proc(f.m, *p)),
                     FileKind::Text(_) | FileKind::IdMap(..) => b"/proc".to_vec(),
                     FileKind::Tty(t) if self.m.ttys.get(*t).is_some_and(|t| t.host != 0) => b"/dev/console".to_vec(),
@@ -550,8 +559,32 @@ impl K<'_> {
     }
     pub fn proc_writable(&self, p: P) -> bool {
         matches!(p, P::PidFile(_, f) | P::TaskFile(_, _, f) if matches!(PID_FILES.get(f as usize), Some(&("oom_score_adj" | "comm" | "timerslack_ns" | "coredump_filter" | "loginuid" | "uid_map" | "gid_map" | "setgroups"))))
+            || self.sys_file_writable(p)
     }
     pub fn proc_write(&mut self, m: u32, p: P, iov: &Iov) -> Res {
+        // A setting of the machine under /proc/sys, writable by its root.
+        if let P::Sys(i) = p {
+            let name = SYS.get(i as usize).ok_or(Errno::ENOENT)?.0;
+            let mut b = Vec::new();
+            if self.gather(iov, 0, 64, |p| p.push_to(&mut b))? < iov.len().min(12) {
+                return Err(Errno::EFAULT);
+            }
+            if let Some(n) = b.iter().position(|c| *c == 0) {
+                b.truncate(n);
+            }
+            match name {
+                "fs/nr_open" => {
+                    let v: u32 = std::str::from_utf8(&b).ok().and_then(|s| s.trim().parse().ok()).ok_or(Errno::EINVAL)?;
+                    // Linux takes 64 and up; more than we support is not taken either.
+                    if !(crate::vfs::NR_OPEN_MIN..=crate::vfs::NR_OPEN_MAX).contains(&v) {
+                        return Err(Errno::EINVAL);
+                    }
+                    self.m.nr_open = v;
+                    return Ok(iov.len() as u64);
+                }
+                _ => return Err(Errno::EIO),
+            }
+        }
         let (pid, tid, f) = match p {
             P::PidFile(p, f) => (p, 0, f),
             P::TaskFile(p, t, f) => (p, t, f),
@@ -727,6 +760,7 @@ impl K<'_> {
                     let _ = writeln!(s, "{}", String::from_utf8_lossy(&self.hostname()));
                 }
                 ("fs/file-nr", _) => _ = writeln!(s, "{}\t0\t16384", self.m.files.len()),
+                ("fs/nr_open", _) => _ = writeln!(s, "{}", self.m.nr_open),
                 (n @ ("kernel/random/uuid" | "kernel/random/boot_id"), _) => {
                     let mut b = self.m.boot_id;
                     if n.ends_with("uuid") {
