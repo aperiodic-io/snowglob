@@ -928,23 +928,30 @@ impl Fs {
     /// `freeze`, but the pages of the files in `keep` stay the frames they are, zero pages too. Database pages are in shared memory and
     /// in a file: merging them would scatter memory that was just laid out.
     pub fn freeze_except(&mut self, keep: &std::collections::BTreeSet<Ino>) {
-        let first = self.base.is_none();
+        if self.base.is_some() {
+            // A fork point of a session that descends from a template. Folding everything into a
+            // new base `Arc` would break `same_base` against the template, so `encode_pages` would
+            // write every inode and page instead of only the differences (issue #174: a fork after
+            // a command took about 510 ms with a 1.6 GB Debian image, 19 ms with Alpine). The base
+            // and the delta stay; only the files in the delta are deduplicated and stripped of
+            // zero pages, and the base was already merged when the template was sealed.
+            self.freeze_delta(keep);
+            return;
+        }
         let mut seen: HashMap<u64, Frame> = HashMap::new();
         let mut freed = vec![];
         let mut gone = vec![];
         let mut inodes: Vec<Inode> = Vec::new();
         for i in self.inodes() {
             let mut i = i.clone();
-            // Files still in the base were deduplicated before; they only feed the table.
-            let fresh = self.delta.get(i.stat.ino).is_some();
             let merge = !keep.contains(&i.stat.ino);
             if let Body::File(m) = &mut i.body {
                 let mut edits = Vec::new();
                 m.for_each(0..MAX_PAGES, |idx, f| {
-                    // Still in the file of its template, which was merged before it was written. Looking at it would read it. Files that are
-                    // folded now have to be read: whether a page is a hole counts in `Fs::tag`, and must be the same after every start. Not
-                    // those of an image that is being made: this happens once, and what comes of it is stored. A large one would not fit.
-                    if (!fresh || first) && f.seems_cold() {
+                    // Files that are folded now have to be read: whether a page is a hole counts in `Fs::tag`, and must be the same after
+                    // every start. Not those of an image that is being made: this happens once, and what comes of it is stored. A large one
+                    // would not fit.
+                    if f.seems_cold() {
                         return;
                     }
                     let h = codec::hash(f.bytes());
@@ -966,28 +973,85 @@ impl Fs {
                         }
                     }
                 });
-                if fresh {
-                    if !edits.is_empty() {
-                        gone.push((i.stat.ino, u64::MAX));
-                    }
-                    for (idx, f) in edits {
-                        match f {
-                            Some(f) => m.insert(idx, f),
-                            None => {
-                                m.remove(idx);
-                                i.stat.pages = i.stat.pages.saturating_sub(1);
-                                freed.push(i.stat.ino);
-                            }
+                if !edits.is_empty() {
+                    gone.push((i.stat.ino, u64::MAX));
+                }
+                for (idx, f) in edits {
+                    match f {
+                        Some(f) => m.insert(idx, f),
+                        None => {
+                            m.remove(idx);
+                            i.stat.pages = i.stat.pages.saturating_sub(1);
+                            freed.push(i.stat.ino);
                         }
                     }
-                    *m = m.freeze();
                 }
+                *m = m.freeze();
             }
             inodes.push(i);
         }
         freed.into_iter().for_each(|ino| self.charge(ino, 0, 1));
         self.base = Some(Arc::new(Base::new(inodes)));
         self.delta = Radix::default();
+        self.epoch += 1;
+        if cfg!(feature = "native") {
+            self.moved.note(gone);
+        }
+    }
+
+    /// The `freeze_except` of a filesystem that already has a base: the base and the delta stay,
+    /// so that encoding against the template still writes only what differs. Only the files in the
+    /// delta are looked at; their pages were written by this machine and are in memory, so unlike
+    /// the first freeze of a template no page is skipped as cold.
+    fn freeze_delta(&mut self, keep: &std::collections::BTreeSet<Ino>) {
+        let mut seen: HashMap<u64, Frame> = HashMap::new();
+        let mut freed = vec![];
+        let mut gone = vec![];
+        // The numbers first: the loop below changes the delta.
+        let mut inos: Vec<Ino> = Vec::new();
+        self.delta.for_each(&mut |k, _| inos.push(k));
+        for ino in inos {
+            let merge = !keep.contains(&ino);
+            let Some(i) = Fs::writable(&self.base, &mut self.delta, ino) else { continue };
+            if let Body::File(m) = &mut i.body {
+                let mut edits = Vec::new();
+                m.for_each(0..MAX_PAGES, |idx, f| {
+                    let h = codec::hash(f.bytes());
+                    if merge && h == codec::ZERO_PAGE && f.bytes() == &[0; PAGE_SIZE] {
+                        edits.push((idx, None));
+                        return;
+                    }
+                    if !merge {
+                        return;
+                    }
+                    match seen.entry(h) {
+                        MapEntry::Vacant(e) => {
+                            e.insert(f.clone());
+                        }
+                        MapEntry::Occupied(e) => {
+                            if e.get().index() != f.index() && e.get().bytes() == f.bytes() {
+                                edits.push((idx, Some(e.get().clone())));
+                            }
+                        }
+                    }
+                });
+                if !edits.is_empty() {
+                    gone.push((ino, u64::MAX));
+                }
+                for (idx, f) in edits {
+                    match f {
+                        Some(f) => m.insert(idx, f),
+                        None => {
+                            m.remove(idx);
+                            i.stat.pages = i.stat.pages.saturating_sub(1);
+                            freed.push(ino);
+                        }
+                    }
+                }
+                *m = m.freeze();
+            }
+        }
+        freed.into_iter().for_each(|ino| self.charge(ino, 0, 1));
         self.epoch += 1;
         if cfg!(feature = "native") {
             self.moved.note(gone);

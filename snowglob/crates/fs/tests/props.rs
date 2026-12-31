@@ -548,3 +548,47 @@ fn reserving_a_mapped_hole_is_told() {
     fs.reserve(f, 4096, 4 * 4096).unwrap();
     assert_eq!((fs.epoch(), fs.moved_len()), (epoch + 1, at + 1), "only what was a hole");
 }
+
+/// A fork point freezes a session that descends from a template. The freeze must not fold the
+/// delta into a new base layer: the copy is stored as what differs from the template, and a new
+/// base `Arc` would make `same_base` false, so `encode_pages` would write every inode and page of
+/// a large image instead of only the changed ones (issue #174: a fork after a command took about
+/// 510 ms with a 1.6 GB Debian image, 19 ms with Alpine).
+#[test]
+fn a_frozen_copy_still_encodes_as_a_delta_against_its_template() {
+    let c = root();
+    // The template: enough files that writing all of them is much larger than writing the change.
+    let mut template = Fs::new();
+    for i in 0..200 {
+        let ino = template.create(ROOT, format!("file{i}").as_bytes(), 0o644, &c).unwrap();
+        template.write_at(ino, 0, &vec![i as u8; 3 * 4096]).unwrap();
+    }
+    template.freeze();
+    // A session cloned from it changes two files; the rest stays in the shared base.
+    let mut session = snowglob_flake::at_rest(|| template.clone());
+    let ino0 = session.resolve(ROOT, b"file0", false, &c).unwrap();
+    let ino1 = session.resolve(ROOT, b"file1", false, &c).unwrap();
+    session.write_at(ino0, 0, b"changed").unwrap();
+    session.write_at(ino1, 4096, b"also changed").unwrap();
+    // The fork point freezes the session's files, as `Machine::seal` does.
+    session.freeze();
+    // Encoding against the template must write only the difference, not every file.
+    let (mut delta, mut full, mut s1, mut s2) = (vec![], vec![], Store(vec![]), Store(vec![]));
+    session.encode_pages(Some(&template), &mut delta, &mut s1);
+    session.encode_pages(None, &mut full, &mut s2);
+    assert!(
+        delta.len() < full.len() / 4,
+        "delta encoding after a re-freeze wrote {} bytes, full encoding {}; the base layer was folded into a new Arc",
+        delta.len(),
+        full.len()
+    );
+    // And the delta round-trips against the template.
+    let back = snowglob_flake::at_rest(|| Fs::decode_pages(Some(&template), &delta, &mut s1)).expect("own delta decodes");
+    assert_eq!(dump(&back), dump(&session));
+    assert_eq!(back.usage(), session.usage());
+    // The control: a filesystem with a genuinely different base still encodes whole.
+    let other = Fs::new();
+    let (mut wrong, mut s3) = (vec![], Store(vec![]));
+    session.encode_pages(Some(&other), &mut wrong, &mut s3);
+    assert_eq!(wrong.len(), full.len(), "a different base must give the full encoding");
+}
