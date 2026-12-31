@@ -813,7 +813,7 @@ impl K<'_> {
             FileKind::Sock(s) => s as u64 * 2 + 2,
             // All of these are one inode, on Linux too.
             FileKind::Event(_) | FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) => 0,
-            FileKind::Pidfd(p) => p as u64, // on a device of its own
+            FileKind::Pidfd(p) => (p & !REAPED) as u64, // on a device of its own
             // Not a number that a pipe or socket has: programs take two files with one number for the same file.
             _ => id as u64 | 1 << 41,
         } | 1 << 40;

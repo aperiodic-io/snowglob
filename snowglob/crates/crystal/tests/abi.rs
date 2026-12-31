@@ -618,6 +618,70 @@ fn the_edges_tools_meet() {
 fn the_calls_supervisors_make() {
     against_linux("proccalls")
 }
+/// `pidfd_getfd`: a descriptor of another process duplicated into one's own, with the ptrace permission rules.
+#[test]
+fn pidfd_getfd_duplicates_a_descriptor() {
+    against_linux("pidfdgetfd")
+}
+/// What Linux 6.18 printed for `pidfdreused.c` and `pidfdreusedns.c`, as root with a pid_max of 32768. Not asked of the host here:
+/// with a larger pid_max the number doesn't come again, and with others starting programs it may go to one of them.
+const PIDFD_OF_THE_REAPED: &str = "a pidfd of a process that runs: ok
+fdinfo Pid:\t-1
+pidfd_getfd of a reaped process: ESRCH
+signal 0: ESRCH
+SIGKILL with siginfo: ESRCH
+SIGKILL: ESRCH
+signal through the folder of /proc: ESRCH
+status through the folder: gone
+waitid: ECHILD
+poll: 1, readable 1
+fdinfo Pid:\t-1
+same inode: 1
+the new process is running: 1
+";
+/// Runs one of them, stored and restored at every sleep if `restored`.
+fn pidfd_of_the_reaped(name: &str, restored: bool) {
+    let Some(bin) = build(name) else { return };
+    let (mut cpu, mut m, mut out, mut restores) = (cpus(), machine(&bin), vec![], 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    let end = std::time::Instant::now() + 2 * PATIENCE;
+    while !m.processes().is_empty() {
+        assert!(std::time::Instant::now() < end, "hung:\n{}", String::from_utf8_lossy(&out));
+        let r = cpu.run(&mut m, 100_000_000, &AtomicBool::new(false));
+        out.extend(text(m.events()));
+        match r {
+            Run::Idle { wake_at: Some(t) } => {
+                if restored {
+                    let n = reload(&m);
+                    assert!(image(&n) == image(&m), "re-encoding differs");
+                    (m, restores) = (n, restores + 1);
+                }
+                m.advance_to(t)
+            }
+            Run::Idle { wake_at: None } => break,
+            _ => {}
+        }
+    }
+    assert_eq!(String::from_utf8_lossy(&out), PIDFD_OF_THE_REAPED);
+    assert!(!restored || restores >= 3, "stored {restores} times");
+    let u = m.usage();
+    assert_eq!((u.procs, u.threads, u.mem_frames, u.open_files), (0, 0, 0, 0), "{name} leaked");
+}
+/// A pidfd of a process that was reaped, whose number another process has now: nothing of that one can be reached through it.
+#[test]
+fn pidfd_of_a_reaped_process() {
+    pidfd_of_the_reaped("pidfdreused", false)
+}
+/// With more than one pid namespace a number that a pidfd named was kept back, unlike on Linux.
+#[test]
+fn pidfd_of_a_reaped_process_with_a_pid_namespace() {
+    pidfd_of_the_reaped("pidfdreusedns", false)
+}
+/// A restored pidfd stays that of the process that is gone.
+#[test]
+fn pidfd_of_a_reaped_process_after_a_restore() {
+    pidfd_of_the_reaped("pidfdreused", true)
+}
 /// The control of the test above: with a memfd's own descriptor counted as a writer (PK_MEMFDWRITER=1), as before, it can't run.
 #[test]
 #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
