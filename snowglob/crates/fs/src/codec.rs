@@ -263,6 +263,7 @@ impl Fs {
             base: None,
             delta: Radix::default(),
             refs: Radix::default(),
+            children: Radix::default(),
             next: 0,
             now: 0,
             limits: Limits::default(),
@@ -331,6 +332,7 @@ impl Fs {
             fs.inode(ino).filter(|_| n > 0)?;
             fs.refs.insert(ino, n);
         }
+        fs.rebuild_children();
         inp.is_empty().then_some(fs)
     }
     fn tag(&self) -> u64 {

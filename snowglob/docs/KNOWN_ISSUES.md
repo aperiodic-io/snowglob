@@ -15,10 +15,13 @@ memory, is for `--store files` only. Test: `the_tree_store_says_it_is_experiment
 with data that differs from Linux: each one is refused openly or differs in a field or a signal. To reproduce, run `run.py --suite SUITE
 --case CASE` (gVisor cases are subtests of the program named). Repaired on the same day, and so not listed: getdents on `O_PATH` and with a
 count above an int, and `mmap` with every bit of the flags set (`upstream_suites_differences_are_gone` in `crates/crystal/tests/abi.rs`).
-Repaired later (`issue168_differences`, `issue168_nr_open_is_writable` and `epoll_nested` in `crates/crystal/tests/abi.rs`):
-an `epoll` set in a set in a set was refused with `ELOOP` one level before Linux would (`EpollTest.CycleOfThreeDisallowed`);
-`getdents` into a buffer shorter than the count said gave `EFAULT`, where Linux returns the entries that fit
-(`GetdentsTest/*.PartialBuffer`); `/proc/sys/fs/nr_open` could not be written (`EROFS`, `RlimitTest.DupLimitedByNROpenSysctl`).
+Repaired later (`issue168_differences`, `issue168_nr_open_is_writable`, `issue168_chdir_survives_a_store` and `epoll_nested` in
+`crates/crystal/tests/abi.rs`): an `epoll` set in a set in a set was refused with `ELOOP` one level before Linux would
+(`EpollTest.CycleOfThreeDisallowed`); `getdents` into a buffer shorter than the count said gave `EFAULT`, where Linux returns
+the entries that fit (`GetdentsTest/*.PartialBuffer`); `/proc/sys/fs/nr_open` could not be written (`EROFS`,
+`RlimitTest.DupLimitedByNROpenSysctl`); `chdir` into `/proc/self/fd/N/..` or `/proc/self/fd/N/../..`, where `N` is a deleted
+directory whose parent was deleted too, gave `ENOENT`, where Linux goes there (`UnlinkTest.ChdirProcSelfFdParentDeleted`):
+a folder now stays while a live inode names it as its parent, as a dentry holds its parent on Linux.
 `rangetypes` and `multirangetypes` of `postgres-regress` came from the setup (`random_page_cost`, see `tests/upstream/README.md`).
 
 * **Refused otherwise:**
@@ -29,9 +32,6 @@ an `epoll` set in a set in a set was refused with `ELOOP` one level before Linux
   * `CLONE_PARENT` from the machine's own process 1 is allowed, where Linux refuses it to an init (`EINVAL`).
   * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`. Basic `CLONE_PARENT` works (test `clone3_and_clone_parent` in
     `crates/crystal/tests/abi.rs`); what the upstream cases ask for beyond it is not yet identified.
-  * `chdir` into `/proc/self/fd/N/..` or `/proc/self/fd/N/../..`, where `N` is a deleted directory whose parent was deleted
-    too, gives `ENOENT`, where Linux goes there: `UnlinkTest.ChdirProcSelfFdParentDeleted`. Without the `..`, and with the
-    parent still there, the answers are Linux's.
   * `/proc/sys/fs/nr_open` takes at most 65536, the most descriptors a process may have here (`EINVAL` above); it starts there.
 * **A field or a signal differs:**
   * **No atime moves on `mmap`, `sendfile`, `splice` or `copy_file_range`**, although the mounts say `relatime` (`read`
