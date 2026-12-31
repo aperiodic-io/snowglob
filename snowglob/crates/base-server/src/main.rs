@@ -403,6 +403,7 @@ fn main() {
                 cfg.durability = Durability::Off;
             }
             cfg.data = data;
+            snowglob_base_server::serve::prepare();
             snowglob_base_server::run::run(cfg, spec, engine(), kind())
         }
         "exec" => {
@@ -516,6 +517,7 @@ fn main() {
         "recover" => {
             a.done();
             cfg.data = Some(data.unwrap_or_else(default_data));
+            snowglob_base_server::serve::prepare();
             snowglob_base_server::run::recover(cfg, engine(), kind())
         }
         "bench" => {
