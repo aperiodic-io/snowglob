@@ -1,7 +1,8 @@
 //! Namespaces: which users, processes, network, host name and IPC objects a process sees, and what its capabilities reach.
 //! Ids are kept as the first namespace has them, everywhere; they are translated where they enter or leave the kernel.
 //! Number 0 is the first namespace of each kind. Mount namespaces are in `mount`. Unlike in Linux they belong to a
-//! process, not to a thread: a process with several threads cannot leave its own.
+//! process, not to a thread: a process with several threads cannot leave its own. Working folder, root, umask and the
+//! table of descriptors do belong to a thread, as in Linux: one of several can unshare them (CLONE_FS, CLONE_FILES).
 use crate::codec;
 use crate::creds::Creds;
 use crate::kern::*;
@@ -523,11 +524,18 @@ impl K<'_> {
         if flags & !(NAMESPACES | THREADS | FS | FILES | SYSVSEM) != 0 {
             return Err(Errno::EINVAL);
         }
-        // Only a process that is alone can keep what Linux gives to a thread.
-        if flags != 0 && self.proc().threads.len() > 1 {
+        // What a thread cannot have alone, Linux refuses too: CLONE_VM, CLONE_SIGHAND, CLONE_THREAD.
+        // Namespaces belong to processes here, so a thread of several cannot leave its own.
+        if flags & (THREADS | NAMESPACES | SYSVSEM) != 0 && self.proc().threads.len() > 1 {
             return Err(Errno::EINVAL);
         }
+        if flags & FILES != 0 {
+            self.room_to_own_fds()?;
+        }
         let (creds, ns) = self.new_spaces(flags)?;
+        if flags & FILES != 0 {
+            self.own_fds();
+        }
         if flags & (FS | CLONE_NEWNS | CLONE_NEWUSER) != 0 {
             self.own_fsc();
         }
@@ -536,7 +544,7 @@ impl K<'_> {
         let p = self.proc_mut();
         p.ns = ns;
         if ns.mnt != old {
-            let f = self.proc().fsc;
+            let f = self.task().fsc;
             self.m.move_fsc(f, old, ns.mnt);
         }
         self.m.sweep();

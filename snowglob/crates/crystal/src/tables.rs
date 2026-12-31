@@ -23,7 +23,7 @@ fn once<T: Ord>(mut v: impl Iterator<Item = T>) -> bool {
 
 /// The first rule that is broken, by name.
 pub(crate) fn fault(m: &Machine) -> Option<&'static str> {
-    let rules: [(&str, fn(&Machine) -> bool); 15] = [
+    let rules: [(&str, fn(&Machine) -> bool); 16] = [
         ("seals are in order", |m| rising(m.seals.iter().map(|s| s.0))),
         ("inotify watches and events fit together", |m| {
             m.eventfds.iter().all(|(_, e)| e.notes.as_ref().is_none_or(|n| n.sound() && e.count == n.queued() as u64))
@@ -31,8 +31,13 @@ pub(crate) fn fault(m: &Machine) -> Option<&'static str> {
         ("epoll sets hold open files, each once under a number, and nest at most four deep", epolls),
         ("threads wait for their turn once, and nobody is forgotten", turns),
         ("threads of a process are listed once", |m| m.procs.iter().all(|(_, p)| once(p.threads.iter()))),
+        ("tables of descriptors are there while threads have them, and count them", |m| {
+            let mut users = BTreeMap::<u32, u32>::new();
+            m.tasks.iter().for_each(|(_, t)| *users.entry(t.fdt).or_default() += 1);
+            users.into_iter().eq(m.fdts.iter().map(|(id, t)| (id, t.users)))
+        }),
         ("descriptors below the hint are in use", |m| {
-            m.procs.iter().all(|(_, p)| p.fds.get(..p.fd_hint).is_some_and(|v| v.iter().all(Option::is_some)))
+            m.fdts.iter().all(|(_, t)| t.fds.get(..t.fd_hint).is_some_and(|v| v.iter().all(Option::is_some)))
         }),
         ("timers of a process are in order", |m| m.procs.iter().all(|(_, p)| rising(p.timers.iter().map(|t| t.id)))),
         ("a semaphore is undone once", |m| m.procs.iter().all(|(_, p)| once(p.sem_undo.iter().map(|u| (u.0, u.1))))),
@@ -73,7 +78,8 @@ pub(crate) fn fault(m: &Machine) -> Option<&'static str> {
 #[cfg(debug_assertions)]
 pub(crate) fn due(m: &Machine) -> bool {
     let notes: usize = m.eventfds.iter().filter_map(|e| e.1.notes.as_ref()).map(|n| n.queued()).sum();
-    let held: usize = m.procs.iter().map(|(_, p)| p.fds.len() + p.sem_undo.len() + p.timers.len()).sum();
+    let held: usize = m.fdts.iter().map(|(_, t)| t.fds.len()).sum::<usize>()
+        + m.procs.iter().map(|(_, p)| p.sem_undo.len() + p.timers.len()).sum::<usize>();
     let maps: usize = m.mms.iter().map(|x| x.1.vmas().len()).sum();
     let long = notes + held + maps + m.epolls.weighed() / 32 + m.locks.len() + m.waiters.len() + m.seals.len();
     m.syscalls.is_multiple_of(1 + (long + m.files.len() + m.socks.len() + m.shms.len()) as u64 / 256)
@@ -124,12 +130,12 @@ fn segments(m: &Machine) -> bool {
 
 fn locks(m: &Machine) -> bool {
     let owner = |o: LockOwner| match o {
-        LockOwner::Proc(p) => (0, p),
+        LockOwner::Table(t) => (0, t),
         LockOwner::File(f) => (1, f),
         LockOwner::Flock(f) => (2, f),
     };
     let there = |o: LockOwner| match o {
-        LockOwner::Proc(p) => m.procs.get(p).is_some_and(|p| p.exit.is_none()),
+        LockOwner::Table(t) => m.fdts.get(t).is_some(),
         LockOwner::File(f) | LockOwner::Flock(f) => m.files.get(f).is_some(),
     };
     // Those of flock and the others don't know each other.

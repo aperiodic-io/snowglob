@@ -245,6 +245,7 @@ impl Machine {
             mounts: Default::default(),
             over: Default::default(),
             fscs: Default::default(),
+            fdts: Default::default(),
             ns_serial: 0,
             seed: cfg.seed,
             fork_salt: 0,

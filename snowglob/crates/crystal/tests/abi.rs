@@ -116,9 +116,69 @@ fn the_owner_of_a_file_is_asked_and_set_with_ex() {
 }
 /// One thread of several takes cwd, root and umask of its own, or descriptors. Found by running snowglob's tests in snowglob.
 #[test]
-#[ignore = "known issue: docs/KNOWN_ISSUES.md, a thread of several can't unshare CLONE_FS or CLONE_FILES"]
 fn a_thread_unshares_what_is_its_own() {
     against_linux("unshare_thread")
+}
+/// Threads see each other's descriptors until one of them takes a table of its own.
+#[test]
+fn threads_share_their_descriptors() {
+    against_linux("thr_share")
+}
+#[test]
+fn a_thread_that_ends_closes_nothing_of_the_others() {
+    against_linux("thr_exit")
+}
+#[test]
+fn exec_by_a_thread_that_is_not_the_leader_closes_what_is_marked() {
+    against_linux("thr_exec")
+}
+#[test]
+fn record_locks_belong_to_a_table_of_descriptors() {
+    against_linux("thr_locks")
+}
+#[test]
+fn the_others_keep_what_is_open_when_the_leader_ends() {
+    against_linux("thr_leader")
+}
+#[test]
+fn what_shares_a_table_of_descriptors_and_what_takes_a_copy() {
+    against_linux("thr_range")
+}
+#[test]
+fn a_thread_sees_what_is_its_own_in_proc() {
+    against_linux("thr_proc")
+}
+#[test]
+fn a_thread_opens_again_its_own_descriptor_through_proc() {
+    against_linux("thr_reopen")
+}
+#[test]
+fn proc_is_seen_from_the_root_of_the_thread_that_reads() {
+    against_linux("thr_chroot")
+}
+#[test]
+fn a_record_lock_that_joins_keeps_who_made_it() {
+    against_linux("thr_lockpid")
+}
+/// A machine whose threads share tables, or have their own, is saved and read back at many moments.
+#[test]
+fn tables_of_descriptors_are_stored_as_they_are_shared() {
+    for name in ["unshare_thread", "thr_share", "thr_locks", "thr_range", "thr_reopen"] {
+        let Some(bin) = build(name) else { return };
+        let mut plain = Vm::new(machine(&bin));
+        plain.exec(spawn(&["/t"]));
+        let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+        m.spawn(spawn(&["/t"])).unwrap();
+        while !m.processes().is_empty() && saved < 3000 {
+            out.extend(run_for(&mut cpu, &mut m, 3_000_000));
+            if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+                m.advance_to(t);
+            }
+            (m, saved) = (reload(&m), saved + 1);
+        }
+        out.extend(text(m.events()));
+        assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "{name} after {saved} saves");
+    }
 }
 /// An address of its own on lo, in a network of its own. Found by running snowglob's tests in snowglob.
 #[test]

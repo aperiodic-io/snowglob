@@ -266,7 +266,7 @@ impl K<'_> {
         164 setrlimit => k.sys_prlimit(0, a[0], a[1], 0),
         165 getrusage => k.sys_getrusage(a[0] as i32, a[1]),
         166 umask => {
-            let f = k.proc().fsc;
+            let f = k.task().fsc;
             let f = k.m.fscs.get_mut(f).ok_or(Errno::EINVAL)?;
             Ok(std::mem::replace(&mut f.umask, a[0] as u32 & 0o777) as u64)
         },
@@ -351,7 +351,7 @@ impl K<'_> {
                 // a process that ended and is not yet reaped.
                 if !k.may_access(target, k.m.creds_of(target), true) { return Err(Errno::EPERM) }
                 if target.exit.is_some() { return Err(Errno::ESRCH) }
-                target.fds.get(a[1] as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)?
+                k.m.shown_fdt(target, 0).ok_or(Errno::ESRCH)?.fds.get(a[1] as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)?
             };
             k.m.files.get(file).ok_or(Errno::EBADF)?;
             k.m.hold_file(file);

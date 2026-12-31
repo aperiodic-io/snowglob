@@ -42,6 +42,11 @@ an `epoll` set in a set in a set was refused with `ELOOP` one level before Linux
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
 
+## A thread can't leave a namespace alone (31 December 2026, open)
+
+A thread of several can unshare `CLONE_FS` and `CLONE_FILES`. `unshare` of a namespace or of `CLONE_SYSVSEM` in a process with several
+threads is refused with `EINVAL`: they belong to a process here.
+
 ## POSIX message queues: what is left out (31 December 2026, open)
 
 * `mq_notify` with `SIGEV_THREAD`, which glibc builds on a netlink socket, gets `EINVAL`. `SIGEV_SIGNAL` and `SIGEV_NONE` work.
@@ -58,14 +63,6 @@ that was opened before (`status`, `fd`), an `O_PATH` descriptor of it and a work
 another process has it, they show that one, where Linux answers that the process is gone. What may be seen is checked against the new
 process. Reproduce: as `crates/crystal/tests/guest/pidfdreused.c`, with `/proc/PID/status` opened before the process ends and read after its
 number came again.
-
-## A thread of several can't unshare `CLONE_FS` or `CLONE_FILES` (29 December 2026, main 0bf8889, open)
-
-Found by running snowglob's tests in snowglob: `matches_host_tmpfs` (`crates/fs/tests/host.rs`) gives a thread of its test program a
-working directory and root of its own with `unshare(CLONE_FS)`. Ours refuses any `unshare` in a process with more than one thread with
-`EINVAL`; Linux refuses only what a thread can't have alone (`CLONE_NEWUSER`, `CLONE_VM`, `CLONE_SIGHAND`, `CLONE_THREAD`). Working
-directory, root and umask, and the table of descriptors, are kept per process here; a repair gives a thread its own. Reproduce:
-`cargo test --release -p snowglob-crystal --test abi -- --ignored --exact a_thread_unshares_what_is_its_own` (`tests/guest/unshare_thread.c`).
 
 ## snowglob doesn't run inside its own machine (29 December 2026, main 0bf8889, open)
 
