@@ -119,20 +119,48 @@ impl Drop for StoreTurn<'_> {
     }
 }
 
-/// Which of the ready machines goes next. Machines of different keys take turns: one that ran last does not run again while
-/// another key waits. Here, and only here, taking turns between keys is decided (README.md): one function of the queue, which has
-/// the machines in the order in which they became ready, and the key that ran last.
-fn take_ready<M: Machine>(q: &mut Queues<M>) -> Option<Arc<M>> {
-    if q.ready.is_empty() {
-        return None;
+/// The machines that wait to run: one queue for each key, and the order in which the keys have their turns.
+struct Ready<M> {
+    /// The machines of each key that has any, in the order in which they became ready.
+    of_key: BTreeMap<u16, VecDeque<Arc<M>>>,
+    /// The keys of `of_key`, each once: the one whose turn it is first.
+    turns: VecDeque<u16>,
+    /// The machines of all keys.
+    len: usize,
+}
+impl<M> Default for Ready<M> {
+    fn default() -> Ready<M> {
+        Ready { of_key: BTreeMap::new(), turns: VecDeque::new(), len: 0 }
     }
-    let next = match q.last_key {
-        // No machine has run yet, or all that wait are of the key that ran last: the first.
-        None => 0,
-        Some(last) => q.ready.iter().position(|m| m.key() != last).unwrap_or(0),
-    };
-    let m = q.ready.remove(next).unwrap();
-    q.last_key = Some(m.key());
+}
+impl<M: Machine> Ready<M> {
+    fn push(&mut self, m: Arc<M>) {
+        let key = m.key();
+        let of = self.of_key.entry(key).or_default();
+        // A key that had nothing to run comes after all that have.
+        if of.is_empty() {
+            self.turns.push_back(key);
+        }
+        of.push_back(m);
+        self.len += 1;
+    }
+}
+
+/// Which of the ready machines goes next. Keys take turns: the first key of the rotation gives its oldest machine and goes to the
+/// end if it has more. So a key that had nothing to run waits for one turn of each key that had, however many machines those have;
+/// the machines of one key go first come first served. Here, and only here, taking turns between keys is decided (README.md).
+fn take_ready<M: Machine>(q: &mut Queues<M>) -> Option<Arc<M>> {
+    let r = &mut q.ready;
+    let key = r.turns.pop_front()?;
+    // A key is in `turns` only while it has a queue with a machine in it.
+    let of = r.of_key.get_mut(&key).unwrap();
+    let m = of.pop_front().unwrap();
+    if of.is_empty() {
+        r.of_key.remove(&key);
+    } else {
+        r.turns.push_back(key);
+    }
+    r.len -= 1;
     Some(m)
 }
 
@@ -193,8 +221,8 @@ impl<T> Timers<T> {
 }
 
 struct Queues<M> {
-    /// Machines that wait to run, in the order in which they became ready. [`take_ready`] takes turns between their keys.
-    ready: VecDeque<Arc<M>>,
+    /// Machines that wait to run. [`take_ready`] takes turns between their keys.
+    ready: Ready<M>,
     jobs: VecDeque<Job>,
     timers: Timers<M>,
     /// When a sleeping worker will next look at the timers. `None` if none is going to.
@@ -203,20 +231,10 @@ struct Queues<M> {
     moved: bool,
     /// Machines taken since the last job.
     since_job: u32,
-    /// The key of the machine that ran last, for [`take_ready`]: another key goes before it again.
-    last_key: Option<u16>,
 }
 impl<M> Default for Queues<M> {
     fn default() -> Queues<M> {
-        Queues {
-            ready: VecDeque::new(),
-            jobs: VecDeque::new(),
-            timers: Timers::default(),
-            next: None,
-            moved: false,
-            since_job: 0,
-            last_key: None,
-        }
+        Queues { ready: Ready::default(), jobs: VecDeque::new(), timers: Timers::default(), next: None, moved: false, since_job: 0 }
     }
 }
 pub struct Sched<M: Machine> {
@@ -385,7 +403,7 @@ impl<M: Machine> Sched<M> {
     }
     pub fn enqueue(&self, c: Arc<M>) {
         let mut q = lock(&self.q);
-        q.ready.push_back(c);
+        q.ready.push(c);
         self.queued.fetch_add(1, Relaxed);
         drop(q);
         self.cv.notify_one();
@@ -427,7 +445,7 @@ impl<M: Machine> Sched<M> {
                 q = lock(&self.q);
                 continue;
             }
-            let work = match pick(q.ready.len(), q.jobs.len(), q.since_job) {
+            let work = match pick(q.ready.len, q.jobs.len(), q.since_job) {
                 Pick::Job => {
                     q.since_job = 0;
                     q.jobs.pop_front().map(Work::Job)
@@ -685,42 +703,80 @@ mod tests {
         assert_eq!(q.due(at(101)).len(), 1001);
     }
 
-    /// A machine of another key does not wait for all of the many of one key. With the first come first served queue, one that
-    /// comes last waits for every machine before it; with turns between keys, it waits for one at most. The control is the same
-    /// queue without the turns (the old `pop_front`), which must show the wait.
-    #[test]
-    fn a_machine_of_another_key_waits_for_one_at_most() {
-        struct M(Arc<Armed>, u16);
-        impl Machine for M {
-            type Slot = ();
-            fn armed(&self) -> &Arc<Armed> {
-                &self.0
-            }
-            fn key(&self) -> u16 {
-                self.1
-            }
-            fn wake(self: &Arc<M>, _: &Sched<M>) {}
+    struct Keyed(Arc<Armed>, u16, usize);
+    impl Machine for Keyed {
+        type Slot = ();
+        fn armed(&self) -> &Arc<Armed> {
+            &self.0
         }
-        // How many machines of key 1 run before the one machine of key 2, which came last. With turns between keys: at most one.
-        let runs_before = |fair: bool| {
-            let mut q = Queues::<M>::default();
-            for _ in 0..100 {
-                q.ready.push_back(Arc::new(M(Arc::default(), 1)));
-            }
-            q.ready.push_back(Arc::new(M(Arc::default(), 2)));
-            let mut n = 0;
-            while let Some(m) = if fair { take_ready(&mut q) } else { q.ready.pop_front() } {
-                if m.key() == 2 {
-                    return n;
+        fn key(&self) -> u16 {
+            self.1
+        }
+        fn wake(self: &Arc<Self>, _: &Sched<Self>) {}
+    }
+    fn keyed(key: u16, id: usize) -> Arc<Keyed> {
+        Arc::new(Keyed(Arc::default(), key, id))
+    }
+
+    /// A machine of another key does not wait for all of the many of the busy keys: with `n` keys that have ready machines when
+    /// it comes, at most `n` machines run before it, although each that ran is ready again at once. The control is the same
+    /// machines first come first served, which must show the wait.
+    #[test]
+    fn a_machine_of_another_key_waits_for_one_turn_of_each_busy_key() {
+        const EACH: usize = 100;
+        for busy in [1u16, 2, 3, 10] {
+            // The machines of the busy keys one after the other, or all of one key before the next.
+            for mixed in [true, false] {
+                let ready = (0..EACH * busy as usize).map(|i| {
+                    let key = if mixed { i % busy as usize } else { i / EACH };
+                    keyed(key as u16, i)
+                });
+                let ready: Vec<_> = ready.chain([keyed(busy, usize::MAX)]).collect();
+                let s: Sched<Keyed> = Sched::new(1, Box::new(|| ()));
+                ready.iter().for_each(|m| s.enqueue(m.clone()));
+                let mut n = 0;
+                loop {
+                    let m = take_ready(&mut lock(&s.q)).expect("the victim is ready");
+                    if m.key() == busy {
+                        break;
+                    }
+                    s.enqueue(m);
+                    n += 1;
+                    assert!(n <= busy as usize, "{busy} busy keys, mixed {mixed}: still waiting after {n} machines");
                 }
-                n += 1;
+                let mut control: VecDeque<_> = ready.into();
+                let without = std::iter::from_fn(|| control.pop_front()).take_while(|m| m.key() != busy).count();
+                assert_eq!(without, EACH * busy as usize, "the control found nothing");
             }
-            n
-        };
-        let with_turns = runs_before(true);
-        let without = runs_before(false);
-        println!("the machine of key 2 waited for {with_turns} with turns between keys, for {without} without");
-        assert!(with_turns <= 1, "with turns it waited for {with_turns}");
-        assert!(without >= 100, "the control found nothing: {without}");
+        }
+    }
+
+    /// Whatever comes and goes in between, each machine that became ready runs exactly once, those of one key in the order in
+    /// which they came, and nothing is left behind.
+    #[test]
+    fn each_ready_machine_runs_once() {
+        let s: Sched<Keyed> = Sched::new(1, Box::new(|| ()));
+        let (mut made, mut ran) = (0, Vec::new());
+        let mut x = 1u64;
+        for _ in 0..10_000 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            if (x >> 33).is_multiple_of(2) {
+                s.enqueue(keyed(((x >> 40) % 5) as u16, made));
+                made += 1;
+            } else {
+                ran.extend(take_ready(&mut lock(&s.q)));
+            }
+            assert_eq!(lock(&s.q).ready.len, made - ran.len());
+        }
+        ran.extend(std::iter::from_fn(|| take_ready(&mut lock(&s.q))));
+        for key in 0..5 {
+            let ids: Vec<usize> = ran.iter().filter(|m| m.key() == key).map(|m| m.2).collect();
+            assert!(ids.windows(2).all(|w| w[0] < w[1]), "key {key} out of order");
+        }
+        let mut ids: Vec<usize> = ran.iter().map(|m| m.2).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (0..made).collect::<Vec<_>>());
+        let q = lock(&s.q);
+        assert!(q.ready.len == 0 && q.ready.of_key.is_empty() && q.ready.turns.is_empty());
     }
 }

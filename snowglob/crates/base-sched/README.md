@@ -5,8 +5,8 @@ Two parts, both without input or output where they decide:
 * [`sched`](src/sched.rs): execution slots (one per core), the queue of machines that are ready, jobs of the server, and the
   timers of each machine. `Sched<M: Machine>` is generic: the server's session is a `Machine`, a test can bring its own.
   What a worker takes next is the pure function `pick(ready, jobs, since_job)`; which of the ready machines goes is `take_ready`,
-  which takes turns between keys: a machine of the key that ran last does not run again while another key waits
-  (`a_machine_of_another_key_waits_for_one_at_most`). Whether a machine may be stored now is `may_store(storing, slots)`: storing may hold every slot but one. Who of those that wait
+  which takes turns between keys, each with a queue of its own: a key that had nothing to run waits for one turn of each key that
+  had (`a_machine_of_another_key_waits_for_one_turn_of_each_busy_key`), and the machines of one key go first come first served. Whether a machine may be stored now is `may_store(storing, slots)`: storing may hold every slot but one. Who of those that wait
   goes is `store_first`: a key that holds fewer turns, then the older ticket. A machine that finds no turn keeps its ticket and
   asks again 100 ms later (`STORE_AGAIN` in the server's session.rs); a ticket that nobody asked with for 1 s is dropped
   (`STORE_TICKET_FOR`), and one whose machine was stored before an answer is given back (`store_withdraw`). An ask compares only
