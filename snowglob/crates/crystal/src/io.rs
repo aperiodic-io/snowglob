@@ -1553,10 +1553,7 @@ impl K<'_> {
             }
             9 => {
                 let o = f.owner;
-                let v = match o.kind {
-                    F_OWNER_PGRP => (self.vp(o.pid) as i64).wrapping_neg(),
-                    _ => self.vp(o.pid) as i64,
-                };
+                let v = if o.kind == F_OWNER_PGRP { (self.vp(o.pid) as i64).wrapping_neg() } else { self.vp(o.pid) as i64 };
                 Ok(v as u64)
             }
             11 => Ok(f.sig as u64),
@@ -1564,14 +1561,11 @@ impl K<'_> {
                 let b: [u8; 8] = self.get_n(arg)?;
                 let kind = i32::from_le_bytes(b[0..4].try_into().unwrap());
                 let pid = i32::from_le_bytes(b[4..8].try_into().unwrap());
-                let kind = match kind {
-                    1 => F_OWNER_TID,
-                    2 => F_OWNER_PID,
-                    3 => F_OWNER_PGRP,
-                    _ => return Err(Errno::EINVAL),
-                };
-                if pid < 0 {
+                if kind != F_OWNER_TID && kind != F_OWNER_PID && kind != F_OWNER_PGRP {
                     return Err(Errno::EINVAL);
+                }
+                if pid < 0 {
+                    return Err(Errno::ESRCH);
                 }
                 let real = if pid == 0 { 0 } else { self.rp(pid as u32)? };
                 let there = real == 0
@@ -1591,15 +1585,12 @@ impl K<'_> {
             }
             16 => {
                 let o = f.owner;
-                let kind = match o.kind {
-                    F_OWNER_TID => 1i32,
-                    F_OWNER_PID => 2i32,
-                    F_OWNER_PGRP => 3i32,
-                    _ => return Err(Errno::EINVAL),
-                };
+                if o.kind != F_OWNER_TID && o.kind != F_OWNER_PID && o.kind != F_OWNER_PGRP {
+                    return Err(Errno::EINVAL);
+                }
                 let pid = if o.pid == 0 { 0 } else { self.vp(o.pid) as i32 };
                 let mut b = [0u8; 8];
-                b[0..4].copy_from_slice(&kind.to_le_bytes());
+                b[0..4].copy_from_slice(&o.kind.to_le_bytes());
                 b[4..8].copy_from_slice(&pid.to_le_bytes());
                 self.put(arg, &b)?;
                 Ok(0)

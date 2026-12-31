@@ -402,16 +402,17 @@ pub const NO_MOUNT: u32 = u32::MAX;
 /// the memfd is run (the program a runtime wrote into it); one opened again through /proc does.
 pub const MEMFD_OWN: u32 = 1 << 30;
 
-/// The kinds of owner `F_SETOWN_EX` takes, as Linux numbers them.
-pub const F_OWNER_TID: u8 = 1;
-pub const F_OWNER_PID: u8 = 2;
-pub const F_OWNER_PGRP: u8 = 3;
+/// The kinds of owner `F_SETOWN_EX` takes, as Linux numbers them: `F_OWNER_TID` (also what a file that nobody set
+/// says), `F_OWNER_PID`, `F_OWNER_PGRP`.
+pub const F_OWNER_TID: i32 = 1;
+pub const F_OWNER_PID: i32 = 2;
+pub const F_OWNER_PGRP: i32 = 3;
 
-/// Who gets SIGIO for a file: the kind of owner and the number, as the kernel sees it. A file that nobody set says
-/// `F_OWNER_TID` with 0, as on Linux.
+/// Who gets SIGIO for a file: the kind of owner (`F_OWNER_TID`, `F_OWNER_PID` or `F_OWNER_PGRP`) and the number, as
+/// the kernel sees it. A file that nobody set says `F_OWNER_TID` with 0, as on Linux.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FileOwner {
-    pub kind: u8,
+    pub kind: i32,
     pub pid: u32,
 }
 codec!(struct FileOwner { kind, pid });

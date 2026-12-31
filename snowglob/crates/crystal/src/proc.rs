@@ -166,7 +166,7 @@ impl Machine {
                 tty,
                 did_exec: true,
                 oom_adj: 0,
-                oom_adj_min: -1000,
+                oom_adj_min: 0,
                 core_filter: 0x33,
                 loginuid: u32::MAX,
                 subreaper: false,
