@@ -470,8 +470,8 @@ impl K<'_> {
         let l = self.at_path(dfd, path, flags)?;
         match l.at {
             At::Fs(i) => Ok((l.m, i)),
-            At::Proc(P::Fd(pid, n)) if flags & AT_SYMLINK_NOFOLLOW == 0 => {
-                let f = self.m.proc_fd(self.me(), l.m, pid, n)?;
+            At::Proc(P::Fd(pid, tid, n)) if flags & AT_SYMLINK_NOFOLLOW == 0 => {
+                let f = self.m.proc_fd(self.me(), l.m, pid, tid, n)?;
                 self.m.files.get(f).filter(|f| f.ino != 0).map(|f| (f.m, f.ino)).ok_or(Errno::EPERM)
             }
             At::Proc(_) => Err(Errno::EPERM),
@@ -614,9 +614,9 @@ impl K<'_> {
         let keep = flags & KEEP;
         let acc = flags & O_ACCMODE;
         let (m, ino) = match loc.at {
-            At::Proc(P::Fd(pid, n)) => {
+            At::Proc(P::Fd(pid, tid, n)) => {
                 // Reopening through /proc/self/fd shares the object but not the position.
-                let id = self.m.proc_fd(self.me(), loc.m, pid, n)?;
+                let id = self.m.proc_fd(self.me(), loc.m, pid, tid, n)?;
                 let f = self.m.files.get(id).ok_or(Errno::ENOENT)?.clone();
                 match f.kind {
                     FileKind::Reg | FileKind::Dir | FileKind::Path(Loc { at: At::Fs(_), .. }) if f.ino != 0 => (f.m, f.ino),
@@ -798,8 +798,8 @@ impl K<'_> {
     pub fn stat_loc(&mut self, l: Loc, follow: bool) -> Result<(Stat, u64), Errno> {
         match l.at {
             At::Fs(i) => Ok((*self.m.fs.stat(i)?, self.m.dev_of(l.m))),
-            At::Proc(P::Fd(pid, n)) if follow => {
-                let f = self.m.proc_fd(self.me(), l.m, pid, n)?;
+            At::Proc(P::Fd(pid, tid, n)) if follow => {
+                let f = self.m.proc_fd(self.me(), l.m, pid, tid, n)?;
                 self.stat_file(f)
             }
             At::Proc(P::Ns(pid, k)) if follow => {
@@ -920,8 +920,8 @@ impl K<'_> {
         } else {
             let l = self.at_path(dfd, path, flags)?;
             match l.at {
-                At::Proc(P::Fd(pid, n)) if flags & AT_SYMLINK_NOFOLLOW == 0 => {
-                    let f = self.m.proc_fd(self.me(), l.m, pid, n)?;
+                At::Proc(P::Fd(pid, tid, n)) if flags & AT_SYMLINK_NOFOLLOW == 0 => {
+                    let f = self.m.proc_fd(self.me(), l.m, pid, tid, n)?;
                     self.m.files.get(f).ok_or(Errno::EBADF)?.m
                 }
                 // A namespace file, too, is on no mount of the guest.
@@ -1242,8 +1242,8 @@ impl K<'_> {
             return Ok(None);
         }
         let Ok(l) = self.at_path(dfd, path, flags) else { return Ok(None) };
-        let At::Proc(P::Fd(pid, n)) = l.at else { return Ok(None) };
-        let f = self.m.proc_fd(self.me(), l.m, pid, n)?;
+        let At::Proc(P::Fd(pid, tid, n)) = l.at else { return Ok(None) };
+        let f = self.m.proc_fd(self.me(), l.m, pid, tid, n)?;
         Ok(self
             .m
             .files

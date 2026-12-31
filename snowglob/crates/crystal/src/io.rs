@@ -1933,6 +1933,8 @@ impl K<'_> {
         }
         // Neighbours of the same kind become one lock.
         let near = |l: &&Lock| ty != 2 && l.ino == ino && l.owner == owner && l.excl == (ty == 1) && l.end >= s && l.start <= e;
+        // What they become is the first of them made longer, as on Linux: it keeps the number of who made it.
+        let first = self.m.locks.iter().filter(near).min_by_key(|l| l.start).map(|l| l.pid);
         let (s, e) = self.m.locks.iter().filter(near).fold((s, e), |r, l| (r.0.min(l.start), r.1.max(l.end)));
         // Replace the owner's coverage of the range.
         let mut out = Vec::with_capacity(self.m.locks.len() + 2);
@@ -1949,7 +1951,7 @@ impl K<'_> {
             }
         }
         if ty != 2 {
-            let pid = if let LockOwner::Table(_) = owner { self.pid() } else { 0 };
+            let pid = if let LockOwner::Table(_) = owner { first.unwrap_or_else(|| self.pid()) } else { 0 };
             out.push(Lock { ino, start: s, end: e, excl: ty == 1, owner, pid });
         }
         self.m.locks = Arc::new(out);

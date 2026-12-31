@@ -260,11 +260,13 @@ pub enum P {
     Sys(u8),
     Pid(u32),
     PidFile(u32, u8),
-    FdDir(u32),
-    Fd(u32, u32),
+    /// (process, thread): the thread that was named, or 0 for the process.
+    FdDir(u32, u32),
+    /// (process, thread as above, descriptor).
+    Fd(u32, u32, u32),
     TaskDir(u32),
-    FdInfoDir(u32),
-    FdInfo(u32, u32),
+    FdInfoDir(u32, u32),
+    FdInfo(u32, u32, u32),
     /// The network of a process.
     Net(u32),
     NetFile(u32, u8),
@@ -273,11 +275,11 @@ pub enum P {
     NsDir(u32),
     /// A namespace of a process; the number indexes `nspace::NS_NAMES`.
     Ns(u32, u8),
-    /// `stat`, `status` or `comm` of one thread.
+    /// A file of one thread that says something of the thread itself.
     TaskFile(u32, u32, u8),
 }
 codec!(enum P { 0 => Root, 1 => File(a), 2 => SelfLink, 3 => ThreadSelf, 4 => Sys(a), 5 => Pid(a), 6 => PidFile(a, b),
-    7 => FdDir(a), 8 => Fd(a, b), 9 => TaskDir(a), 10 => FdInfoDir(a), 11 => FdInfo(a, b), 12 => Net(a), 13 => NetFile(a, b), 14 => Task(a, b),
+    7 => FdDir(a, b), 8 => Fd(a, b, c), 9 => TaskDir(a), 10 => FdInfoDir(a, b), 11 => FdInfo(a, b, c), 12 => Net(a), 13 => NetFile(a, b), 14 => Task(a, b),
     15 => NsDir(a), 16 => Ns(a, b), 17 => TaskFile(a, b, c) } if P::known);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]

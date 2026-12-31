@@ -351,7 +351,7 @@ impl K<'_> {
                 // a process that ended and is not yet reaped.
                 if !k.may_access(target, k.m.creds_of(target), true) { return Err(Errno::EPERM) }
                 if target.exit.is_some() { return Err(Errno::ESRCH) }
-                k.m.shown_fdt(target).ok_or(Errno::ESRCH)?.fds.get(a[1] as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)?
+                k.m.shown_fdt(target, 0).ok_or(Errno::ESRCH)?.fds.get(a[1] as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)?
             };
             k.m.files.get(file).ok_or(Errno::EBADF)?;
             k.m.hold_file(file);

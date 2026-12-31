@@ -365,9 +365,17 @@ impl Machine {
             .find_map(|&id| self.tasks.get(id).filter(|t| t.tid == p.pid))
             .or_else(|| p.threads.iter().find_map(|&id| self.tasks.get(id)))
     }
-    /// The table of descriptors that /proc shows for a process: that of `leader_task`.
-    pub(crate) fn shown_fdt(&self, p: &Proc) -> Option<&FdTable> {
-        self.fdts.get(self.leader_task(p)?.fdt)
+    /// The thread that /proc shows: the thread `tid` of this process, or for 0 `leader_task`.
+    pub(crate) fn shown_task(&self, p: &Proc, tid: u32) -> Option<&Task> {
+        if tid == 0 {
+            self.leader_task(p)
+        } else {
+            self.tasks.get(tid).filter(|_| p.threads.contains(&tid))
+        }
+    }
+    /// The table of descriptors that /proc shows: that of `shown_task`.
+    pub(crate) fn shown_fdt(&self, p: &Proc, tid: u32) -> Option<&FdTable> {
+        self.fdts.get(self.shown_task(p, tid)?.fdt)
     }
     pub fn emit(&mut self, e: Event) {
         match (&e, self.out.last_mut()) {

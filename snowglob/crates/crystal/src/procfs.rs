@@ -195,9 +195,10 @@ impl Machine {
     pub(crate) fn shows(&self, m: u32, pid: u32) -> Option<&Proc> {
         self.procs.get(pid).filter(|_| self.vpid(self.shown(m), pid) != 0)
     }
-    pub fn proc_fd(&self, me: Me, m: u32, pid: u32, n: u32) -> Result<u32, Errno> {
+    /// The open file that descriptor `n` of the thread `tid` stands for, or of the process for 0.
+    pub fn proc_fd(&self, me: Me, m: u32, pid: u32, tid: u32, n: u32) -> Result<u32, Errno> {
         let p = self.shows(m, pid).ok_or(Errno::ENOENT)?;
-        let t = self.shown_fdt(p).ok_or(Errno::ENOENT)?;
+        let t = self.shown_fdt(p, tid).ok_or(Errno::ENOENT)?;
         let f = t.fds.get(n as usize).copied().flatten().map(|f| f.file).ok_or(Errno::ENOENT)?;
         self.may_peek(me, p)?;
         Ok(f)
@@ -226,7 +227,8 @@ impl Machine {
     }
     pub fn proc_up(&self, p: P) -> P {
         match p {
-            P::FdDir(i) | P::FdInfoDir(i) | P::TaskDir(i) | P::Net(i) | P::NsDir(i) => P::Pid(i),
+            P::FdDir(i, 0) | P::FdInfoDir(i, 0) | P::TaskDir(i) | P::Net(i) | P::NsDir(i) => P::Pid(i),
+            P::FdDir(i, t) | P::FdInfoDir(i, t) => P::Task(i, t),
             P::Task(i, _) => P::TaskDir(i),
             P::Sys(i) if i > 0 => {
                 let path = SYS.get(i as usize).map_or("", |s| s.0).trim_end_matches('/');
@@ -267,34 +269,36 @@ impl Machine {
                 P::Sys(hit.ok_or(no)? as u8)
             }
             P::Pid(i) if alive(i) => match name {
-                b"fd" => P::FdDir(i),
+                b"fd" => P::FdDir(i, 0),
                 b"net" => P::Net(i),
                 b"ns" => P::NsDir(i),
-                b"fdinfo" => P::FdInfoDir(i),
+                b"fdinfo" => P::FdInfoDir(i, 0),
                 b"task" => P::TaskDir(i),
                 _ => P::PidFile(i, file_in(PID_FILES, name).filter(|f| *f != CHILDREN).ok_or(no)?),
             },
             P::NsDir(i) if alive(i) => P::Ns(i, file_in(&NS_NAMES, name).ok_or(no)?),
-            P::FdDir(i) => {
+            P::FdDir(i, t) => {
                 let n = number(name).ok_or(no)?;
-                self.proc_fd(me, m, i, n)?;
-                P::Fd(i, n)
+                self.proc_fd(me, m, i, t, n)?;
+                P::Fd(i, t, n)
             }
-            P::FdInfoDir(i) => {
+            P::FdInfoDir(i, t) => {
                 let n = number(name).ok_or(no)?;
-                self.proc_fd(me, m, i, n)?;
-                P::FdInfo(i, n)
+                self.proc_fd(me, m, i, t, n)?;
+                P::FdInfo(i, t, n)
             }
             P::TaskDir(i) if alive(i) => {
                 let t = number(name).and_then(|n| self.rpid(ns, n)).ok_or(no)?;
                 self.tasks.get(t).filter(|t| t.pid == i).ok_or(no)?;
                 P::Task(i, t)
             }
-            // The files describe the whole process.
+            // What a thread can have of its own is the thread's; the rest describes the whole process.
             P::Task(i, t) if alive(i) && self.tasks.get(t).is_some_and(|t| t.pid == i) => match name {
-                b"fd" => P::FdDir(i),
-                b"fdinfo" => P::FdInfoDir(i),
-                b"stat" | b"status" | b"comm" | b"children" => P::TaskFile(i, t, file_in(PID_FILES, name).ok_or(no)?),
+                b"fd" => P::FdDir(i, t),
+                b"fdinfo" => P::FdInfoDir(i, t),
+                b"stat" | b"status" | b"comm" | b"children" | b"cwd" | b"root" | b"mounts" | b"mountinfo" => {
+                    P::TaskFile(i, t, file_in(PID_FILES, name).ok_or(no)?)
+                }
                 b"ns" => P::NsDir(i),
                 _ => P::PidFile(i, file_in(PID_FILES, name).ok_or(no)?),
             },
@@ -308,8 +312,8 @@ impl Machine {
         Ok(match p {
             P::SelfLink => seen().map(|_| Some(Loc::proc(m, P::Pid(me.pid))))?,
             P::ThreadSelf => seen().map(|_| Some(Loc::proc(m, P::Task(me.pid, me.tid))))?,
-            P::Fd(i, n) => {
-                let f = self.files.get(self.proc_fd(me, m, i, n)?).ok_or(Errno::ENOENT)?;
+            P::Fd(i, t, n) => {
+                let f = self.files.get(self.proc_fd(me, m, i, t, n)?).ok_or(Errno::ENOENT)?;
                 match f.kind {
                     FileKind::Dir => Some(Loc::fs(f.m, f.ino)),
                     FileKind::Reg if f.m != NO_MOUNT && self.fs.path_of(f.ino).is_ok() => Some(Loc::fs(f.m, f.ino)),
@@ -318,13 +322,14 @@ impl Machine {
                     _ => None,
                 }
             }
-            P::PidFile(i, f) if f < LINKS => {
+            P::PidFile(i, f) | P::TaskFile(i, _, f) if f < LINKS => {
+                let t = if let P::TaskFile(_, t, _) = p { t } else { 0 };
                 let p = self.shows(m, i).ok_or(Errno::ENOENT)?;
                 self.may_peek(me, p)?;
                 if p.exit.is_some() {
                     return Err(Errno::ENOENT);
                 }
-                let c = self.fsc(p);
+                let c = self.fsc_of(p, t).ok_or(Errno::ENOENT)?;
                 Some([Loc::fs(p.exe_m, p.exe), c.cwd, c.root][f as usize])
             }
             _ => None,
@@ -332,10 +337,10 @@ impl Machine {
     }
     pub fn proc_kind(&self, p: P) -> Kind {
         match p {
-            P::Root | P::Pid(_) | P::FdDir(_) | P::FdInfoDir(_) | P::TaskDir(_) | P::Task(..) | P::Net(_) | P::NsDir(_) => Kind::Dir,
+            P::Root | P::Pid(_) | P::FdDir(..) | P::FdInfoDir(..) | P::TaskDir(_) | P::Task(..) | P::Net(_) | P::NsDir(_) => Kind::Dir,
             P::Sys(i) if SYS.get(i as usize).is_some_and(|s| s.0.is_empty() || s.0.ends_with('/')) => Kind::Dir,
             P::SelfLink | P::ThreadSelf | P::Fd(..) | P::Ns(..) => Kind::Symlink,
-            P::PidFile(_, f) if f < LINKS => Kind::Symlink,
+            P::PidFile(_, f) | P::TaskFile(_, _, f) if f < LINKS => Kind::Symlink,
             _ => Kind::File,
         }
     }
@@ -343,6 +348,8 @@ impl Machine {
     pub fn proc_path(&self, ns: u32, p: P) -> Vec<u8> {
         let v = |i: u32| self.vpid(ns, i & !REAPED);
         let f = |l: &[&str], i: u8| l.get(i as usize).copied().unwrap_or("").to_string();
+        // The folder of a process, or of one of its threads.
+        let of = |i: u32, t: u32| if t == 0 { v(i).to_string() } else { format!("{}/task/{}", v(i), v(t)) };
         match p {
             P::Root => "/".into(),
             P::File(i) => format!("/{}", f(ROOT_FILES, i)),
@@ -355,13 +362,13 @@ impl Machine {
             P::NsDir(i) => format!("/{}/ns", v(i)),
             P::Ns(i, k) => format!("/{}/ns/{}", v(i), f(&NS_NAMES, k)),
             P::PidFile(i, n) => format!("/{}/{}", v(i), f(PID_FILES, n)),
-            P::FdDir(i) => format!("/{}/fd", v(i)),
-            P::Fd(i, n) => format!("/{}/fd/{n}", v(i)),
+            P::FdDir(i, t) => format!("/{}/fd", of(i, t)),
+            P::Fd(i, t, n) => format!("/{}/fd/{n}", of(i, t)),
             P::TaskDir(i) => format!("/{}/task", v(i)),
             P::Task(i, t) => format!("/{}/task/{}", v(i), v(t)),
             P::TaskFile(i, t, n) => format!("/{}/task/{}/{}", v(i), v(t), f(PID_FILES, n)),
-            P::FdInfoDir(i) => format!("/{}/fdinfo", v(i)),
-            P::FdInfo(i, n) => format!("/{}/fdinfo/{n}", v(i)),
+            P::FdInfoDir(i, t) => format!("/{}/fdinfo", of(i, t)),
+            P::FdInfo(i, t, n) => format!("/{}/fdinfo/{n}", of(i, t)),
         }
         .into_bytes()
     }
@@ -396,11 +403,11 @@ impl K<'_> {
             P::Sys(i) => (5, i as u32, 0),
             P::Pid(i) => (6, 0, i),
             P::PidFile(i, f) => (7, f as u32, i),
-            P::FdDir(i) => (8, 0, i),
-            P::Fd(i, n) => (9, n, i),
+            P::FdDir(i, _) => (8, 0, i),
+            P::Fd(i, _, n) => (9, n, i),
             P::TaskDir(i) => (10, 0, i),
-            P::FdInfoDir(i) => (11, 0, i),
-            P::FdInfo(i, n) => (12, n, i),
+            P::FdInfoDir(i, _) => (11, 0, i),
+            P::FdInfo(i, _, n) => (12, n, i),
             P::Net(i) => (13, 0, i),
             P::Task(i, t) => (15, t, i),
             P::NetFile(i, f) => (14, f as u32, i),
@@ -409,25 +416,27 @@ impl K<'_> {
             P::TaskFile(i, t, f) => (18 + f as u32, t, i),
         };
         let at = p;
+        // The thread whose own this is, if one was named.
+        let named = match p {
+            P::Task(_, t) | P::TaskFile(_, t, _) | P::FdDir(_, t) | P::Fd(_, t, _) | P::FdInfoDir(_, t) | P::FdInfo(_, t, _) => t,
+            _ => 0,
+        };
         // What a process that is not dumpable keeps to itself belongs to root.
         let (uid, gid) = self.m.shows(m, pid).map_or((0, 0), |p| {
             // Of a thread's folder, its own.
-            let thread = match at {
-                P::Task(_, t) | P::TaskFile(_, t, _) => self.m.tasks.get(t),
-                _ => None,
-            };
+            let thread = self.m.tasks.get(named);
             let c = thread.map_or_else(|| self.m.creds_of(p), |t| &t.creds);
-            if p.dumpable || kind == Kind::Dir && !matches!(at, P::FdDir(_) | P::FdInfoDir(_)) {
+            if p.dumpable || kind == Kind::Dir && !matches!(at, P::FdDir(..) | P::FdInfoDir(..)) {
                 (c.cred().uid, c.cred().gid)
             } else {
                 self.m.root_of(c.cred().ns)
             }
         });
         let mode = match (kind, p) {
-            (Kind::Dir, P::FdDir(_) | P::FdInfoDir(_)) => 0o500,
+            (Kind::Dir, P::FdDir(..) | P::FdInfoDir(..)) => 0o500,
             (Kind::Dir, _) => 0o555,
-            (Kind::Symlink, P::Fd(i, n)) => {
-                let f = self.m.proc_fd(self.me(), m, i, n).ok().and_then(|f| self.m.files.get(f)).map_or(0, |f| f.flags & O_ACCMODE);
+            (Kind::Symlink, P::Fd(i, t, n)) => {
+                let f = self.m.proc_fd(self.me(), m, i, t, n).ok().and_then(|f| self.m.files.get(f)).map_or(0, |f| f.flags & O_ACCMODE);
                 [0o500, 0o300, 0o700, 0o700][f as usize]
             }
             (Kind::Symlink, _) => 0o777,
@@ -436,7 +445,12 @@ impl K<'_> {
             _ => 0o444,
         };
         let t = self.wall() as i64;
-        let ino = 2 << 40 | (a as u64) << 56 | ((pid & !REAPED) as u64) << 16 | (b as u64 & 0xffff);
+        // A thread's folders and what is in them are not the process's, also for the leader thread.
+        let (a, key) = match p {
+            P::FdDir(_, t) | P::Fd(_, t, _) | P::FdInfoDir(_, t) | P::FdInfo(_, t, _) if t != 0 => (a.saturating_add(128), t),
+            _ => (a, pid),
+        };
+        let ino = 2 << 40 | (a as u64) << 56 | ((key & !REAPED) as u64) << 16 | (b as u64 & 0xffff);
         let nlink = match p {
             // Chromium's sandbox counts its threads this way.
             P::TaskDir(i) => 2 + self.m.procs.get(i).map_or(0, |p| p.threads.len() as u32),
@@ -482,10 +496,10 @@ impl K<'_> {
                     .filter(|f| f.0 != CHILDREN as usize || matches!(p, P::Task(..)))
                     .for_each(|(i, f)| add(f.to_string(), if i < LINKS as usize { Kind::Symlink } else { Kind::File }));
             }
-            P::FdDir(i) | P::FdInfoDir(i) => {
-                let k = if matches!(p, P::FdDir(_)) { Kind::Symlink } else { Kind::File };
+            P::FdDir(i, tid) | P::FdInfoDir(i, tid) => {
+                let k = if matches!(p, P::FdDir(..)) { Kind::Symlink } else { Kind::File };
                 if let Some(p) = self.m.shows(m, i).filter(|p| self.m.may_peek(self.me(), p).is_ok()) {
-                    if let Some(t) = self.m.shown_fdt(p) {
+                    if let Some(t) = self.m.shown_fdt(p, tid) {
                         t.fds.iter().enumerate().filter(|f| f.1.is_some()).for_each(|f| add(f.0.to_string(), k));
                     }
                 }
@@ -512,8 +526,8 @@ impl K<'_> {
                 }
             }
             P::Ns(i, k) => format!("{}:[{}]", NS_NAMES.get(k as usize).unwrap_or(&""), self.m.proc_ns(self.me(), m, i, k)?).into_bytes(),
-            P::Fd(i, n) => {
-                let id = self.m.proc_fd(self.me(), m, i, n)?;
+            P::Fd(i, t, n) => {
+                let id = self.m.proc_fd(self.me(), m, i, t, n)?;
                 let f = self.m.files.get(id).ok_or(Errno::ENOENT)?;
                 match &f.kind {
                     FileKind::Path(l) => self.loc_path(*l),
@@ -540,7 +554,7 @@ impl K<'_> {
                     _ => self.loc_path(Loc::fs(f.m, f.ino)),
                 }
             }
-            P::PidFile(pid, f) if f < LINKS => {
+            P::PidFile(pid, f) | P::TaskFile(pid, _, f) if f < LINKS => {
                 // `proc_follow` says whether the caller may know.
                 let l = self.m.proc_follow(self.me(), m, p)?.ok_or(Errno::ENOENT)?;
                 match self.m.procs.get(pid) {
@@ -548,7 +562,7 @@ impl K<'_> {
                     Some(q)
                         if f == 0
                             && q.exe != 0
-                            && self.m.whole_view(self.proc())
+                            && self.m.is_plain(self.fsc().root)
                             && self.m.whole_view(q)
                             && self.m.fs.resolve(snowglob_fs::ROOT, &q.exe_path, false, &snowglob_fs::Cred::root()) == Ok(q.exe) =>
                     {
@@ -693,8 +707,8 @@ impl K<'_> {
             _ if v.shm != 0 => format!("/SYSV{:08x} (deleted)", self.m.shms.get(v.shm - 1).map_or(0, |s| s.key)),
             _ if v.ino != 0 => self
                 .m
-                .name_seen(self.proc(), v.ino)
-                .or_else(|| self.m.old_name(v.ino, |d| self.m.name_seen(self.proc(), d)))
+                .name_seen(self.proc().ns.mnt, self.fsc().root, v.ino)
+                .or_else(|| self.m.old_name(v.ino, |d| self.m.name_seen(self.proc().ns.mnt, self.fsc().root, d)))
                 .map_or("/dev/zero (deleted)".into(), |p| String::from_utf8_lossy(&p).into_owned()),
             _ => String::new(),
         };
@@ -798,15 +812,15 @@ impl K<'_> {
                 let name = *PID_FILES.get(f as usize).ok_or(Errno::ENOENT)?;
                 self.pid_text(self.m.shown(m), p, tid, name, &mut s);
             }
-            P::FdInfo(pid, n) => {
-                let f = self.m.files.get(self.m.proc_fd(self.me(), m, pid, n)?).ok_or(Errno::ENOENT)?;
+            P::FdInfo(pid, tid, n) => {
+                let f = self.m.files.get(self.m.proc_fd(self.me(), m, pid, tid, n)?).ok_or(Errno::ENOENT)?;
                 let mnt = f.m.wrapping_add(1).max(1);
                 // Kept with the descriptor here, and shown with the file as Linux shows it.
                 let cloexec = self
                     .m
                     .procs
                     .get(pid)
-                    .and_then(|p| self.m.shown_fdt(p))
+                    .and_then(|p| self.m.shown_fdt(p, tid))
                     .and_then(|t| t.fds.get(n as usize).copied().flatten())
                     .is_some_and(|d| d.cloexec);
                 let _ = write!(
@@ -938,7 +952,7 @@ impl K<'_> {
             }
             "version" => writeln!(s, "Linux version 6.12.0-snowglob (snowglob@snowglob) #1 SMP snowglob"),
             "filesystems" => write!(s, "nodev\ttmpfs\nnodev\tproc\nnodev\tdevpts\n"),
-            "mounts" => write!(s, "{}", self.m.mounts_text(self.proc(), false)),
+            "mounts" => write!(s, "{}", self.m.mounts_text(self.proc(), 0, false)),
             "cmdline" => writeln!(s, "snowglob"),
             "swaps" => writeln!(s, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority"),
             // There is none.
@@ -1037,7 +1051,7 @@ impl K<'_> {
                     _ => "zombie",
                 };
                 write!(s, "Name:\t{comm}\nUmask:\t{:04o}\nState:\t{state} ({word})\nTgid:\t{pid}\nNgid:\t0\nPid:\t{tid}\nPPid:\t{}\nTracerPid:\t{}\nUid:\t{ru}\t{eu}\t{su}\t{fu}\nGid:\t{rg}\t{eg}\t{sg}\t{fg}\nFDSize:\t{}\nGroups:\t{} \n{nums}VmPeak:\t{kb} kB\nVmSize:\t{kb} kB\nVmLck:\t{lck} kB\nVmPin:\t0 kB\nVmHWM:\t{hwm} kB\nVmRSS:\t{} kB\nRssAnon:\t{} kB\nRssFile:\t{} kB\nRssShmem:\t{} kB\nVmData:\t{} kB\nVmStk:\t{} kB\nVmExe:\t{} kB\nVmLib:\t{} kB\nVmSwap:\t0 kB\nThreads:\t{}\nSigQ:\t0/1024\nSigPnd:\t{:016x}\nShdPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{ign:016x}\nSigCgt:\t{cgt:016x}\nCapInh:\t{:016x}\nCapPrm:\t{:016x}\nCapEff:\t{eff:016x}\nCapBnd:\t{:016x}\nCapAmb:\t{:016x}\nNoNewPrivs:\t{}\nSeccomp:\t{}\nSeccomp_filters:\t{}\nCpus_allowed:\t{cpus:x}\nCpus_allowed_list:\t{list}\nMems_allowed:\t1\nMems_allowed_list:\t0\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t{}\n",
-                    if p.exit.is_some() { 0 } else { self.m.fsc(p).umask }, v(p.ppid), lead.and_then(|t| self.m.tasks.get(t.trace.by)).map_or(0, |t| v(t.pid)), self.m.shown_fdt(p).map_or(0, |t| t.fds.len()), g.join(" "), rss * 4, anon * 4, files * 4, memory * 4, data / 1024, stack / 1024, exe / 1024, lib / 1024, p.threads.len(),
+                    if p.exit.is_some() { 0 } else { self.m.fsc_of(p, tid).map_or(0, |c| c.umask) }, v(p.ppid), lead.and_then(|t| self.m.tasks.get(t.trace.by)).map_or(0, |t| v(t.pid)), self.m.shown_fdt(p, tid).map_or(0, |t| t.fds.len()), g.join(" "), rss * 4, anon * 4, files * 4, memory * 4, data / 1024, stack / 1024, exe / 1024, lib / 1024, p.threads.len(),
                     lead.map_or(0, |t| t.pending.set), p.pending.set, lead.map_or(0, |t| t.mask), cap.inheritable, cap.permitted, cap.bounding, cap.ambient, who.no_new_privs() as u8,
                     lead.map_or(0, |t| if t.strict { 1 } else { 2 * !t.filters.is_empty() as u8 }), lead.map_or(0, |t| t.filters.len()), lead.map_or(0, |t| t.count.waits), lead.map_or(0, |t| t.count.turns),
                     tid = v(own), pid = v(p.pid), ru = self.vuid(who.ruid()), eu = self.vuid(who.cred().uid), su = self.vuid(who.suid()), rg = self.vgid(who.rgid()), eg = self.vgid(who.cred().gid), sg = self.vgid(who.sgid()), fu = self.vuid(who.fs().0), fg = self.vgid(who.fs().1), lck = mm.map_or(0, |m| m.locked() / 1024), kb = size / 1024, hwm = (mm.map_or(0, |m| m.most() as u64) + files + memory) * 4,
@@ -1098,7 +1112,7 @@ impl K<'_> {
                 }
                 Ok(())
             }
-            "mounts" | "mountinfo" => write!(s, "{}", self.m.mounts_text(p, name == "mountinfo")),
+            "mounts" | "mountinfo" => write!(s, "{}", self.m.mounts_text(p, tid, name == "mountinfo")),
             "cgroup" => writeln!(s, "0::/"),
             "uid_map" | "gid_map" => {
                 self.idmap_text(self.m.creds_of(p).cred().ns, name == "gid_map", s);

@@ -145,14 +145,25 @@ fn what_shares_a_table_of_descriptors_and_what_takes_a_copy() {
     against_linux("thr_range")
 }
 #[test]
-#[ignore = "known issue: docs/KNOWN_ISSUES.md, /proc shows the leader's descriptors and folder"]
 fn a_thread_sees_what_is_its_own_in_proc() {
     against_linux("thr_proc")
+}
+#[test]
+fn a_thread_opens_again_its_own_descriptor_through_proc() {
+    against_linux("thr_reopen")
+}
+#[test]
+fn proc_is_seen_from_the_root_of_the_thread_that_reads() {
+    against_linux("thr_chroot")
+}
+#[test]
+fn a_record_lock_that_joins_keeps_who_made_it() {
+    against_linux("thr_lockpid")
 }
 /// A machine whose threads share tables, or have their own, is saved and read back at many moments.
 #[test]
 fn tables_of_descriptors_are_stored_as_they_are_shared() {
-    for name in ["unshare_thread", "thr_share", "thr_locks", "thr_range"] {
+    for name in ["unshare_thread", "thr_share", "thr_locks", "thr_range", "thr_reopen"] {
         let Some(bin) = build(name) else { return };
         let mut plain = Vm::new(machine(&bin));
         plain.exec(spawn(&["/t"]));
