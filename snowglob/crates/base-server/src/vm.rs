@@ -246,6 +246,44 @@ pub fn install(fs: &mut snowglob_fs::Fs, path: &str, data: &[u8]) -> Result<(), 
     }
     put(fs, path, data)
 }
+/// The `__pycache__` entries that a Python source of this path would have: `<dir>/__pycache__/<module>.<tag>.pyc`, for every
+/// tag. Python checks the cache by whole seconds and size, so a same-length rewrite within one second would run the old code.
+/// Returns the cache directory and the module name; a cache entry matches when its name is `<module>.<tag>.pyc` with a tag
+/// that has no dot, so that `foo.py` takes `foo.cpython-312.pyc` but not `foo.bar.cpython-312.pyc`.
+fn pyc_cache(path: &str) -> Option<(String, String)> {
+    let (dir, name) = path.rsplit_once('/')?;
+    let module = name.strip_suffix(".py")?;
+    if module.is_empty() || module.contains('/') {
+        return None;
+    }
+    Some((format!("{dir}/__pycache__"), module.into()))
+}
+
+/// Whether a `__pycache__` entry name is the bytecode of the module `module`: `<module>.<tag>.pyc`, the tag without a dot.
+fn is_pyc_of(name: &[u8], module: &str) -> bool {
+    let Some(rest) = name.strip_prefix(module.as_bytes()) else { return false };
+    let Some(tag) = rest.strip_prefix(b".") else { return false };
+    let Some(tag) = tag.strip_suffix(b".pyc") else { return false };
+    !tag.is_empty() && !tag.contains(&b'.')
+}
+
+/// Delete the stale bytecode of a Python source that `put` just wrote, so that the next import compiles the new text.
+fn drop_pyc(fs: &mut snowglob_fs::Fs, path: &str) {
+    let cred = snowglob_fs::Cred::root();
+    let Some((cache_dir, module)) = pyc_cache(path) else { return };
+    let Ok(dir) = fs.resolve(1, cache_dir.as_bytes(), true, &cred) else { return };
+    if fs.stat(dir).map(|s| s.kind) != Ok(snowglob_fs::Kind::Dir) {
+        return;
+    }
+    let names: Vec<Vec<u8>> = {
+        let Ok(entries) = fs.readdir(dir, 0) else { return };
+        entries.filter(|e| is_pyc_of(e.name, &module)).map(|e| e.name.to_vec()).collect()
+    };
+    for name in names {
+        let _ = fs.unlink(dir, &name, &cred);
+    }
+}
+
 /// Write a file, creating it and its directories if needed.
 pub fn put(fs: &mut snowglob_fs::Fs, path: &str, data: &[u8]) -> Result<(), snowglob_fs::Errno> {
     use snowglob_fs::{Errno, Kind};
@@ -270,6 +308,7 @@ pub fn put(fs: &mut snowglob_fs::Fs, path: &str, data: &[u8]) -> Result<(), snow
         }
         off += n;
     }
+    drop_pyc(fs, path);
     Ok(())
 }
 impl Vm for Real {
@@ -669,6 +708,10 @@ pub mod fake {
                 Input::Identity { seed, .. } => self.rng = u64::from_le_bytes(seed[..8].try_into().unwrap()),
                 Input::Put { path, data } => {
                     self.files.insert(path.clone(), data.clone());
+                    if let Some((cache_dir, module)) = pyc_cache(path) {
+                        let full = format!("{cache_dir}/");
+                        self.files.retain(|k, _| !(k.starts_with(&full) && is_pyc_of(&k.as_bytes()[full.len()..], &module)));
+                    }
                 }
                 // It asks for nothing outside.
                 Input::Network(_) | Input::Dialed { .. } | Input::Reply { .. } | Input::Reset { .. } | Input::Wall(_) => {}
@@ -1002,5 +1045,44 @@ mod install_tests {
         fs.symlink(etc, b"snowglob", b"/tmp", &root).unwrap();
         assert!(super::install(&mut fs, AT, b"ours").is_err());
         assert!(fs.resolve(1, b"/tmp/node.js", false, &root).is_err());
+    }
+
+    /// A Python source written by `put` takes its stale bytecode with it, of every Python version, in its own directory only.
+    #[test]
+    fn a_py_source_takes_its_pyc() {
+        let root = Cred::root();
+        let mut fs = Fs::new();
+        let exists = |fs: &Fs, path: &str| fs.resolve(1, path.as_bytes(), false, &root).is_ok();
+        super::put(&mut fs, "/work/module.py", b"VALUE = \"old\"\n").unwrap();
+        super::put(&mut fs, "/work/__pycache__/module.cpython-312.pyc", b"stale312").unwrap();
+        super::put(&mut fs, "/work/__pycache__/module.cpython-311.pyc", b"stale311").unwrap();
+        super::put(&mut fs, "/work/__pycache__/other.cpython-312.pyc", b"other").unwrap();
+        super::put(&mut fs, "/work/sub/deep.py", b"X = 1\n").unwrap();
+        super::put(&mut fs, "/work/sub/__pycache__/deep.cpython-312.pyc", b"deeppyc").unwrap();
+        super::put(&mut fs, "/work/plain.txt", b"text").unwrap();
+        super::put(&mut fs, "/work/__pycache__/plain.cpython-312.pyc", b"plainfake").unwrap();
+        // A module whose name is a prefix of another: `foo.py` must not take `foo.bar.py`'s cache.
+        super::put(&mut fs, "/work/foo.py", b"A = 1\n").unwrap();
+        super::put(&mut fs, "/work/foo.bar.py", b"B = 2\n").unwrap();
+        super::put(&mut fs, "/work/__pycache__/foo.cpython-312.pyc", b"foopric").unwrap();
+        super::put(&mut fs, "/work/__pycache__/foo.bar.cpython-312.pyc", b"foobarpic").unwrap();
+        // A same-length rewrite of the module.
+        super::put(&mut fs, "/work/module.py", b"VALUE = \"new\"\n").unwrap();
+        assert!(!exists(&fs, "/work/__pycache__/module.cpython-312.pyc"), "cpython-312 stays");
+        assert!(!exists(&fs, "/work/__pycache__/module.cpython-311.pyc"), "cpython-311 stays");
+        assert!(exists(&fs, "/work/__pycache__/other.cpython-312.pyc"), "another module's cache went");
+        assert!(exists(&fs, "/work/__pycache__/plain.cpython-312.pyc"), "a non-source's neighbour went");
+        assert!(exists(&fs, "/work/sub/__pycache__/deep.cpython-312.pyc"), "a subdirectory's cache went");
+        // The subdirectory's own source takes its own cache.
+        super::put(&mut fs, "/work/sub/deep.py", b"X = 2\n").unwrap();
+        assert!(!exists(&fs, "/work/sub/__pycache__/deep.cpython-312.pyc"), "the subdirectory's cache stays");
+        assert!(exists(&fs, "/work/__pycache__/other.cpython-312.pyc"), "the top directory's cache went");
+        // `foo.py` takes its own cache but not `foo.bar.py`'s.
+        super::put(&mut fs, "/work/foo.py", b"A = 2\n").unwrap();
+        assert!(!exists(&fs, "/work/__pycache__/foo.cpython-312.pyc"), "foo's own cache stays");
+        assert!(exists(&fs, "/work/__pycache__/foo.bar.cpython-312.pyc"), "foo.bar's cache went with foo's");
+        // And `foo.bar.py` takes its own.
+        super::put(&mut fs, "/work/foo.bar.py", b"B = 3\n").unwrap();
+        assert!(!exists(&fs, "/work/__pycache__/foo.bar.cpython-312.pyc"), "foo.bar's own cache stays");
     }
 }

@@ -395,6 +395,61 @@ fn large_replies_and_uploads() {
     });
 }
 
+/// A `.py` file written through the API takes its stale `.pyc` with it: Python checks the cache by whole seconds and size, so a
+/// same-length rewrite within one second would run the old code (reproduced natively, 27 of 30 tries). The write deletes the
+/// matching entries of `__pycache__`, of every Python version at once, but not those of a module whose name only starts the same.
+#[test]
+fn a_py_file_takes_its_pyc_with_it() {
+    let s = Server::new("pyc", "delta");
+    let c = &mut s.client();
+    exec(c, "a", "echo x").unwrap();
+    let py = b"VALUE = \"old\"\n";
+    let py_new = b"VALUE = \"new\"\n";
+    assert_eq!(py.len(), py_new.len(), "the test needs a same-length rewrite");
+    // The module, its cache of two Python versions, and a cache of another module that stays.
+    for (path, data) in [
+        ("/work/module.py", &py[..]),
+        ("/work/__pycache__/module.cpython-312.pyc", &b"stale312"[..]),
+        ("/work/__pycache__/module.cpython-311.pyc", &b"stale311"[..]),
+        ("/work/__pycache__/other.cpython-312.pyc", &b"other"[..]),
+        ("/work/sub/deep.py", &py[..]),
+        ("/work/sub/__pycache__/deep.cpython-312.pyc", &b"deeppyc"[..]),
+        ("/work/foo.py", &b"A = 1\n"[..]),
+        ("/work/foo.bar.py", &b"B = 2\n"[..]),
+        ("/work/__pycache__/foo.cpython-312.pyc", &b"foopric"[..]),
+        ("/work/__pycache__/foo.bar.cpython-312.pyc", &b"foobarpic"[..]),
+    ] {
+        assert_eq!(c.call("PUT", &format!("/v1/sessions/a/files?path={path}"), data).unwrap().0, 200, "{path}");
+    }
+    // A file that is not a Python source keeps its neighbours.
+    assert_eq!(c.call("PUT", "/v1/sessions/a/files?path=/work/plain.txt", b"text").unwrap().0, 200);
+    assert_eq!(c.call("PUT", "/v1/sessions/a/files?path=/work/__pycache__/plain.cpython-312.pyc", b"plainfake").unwrap().0, 200);
+    // The same-length rewrite of the module.
+    assert_eq!(c.call("PUT", "/v1/sessions/a/files?path=/work/module.py", py_new).unwrap().0, 200);
+    // Both caches of the module are gone; the other module's and the plain file's stay.
+    for gone in ["/work/__pycache__/module.cpython-312.pyc", "/work/__pycache__/module.cpython-311.pyc"] {
+        assert_eq!(c.call("GET", &format!("/v1/sessions/a/files?path={gone}"), b"").unwrap().0, 404, "{gone} stays");
+    }
+    for (path, want) in [
+        ("/work/__pycache__/other.cpython-312.pyc", &b"other"[..]),
+        ("/work/__pycache__/plain.cpython-312.pyc", &b"plainfake"[..]),
+        ("/work/module.py", &py_new[..]),
+    ] {
+        let (st, b) = c.call("GET", &format!("/v1/sessions/a/files?path={path}"), b"").unwrap();
+        assert_eq!((st, &b[..]), (200, want), "{path}");
+    }
+    // A module in a subdirectory takes the cache beside it, not the one at the top.
+    assert_eq!(c.call("PUT", "/v1/sessions/a/files?path=/work/sub/deep.py", py_new).unwrap().0, 200);
+    assert_eq!(c.call("GET", "/v1/sessions/a/files?path=/work/sub/__pycache__/deep.cpython-312.pyc", b"").unwrap().0, 404);
+    assert_eq!(c.call("GET", "/v1/sessions/a/files?path=/work/__pycache__/other.cpython-312.pyc", b"").unwrap().0, 200);
+    // `foo.py` takes its own cache but not `foo.bar.py`'s, whose name only starts the same.
+    assert_eq!(c.call("PUT", "/v1/sessions/a/files?path=/work/foo.py", b"A = 2\n").unwrap().0, 200);
+    assert_eq!(c.call("GET", "/v1/sessions/a/files?path=/work/__pycache__/foo.cpython-312.pyc", b"").unwrap().0, 404);
+    assert_eq!(c.call("GET", "/v1/sessions/a/files?path=/work/__pycache__/foo.bar.cpython-312.pyc", b"").unwrap().0, 200);
+    assert_eq!(c.call("PUT", "/v1/sessions/a/files?path=/work/foo.bar.py", b"B = 3\n").unwrap().0, 200);
+    assert_eq!(c.call("GET", "/v1/sessions/a/files?path=/work/__pycache__/foo.bar.cpython-312.pyc", b"").unwrap().0, 404);
+}
+
 /// Without a key nobody gets more than a small body read, whatever the framing.
 #[test]
 fn strangers_cannot_upload() {

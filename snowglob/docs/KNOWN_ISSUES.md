@@ -438,7 +438,6 @@ could not find `examples/fakeserve` and the other programs they start. With the 
 | `crates/base-server` | After a restart, deleted sessions are reported as "failed: its template is missing", more each time. No live session was lost, also not after `kill -9` | commit 24d0464 |
 | `crates/crystal` | `linkat` of an `O_TMPFILE` file through `/proc/self/fd` fails, which apk 3 needs | runtime study |
 | `crates/crystal` | `python3 -m http.server` aborts in `getaddrinfo` (V4MAPPED); unapplied patch in `runtimes/kernel-fixes.patch` | runtime study |
-| files written by an agent | Python runs the **old** code if a `.py` file changes to another text of the same length within one second (27 of 30 tries, natively too): `.pyc` files are checked by whole seconds and size. Fast edits hit this; `write_file` could delete the matching `.pyc` | worker "agent" |
 answer. The same test passed in the next whole run (on 3b4eb6f), and three times alone. It is in `snowglob-dome` now
 (`stub::tests`, crates/dome/src/stub.rs). The cause was the test: its child puts a socket on
 
