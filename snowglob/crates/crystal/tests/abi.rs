@@ -529,6 +529,17 @@ fn the_calls_agents_make_most() {
 fn the_calls_tools_make() {
     against_linux("toolcalls")
 }
+/// Issue #172: `linkat` of an `O_TMPFILE` file through `/proc/self/fd` (apk 3 needs it), and an `AF_INET6` UDP socket
+/// that keeps its source address after `connect(AF_UNSPEC)` and has no v4-mapped one (glibc's `getaddrinfo` aborts).
+/// Both were found on the old RISC-V engine and are already right here. On a host whose file system refuses `O_TMPFILE`
+/// (virtiofs, some network filesystems), Linux's line is mapped to what our kernel says, which is what a capable host says too.
+#[test]
+fn the_tmpfile_link_and_v4mapped_connect() {
+    let otmpfile_unsupported = "O_TMPFILE linkat: open EOPNOTSUPP (host fs); ";
+    let otmpfile_works =
+        "O_TMPFILE linkat: open ok 0; links 0; linkat via /proc/self/fd ok 0; links 1; linkat AT_EMPTY_PATH ok 0; links 2; ";
+    against_linux_but("tmpfile_v4mapped", &[(otmpfile_unsupported, otmpfile_works)])
+}
 /// The edges of calls that build tools, package managers and test runners meet: locks, renameat2, FIFOs, pipe sizes,
 /// tee, the errno of path mistakes, O_APPEND, signals that reset or reap themselves, queued values, exec's signals.
 ///
