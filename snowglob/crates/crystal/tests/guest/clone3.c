@@ -74,8 +74,8 @@ static void parent_old(void) {
     close(p[0]);
 }
 
-// CLONE_PARENT from process 1 of a nested pid namespace. Linux allows it. The init cannot wait
-// for the child (it is its brother), so the answer comes through a pipe.
+// CLONE_PARENT from process 1 of a nested pid namespace. Linux refuses it with EINVAL: the brother of an init would have no
+// reaper in its namespace. The answer comes through a pipe.
 static void parent_from_init(void) {
     int p[2];
     if (pipe(p)) { printf("CLONE_PARENT from init: pipe\n"); return; }
@@ -111,6 +111,44 @@ static void parent_from_init(void) {
     else
         printf("CLONE_PARENT from init: status %x\n", st);
     close(p[0]);
+}
+
+static void usr1(int s) { (void)s; }
+
+// What the old clone takes: one pointer for both numbers is refused, and it has 32 bits of flags.
+static void old_clone(void) {
+    static int place;
+    long r = syscall(SYS_clone, CLONE_PIDFD | CLONE_PARENT_SETTID | SIGCHLD, 0, &place, 0, 0);
+    if (r == 0) _exit(0);
+    if (r > 0) { waitpid(r, 0, 0); close(place); printf("clone pidfd and parent_tid: ok\n"); }
+    else printf("clone pidfd and parent_tid: %s\n", er(r));
+    // The bit of the old CLONE_DETACHED is kept free beside a pidfd.
+    r = syscall(SYS_clone, 0x400000 | CLONE_PIDFD | SIGCHLD, 0, &place, 0, 0);
+    if (r == 0) _exit(0);
+    if (r > 0) { waitpid(r, 0, 0); close(place); printf("clone pidfd and detached: ok\n"); }
+    else printf("clone pidfd and detached: %s\n", er(r));
+    // Bit 32 is CLONE_CLEAR_SIGHAND to clone3 only.
+    signal(SIGUSR1, usr1);
+    r = syscall(SYS_clone, 1UL << 32 | SIGCHLD, 0, 0, 0, 0);
+    if (r == 0) { struct sigaction s; sigaction(SIGUSR1, 0, &s); _exit(s.sa_handler == usr1 ? 0 : 1); }
+    int st = -1;
+    if (r > 0) waitpid(r, &st, 0);
+    printf("clone high flags: %s, handler %s\n", er(r), st == 0 ? "kept" : "LOST");
+}
+
+// A pidfd of a thread. Linux 6.9 gives one; we refuse it, as older kernels do. The thread leaves without touching its stack.
+static void thread_pidfd(void *stk) {
+    static int place = -1;
+    struct clone_args_local a = {0};
+    a.flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_PIDFD;
+    a.pidfd = (uint64_t)&place;
+    a.stack = (uint64_t)stk;
+    a.stack_size = 65536;
+    long r;
+    __asm__ volatile("syscall; test %%rax,%%rax; jnz 1f; xor %%edi,%%edi; mov $60,%%eax; syscall; 1:"
+                     : "=a"(r) : "a"(435L), "D"(&a), "S"(88L) : "rcx", "r11", "memory");
+    printf("clone3 thread with pidfd: %s\n", r < 0 ? strerrorname_np(-r) : "ok");
+    usleep(20000);
 }
 
 int main(void) {
@@ -162,5 +200,7 @@ int main(void) {
 
     parent_old();
     parent_from_init();
+    old_clone();
+    thread_pidfd(stk);
     return 0;
 }

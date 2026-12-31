@@ -21,6 +21,11 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
   * `pidfd_getfd`: kselftest's `pidfd_getfd_test`.
   * The POSIX message queues (`mq_open`): open-posix `fork_19-1`.
 * **Refused otherwise:**
+  * `clone3` with `set_tid` (a child with a chosen number): `EINVAL`.
+  * `clone3` with `CLONE_INTO_CGROUP` (a child born in a given cgroup): `EINVAL`, also where the descriptor is bad and Linux says
+    `EBADF`.
+  * `clone` and `clone3` with `CLONE_PIDFD` and `CLONE_THREAD` (a pidfd of a thread, Linux 6.9): `EINVAL`, as older kernels say.
+  * `CLONE_PARENT` from the machine's own process 1 is allowed, where Linux refuses it to an init (`EINVAL`).
   * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`. Basic `CLONE_PARENT` works (test `clone3_and_clone_parent` in
     `crates/crystal/tests/abi.rs`); what the upstream cases ask for beyond it is not yet identified.
   * An `epoll` set in a set in a set is refused with `ELOOP` one level before Linux would: `EpollTest.CycleOfThreeDisallowed`.

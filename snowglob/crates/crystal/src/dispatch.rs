@@ -28,7 +28,7 @@ impl K<'_> {
         // Changing the list of mappings, or copying it, takes time in proportion to its length. So
         // does replacing the list of file locks.
         match nr {
-            214..=216 | 220 | 222 | 226 | 233 => self.cpu.icount += self.mm().vmas().len() as u64 / 2,
+            214..=216 | 220 | 222 | 226 | 233 | 435 => self.cpu.icount += self.mm().vmas().len() as u64 / 2,
             25 | 32 => self.cpu.icount += self.m.locks.len() as u64 / 2,
             // Addresses are looked up among all sockets.
             200 | 203 | 206 if nr != 206 || a[4] != 0 => self.cpu.icount += self.m.socks.len() as u64 / 2,
