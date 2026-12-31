@@ -72,7 +72,8 @@ and each is needed:
 * seccomp filters (`SECCOMP_SET_MODE_FILTER`): refused, so neither a worker nor the server can give up system calls;
 * their notifications (`SECCOMP_FILTER_FLAG_NEW_LISTENER`, `EINVAL`): how system calls of a guest come to our kernel;
 * a confined process that stops at a system call and hands its registers over, which rests on the two above;
-* a signal for each write to a pipe (`F_SETSIG`, refused with `EINVAL`, as `O_ASYNC` is): how a guest is stopped when its time is up;
+* a signal for each write to a pipe (`F_SETSIG` with `SIGURG`: only plain `SIGIO` is sent, another signal is refused with `EINVAL`): how a guest is
+  stopped when its time is up;
 * Landlock: "not implemented" (`--allow-no-landlock` would go without it).
 
 Also refused for want of them: the walls of `crates/dome` (its unit tests), the broker of `crates/net` (`tests/broker.rs`), and every test that
@@ -347,6 +348,20 @@ machine and its disk aren't touched by this.
   hostile guest that holds all it can of every kind at once, in a machine of 64 MiB with the default of 1,024 processes, makes our process grow by 99 to 105 MB and the host by 109 to
   115 MB** (five runs, 60 MB counted against the limit; `arch/conformance/results/outside-review/k2/k2-everything.c`). The largest part that nobody is charged for is the sources of
   mounts: 8,156 of 4,000 bytes each in that run. `--tenant-mib` still counts guest pages only. **Give the server a memory limit of its own** (cgroup, `MemoryMax`).
+
+## Signal-driven I/O is there in part (31 December 2026, issue #221, open)
+
+`O_ASYNC` by `F_SETFL` or `FIOASYNC` on a pipe, a FIFO or a socket sends `SIGIO` to the owner of `F_SETOWN` or `F_SETOWN_EX` as on Linux,
+plain or, after `F_SETSIG(SIGIO)`, with `si_fd`, `si_code` and `si_band`; who may be told is as Linux's `sigio_perm`. What differs:
+
+* `F_SETSIG` with any other signal is refused with `EINVAL` (Linux queues it once for each event, and falls back to `SIGIO` when the queue is full).
+* On a terminal, its master, inotify or what the host takes in, turning it on is refused with `EINVAL`; Linux tells them.
+* Sockets: the reason is `POLL_HUP` when the socket is shut in both directions and `POLL_IN` for anything else that it can read; a peer's
+  `shutdown(SHUT_RD)` gives a `SIGIO` where Linux sends none; a TCP connect that completes sends no `POLL_OUT`; a reader blocked in `recv` is
+  told too, where Linux leaves it out (`SOCKWQ_ASYNC_WAITDATA`).
+* The owner is kept by number: after it ended, a process that gets its number is told, if it may be. Linux keeps the process itself.
+
+Reproduce: `crates/crystal/tests/guest/sigio.c` compares what is done with Linux; `sigio_refused.c` shows what is refused.
 
 ## Differences from Linux that nothing says (26 December 2026, commit not recorded)
 

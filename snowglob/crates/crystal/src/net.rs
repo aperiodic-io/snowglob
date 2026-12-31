@@ -1573,6 +1573,7 @@ impl K<'_> {
                     if done == len {
                         return Ok(done as u64);
                     }
+                    self.m.no_room(id);
                     if nb || self.sock_deadline(timeo)? {
                         return if done > 0 { Ok(done as u64) } else { Err(Errno::EAGAIN) };
                     }
@@ -1603,6 +1604,7 @@ impl K<'_> {
         }
         self.may_go(id)?;
         if self.s(id)?.wmem >= self.m.unix_sndbuf(self.s(id)?) {
+            self.m.no_room(id);
             if nb || self.sock_deadline(timeo)? {
                 return Err(Errno::EAGAIN);
             }

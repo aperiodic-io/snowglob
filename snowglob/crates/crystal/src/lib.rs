@@ -16,6 +16,7 @@ mod codec;
 mod creds;
 mod dispatch;
 mod exec;
+mod fasync;
 mod filter;
 mod ifaddr;
 mod inotify;
@@ -77,7 +78,7 @@ pub struct Drawn {
 /// 5: files in memory are part of the memory limit, /dev/shm is a file system of its own, other inode numbers.
 /// 6: one kernel for both engines, and what the second and third train of repairs changed for guests.
 /// 7: F_SETOWN_EX and F_GETOWN_EX, and the floor of oom_score_adj.
-/// 8: O_ASYNC and F_SETSIG are refused openly; the signal they promise never came.
+/// 8: SIGIO for O_ASYNC on pipes and sockets; F_SETSIG takes SIGIO alone; O_ASYNC is refused on terminals and inotify.
 pub const GUEST_VERSION: u32 = 8;
 
 pub type Pid = u32;
@@ -271,6 +272,7 @@ impl Machine {
             epolls: Default::default(),
             eventfds: Default::default(),
             inotifies: 0,
+            fasync: Vec::new(),
             cookie: 0,
             nameless: Default::default(),
             used: Vec::new(),

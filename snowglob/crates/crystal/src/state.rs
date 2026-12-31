@@ -447,11 +447,14 @@ pub struct File {
     /// The mount it was opened through, or `NO_MOUNT`.
     pub m: u32,
     pub kind: FileKind,
-    /// F_SETOWN / F_SETOWN_EX; F_SETSIG is refused, so `sig` stays 0.
+    /// F_SETOWN / F_SETOWN_EX: who gets SIGIO.
     pub owner: i32,
     /// Whose `owner` is, as F_GETOWN_EX names it: a thread (also of a file nobody set), a process or a group.
     pub owner_kind: u8,
+    /// F_SETSIG: 0 for a plain SIGIO, or SIGIO with the descriptor and the reason; no other signal is accepted.
     pub sig: i32,
+    /// The real and effective user of who set `owner` last, as Linux keeps them: whom SIGIO may reach (`fasync::may_tell`).
+    pub owner_ids: (u32, u32),
     /// Owner, group and mode of a pipe or socket: its maker's until somebody sets them. Each end has its own.
     pub own: Option<(u32, u32, u32)>,
 }
@@ -459,7 +462,7 @@ pub struct File {
 // (RELEASE.md) and never shows it. After a store a memfd made before it counts its own descriptor as a writer, as before.
 impl snowglob_flurry::util::Codec for File {
     fn enc(&self, w: &mut snowglob_flurry::util::W) {
-        let File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own } = self;
+        let File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, owner_ids, own } = self;
         refs.enc(w);
         (flags & !MEMFD_OWN).enc(w);
         pos.enc(w);
@@ -469,11 +472,13 @@ impl snowglob_flurry::util::Codec for File {
         owner.enc(w);
         owner_kind.enc(w);
         sig.enc(w);
+        owner_ids.enc(w);
         own.enc(w);
     }
     fn dec(r: &mut snowglob_flurry::util::R) -> Option<Self> {
         use snowglob_flurry::util::Codec;
-        let (refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own) = (
+        let (refs, flags, pos, ino, m, kind, owner, owner_kind, sig, owner_ids, own) = (
+            Codec::dec(r)?,
             Codec::dec(r)?,
             Codec::dec(r)?,
             Codec::dec(r)?,
@@ -485,12 +490,17 @@ impl snowglob_flurry::util::Codec for File {
             Codec::dec(r)?,
             Codec::dec(r)?,
         );
-        let f = File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own };
+        let f = File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, owner_ids, own };
         held(&f).then_some(f)
     }
 }
 fn held(f: &File) -> bool {
-    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && f.flags & MEMFD_OWN == 0 && f.owner_kind <= 2
+    f.refs > 0
+        && f.refs < 1 << 31
+        && f.pos <= i64::MAX as u64
+        && f.flags & MEMFD_OWN == 0
+        && f.owner_kind <= 2
+        && (f.sig == 0 || f.sig == crate::signal::SIGIO)
 }
 
 #[derive(Clone, Default)]
@@ -803,6 +813,7 @@ mod memfd_own {
             owner: 0,
             owner_kind: 0,
             sig: 0,
+            owner_ids: (0, 0),
             own: None,
         };
         let plain = enc(&f);
