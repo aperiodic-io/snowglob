@@ -1454,6 +1454,10 @@ impl Tree {
                 continue;
             }
             g.flushing = true;
+            // The mark as it is now: a state appended during the yield has a higher number, so it still holds for the records taken
+            // after it. Taken later, contents that end meanwhile move it past states that a start would otherwise look at, and
+            // `a_start_writes_super_again_before_it_writes_over_the_log_before` (tests/power.rs) no longer finds a record without them.
+            let mark = g.mark();
             drop(g);
             // Where a write returns at once, give threads that commit at the same time a chance to
             // append their records, so that one flush covers them all and not each its own.
@@ -1470,7 +1474,7 @@ impl Tree {
                 continue;
             }
             let mut recs = std::mem::take(&mut g.buf);
-            small_rec(&mut recs, MARK, g.mark(), 0);
+            small_rec(&mut recs, MARK, mark, 0);
             let (end, pos, log) = (g.end, g.pos, g.log.clone());
             #[cfg(feature = "tape")]
             tape::decided(&self.data, "records");
