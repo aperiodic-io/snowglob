@@ -1025,6 +1025,13 @@ fn udp_v4mapped() {
     }
     against_linux("udp_v4mapped")
 }
+/// A TCP socket never bound, after a refused connect: Linux lets listen succeed and getsockname
+/// keeps the ephemeral port of the attempt. snowglob refused listen (EINVAL) because the CALLED
+/// flag was set even for a refused blocking connect. Issue #229.
+#[test]
+fn refused_connect_port() {
+    against_linux("refused_connect_port")
+}
 
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.
 #[test]

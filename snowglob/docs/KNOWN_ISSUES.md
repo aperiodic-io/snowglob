@@ -317,13 +317,22 @@ This is within one tenant. With `--multi` another tenant isn't held up: beside o
 together wanted more than the host may give (`--memory-reserve-mib 8000` of 16 GB), a session of a third took at most 5.2 s in the rounds that were kept, and 1.6 to 1.9 s without them.
 If programs outside of snowglob take the host's memory, a session that needs more waits for a minute and is then ended, as documented.
 
-## A socket whose connect was refused says it has a port, once under load (open; not reproduced on main e6eaa011)
+## A socket whose connect was refused says it has a port, once under load (repaired; see below)
 
 `getsockname` of a TCP socket that was never bound, after a `connect` that was refused and a `listen` that failed: Linux says `0.0.0.0:0`, we said
 `0.0.0.0:` with a port (0xe0), so a field invented. Seen once on 27 December 2026 by the random sequences (`SEED=100219516`, 3,000 of them) in a
 hostile quick run on a branch since removed, while filter captures and builds ran beside it. Not reproduced in 8 runs on main e6eaa011 and on that
 branch, 4 each, alternating: so maybe a race between the refused connect and its answer, and nothing that the branch changed. The sequence, as input for
 `tests/native/sockets/seq.c`: `sock 3 2 1 0`, `connect 3 0 1` (ECONNREFUSED), `listen 3 0` (EINVAL), `name 3 0`.
+
+**Investigation (issue #229):** On Linux 6.18.62 the `getsockname` part does not reproduce: after a refused blocking connect Linux also reports
+`0.0.0.0:` with the ephemeral port of the attempt, not port 0; snowglob already matched that. What did differ is `listen`: snowglob refused it with
+`EINVAL` after any `connect` attempt because the `CALLED` flag was set before the listener lookup, where Linux 6.18.62 lets `listen` succeed after a
+refused blocking connect and after a non-blocking connect whose refusal has been reported, and refuses it only while a connect is under way
+(`EINPROGRESS`) or has succeeded. Repaired in `sys_connect` (`crates/crystal/src/net.rs`): the `CALLED` flag is cleared when a blocking connect is
+refused and when a non-blocking connect's refusal is reported. Test: `refused_connect_port` in `crates/crystal/tests/abi.rs`, which runs the same
+program natively and in snowglob. Note: `tests/native/sockets/seqs.want` was recorded on an older kernel that refused `listen` after a refused
+connect; sequences #8, #9, #11 and others that record `listen -> EINVAL` after `connect -> ECONNREFUSED` may need re-recording on a current kernel.
 
 ## Buffers that end early: bytes sent too many, or lost, without a word (repaired on 25 December 2026 with 1c3ddfb0)
 
