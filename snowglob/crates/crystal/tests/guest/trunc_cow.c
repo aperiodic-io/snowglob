@@ -56,7 +56,14 @@ static void regrow(void) {
     int st;
     assert(waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
     printf("regrow parent: %d\n", p[3 * 4096 + 2]);
-    assert(!munmap((void *)p, 4 * 4096) && !close(f));
+    assert(!munmap((void *)p, 4 * 4096));
+    // A mapping from offset 4096: its first page is the file's second, which holds the end after the cut and stays.
+    p = mmap(0, 2 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, f, 4096);
+    assert(p != MAP_FAILED);
+    p[5] = 'F', p[4096 + 5] = 'G';
+    assert(!ftruncate(f, 4096 + 10) && !ftruncate(f, 4 * 4096));
+    printf("regrow at an offset: %d %d\n", p[5], p[4096 + 5]);
+    assert(!munmap((void *)p, 2 * 4096) && !close(f));
     close(go[0]), close(go[1]), close(back[0]), close(back[1]);
 }
 // The child copies a page, the parent cuts the file below it, the child reads the page.
