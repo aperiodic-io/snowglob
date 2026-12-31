@@ -262,7 +262,6 @@ impl Machine {
             procs: Default::default(),
             mms: Default::default(),
             files: Default::default(),
-            next_file_gen: 1,
             pipes: Default::default(),
             socks: Default::default(),
             epolls: Default::default(),

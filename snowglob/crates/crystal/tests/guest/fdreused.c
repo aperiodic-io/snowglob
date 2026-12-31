@@ -1,7 +1,5 @@
 #include "t.h"
-/* A descriptor closed and given out again while a thread sleeps on it: the sleeper must not get the new connection's data.
-   On Linux the sleeper stays with the old file (it holds a reference); here it must at least be refused, not given another
-   connection's bytes. */
+/* A descriptor closed and given out again while a thread sleeps on it: the sleeper stays with the old open file. */
 static int s[2];
 static char buf[100];
 static long n;

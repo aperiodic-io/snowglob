@@ -45,6 +45,7 @@ pub use cost::*;
 pub const PAGE_COST: u64 = 32;
 /// Machine-wide bound on open file descriptions, pipes and sockets.
 pub const MAX_FILES: usize = 16384;
+pub(crate) const MAX_HELD_FDS: usize = crate::cmsg::SCM_MAX + 1;
 /// What each process has for nothing: tables and lists beyond these are memory of the machine.
 pub(crate) const FREE_FDS: usize = 1024;
 pub(crate) const FREE_GROUPS: usize = 64;
@@ -199,7 +200,6 @@ pub struct Machine {
     pub(crate) procs: WeighedMap<Proc>,
     pub(crate) mms: Table<Mm>,
     pub(crate) files: Table<File>,
-    pub(crate) next_file_gen: u64,
     pub(crate) pipes: Weighed<Pipe>,
     pub(crate) socks: Weighed<Sock>,
     pub(crate) epolls: Weighed<Vec<EpItem>>,
@@ -320,8 +320,8 @@ pub struct K<'a> {
     pub masked: bool,
     /// The host's CPU that runs this.
     pub vcpu: usize,
-    /// The descriptor, file and generation this call resolved first; kept across a wait so a reused number is not taken for the old file.
-    pub fd_anchor: std::cell::Cell<(u64, u32, u64)>,
+    /// Descriptors and files this turn resolved; they are held if the call waits or gives up the lock.
+    pub resolved: std::cell::RefCell<Vec<(u64, u32)>>,
 }
 
 /// Controls of the tests. PK_LOSTWAKE=N: every Nth time that somebody waits on a socket and is to be woken, nobody is. PK_LOSTCHILD=N: from
@@ -556,12 +556,10 @@ impl Machine {
         if self.files.len() >= MAX_FILES {
             return Err(Errno::ENFILE);
         }
-        let gen = self.next_file_gen;
-        self.next_file_gen = self.next_file_gen.checked_add(1).ok_or(Errno::ENFILE)?;
         if ino != 0 {
             self.fs.incref(ino);
         }
-        Ok(self.files.insert(File { refs: 1, flags, pos: 0, ino, m: NO_MOUNT, kind, owner: 0, owner_kind: 0, sig: 0, own: None, gen }))
+        Ok(self.files.insert(File { refs: 1, flags, pos: 0, ino, m: NO_MOUNT, kind, owner: 0, owner_kind: 0, sig: 0, own: None }))
     }
     pub fn hold_file(&mut self, id: u32) {
         if let Some(f) = self.files.get_mut(id) {
@@ -765,6 +763,7 @@ impl Machine {
                 (p.left, p.nice) = (Some(creds), nice);
             }
         }
+        let held = self.tasks.get_mut(tid).map(|t| std::mem::take(&mut t.held)).unwrap_or_default();
         let gone = self.tasks.remove(tid);
         self.forget_waits(|t| t == tid);
         self.futexes.retain(|w| w.tid != tid);
@@ -775,6 +774,7 @@ impl Machine {
         if let Some(t) = gone {
             self.trace_ended(&t, status);
         }
+        self.drop_files(held.into_iter().map(|(_, file)| file));
     }
     /// End one thread, and the process with its last thread. `status` is a raw wait status.
     pub fn exit_task(&mut self, tid: u32, status: i32) {
@@ -1210,7 +1210,7 @@ impl<'a> K<'a> {
             resumed: false,
             masked: false,
             vcpu: 0,
-            fd_anchor: std::cell::Cell::new((0, 0, 0)),
+            resolved: std::cell::RefCell::new(Vec::new()),
         }
     }
 }
@@ -1341,18 +1341,24 @@ impl K<'_> {
         self.chans.push(c);
         BLOCK
     }
-    /// Clear the anchor: the call has ended. Only a call that resolved a descriptor of its own clears the task's anchor;
-    /// another call (sigreturn, say) leaves it for the interrupted call that owns it.
-    fn release_anchor(&mut self) {
-        let anchor = self.fd_anchor.get();
-        if anchor.2 == 0 {
-            return;
-        }
-        self.fd_anchor.set((0, 0, 0));
+    fn keep_resolved(&mut self) {
+        let resolved = std::mem::take(&mut *self.resolved.borrow_mut());
         let tid = self.m.cur;
-        if let Some(t) = self.m.tasks.get_mut(tid) {
-            t.fd_anchor = (0, 0, 0);
+        for (fd, file) in resolved {
+            if self.m.tasks.get(tid).is_none_or(|t| t.held.iter().any(|&(at, _)| at == fd)) {
+                continue;
+            }
+            self.m.hold_file(file);
+            if let Some(t) = self.m.tasks.get_mut(tid) {
+                t.held.push((fd, file));
+            }
         }
+        debug_assert!(self.m.tasks.get(tid).is_none_or(|t| t.held.len() <= MAX_HELD_FDS));
+    }
+    pub(crate) fn release_held(&mut self) {
+        self.resolved.borrow_mut().clear();
+        let held = self.m.tasks.get_mut(self.m.cur).map(|t| std::mem::take(&mut t.held)).unwrap_or_default();
+        self.m.drop_files(held.into_iter().map(|(_, file)| file));
     }
     /// Is there room to note what this call waits for? A thread that waits for a few things always may.
     fn may_wait(&self) -> bool {
@@ -1361,6 +1367,7 @@ impl K<'_> {
     }
     fn block(&mut self) {
         let tid = self.m.cur;
+        self.keep_resolved();
         let (until, done) = (self.until, self.done);
         self.chans.sort_unstable_by_key(|c| match *c {
             Chan::PipeR(i) => (0, i),
@@ -1393,14 +1400,12 @@ impl K<'_> {
             self.m.timer_at(u);
         }
         let first = !self.resumed;
-        let anchor = self.fd_anchor.get();
         let t = self.task_mut();
         t.tried &= !first;
         t.run = Run::Blocked;
         t.in_sys = true;
         t.until = until;
         t.done = done;
-        t.fd_anchor = anchor;
         let again = t.check;
         self.turn(true);
         self.unload();
@@ -1664,14 +1669,13 @@ impl K<'_> {
         self.cpu.icount += SYS_COST;
         self.resumed = resumed;
         self.chans.clear();
+        self.resolved.borrow_mut().clear();
         if resumed {
             let t = self.task();
-            let (until, done, anchor) = (t.until, t.done, t.fd_anchor);
-            (self.until, self.done) = (until, done);
-            self.fd_anchor.set(anchor);
+            (self.until, self.done) = (t.until, t.done);
         } else {
+            self.release_held();
             (self.until, self.done) = (None, 0);
-            self.fd_anchor.set((0, 0, 0));
             self.m.syscalls += 1;
         }
         let x = &regs!(self).x;
@@ -1727,15 +1731,14 @@ impl K<'_> {
                 return;
             }
             Err(DONE) => {
-                self.release_anchor();
+                self.release_held();
                 return self.call_ends();
             }
             Err(MORE) => {
+                self.keep_resolved();
                 let (until, done) = (self.until, self.done);
-                let anchor = self.fd_anchor.get();
                 let t = self.task_mut();
                 (t.in_sys, t.until, t.done) = (true, until, done);
-                t.fd_anchor = anchor;
                 return;
             }
             Err(e) => -(e.0 as i64) as u64,
@@ -1765,7 +1768,7 @@ impl K<'_> {
             t.check |= t.done & BUSY != 0;
             t.done = 0;
         }
-        self.release_anchor();
+        self.release_held();
         self.call_ends();
     }
     #[inline]
@@ -1860,6 +1863,7 @@ mod plain_collections {
         ("Trouble.data", "weighed with its queue (queues.rs)"),
         ("Cork.data", "weighed with its queue (queues.rs)"),
         ("Proc.fds", "charged: the weight of its process"),
+        ("Task.held", "at most SCM_MAX + 1: one socket and its SCM_RIGHTS descriptors"),
         ("Cred.groups", "charged by count_tables, a list that several share once"),
         ("Mm.vmas", "charged: list_frames in Mm::cost"),
         ("Pending.q", "a share of the machine for signals and timers (K2)"),

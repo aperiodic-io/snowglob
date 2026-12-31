@@ -569,6 +569,7 @@ impl K<'_> {
                 } else {
                     regs!(self).x[RET] = -(Errno::EINTR.0 as i64) as u64;
                 }
+                self.release_held();
             }
             let s = self.with_overrun(s);
             if self.push_frame(s, act).is_err() {

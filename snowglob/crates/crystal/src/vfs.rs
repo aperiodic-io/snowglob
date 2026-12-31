@@ -219,18 +219,19 @@ impl K<'_> {
     // ---- descriptors ----
     #[inline]
     pub fn fd(&self, fd: u64) -> Result<u32, Errno> {
-        let anchor = self.fd_anchor.get();
-        let file = self.proc().fds.get(fd as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)?;
-        let gen = self.m.files.get(file).ok_or(Errno::EBADF)?.gen;
-        if self.resumed && anchor.0 == fd && anchor.2 != 0 && (file != anchor.1 || gen != anchor.2) {
-            // The first descriptor this call resolved before a wait was given out again to another file while the call slept.
-            // Linux keeps the sleeper with the old file; we refuse instead, which is never silently wrong.
-            return Err(Errno::EBADF);
+        if let Some(&(_, file)) = self.task().held.iter().find(|&&(at, _)| at == fd) {
+            return Ok(file);
         }
-        if !self.resumed && anchor.2 == 0 {
-            self.fd_anchor.set((fd, file, gen));
+        let file = self.fd_now(fd)?;
+        let mut resolved = self.resolved.borrow_mut();
+        if !resolved.iter().any(|&(at, _)| at == fd) {
+            resolved.push((fd, file));
         }
         Ok(file)
+    }
+    #[inline]
+    pub fn fd_now(&self, fd: u64) -> Result<u32, Errno> {
+        self.proc().fds.get(fd as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)
     }
     #[inline]
     pub fn file(&self, fd: u64) -> Result<(u32, &File), Errno> {

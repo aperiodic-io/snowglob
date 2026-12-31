@@ -126,8 +126,8 @@ pub struct Task {
     pub until: Option<u64>,
     /// Progress of the current system call (bytes already moved).
     pub done: u64,
-    /// The descriptor, file and file generation the current call resolved first, kept across a wait so a reused number is not taken for the old file.
-    pub fd_anchor: (u64, u32, u64),
+    /// Descriptors and open files the current call resolved, held across a wait so a reused number is not taken for the old file.
+    pub held: Vec<(u64, u32)>,
     /// Child whose exec or exit a vfork parent waits for.
     pub vfork: u32,
     /// Set when some signal may be deliverable.
@@ -173,7 +173,7 @@ impl Count {
         (0..4).for_each(|i| self.io[i] = self.io[i].saturating_add(o.io[i]));
     }
 }
-codec!(struct Task { creds, nice, tid, pid, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, fd_anchor, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
+codec!(struct Task { creds, nice, tid, pid, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, held, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct SigAction {
@@ -422,13 +422,12 @@ pub struct File {
     pub sig: i32,
     /// Owner, group and mode of a pipe or socket: its maker's until somebody sets them. Each end has its own.
     pub own: Option<(u32, u32, u32)>,
-    pub gen: u64,
 }
 // By hand for one bit: `MEMFD_OWN` stays out, so that an older version with the same data line reads the machine as it is
 // (RELEASE.md) and never shows it. After a store a memfd made before it counts its own descriptor as a writer, as before.
 impl snowglob_flurry::util::Codec for File {
     fn enc(&self, w: &mut snowglob_flurry::util::W) {
-        let File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own, gen } = self;
+        let File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own } = self;
         refs.enc(w);
         (flags & !MEMFD_OWN).enc(w);
         pos.enc(w);
@@ -439,12 +438,10 @@ impl snowglob_flurry::util::Codec for File {
         owner_kind.enc(w);
         sig.enc(w);
         own.enc(w);
-        gen.enc(w);
     }
     fn dec(r: &mut snowglob_flurry::util::R) -> Option<Self> {
         use snowglob_flurry::util::Codec;
-        let (refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own, gen) = (
-            Codec::dec(r)?,
+        let (refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own) = (
             Codec::dec(r)?,
             Codec::dec(r)?,
             Codec::dec(r)?,
@@ -456,12 +453,12 @@ impl snowglob_flurry::util::Codec for File {
             Codec::dec(r)?,
             Codec::dec(r)?,
         );
-        let f = File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own, gen };
+        let f = File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own };
         held(&f).then_some(f)
     }
 }
 fn held(f: &File) -> bool {
-    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && f.flags & MEMFD_OWN == 0 && f.owner_kind <= 2 && f.gen != 0
+    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && f.flags & MEMFD_OWN == 0 && f.owner_kind <= 2
 }
 
 #[derive(Clone, Default)]
@@ -740,7 +737,6 @@ mod memfd_own {
             owner_kind: 0,
             sig: 0,
             own: None,
-            gen: 1,
         };
         let plain = enc(&f);
         assert_eq!(dec(&plain).expect("refused").flags, 2);

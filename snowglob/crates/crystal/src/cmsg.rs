@@ -12,7 +12,7 @@ use snowglob_fs::{cap, Errno};
 
 pub const MSG_CTRUNC: u32 = 8;
 /// Descriptors in flight per message, as on Linux.
-const SCM_MAX: usize = 253;
+pub(crate) const SCM_MAX: usize = 253;
 const SOL_IP: i32 = 0;
 const SOL_IPV6: i32 = 41;
 

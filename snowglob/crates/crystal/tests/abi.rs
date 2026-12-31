@@ -150,17 +150,10 @@ fn pipes() {
 fn pipe_partial() {
     against_linux("pipe_partial")
 }
-/// A descriptor closed and given out again while a thread sleeps on it: the sleeper must not get the new connection's data.
-/// Linux keeps the sleeper with the old file (a reference is held across the wait); we refuse with EBADF instead, which is
-/// never silently wrong. The test checks that the new connection's bytes never reach the sleeper.
+/// A descriptor closed and given out again while a thread sleeps on it: the sleeper stays with the old open file, as on Linux.
 #[test]
 fn fdreused() {
-    let Some(bin) = build("fdreused") else { return };
-    let mut vm = Vm::new(machine(&bin));
-    vm.exec(spawn(&["/t"]));
-    let out = String::from_utf8_lossy(&vm.out);
-    assert!(!out.contains("data = NEW"), "the sleeper got the new connection's data:\n{out}");
-    assert!(out.contains("recv = "), "the sleeper did not answer:\n{out}");
+    against_linux("fdreused")
 }
 /// `fdreused` many times: the new connection often takes the old file's place in our kernel's table of files as well as its number, the
 /// place freed last being given out first, and a check by number and place then takes it for the old one.
@@ -171,8 +164,43 @@ fn fdreused_often() {
         let mut vm = Vm::new(machine(&bin));
         vm.exec(spawn(&["/t"]));
         let out = String::from_utf8_lossy(&vm.out);
-        assert!(!out.contains("data = NEW"), "run {run}: the sleeper got the new connection's data:\n{out}");
+        assert!(
+            out.contains("recv = 3") && out.contains("data = OLD"),
+            "run {run}: the sleeper did not get the old connection's data:\n{out}"
+        );
     }
+}
+#[test]
+fn fd_poll_and_select_relook_at_the_descriptor() {
+    against_linux("fdpoll")
+}
+#[test]
+fn fd_splice_keeps_both_files() {
+    against_linux("fdsplice")
+}
+#[test]
+fn fd_lock_wait_rechecks_the_descriptor() {
+    against_linux("fdlock")
+}
+#[test]
+fn fd_ofd_lock_wait_keeps_the_old_file() {
+    against_linux("fdlockofd")
+}
+#[test]
+fn fd_pipe_read_wakes_on_the_old_file() {
+    against_linux("fdpipe")
+}
+#[test]
+fn fd_exit_releases_a_sleepers_files() {
+    against_linux("fdexit")
+}
+#[test]
+fn fd_signal_ends_or_restarts_the_old_call() {
+    against_linux("fdsignal")
+}
+#[test]
+fn fd_recvmmsg_keeps_linux_message_boundaries() {
+    against_linux("fdmmsg")
 }
 /// Pages punched out of a shared file read as zeroes through every mapping of it, also in a child, while the rest of the file stays
 /// mapped. Our kernel names the pages of such a hole, as runs, since a hole that took the whole file from everybody who mapped it made
