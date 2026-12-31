@@ -96,6 +96,9 @@ fn sound(dir: &Path, blocks: u64) -> io::Result<()> {
 }
 /// Numbers of logs, notes and states are counted on from what is found. Nobody gets this far, so there is always a next one.
 const HIGHEST: u64 = u64::MAX / 2;
+/// How long a thread that flushes the log waits before taking the records, so that those who commit at the same time share
+/// one flush. Where a flush costs nothing (tmpfs, a machine's fsync) nobody would wait for another without it.
+const GROUP_WINDOW: Duration = Duration::from_micros(200);
 /// There is no room for it.
 pub fn full() -> io::Error {
     io::Error::from_raw_os_error(libc::ENOSPC)
@@ -1454,6 +1457,11 @@ impl Tree {
                 continue;
             }
             g.flushing = true;
+            // Give those who commit at the same time a moment to append their records, so that they share this flush
+            // even where a flush costs nothing. Records appended meanwhile are already in `buf`; their committers wait.
+            drop(g);
+            std::thread::sleep(GROUP_WINDOW);
+            g = self.lock();
             let mut recs = std::mem::take(&mut g.buf);
             small_rec(&mut recs, MARK, g.mark(), 0);
             let (end, pos, log) = (g.end, g.pos, g.log.clone());
