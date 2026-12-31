@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -16,8 +17,18 @@ static const char *er(long r) { return r < 0 ? strerrorname_np(errno) : "ok"; }
 #define T(name, ...) do { printf("%s: ", name); pid_t _k = fork(); if (!_k) { alarm(5); __VA_ARGS__; _exit(0); } int _s; waitpid(_k, &_s, 0); if (WIFSIGNALED(_s)) printf("killed by %d", WTERMSIG(_s)); puts(""); } while (0)
 #define E(what, x) do { errno = 0; long _r = (long)(x); printf("%s %s %ld; ", what, er(_r), _r < 0 ? -1 : _r); } while (0)
 #define B(what, x) do { errno = 0; long _r = (long)(x); printf("%s %s; ", what, _r < 0 ? strerrorname_np(errno) : "ok"); } while (0)
-int main(void) {
+// Ends without being reaped; a pidfd of it.
+static int zombie(int as, int dumpable) {
+    pid_t c = fork();
+    if (!c) { if (as && (setresgid(as, as, as) || setresuid(as, as, as))) _exit(1); prctl(PR_SET_DUMPABLE, dumpable); _exit(0); }
+    siginfo_t i;
+    waitid(P_PID, c, &i, WEXITED | WNOWAIT);
+    return syscall(SYS_pidfd_open, c, 0);
+}
+int main(int argc, char **argv) {
     setbuf(stdout, 0);
+    // What the program that was exec'd says of a descriptor.
+    if (argc > 1) { printf("after exec %s; ", fcntl(atoi(argv[1]), F_GETFD) < 0 ? "closed" : "still open"); return 0; }
     char dir[] = "/tmp/pgXXXXXX";
     if (!mkdtemp(dir) || chdir(dir)) return 1;
 
@@ -45,6 +56,18 @@ int main(void) {
       if (!c) { close(p[0]); int pd = syscall(SYS_pidfd_open, getppid(), 0); int got = syscall(SYS_pidfd_getfd, pd, p[1], 0);
         E("getfd", got); if (got >= 0) B("write", write(got, "y", 1)); _exit(0); }
       waitpid(c, 0, 0); close(p[1]); char b = 0; E("parent reads", read(p[0], &b, 1)); printf("byte %c; ", b));
+
+    // The copy is closed on exec, whatever the original is.
+    T("close on exec", int p[2]; pipe(p); int self = syscall(SYS_pidfd_open, getpid(), 0); int got = syscall(SYS_pidfd_getfd, self, p[1], 0);
+      printf("original %d, copy %d; ", fcntl(p[1], F_GETFD), fcntl(got, F_GETFD));
+      char n[12]; snprintf(n, sizeof n, "%d", got); pid_t c = fork(); if (!c) { execl("/proc/self/exe", "t", n, NULL); _exit(1); }
+      waitpid(c, 0, 0));
+
+    // Of a process that ended and is not yet reaped there is nothing to take; who has no right to it hears that first.
+    T("zombie", int pd = zombie(0, 1); B("by root", syscall(SYS_pidfd_getfd, pd, 0, 0));
+      if (!setuid(7)) B("by another user", syscall(SYS_pidfd_getfd, pd, 0, 0)));
+    // Whether it could be dumped no longer counts.
+    T("zombie that was not dumpable", int pd = zombie(7, 0); if (!setresuid(7, 7, 7)) B("by its user", syscall(SYS_pidfd_getfd, pd, 0, 0)));
 
     // After setuid to another user, the ptrace check fails: EPERM.
     T("different uid", int f = open("h", O_CREAT | O_RDWR, 0600); pid_t c = fork();

@@ -49,6 +49,14 @@ changes the layout of stored machines, so it waits for a change that changes it 
 `snowglob/`: `cargo test --release -p snowglob-crystal --test abi -- --ignored --exact the_owner_of_a_file_is_asked_and_set_with_ex`
 (`crates/crystal/tests/guest/ownex.c`, compared with Linux; it fails until this is repaired).
 
+## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
+
+Found by review. A pidfd, and the folder `/proc/PID` itself, stay those of their process once it has been reaped. A file or folder below it
+that was opened before (`status`, `fd`), an `O_PATH` descriptor of it and a working directory in it are named by the number alone: once
+another process has it, they show that one, where Linux answers that the process is gone. What may be seen is checked against the new
+process. Reproduce: as `crates/crystal/tests/guest/pidfdreused.c`, with `/proc/PID/status` opened before the process ends and read after its
+number came again.
+
 ## A thread of several can't unshare `CLONE_FS` or `CLONE_FILES` (29 December 2026, main 0bf8889, open)
 
 Found by running snowglob's tests in snowglob: `matches_host_tmpfs` (`crates/fs/tests/host.rs`) gives a thread of its test program a
