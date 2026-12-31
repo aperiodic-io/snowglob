@@ -1554,7 +1554,7 @@ impl K<'_> {
             9 => {
                 let o = f.owner;
                 let v = match o.kind {
-                    F_OWNER_PGRP => -(self.vp(o.pid) as i64),
+                    F_OWNER_PGRP => (self.vp(o.pid) as i64).wrapping_neg(),
                     _ => self.vp(o.pid) as i64,
                 };
                 Ok(v as u64)

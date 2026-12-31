@@ -740,7 +740,17 @@ mod memfd_own {
     /// Stored without its mark, and a stored file that has it is refused: no version writes one.
     #[test]
     fn the_mark_of_a_memfd_is_not_stored() {
-        let f = File { refs: 1, flags: 2 | MEMFD_OWN, pos: 0, ino: 5, m: NO_MOUNT, kind: FileKind::Reg, owner: FileOwner::default(), sig: 0, own: None };
+        let f = File {
+            refs: 1,
+            flags: 2 | MEMFD_OWN,
+            pos: 0,
+            ino: 5,
+            m: NO_MOUNT,
+            kind: FileKind::Reg,
+            owner: FileOwner::default(),
+            sig: 0,
+            own: None,
+        };
         let plain = enc(&f);
         assert_eq!(dec(&plain).expect("refused").flags, 2);
         let head = [enc(&f.refs), enc(&2u32)].concat();
