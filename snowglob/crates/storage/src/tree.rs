@@ -20,7 +20,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicU64, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -96,10 +96,6 @@ fn sound(dir: &Path, blocks: u64) -> io::Result<()> {
 }
 /// Numbers of logs, notes and states are counted on from what is found. Nobody gets this far, so there is always a next one.
 const HIGHEST: u64 = u64::MAX / 2;
-/// How long a thread that flushes the log waits before taking the records, while another `apply` is under way, so that
-/// they share one flush. Where a flush costs nothing (tmpfs, a machine's fsync) nobody would wait for another without it.
-/// Alone there is nobody to wait for.
-const GROUP_WINDOW: Duration = Duration::from_micros(200);
 /// There is no room for it.
 pub fn full() -> io::Error {
     io::Error::from_raw_os_error(libc::ENOSPC)
@@ -443,8 +439,6 @@ pub struct Tree {
     space: Arc<Space>,
     blocks: u64,
     log_size: u64,
-    /// Calls of `apply` under way.
-    busy: AtomicUsize,
     /// Writes that fail at the moment, since when, and why.
     trouble: Mutex<(u32, Option<Instant>, String)>,
     pub written: AtomicU64,
@@ -1164,7 +1158,6 @@ impl Tree {
             space,
             blocks,
             log_size,
-            busy: Default::default(),
             dir: dir.into(),
             trouble: Mutex::default(),
             written: AtomicU64::new(0),
@@ -1246,12 +1239,6 @@ impl Tree {
     /// Do all of `ops`, in this order. They are durable on return, after one wait for the disk, together with those that other
     /// threads bring meanwhile. If it fails, nothing has changed. The result has the new states, in the order of the `Op::Put`s.
     pub fn apply(&self, ops: &[Op]) -> io::Result<Vec<Arc<State>>> {
-        self.busy.fetch_add(1, Relaxed);
-        let r = self.apply_counted(ops);
-        self.busy.fetch_sub(1, Relaxed);
-        r
-    }
-    fn apply_counted(&self, ops: &[Op]) -> io::Result<Vec<Arc<State>>> {
         let puts = || ops.iter().filter_map(|o| if let Op::Put(p) = o { Some(p) } else { None });
         let zero = |p: &Page| p.iter().all(|b| *b == 0);
         let n = puts().flat_map(|p| p.changes).filter_map(|c| c.1).filter(|p| !zero(p)).count();
@@ -1456,20 +1443,9 @@ impl Tree {
                 g = self.wait(g);
                 continue;
             }
-            g.flushing = true;
-            // Give those who commit at the same time a moment to append their records, so that they share this flush
-            // even where a flush costs nothing. Records appended meanwhile are already in `buf`; their committers wait.
-            if self.busy.load(Relaxed) > 1 {
-                drop(g);
-                std::thread::sleep(GROUP_WINDOW);
-                g = self.lock();
-            }
-            // After the window: what came in during it has to fit, too.
             if g.pos + g.buf.len() as u64 + 8192 > self.log_size {
                 // `apply` keeps more room than this, so only small records can get here. Rewriting fails while there is too much
                 // in the store; then those who delete machines make room.
-                g.flushing = false;
-                self.done.notify_all();
                 drop(g);
                 if self.compact().is_err() {
                     std::thread::sleep(Duration::from_millis(50));
@@ -1477,6 +1453,7 @@ impl Tree {
                 g = self.lock();
                 continue;
             }
+            g.flushing = true;
             let mut recs = std::mem::take(&mut g.buf);
             small_rec(&mut recs, MARK, g.mark(), 0);
             let (end, pos, log) = (g.end, g.pos, g.log.clone());
