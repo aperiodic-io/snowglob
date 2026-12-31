@@ -402,7 +402,7 @@ impl K<'_> {
     /// Atime of a file that was read, as the mount's flags say: never under `noatime` or through a read-only mount, not for a
     /// directory under `nodiratime`, always under `strictatime`, and under `relatime` (the default)
     /// only when atime is behind mtime or ctime or a day old. ctime does not move, as on Linux.
-    pub fn update_atime(&mut self, ino: Ino, m: u32) {
+    pub(crate) fn update_atime(&mut self, ino: Ino, m: u32) {
         use crate::mount::{MS_NOATIME, MS_NODIRATIME, MS_RDONLY, MS_RELATIME, MS_STRICTATIME};
         let flags = self.m.mnt_flags(m);
         if flags & (MS_NOATIME | MS_RDONLY) != 0 {
@@ -853,7 +853,6 @@ impl K<'_> {
                 let mut b = vec![0; len];
                 let n = self.m.fs.read_at(ino, src, &mut b)?;
                 b.truncate(n);
-                // A read that finds nothing is an access too, as with read.
                 if iflags & crate::vfs::O_NOATIME == 0 {
                     self.update_atime(ino, im);
                 }
@@ -987,8 +986,7 @@ impl K<'_> {
         if self.did() > 0 && okind != FileKind::Reg {
             return Ok(self.did());
         }
-        // Atime of the input, as with read: even a read that finds nothing is an access.
-        if len > 0 && iflags & crate::vfs::O_NOATIME == 0 {
+        if (!copy_range || len > 0) && iflags & crate::vfs::O_NOATIME == 0 {
             self.update_atime(ino, im);
         }
         let start = (self.done & !BUSY) as usize;

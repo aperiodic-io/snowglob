@@ -586,22 +586,30 @@ fn stat_says_which_signals_are_blocked() {
 fn a_read_moves_atime_under_relatime() {
     against_linux("atime")
 }
-/// The speed cost of the atime check: times 100,000 reads of one byte and prints ns per read.
-/// Not a gate; run with `--nocapture` to see the number.
+/// The speed cost of the atime check: times 100,000 reads or sendfiles of one byte and prints p50 and p99.
+/// Not a gate; run with `--nocapture` to see the numbers.
 #[test]
 fn atime_check_cost() {
     let Some(bin) = build("atime_bench") else { return };
-    let mut times = Vec::new();
-    for _ in 0..5 {
-        let mut vm = Vm::new(machine(&bin));
-        let start = std::time::Instant::now();
-        let st = vm.exec(spawn(&["/t"]));
-        times.push(start.elapsed());
-        assert_eq!(st, 0);
+    for mode in ["read", "sendfile"] {
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let mut vm = Vm::new(machine(&bin));
+            let start = std::time::Instant::now();
+            let st = vm.exec(spawn(&["/t", mode]));
+            times.push(start.elapsed());
+            assert_eq!(st, 0);
+        }
+        times.sort();
+        let (p50, p99) = (times[2], times[4]);
+        eprintln!(
+            "atime_check_cost {mode}: p50 {:?} ({:?}/op), p99 {:?} ({:?}/op), 5 rounds of 100000 operations",
+            p50,
+            p50 / 100_000,
+            p99,
+            p99 / 100_000
+        );
     }
-    times.sort();
-    let p50 = times[2];
-    eprintln!("atime_check_cost: p50 {:?} over 5 rounds, 100000 reads each: {:?} per read", p50, p50 / 100_000);
 }
 /// `statx` gives the mount id and says so in its mask, as Linux does.
 #[test]
