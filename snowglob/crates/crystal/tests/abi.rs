@@ -371,6 +371,7 @@ fn clone3_threads_and_namespaces() {
     against_linux("clone3more")
 }
 /// A thread made with `CLONE_THREAD|CLONE_VFORK` makes its maker wait until the thread ends or execs, as on Linux.
+/// A process child of vfork that execs lets its maker go at the exec, though its number still names a live thread.
 #[test]
 fn a_thread_with_vfork_makes_its_maker_wait() {
     against_linux("vforkthread")

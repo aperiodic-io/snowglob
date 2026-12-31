@@ -1,5 +1,6 @@
 // A thread made with CLONE_THREAD|CLONE_VFORK must make its maker wait until the thread ends or execs, as on Linux.
 // The child sleeps before it writes a flag the maker reads; if the maker is not blocked, it reads the flag too early.
+// A process child made with vfork that execs releases its maker at the exec, not when it ends.
 // Compared with Linux; one line each, without numbers that differ between runs (pids, addresses).
 #define _GNU_SOURCE
 #include <errno.h>
@@ -9,6 +10,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -55,7 +57,13 @@ static long thr3(struct clone_args_local *a, size_t size) {
 
 static const char *er(long r) { return r < 0 ? strerrorname_np(errno) : "ok"; }
 
-int main(void) {
+int main(int argc, char **argv) {
+    // The program again, after an exec from a vfork child: it runs on a while, then ends.
+    if (argc > 1) {
+        struct timespec ts = {0, 300000000}; // 300 ms
+        nanosleep(&ts, NULL);
+        return 7;
+    }
     setbuf(stdout, 0);
     char *stk = mmap(0, 65536, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (stk == MAP_FAILED) { printf("mmap: %s\n", strerror(errno)); return 1; }
@@ -84,6 +92,22 @@ int main(void) {
         printf("clone3 thread+vfork: %s\n", er(r));
     } else {
         printf("clone3 thread+vfork: %s, flag at resume %d\n", er(r), flag);
+    }
+
+    // A process child made with vfork releases its maker at its exec, while it runs on: its number still names a live
+    // thread then, which must not keep the maker waiting until the child ends.
+    pid_t p = vfork();
+    if (p == 0) {
+        execl("/proc/self/exe", "t", "again", (char *)0);
+        _exit(127);
+    }
+    if (p < 0) {
+        printf("vfork exec: %s\n", strerrorname_np(errno));
+    } else {
+        int st = 0;
+        pid_t early = waitpid(p, &st, WNOHANG);
+        pid_t late = waitpid(p, &st, 0);
+        printf("vfork exec: child running at resume %d, then ended %d with %d\n", early == 0, late == p, WEXITSTATUS(st));
     }
 
     return 0;
