@@ -92,7 +92,10 @@ impl Book {
                 continue;
             }
             // Both run. Or one runs now, and the other did while this one had the page as it still has it: nothing took it away since.
-            let before = |x: &Process, theirs: Entry, mine: Entry| x.inside == 0 && theirs.since < x.left && mine.since < x.left;
+            // Not one whose frame was given back since it took it, and who doesn't run: it doesn't have that frame any more, and if it
+            // runs with it, that is (a). Our kernel may have kept the page of `p` when the frame came to it again (`kept`).
+            let gave = self.uses.get(&e.frame).copied().unwrap_or(0) != o.use_;
+            let before = |x: &Process, theirs: Entry, mine: Entry| x.inside == 0 && !gave && theirs.since < x.left && mine.since < x.left;
             if me.inside > 0 && other.inside > 0 || me.inside > 0 && before(other, o, e) {
                 bad = Some(format!(
                     "(b): frame {} is mapped by process {p} (machine {:x}, may write: {}) and by process {q} (machine {:x}, may write: {}), and both run or ran",
@@ -245,10 +248,7 @@ pub fn kept(p: i32, page: u64, frame: u32) {
     if super::arena::is_free(e.frame) || b.all[&p].inside > 0 {
         return;
     }
-    // Mapped from now on, as by `taken`: who had the frame while it was away doesn't count against this page for (b). A right to write
-    // keeps its age, for (c).
-    let now = b.entry(e.frame, e.write);
-    let new = Entry { use_: now.use_, since: if e.write { e.since } else { now.since }, ..e };
+    let new = Entry { use_: b.entry(e.frame, e.write).use_, ..e };
     b.lose(p, e);
     b.have(p, new);
     b.all.get_mut(&p).unwrap().pages.insert(page, new);
