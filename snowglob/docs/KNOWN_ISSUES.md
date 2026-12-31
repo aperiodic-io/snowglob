@@ -92,13 +92,6 @@ Only on toolchains newer than the pinned one (packaging/toolchain, 1.97.0): with
 d87413a. With rustc 1.100.1 it finds 20 places, new lints of that version (`clippy::chunks_exact_to_as_chunks`, `deprecated` for
 `fetch_update`). Reproduce: `RUSTUP_TOOLCHAIN=$(cat packaging/toolchain) scripts/check.sh fast --only clippy`.
 
-## Clippy with the feature `tape` or `model` fails in `staged.rs` (29 December 2026, main aa16a7d6)
-
-`check.sh` runs clippy without these features, so nothing gates on it. With either, the store's own tests don't pass `-D warnings`:
-`crates/storage/src/staged.rs:400`, "struct `Free` is never constructed" (dead code under those features). The test programs pass,
-`tests/power.rs` among them. Reproduce, from `snowglob/`, with the pinned toolchain:
-`cargo clippy --release -p snowglob-storage --features tape --lib --tests -- -D warnings`.
-
 ## `a_program_that_cuts_its_memory_to_pieces_lives` could miss its 40 s limit on a slow host (29 December 2026, main 5c33b720; the limit replaced)
 
 The guest of `crates/base-server/tests/mapped.rs` maps 22 areas of 24 MiB and unmaps every other page until it is refused, about 67,000 calls. It had a fixed limit of 40 s. On a 4-CPU host running as root it took 36 to 40 s and failed in some runs on every commit tried, back to before the watchdog change 2bce97c2; on another 4-CPU host without root it takes about 7 s, on GitHub's ubuntu-latest (4 CPUs, as root) 10 to 13 s in six runs of one commit. A failing run ended at 40.3 s with the guest silent (`...; 40.0 s; ""`). The case now runs until the guest ends and gives up only once the machine has made no system call for 20 s, so a slow host no longer fails it; it still has to end with `ok cuts: ... then refused`. Why the first host is five times slower is not found yet (open). To see it: `cargo test --release -p snowglob-base-server --test mapped a_program_that_cuts_its_memory_to_pieces_lives -- --nocapture`, which prints the time in its line `MAPPED cuts`.
