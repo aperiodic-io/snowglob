@@ -122,15 +122,19 @@ pub fn restrict(
     // Before the walls go up, shut any descriptor inherited across our start that is a regular file outside our data
     // directory. Landlock governs only opens made after it, and our allowlist keeps ftruncate/pwrite/fallocate for our own
     // files, so such an inherited descriptor would otherwise stay writable under both walls. A writable regular file on
-    // 0/1/2 (an operator's `snowglob serve > log`) is reopened append-only, not closed.
-    match crate::sandbox::Started::at_start().and_then(|at| crate::sandbox::shut_strays(writable, at)) {
-        Ok(s) if s.closed > 0 || !s.appended.is_empty() || !s.left.is_empty() => eprintln!(
-            "snowglob: before locking, closed {} inherited file descriptor(s) outside the data directory; reopened append-only {:?}; left {:?}",
-            s.closed, s.appended, s.left
-        ),
-        Ok(_) => {}
-        // A descriptor that the walls would leave open is a way around them: without the clean-up, no start (rule 1).
-        Err(e) => return Err(io::Error::new(e.kind(), format!("could not shut the descriptors inherited across the start: {e}"))),
+    // 0/1/2 (an operator's `snowglob serve > log`) is reopened append-only, not closed. Done once: `restrict` is called
+    // for the starter and again for the server or front, and a reopened descriptor would be found again.
+    static SHUT_STRAYS_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SHUT_STRAYS_DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        match crate::sandbox::Started::at_start().and_then(|at| crate::sandbox::shut_strays(writable, at)) {
+            Ok(s) if s.closed > 0 || !s.appended.is_empty() || !s.left.is_empty() => eprintln!(
+                "snowglob: before locking, closed {} inherited file descriptor(s) outside the data directory; reopened append-only {:?}; left {:?}",
+                s.closed, s.appended, s.left
+            ),
+            Ok(_) => {}
+            // A descriptor that the walls would leave open is a way around them: without the clean-up, no start (rule 1).
+            Err(e) => return Err(io::Error::new(e.kind(), format!("could not shut the descriptors inherited across the start: {e}"))),
+        }
     }
     // Asked before the walls go up, after which the call is not allowed: the same version that the rules below are made for.
     let v = snowglob_dome::walls::version();
