@@ -211,6 +211,12 @@ fn with_the_length_unchecked_a_short_control_message_is_noticed() {
 fn a_clone_that_fails_leaves_nothing() {
     against_linux("clonefail")
 }
+/// `clone3` takes its arguments in a struct, as Linux gives them, and `CLONE_PARENT` makes the child the maker's brother,
+/// also from process 1 of a nested pid namespace (gVisor's CloneTest.Clone3* and CloneParent*, tests/upstream).
+#[test]
+fn clone3_and_clone_parent() {
+    against_linux("clone3")
+}
 /// At the limit of mappings a split is refused as on Linux, and a copy that loses its marked areas still comes to be: half made,
 /// its memory went back, so nothing could show that it leaked (K6 of the first outside review), and the copy failed.
 #[test]

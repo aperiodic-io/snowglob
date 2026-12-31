@@ -298,6 +298,7 @@ impl K<'_> {
             Ok(0)
         },
         220 clone => k.sys_clone(a[0], a[1], a[2], a[3], a[4]),
+        435 clone3 => k.sys_clone3(a[0], a[1]),
         221 execve => k.sys_execve(AT_FDCWD as i64 as u64, a[0], a[1], a[2], 0),
         260 wait4 => k.sys_wait4(a[0] as i32, a[1], a[2], a[3]),
         261 prlimit64 => k.sys_prlimit(a[0], a[1], a[2], a[3]),
@@ -381,7 +382,6 @@ impl K<'_> {
         269 sendmmsg => k.sys_mmsg(a[0], a[1], a[2], a[3], true),
         // declined on purpose; callers fall back
         293 rseq => Err(Errno::ENOSYS),
-        435 clone3 => Err(Errno::ENOSYS),
         270 process_vm_readv => k.sys_process_vm_readv(a),
         437 openat2 => Err(Errno::ENOSYS),
         425 io_uring_setup => Err(Errno::ENOSYS),
