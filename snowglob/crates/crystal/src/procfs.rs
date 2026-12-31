@@ -570,7 +570,8 @@ impl K<'_> {
             match name {
                 "fs/nr_open" => {
                     let v: u32 = std::str::from_utf8(&b).ok().and_then(|s| s.trim().parse().ok()).ok_or(Errno::EINVAL)?;
-                    if v == 0 || v > 1_048_576 {
+                    // Linux takes 64 and up; more than we support is not taken either.
+                    if !(crate::vfs::NR_OPEN_MIN..=crate::vfs::NR_OPEN_MAX).contains(&v) {
                         return Err(Errno::EINVAL);
                     }
                     self.m.nr_open = v;

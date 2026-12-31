@@ -77,6 +77,7 @@ macro_rules! fields {
             mntns,
             mounts,
             fscs,
+            nr_open,
             ns_serial
         )
     };
@@ -141,7 +142,7 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
     }
     let mms = crate::util::Table::from_raw(slots, Codec::dec(&mut r)?)?;
     let mem_used = mms.iter().map(|m: (u32, &Mm)| m.1.charged).sum();
-    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, #[cfg(feature = "native")] kept: Default::default(), swept: 0, over: Default::default(), xinos: None, generator: Default::default(), #[cfg(feature = "native")] hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), clock_ino: 0, nr_open: 65536, drawn: None, #[cfg(feature = "native")] busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
+    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, #[cfg(feature = "native")] kept: Default::default(), swept: 0, over: Default::default(), xinos: None, generator: Default::default(), #[cfg(feature = "native")] hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), clock_ino: 0, watched: Default::default(), drawn: None, #[cfg(feature = "native")] busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
     let mut m = fields!(get);
     // What limits a queue is what it says it holds.
     if m.socks.iter().any(|(_, s)| s.rq_bytes != s.rq.iter().map(|q| q.data.len() + crate::net::MSG_COST).sum::<usize>())
@@ -161,6 +162,15 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
         return None;
     }
     recount(&mut m);
+    m.watched = m
+        .epolls
+        .iter()
+        .flat_map(|e| e.1.iter())
+        .filter_map(|i| match m.files.get(i.file)?.kind {
+            FileKind::Epoll(e) => Some(e),
+            _ => None,
+        })
+        .collect();
     m.share_filters();
     m.share_texts();
     m.share_creds();
@@ -291,6 +301,7 @@ fn sane(m: &Machine) -> bool {
         && m.procs.iter().all(proc_ok)
         && (m.cur == 0 || m.tasks.get(m.cur).is_some_and(|t| t.run == Run::Ready) && !queued.contains(&m.cur))
         && m.max_procs <= 16384
+        && (crate::vfs::NR_OPEN_MIN..=crate::vfs::NR_OPEN_MAX).contains(&m.nr_open)
         && m.queries.len() <= crate::net::QUERIES_MAX
         // Kernel-internal codes must not come back as a socket's error.
         && m.socks.iter().all(|(id, s)| (0..=crate::net::ERRNO_MAX).contains(&s.err)
@@ -690,6 +701,8 @@ mod tests {
                 }),
             ),
             ("more inotify instances than there are", with(|m| m.inotifies = 1)),
+            ("a limit of descriptors below the least there is", with(|m| m.nr_open = 63)),
+            ("a limit of descriptors past what we support", with(|m| m.nr_open = (1 << 16) + 1)),
             ("a tracer that is not there", with(|m| traced(m, |_, b| b + 1, 0))),
             ("a thread that stands still for nobody", with(|m| traced(m, |_, _| 0, 19))),
             ("a thread that traces itself", with(|m| traced(m, |a, _| a, 0))),

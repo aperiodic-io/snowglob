@@ -9,6 +9,9 @@ use crate::kern::{Res, K};
 use crate::mount::*;
 use crate::state::*;
 
+/// What `/proc/sys/fs/nr_open` takes: from Linux's least to the most descriptors we support, which is where it starts.
+pub const NR_OPEN_MIN: u32 = 64;
+pub const NR_OPEN_MAX: u32 = 1 << 16;
 pub const O_ACCMODE: u32 = 3;
 /// Mode 3 is for ioctls alone: neither reading nor writing.
 pub fn no_read(flags: u32) -> bool {
@@ -227,7 +230,11 @@ impl K<'_> {
         Ok((id, self.m.files.get(id).ok_or(Errno::EBADF)?))
     }
     pub fn fd_limit(&self) -> usize {
-        self.proc().rlimits.get(7).map_or(1024, |r| r.0.min(self.m.nr_open as u64) as usize)
+        self.nofile().min(self.m.nr_open as usize)
+    }
+    /// The process's `RLIMIT_NOFILE`.
+    pub fn nofile(&self) -> usize {
+        self.proc().rlimits.get(7).map_or(1024, |r| r.0.min(NR_OPEN_MAX as u64) as usize)
     }
     /// EMFILE if no slot is left. Asked before anything is made, emptied or taken from a queue, which nobody could then use.
     pub fn slot_left(&self) -> Result<(), Errno> {
