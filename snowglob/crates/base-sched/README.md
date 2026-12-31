@@ -29,11 +29,12 @@ Two parts, both without input or output where they decide:
   `judge_running` decide, `may_come` says whether a new machine may come and wait, `Full::blame` who has to give something back,
   `level` how much is left for all.
 
-## Taking turns (not done)
+## Taking turns between keys
 
-KNOWN_ISSUES.md: *a large session makes others wait as long as its command may run*. Machines that are ready go round robin,
-first come first served (`Queues::ready`), whoever they belong to. Taking turns between keys is meant to be added as one
-function at one place: `take_ready` in [src/sched.rs](src/sched.rs), which gets the machines in the order in which they became
-ready and returns the one to run. It may keep state of its own in `Queues` (who ran last, for how long), but it decides alone and
-without input or output, like `pick`, so that it can be tested and proven by itself. Nothing else needs to change: `pick`
-still says whether a machine goes at all, and a machine that has its turn runs until `busy` says somebody waits.
+Machines that are ready go round robin, taking turns between keys (`take_ready` in [src/sched.rs](src/sched.rs)): a machine
+whose key did not run last goes before those of the key that ran last, so one key whose machines are always ready doesn't hold
+another key's machines back for its whole time limit (KNOWN_ISSUES.md, "a large session makes others wait"). Within a key, the
+order in which they became ready. The function decides alone and without input or output, like `pick`, and keeps the last key
+in `Queues`; `a_machine_of_another_key_waits_for_one_turn_at_most` tests it against the old first-come-first-served rule as
+the control. Nothing else changed: `pick` still says whether a machine goes at all, and a machine that has its turn runs until
+`busy` says somebody waits.

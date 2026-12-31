@@ -314,18 +314,6 @@ waiting only begins to bite later. It was the slot of a worker: at 30 s all copi
 unseen, and storing them held all four slots (crates/base-sched/README.md). Repaired with 38ac5f7d: storing leaves one slot
 free. memory.py now runs 40 s and allows a neighbour 1 s; after the repair 471 to 618 ms, and 504 ms over 90 s.
 
-## A large session makes others wait as long as its command may run (open; measured on 27 December 2026, commit not recorded)
-
-When `--tenant-mib` is reached the oldest session that works goes on, and whoever needs more waits for it ([HTTP_API.md](HTTP_API.md)). If that one never ends, the
-others wait until its time limit, and whoever sends the command chooses that. Measured on 27 December 2026 on 4 CPUs with `--tenant-mib 700`: one session keeps writing
-to 512 MiB, others write a file of 90 MB each. With a limit of 15 s the first of them was ready after 16 s, with 40 s after 41 s. The same with a limit of 30 s and a neighbour
-who has another key: 31 s instead of 2. All answers were right. It is that way since machines wait for memory, and the thread that makes room is not what is slow.
-`--key-memory-mib` limits what one key can hold; not tried against this.
-
-This is within one tenant. With `--multi` another tenant isn't held up: beside one such session its rounds took 3 to 10 s, and 2 to 7 s without it. With two tenants who
-together wanted more than the host may give (`--memory-reserve-mib 8000` of 16 GB), a session of a third took at most 5.2 s in the rounds that were kept, and 1.6 to 1.9 s without them.
-If programs outside of snowglob take the host's memory, a session that needs more waits for a minute and is then ended, as documented.
-
 ## A send to a full UNIX datagram socket goes on too early (open; found on 4b9fcea1)
 
 A socket connected to itself is full, a `send` waits, and one message is read: here the send goes on, on Linux it sleeps on. Nothing is lost or
