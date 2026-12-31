@@ -633,6 +633,29 @@ fn a_mapping_sees_what_is_written_after_fallocate() {
 fn a_mapping_sees_what_is_written_after_a_cut() {
     against_linux("fallocate_cut")
 }
+/// A private page copied before its file was cut is beyond the new end: Linux sends SIGBUS for it, also in a child after fork.
+#[test]
+fn a_private_page_copied_before_a_cut_is_bus() {
+    against_linux("trunc_cow")
+}
+/// The same after a store and restore at every step: the cut and the copied page survive them, and SIGBUS comes as before.
+#[test]
+fn a_private_page_copied_before_a_cut_is_bus_after_store() {
+    let Some(bin) = build("trunc_cow") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    while !m.processes().is_empty() && saved < 3000 {
+        out.extend(run_for(&mut cpu, &mut m, 3_000_000));
+        if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+            m.advance_to(t);
+        }
+        (m, saved) = (reload(&m), saved + 1);
+    }
+    out.extend(text(m.events()));
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "trunc_cow after {saved} saves");
+}
 /// `fallocate` keeps to `RLIMIT_FSIZE`, and blocks past the end can be given back.
 #[test]
 fn fallocate_keeps_to_the_limit_and_gives_back() {
