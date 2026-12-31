@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["memmodel"]
+members = ["memmodel", "net", "mold", "edge", "seal"]
 
 [workspace.package]
 version = "0.0.0"
