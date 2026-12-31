@@ -1,13 +1,14 @@
 name: dco
 # The DCO (CONTRIBUTING.md, "Sign-off"), once for each pull request, not for each commit. Pull requests are squashed into main,
-# and the squash commit's message is the pull request's title and text (the repository's setting: squash_merge_commit_message
-# PR_BODY). What goes on main, then, is that text, not the branch's commits, whose sign-offs the squash drops. So the check
-# passes when the text holds a line of its own `Signed-off-by: Name <email>`, not in a quote or a code block; else, as before,
-# when every commit carries one, merges excepted, which git writes itself, and the commits of the maintainers' coding agents
-# (author noreply@anthropic.com) only on a branch of this repository (the owner's decision of 29 December 2026). A pull request
-# from a fork gets no exemption, whatever its commits' author says.
-# A workflow of its own, so that editing the text runs this alone (seconds), not the whole of ci.yml. Drafts too: it costs nothing.
-# The text is a stranger's: it reaches the shell only as an environment variable, never in ${{ }} inside run.
+# so the sign-offs of the branch's commits don't reach main; the squash's message does, and it is written when merging (the
+# repository offers the pull request's text, squash_merge_commit_message PR_BODY). So the check passes when the text holds a
+# line of its own `Signed-off-by: Name <email>`, as a reader sees it, and whoever merges keeps that line in the squash's message;
+# else, as before, when every commit carries one, merges excepted, which git writes itself, and the commits of the maintainers'
+# coding agents (author noreply@anthropic.com) only on a branch of this repository (the owner's decision of 29 December 2026). A
+# pull request from a fork gets no exemption, whatever its commits' author says.
+# A workflow of its own, so that editing the text runs this alone (seconds), not the whole of ci.yml. Drafts too: it costs
+# nothing. The job `dco` is a required check of main's ruleset, beside lint: without that it would block nothing.
+# The text is a stranger's: jq reads it from the event's file, and it never stands in ${{ }} inside run.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
@@ -27,14 +28,34 @@ jobs:
           BASE: "${{ github.event.pull_request.base.sha }}"
           HEAD: "${{ github.event.pull_request.head.sha }}"
           SAME_REPO: "${{ github.event.pull_request.head.repo.full_name == github.repository }}"
-          BODY: "${{ github.event.pull_request.body }}"
         run: |
-          # The text first: what the squash puts on main. Lines inside a fenced code block don't count, nor a quote or an
-          # indented line, since those don't start with the trailer.
-          signed=$(printf '%s\n' "$BODY" | tr -d '\r' | awk '/^ *(```|~~~)/ { fence = !fence; next }
-            !fence && /^Signed-off-by: [^<>]+ <[^<>@ ]+@[^<>@ ]+>[ \t]*$/' || true)
+          # The text first, read from the event's file: no limit of the environment's size, and the shell never sees it as
+          # code. A line counts only as a reader sees it: not in a fenced code block (opened by three or more ` or ~ after at
+          # most three spaces, closed by the same character at least as often), not touched by an HTML comment, which a
+          # reader doesn't see, and not in a quote or indented, since those don't start with the trailer.
+          signed=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" | tr -d '\r' | awk '
+            {
+              line = $0; seen = $0; touched = incom
+              while (1) {
+                if (incom) { i = index(seen, "-->"); if (!i) { seen = ""; break }; seen = substr(seen, i + 3); incom = 0; continue }
+                i = index(seen, "<!--"); if (!i) break
+                touched = 1; seen = substr(seen, i + 4); incom = 1
+              }
+              if (fch == "" && match(line, /^ ? ? ?(```+|~~~+)/)) {
+                run = substr(line, RSTART, RLENGTH); sub(/^ */, "", run)
+                fch = substr(run, 1, 1); flen = length(run); next
+              }
+              if (fch != "") {
+                if (match(line, /^ ? ? ?(```+|~~~+)[ \t]*$/)) {
+                  run = substr(line, RSTART, RLENGTH); sub(/^ */, "", run); sub(/[ \t]*$/, "", run)
+                  if (substr(run, 1, 1) == fch && length(run) >= flen) fch = ""
+                }
+                next
+              }
+              if (!touched && line ~ /^Signed-off-by: [^<>]+ <[^<>@ ]+@[^<>@ ]+>[ \t]*$/) print line
+            }')
           if [ -n "$signed" ]; then
-            printf 'the text of the pull request, the message of its squash, signs off:\n%s\n' "$signed"
+            printf 'the text of the pull request, for the message of its squash, signs off:\n%s\n' "$signed"
             exit 0
           fi
           echo "the text of the pull request has no Signed-off-by: line; asking each commit"
