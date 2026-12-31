@@ -349,22 +349,6 @@ This is within one tenant. With `--multi` another tenant isn't held up: beside o
 together wanted more than the host may give (`--memory-reserve-mib 8000` of 16 GB), a session of a third took at most 5.2 s in the rounds that were kept, and 1.6 to 1.9 s without them.
 If programs outside of snowglob take the host's memory, a session that needs more waits for a minute and is then ended, as documented.
 
-## A send to a full UNIX datagram socket goes on too early (open; found on 4b9fcea1)
-
-A socket connected to itself is full, a `send` waits, and one message is read: here the send goes on, on Linux it sleeps on. Nothing is lost or
-mixed up, as far as we saw. Found on 26 December 2026 by the random sequences on 4b9fcea1 (`SEED=57855656`, 3,000 of them), the same in three runs
-of three. As input for `tests/native/sockets/seq.c`, one call a line, `#1` before and `.` behind them:
-`sock 1 1 2 1`, `bind 1 7 1`, `connect 1 10 1`, `fill 1 100`, `bg send 1 0 100 0`, `recv 1 3 0 8192 -1`, `join`. Linux says `asleep` to the last one,
-we `back: 100`.
-
-## A connect that waits on a listener sleeps on when the listener's queue is made longer (open)
-
-A listening UNIX stream socket with room for no more connects to its own name and waits, as the queue is full; then another thread calls `listen` with a longer
-queue. On Linux the `connect` wakes and says `EINVAL` (a listening socket can't connect), here it sleeps on. Only seen with a socket that connects to itself; whether
-another socket that waits for room is woken by a longer queue isn't tried. Found on 28 December 2026 by the random sequences on 4f06e374 (`SEED=171866606`, 3,000 of
-them), in three runs of three. As input for `tests/native/sockets/seq.c`: `sock 0 1 1 1`, `bind 0 6 0`, `listen 0 0`, `sock 1 1 1 1`, `connect 1 10 0`,
-`bg connect 0 10 0`, `listen 0 5`, `join`. Linux says `back: EINVAL` to the last one, we `asleep`.
-
 ## A socket whose connect was refused says it has a port, once under load (open; not reproduced on main e6eaa011)
 
 `getsockname` of a TCP socket that was never bound, after a `connect` that was refused and a `listen` that failed: Linux says `0.0.0.0:0`, we said
