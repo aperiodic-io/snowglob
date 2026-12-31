@@ -79,6 +79,51 @@ fn what_the_book_notices() {
     drop(f);
     assert!(stops(|| enter(1, 7)), "(a) at the entry");
     gone(1);
+    // 4 has a page of a file and doesn't run. Its frame is given back, 5 of another machine is given it to write, runs, and stops; the
+    // frame is given back again and comes to the page of 4 once more, which our kernel keeps (`kept`). 4 then runs: right, it never ran
+    // while 5 had the frame, and finds its page. 5 has kept a frame given back since, and may not run.
+    let f = Frame::zeroed();
+    let at = f.index();
+    run(4, &[map(5, &f, false)]);
+    enter(4, 7);
+    leave(4);
+    drop(f);
+    let g = Frame::zeroed();
+    assert_eq!(g.index(), at, "the same place, or this shows nothing");
+    run(5, &[map(9, &g, true)]);
+    enter(5, 8);
+    leave(5);
+    drop(g);
+    let h = Frame::zeroed();
+    assert_eq!(h.index(), at, "the same place, or this shows nothing");
+    kept(4, 5, at);
+    assert!(!stops(|| enter(4, 7)), "(b) for a page kept after another machine wrote the frame while this one didn't run");
+    leave(4);
+    assert!(stops(|| enter(5, 8)), "(a) for the one whose frame was given back");
+    leave(5);
+    gone(4);
+    gone(5);
+    drop(h);
+    // Planted: our kernel keeps a page of 4 (`kept`) at a frame that 5 of another machine now holds to write, has written, and still maps:
+    // the frame was given back from 4 and given to 5, and 5 never gave it back. 4 then runs and reads what 5 wrote. The book names it at
+    // 4's entry, whether or not 5 ever runs again.
+    let f = Frame::zeroed();
+    let at = f.index();
+    run(4, &[map(5, &f, false)]);
+    enter(4, 7);
+    leave(4);
+    drop(f);
+    let g = Frame::zeroed();
+    assert_eq!(g.index(), at, "the same place, or this shows nothing");
+    run(5, &[map(9, &g, true)]);
+    enter(5, 8);
+    leave(5);
+    kept(4, 5, at);
+    assert!(stops(|| enter(4, 7)), "(b) for a page kept at a frame that another machine still maps to write and wrote");
+    leave(4);
+    gone(4);
+    gone(5);
+    drop(g);
     // Mapped before the contents have come, and after.
     struct Disk;
     impl snowglob_flake::cold::Source for Disk {
