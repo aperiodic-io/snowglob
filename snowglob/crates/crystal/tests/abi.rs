@@ -657,6 +657,38 @@ fn a_private_page_copied_before_a_cut_is_bus_after_store() {
     out.extend(text(m.events()));
     assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "trunc_cow after {saved} saves");
 }
+/// A cut takes the copies past the new end from every address space that maps the file privately: a thread and a process that
+/// run meanwhile, a file of two names also mapped shared, ends within a page, mappings at an offset or moved, a long run.
+#[test]
+fn a_cut_takes_the_copies_from_every_mapping() {
+    against_linux("trunc_more")
+}
+/// A clone of the machine made before a cut keeps its copies when the original cuts (rule 2), and cuts by itself as well.
+#[test]
+fn a_clone_keeps_its_copies_when_the_original_cuts() {
+    let Some(bin) = build("trunc_clone") else { return };
+    let (mut cpu, mut m, mut out) = (cpus(), machine(&bin), Vec::new());
+    m.spawn(spawn(&["/t"])).unwrap();
+    // Until it sleeps after its copies are made.
+    loop {
+        let r = cpu.run(&mut m, 1_000_000, &AtomicBool::new(false));
+        out.extend(text(m.events()));
+        if out.ends_with(b"ready\n") && matches!(r, Run::Idle { .. }) {
+            break;
+        }
+    }
+    let mut c = snowglob_flake::at_rest(|| m.clone());
+    let mut rest = |m: &mut Machine| {
+        let mut o = Vec::new();
+        while !m.processes().is_empty() {
+            o.extend(run_for(&mut cpu, m, 100_000_000));
+        }
+        String::from_utf8_lossy(&o).into_owned()
+    };
+    let want = "before: A B C D\nafter: bus\nregrow: 0 0 A\n";
+    assert_eq!(rest(&mut m), want, "the original");
+    assert_eq!(rest(&mut c), want, "the clone");
+}
 /// `fallocate` keeps to `RLIMIT_FSIZE`, and blocks past the end can be given back.
 #[test]
 fn fallocate_keeps_to_the_limit_and_gives_back() {
