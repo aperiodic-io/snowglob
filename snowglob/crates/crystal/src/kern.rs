@@ -218,6 +218,7 @@ pub struct Machine {
     pub(crate) shms: Table<Shm>,
     pub(crate) sems: Table<crate::sysv::SemSet>,
     pub(crate) msgqs: Weighed<crate::sysv::MsgQ>,
+    pub(crate) posix_msgqs: Weighed<PosixMsgQ>,
     pub(crate) locks: Arc<Vec<Lock>>,
     /// Files of `memfd_create` and their seals, in order; see `seal`.
     pub(crate) seals: Arc<Vec<(Ino, u8)>>,
@@ -631,6 +632,7 @@ impl Machine {
                 FileKind::Timer(t) => drop(self.timerfds.remove(t)),
                 FileKind::Tty(t) => self.drop_tty(t, false),
                 FileKind::Ptm(t) => self.drop_tty(t, true),
+                FileKind::PosixMsgQ(q) => self.drop_posix_msgq(q),
                 _ => {}
             }
             if f.ino != 0 {
@@ -666,6 +668,14 @@ impl Machine {
             self.wake(Chan::PipeR(id));
         }
     }
+    /// A descriptor of a POSIX message queue is gone: the queue itself goes when it was unlinked and nobody holds it.
+    pub fn drop_posix_msgq(&mut self, id: u32) {
+        let Some(q) = self.posix_msgqs.get_mut(id) else { return };
+        q.refs = q.refs.saturating_sub(1);
+        if q.refs == 0 && q.unlinked {
+            self.mq_remove(id);
+        }
+    }
     /// Buffer size for new pipes and sockets. Shrinks when a guest makes very many.
     pub fn buf_cap(&self) -> usize {
         if self.pipes.len() + self.socks.len() < 512 {
@@ -697,6 +707,7 @@ impl Machine {
     }
     /// Whoever closes a file loses the locks that its process has on it.
     fn unlock_fd(&mut self, pid: Pid, file: u32) {
+        self.mq_flush(pid, file);
         let ino = self.files.get(file).map_or(0, |f| f.ino);
         if ino != 0 && self.locks.iter().any(|l| l.ino == ino && l.owner == LockOwner::Proc(pid)) {
             Arc::make_mut(&mut self.locks).retain(|l| !(l.ino == ino && l.owner == LockOwner::Proc(pid)));
@@ -1421,6 +1432,9 @@ impl K<'_> {
             Chan::Sem(i) => (14, i),
             Chan::MsgR(i) => (15, i),
             Chan::MsgW(i) => (16, i),
+            Chan::MqR(i) => (17, i),
+            Chan::MqW(i) => (18, i),
+            Chan::MqRecv(i) => (19, i),
         });
         self.chans.dedup();
         let held = wait_bytes(self.m.waiters.capacity());
@@ -1893,6 +1907,8 @@ mod plain_collections {
         ("Sock.opts", "weighed with its queue (queues.rs)"),
         ("Sock.errs", "weighed with its queue (queues.rs)"),
         ("MsgQ.msgs", "weighed with its queue (queues.rs)"),
+        ("PosixMsgQ.name", "at most 255 bytes, weighed with its queue (queues.rs)"),
+        ("PosixMsgQ.msgs", "weighed with its queue (queues.rs)"),
         ("Msg.data", "weighed with its queue (queues.rs)"),
         ("Msg.files", "weighed with its queue (queues.rs)"),
         ("Trouble.data", "weighed with its queue (queues.rs)"),

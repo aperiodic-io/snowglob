@@ -24,7 +24,6 @@ an `epoll` set in a set in a set was refused with `ELOOP` one level before Linux
 * **Refused with `ENOSYS`:**
   * `clone3`: glibc falls back to `clone`, but the 11 `CloneTest.Clone3*` cases of `gvisor-abi` `fork` and kselftest's `pidfd_wait` call it
     directly.
-  * The POSIX message queues (`mq_open`): open-posix `fork_19-1`.
 * **Refused otherwise:**
   * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`.
   * `chdir` into `/proc/self/fd/N/..` or `/proc/self/fd/N/../..`, where `N` is a deleted directory whose parent was deleted
@@ -39,6 +38,15 @@ an `epoll` set in a set in a set was refused with `ELOOP` one level before Linux
   * **A private page copied before its file was cut** stays readable, where Linux sends `SIGBUS`: `MMapDeathTest.TruncateAfterCOWBreak`.
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
+
+## POSIX message queues: what is left out (31 December 2026, open)
+
+* `mq_notify` with `SIGEV_THREAD`, which glibc builds on a netlink socket, gets `EINVAL`. `SIGEV_SIGNAL` and `SIGEV_NONE` work.
+* There is no `mqueue` file system to mount (`/dev/mqueue`) and no `/proc/sys/fs/mqueue`: the limits are Linux's defaults.
+* A namespace has at most 256 queues also for a process with `CAP_SYS_RESOURCE`, which Linux lets have more.
+* `RLIMIT_MSGQUEUE` is counted for each real user, not also for the users that made its user namespace.
+* Messages take of the quarter of the machine that all queues share, 640 bytes each and their data: `mq_send` gets `ENOMEM` there, also
+  where the queue has room.
 
 ## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
 
