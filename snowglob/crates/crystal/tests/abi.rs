@@ -1645,7 +1645,11 @@ fn sender_wakes() {
 }
 #[test]
 fn room_in_a_queue_wakes_other_senders() {
-    against_linux("queue_room")
+    // `net.unix.max_dgram_qlen` is 10 in the kernel and here, but systemd sets 512 (GitHub's runners): there 11 messages fill nothing.
+    let room = |how: &str, end: &str, after: &str| format!("{how}: queued 11, before {end}, after one read {after} 0");
+    let new_old = [("sendto", "1 back"), ("poll", "1 back"), ("epoll", "1 asleep")]
+        .map(|(how, end)| (room(how, end, "asleep"), room(how, "0 asleep", "back")));
+    against_linux_but("queue_room", &new_old.each_ref().map(|(new, old)| (new.as_str(), old.as_str())))
 }
 #[test]
 fn maps_text() {
