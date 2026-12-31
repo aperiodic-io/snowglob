@@ -1561,6 +1561,7 @@ impl K<'_> {
             11 => Ok(f.sig as u64),
             15 => {
                 let b: [u8; 8] = self.get_n(arg)?;
+                eprintln!("DEBUG fcntl cmd=15 arg={arg:#x} raw_bytes={:02x?}", b);
                 let kind = i32::from_le_bytes(b[0..4].try_into().unwrap());
                 let pid = i32::from_le_bytes(b[4..8].try_into().unwrap());
                 if kind != F_OWNER_TID && kind != F_OWNER_PID && kind != F_OWNER_PGRP {
@@ -1588,7 +1589,6 @@ impl K<'_> {
             }
             16 => {
                 let o = f.owner;
-                eprintln!("DEBUG fcntl cmd=16 read kind={} pid={}", o.kind, o.pid);
                 if o.kind != F_OWNER_TID && o.kind != F_OWNER_PID && o.kind != F_OWNER_PGRP {
                     return Err(Errno::EINVAL);
                 }
@@ -1596,6 +1596,7 @@ impl K<'_> {
                 let mut b = [0u8; 8];
                 b[0..4].copy_from_slice(&o.kind.to_le_bytes());
                 b[4..8].copy_from_slice(&pid.to_le_bytes());
+                eprintln!("DEBUG fcntl cmd=16 arg={arg:#x} kind={} pid={} bytes={:02x?}", o.kind, pid, b);
                 self.put(arg, &b)?;
                 Ok(0)
             }
