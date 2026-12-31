@@ -1661,6 +1661,23 @@ fn maps_are_shown_to_who_may_look() {
 fn upstream_suites_differences_are_gone() {
     against_linux("abi_upstream")
 }
+/// Issue #168: epoll nesting one level early, chdir into /proc/self/fd of a deleted directory, getdents into a short buffer.
+#[test]
+fn issue168_differences() {
+    against_linux("issue168")
+}
+/// Issue #168: `/proc/sys/fs/nr_open` is writable by the root of the machine, as on Linux; a user gets EACCES on both.
+/// Runs in the machine alone, as root there: the host's own setting is not touched.
+#[test]
+fn issue168_nr_open_is_writable() {
+    let Some(bin) = build("issue168_nr_open") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let status = vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    assert_eq!(status, 0, "{out}");
+    assert!(out.contains("nr_open write: ok"), "{out}");
+    assert!(out.contains("nr_open reads: 4096"), "{out}");
+}
 /// SO_SNDBUF says what is given, not what was asked: a stream takes at least half of it before EAGAIN (Linux doubles a size that is set,
 /// for its overhead), before and after a larger one is asked for. A larger one than ours isn't given (tests/upstream: gVisor's
 /// IncreasedSocketSendBufUnblocksWrites), and then it isn't told either.

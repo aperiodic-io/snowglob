@@ -226,6 +226,8 @@ pub struct Machine {
     pub(crate) clocks: crate::queue::Clocks,
     /// The file of the page at `CLOCK_VA`, 0 while no process maps it. Not stored: a copy finds it in a process that maps it.
     pub(crate) clock_ino: Ino,
+    /// The most descriptors a process may have, as `/proc/sys/fs/nr_open` says. Not stored: a copy starts at the default.
+    pub(crate) nr_open: u32,
     /// Who asked for random bytes, if somebody wants to know; see `watch_random`. Not stored.
     /// The callers noted and the bytes they take, while the host watches.
     pub(crate) drawn: Option<(usize, Vec<crate::Drawn>)>,

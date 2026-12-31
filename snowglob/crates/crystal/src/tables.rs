@@ -28,7 +28,7 @@ pub(crate) fn fault(m: &Machine) -> Option<&'static str> {
         ("inotify watches and events fit together", |m| {
             m.eventfds.iter().all(|(_, e)| e.notes.as_ref().is_none_or(|n| n.sound() && e.count == n.queued() as u64))
         }),
-        ("epoll sets hold open files, each once under a number, and are nested once", epolls),
+        ("epoll sets hold open files, each once under a number, and nest at most four deep", epolls),
         ("threads wait for their turn once, and nobody is forgotten", turns),
         ("threads of a process are listed once", |m| m.procs.iter().all(|(_, p)| once(p.threads.iter()))),
         ("descriptors below the hint are in use", |m| {
@@ -81,11 +81,19 @@ pub(crate) fn due(m: &Machine) -> bool {
 
 fn epolls(m: &Machine) -> bool {
     let inner = |f: u32| m.files.get(f).and_then(|f| if let FileKind::Epoll(e) = f.kind { Some(e) } else { None });
-    let nests = |v: &[EpItem]| v.iter().any(|i| inner(i.file).is_some());
+    // Edges in the longest chain of sets in sets starting from `start`; the chains stay short (at most four edges
+    // including the one from the set that holds `start`, so three from `start` itself).
+    fn down(m: &Machine, inner: &impl Fn(u32) -> Option<u32>, start: u32, depth: u32) -> Option<u32> {
+        if depth >= 4 {
+            return None;
+        }
+        let v = m.epolls.get(start)?;
+        v.iter().filter_map(|i| inner(i.file)).try_fold(0u32, |max, next| down(m, inner, next, depth + 1).map(|d| max.max(1 + d)))
+    }
     m.epolls.iter().all(|(_, v)| {
         once(v.iter().map(|i| (i.fd, i.file)))
             && v.iter().all(|i| m.files.get(i.file).is_some())
-            && v.iter().filter_map(|i| inner(i.file)).all(|e| m.epolls.get(e).is_some_and(|v| !nests(v)))
+            && v.iter().filter_map(|i| inner(i.file)).all(|e| down(m, &inner, e, 0).is_some())
     })
 }
 
