@@ -233,13 +233,6 @@ Found by the full run on 3bb25e84 and read on main; neither is in `check.sh full
   says WRONG, "the code to change is there 0 times": that damage is not planted, so whether a test notices it is not known. The other 12 are ok.
   Reproduce: `scripts/noise.py --plant`.
 
-A test of the real images fails here as well, on main 8667aff7 and on 797ff74e alike, in 3.4 s:
-`no_name_and_no_address_leads_to_this_host` (crates/base-server/tests/real.rs) waits for the template `default`, which says `failed`:
-"network error: registry-1.docker.io: io: failed to lookup address information". The host itself finds that name (`getent hosts`);
-the test starts a name server of its own, as root, and the server it starts then can't reach the registry to pull `python:3.12-alpine`.
-Not yet known whether it is the test's setup or the server: the test has not been seen to pass on this host. The other 46 of real.rs pass.
-Reproduce: `SNOWGLOB_REAL_DATA=DIR cargo test --release -p snowglob-base-server --test real -- --exact --ignored no_name_and_no_address_leads_to_this_host`, as root.
-
 Three more steps of `check.sh full` failed on another host (4 CPUs, 15 GB), the same way on main 8667aff7 and on
 797ff74e, each run alone on both:
 * `planted`: `verify/edges/plant_tree.py` looks for `reached(&c, read_end(dir), last.mark)`, which `storage` (crates/storage/src/tree.rs) no longer has; it reads
@@ -451,7 +444,6 @@ could not find `examples/fakeserve` and the other programs they start. With the 
 | Where | What | Seen |
 |---|---|---|
 | fork, `crates/base-server` | A fork after a command takes about 510 ms with a 1.6 GB Debian image (33,000 files), 19 ms with Alpine. Branching into two took 88 to 130 ms on an older server, now 440 to 570. Investigated (issue #174): the fork path stores a fork-point template through `Template::store`, which encodes the snapshot's VM against the base template's VM (`Fs::encode_pages` and `Mm::enc` both take the base and write only what differs). The tree store's `fork_point` keeps a second guard in its own `Sink`; the files store relies on the VM's delta encoding alone. Only the code was read: not run, as the project could not be built there. The cause with numbers is still not stated. | commit 24d0464 |
-| `crates/base-server` | After a restart, deleted sessions are reported as "failed: its template is missing", more each time. No live session was lost, also not after `kill -9` | commit 24d0464 |
 | `crates/crystal` | `linkat` of an `O_TMPFILE` file through `/proc/self/fd` fails, which apk 3 needs | runtime study |
 | `crates/crystal` | `python3 -m http.server` aborts in `getaddrinfo` (V4MAPPED); unapplied patch in `runtimes/kernel-fixes.patch` | runtime study |
 | files written by an agent | Python runs the **old** code if a `.py` file changes to another text of the same length within one second (27 of 30 tries, natively too): `.pyc` files are checked by whole seconds and size. Fast edits hit this; `write_file` could delete the matching `.pyc` | worker "agent" |
