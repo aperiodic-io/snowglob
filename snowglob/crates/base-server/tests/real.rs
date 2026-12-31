@@ -1724,6 +1724,47 @@ fn one_that_cannot_come_back_holds_up_nobody() {
     });
 }
 
+/// One large session that never ends must not starve the others of its key. Under `--tenant-mib`, those that wait
+/// for memory take turns: the one woken least recently goes on, not the oldest. Before, the oldest went on always,
+/// and the others waited as long as its command may run (issue #177): measured with `--tenant-mib 700`, one session
+/// writing to 512 MiB, the others writing 90 MB each, the first was ready after 16 s with a limit of 15 s, after 41 s
+/// with 40 s. Now the neighbours finish while the large one holds its memory.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn a_large_session_does_not_starve_its_neighbours() {
+    let Some(dir) = data("starve") else { return };
+    let (key, port) = (key(&dir), port());
+    let s = serve_with(&dir, port, &key, &["--tenant-mib", "700", "--memory-mib", "1024", "--durability", "off"]);
+    let run = |n: &str, cmd: &str, timeout_ms: u64| {
+        s.call(
+            "POST",
+            &format!("/{n}/exec"),
+            snowglob_base_server::obj! {"command" => cmd, "timeout_ms" => timeout_ms, "create_if_missing" => true},
+        )
+        .1
+    };
+    // The large one: holds 512 MiB and keeps asking for more, so that it waits for memory again and again.
+    // Its command may run for 90 s; the neighbours must not wait that long.
+    let greedy = "python3 -c \"import os,time\nb=[os.urandom(1<<20) for _ in range(512)]\nprint('full',flush=True)\nwhile True: b.append(os.urandom(1<<20))\"";
+    std::thread::scope(|th| {
+        let large = th.spawn(|| run("large", greedy, 90_000));
+        // Wait until it holds its memory and is asking for more.
+        std::thread::sleep(Duration::from_secs(5));
+        // The neighbours: each writes 90 MB and is done.
+        let t = Instant::now();
+        let write = "head -c 90000000 /dev/zero > /work/f; wc -c < /work/f";
+        for i in 0..3 {
+            let j = run(&format!("n{i}"), write, 60_000);
+            assert_eq!(j.get("result").get("output").str(), Some("90000000\n"), "neighbour {i}: {j}");
+        }
+        let took = t.elapsed();
+        eprintln!("the neighbours took {took:?}");
+        s.call("DELETE", "/large", J::Null);
+        let _ = large.join();
+        assert!(took < Duration::from_secs(45), "the neighbours waited for the large session's time limit: {took:?}");
+    });
+}
+
 /// Copies are made of machines whose pages are on the disk, go their own way, are asked and deleted in any order, their parents too: each has what it
 /// wrote itself and what its parent had at that moment, in files and in the memory of a running program. There is never room for all of them. The control
 /// takes pages from memory that a copy uses too.

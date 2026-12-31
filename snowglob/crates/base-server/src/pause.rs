@@ -71,6 +71,8 @@ pub struct Seen {
     pub stays: bool,
     /// A copy of it is being stored. Until that is over nothing of it can go.
     pub copied: bool,
+    /// When it was last woken from `WAIT`, for a fair order among those that wait. 0: never.
+    pub woken: u64,
 }
 /// One that does nothing, the one unused for longest first.
 pub fn idle(all: &[Seen]) -> Option<usize> {
@@ -105,6 +107,14 @@ pub fn last(all: &[Seen]) -> Option<usize> {
     }
     let waits = || here().filter(|(_, s)| s.waits);
     waits().filter(|(_, s)| s.kib >= FEW).max_by_key(|(_, s)| s.born).or_else(|| waits().max_by_key(|(_, s)| s.kib)).map(|v| v.0)
+}
+/// Those that wait for memory, in the order they may go on: the one woken least recently first, then the oldest.
+/// A session that was woken and took memory again goes to the back, so that one large session does not starve the
+/// others of its key: under the old rule, the oldest, others waited as long as its command may run.
+pub fn wait_order(all: &[Seen]) -> Vec<usize> {
+    let mut waits: Vec<usize> = (0..all.len()).filter(|&i| all[i].waits).collect();
+    waits.sort_unstable_by_key(|&i| (all[i].woken, all[i].born));
+    waits
 }
 
 /// How many sessions of a template are remembered.
@@ -247,9 +257,9 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
         p.lined.store(cells.iter().filter(|c| c.lined()).count(), Relaxed);
         let mut none = level.none();
         if !none {
-            // Who was going on already comes first, the oldest before the others. One at a time: it may take all there is.
-            let mut waits: Vec<usize> = (0..all.len()).filter(|&i| all[i].waits && !slow(&cells[i])).collect();
-            waits.sort_unstable_by_key(|&i| all[i].born);
+            // Who was going on already comes first: the one woken least recently before the others, then the oldest.
+            // One at a time: it may take all there is.
+            let waits: Vec<usize> = wait_order(&all).into_iter().filter(|&i| !slow(&cells[i])).collect();
             if let Some(&i) = waits.iter().find(|&&i| hub.blamed(cells[i].number).is_none()) {
                 stuck = None;
                 fetch(hub, &cells[i], GO);
@@ -468,7 +478,7 @@ fn disk_room(hub: &Hub, dir: &Path) -> std::io::Result<u64> {
 mod tests {
     use super::*;
     fn m(born: u64, kib: u64, busy: bool, held: bool) -> Seen {
-        Seen { born: (born, 0), used: born, kib, busy, held, waits: false, stays: false, copied: false }
+        Seen { born: (born, 0), used: born, kib, busy, held, waits: false, stays: false, copied: false, woken: 0 }
     }
     const BIG: u64 = 1 << 20;
     #[test]
@@ -505,5 +515,25 @@ mod tests {
         assert_eq!(last(&[m(1, 9, true, true), m(2, BIG, true, false)]), None);
         assert_eq!(last(&[m(3, BIG, false, true)]), None);
         assert_eq!(last(&[]), None);
+    }
+    /// Those that wait go on in the order they were woken last, not in the order they were born: one that was woken
+    /// and took memory again goes to the back, and a young one is not starved by an old one that never ends.
+    #[test]
+    fn those_that_wait_take_turns() {
+        let w = |born, woken| Seen { waits: true, woken, ..m(born, BIG, true, false) };
+        // Never woken goes first, however young; among those, the oldest.
+        assert_eq!(wait_order(&[w(1, 0), w(2, 0), w(3, 0)]), vec![0, 1, 2]);
+        // One that was woken longest ago goes before one woken just now, though it is younger.
+        assert_eq!(wait_order(&[w(1, 100), w(2, 50), w(3, 0)]), vec![2, 1, 0]);
+        // The old rule, born alone, would always take the first: the young one would starve.
+        let all = [w(1, 100), w(2, 50), w(3, 0)];
+        let mut born_only: Vec<usize> = (0..3).collect();
+        born_only.sort_unstable_by_key(|&i| all[i].born);
+        assert_eq!(born_only, vec![0, 1, 2], "the control: by birth alone, the oldest always wins");
+        assert_eq!(wait_order(&all), vec![2, 1, 0], "by last woken, the never-woken young one goes first");
+        // One that is not waiting is not in the list.
+        assert_eq!(wait_order(&[w(1, 0), m(2, BIG, true, false), w(3, 0)]), vec![0, 2]);
+        assert_eq!(wait_order(&[]), Vec::<usize>::new());
+        assert_eq!(wait_order(&[m(1, BIG, true, false)]), Vec::<usize>::new());
     }
 }

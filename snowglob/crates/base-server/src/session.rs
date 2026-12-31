@@ -594,6 +594,8 @@ pub struct Cell {
     wants: AtomicBool,
     /// What it has in a file.
     pub away_kib: AtomicU64,
+    /// When it was last woken from `pause::WAIT`, for a fair order among those that wait. 0: never.
+    woken: AtomicU64,
 }
 
 /// The longest line that follows the end marker of an RPC: an exit code, a space and a working directory of at most PATH_MAX.
@@ -777,9 +779,13 @@ impl Cell {
             working: AtomicBool::new(false),
             wants: AtomicBool::new(false),
             away_kib: AtomicU64::new(0),
+            woken: AtomicU64::new(0),
         })
     }
     pub fn order(&self, o: u8) {
+        if o == pause::GO && self.hold.load(Acquire) == pause::WAIT {
+            self.woken.store(unix_ns(), Relaxed);
+        }
         self.hold.store(o, Release);
         self.stop.store(true, Relaxed);
     }
@@ -840,6 +846,7 @@ impl Cell {
             busy: busy && !self.lined(),
             held: hold == pause::HOLD,
             waits: hold == pause::WAIT,
+            woken: self.woken.load(Relaxed),
         }
     }
     pub fn expired(&self, busy: bool) -> bool {
