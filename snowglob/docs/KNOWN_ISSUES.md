@@ -18,7 +18,6 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
 `rangetypes` and `multirangetypes` of `postgres-regress` came from the setup (`random_page_cost`, see `tests/upstream/README.md`).
 
 * **Refused with `ENOSYS`:**
-  * `pidfd_getfd`: kselftest's `pidfd_getfd_test`.
   * The POSIX message queues (`mq_open`): open-posix `fork_19-1`.
 * **Refused otherwise:**
   * `clone3` with `set_tid` (a child with a chosen number): `EINVAL`.
@@ -34,15 +33,21 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
     `GetdentsTest/*.PartialBuffer`.
   * `/proc/sys/fs/nr_open` can't be written (`EROFS`): `RlimitTest.DupLimitedByNROpenSysctl`.
 * **A field or a signal differs:**
-  * **No atime moves on a read** (`read`, `mmap`), although the mounts say `relatime`: open-posix `mmap_13-1`.
-  * **`statx` gives no mount id**, and its mask says so: `StatTest.StatxMntId*`.
-  * **`fallocate` checks the room but doesn't reserve it**, so `st_blocks` counts only pages that were written:
-    `StatSparseTest.TmpfsSparseBlocks`, `StatSparseTest.MemfdGrowSealedFallocateNoBlocks`.
+  * **No atime moves on `mmap`, `sendfile`, `splice` or `copy_file_range`**, although the mounts say `relatime` (`read`
+    moves it): open-posix `mmap_13-1`.
   * **A send buffer larger than snowglob's own** isn't given (and `getsockopt` says so), so writes that it would let through still wait:
     the 12 `StreamUnixSocketPairTest.IncreasedSocketSendBufUnblocksWrites` cases of `socket_unix_stream`.
   * **A private page copied before its file was cut** stays readable, where Linux sends `SIGBUS`: `MMapDeathTest.TruncateAfterCOWBreak`.
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
+
+## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
+
+Found by review. A pidfd, and the folder `/proc/PID` itself, stay those of their process once it has been reaped. A file or folder below it
+that was opened before (`status`, `fd`), an `O_PATH` descriptor of it and a working directory in it are named by the number alone: once
+another process has it, they show that one, where Linux answers that the process is gone. What may be seen is checked against the new
+process. Reproduce: as `crates/crystal/tests/guest/pidfdreused.c`, with `/proc/PID/status` opened before the process ends and read after its
+number came again.
 
 ## A thread of several can't unshare `CLONE_FS` or `CLONE_FILES` (29 December 2026, main 0bf8889, open)
 
