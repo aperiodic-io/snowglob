@@ -18,12 +18,11 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
 `rangetypes` and `multirangetypes` of `postgres-regress` came from the setup (`random_page_cost`, see `tests/upstream/README.md`).
 
 * **Refused with `ENOSYS`:**
-  * `clone3`: glibc falls back to `clone`, but the 11 `CloneTest.Clone3*` cases of `gvisor-abi` `fork` and kselftest's `pidfd_wait` call it
-    directly.
   * `pidfd_getfd`: kselftest's `pidfd_getfd_test`.
   * The POSIX message queues (`mq_open`): open-posix `fork_19-1`.
 * **Refused otherwise:**
-  * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`.
+  * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`. Basic `CLONE_PARENT` works (test `clone3_and_clone_parent` in
+    `crates/crystal/tests/abi.rs`); what the upstream cases ask for beyond it is not yet identified.
   * An `epoll` set in a set in a set is refused with `ELOOP` one level before Linux would: `EpollTest.CycleOfThreeDisallowed`.
   * `chdir` into `/proc/self/fd/N` of a deleted directory gives `ENOENT`: `UnlinkTest.ChdirProcSelfFdParentDeleted`.
   * `getdents` into a buffer shorter than the count says gives `EFAULT`, where Linux returns the entries that fit:

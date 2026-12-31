@@ -1,6 +1,6 @@
 // Process and descriptor edges that supervisors, runners and sandboxes of their own use: pidfd, close_range, execveat of
 // an anonymous file, the parent's death, NOFILE, half-closed sockets, ppoll and select. One line each, compared with Linux.
-// clone3 isn't here: ours declines it on purpose (ENOSYS), and the C libraries go on with clone.
+// clone3 has its own test (clone3.c); the C libraries go on with clone here.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
