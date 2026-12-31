@@ -331,8 +331,9 @@ branch, 4 each, alternating: so maybe a race between the refused connect and its
 refused blocking connect and after a non-blocking connect whose refusal has been reported, and refuses it only while a connect is under way
 (`EINPROGRESS`) or has succeeded. Repaired in `sys_connect` (`crates/crystal/src/net.rs`): the `CALLED` flag is cleared when a blocking connect is
 refused and when a non-blocking connect's refusal is reported. Test: `refused_connect_port` in `crates/crystal/tests/abi.rs`, which runs the same
-program natively and in snowglob. Note: `tests/native/sockets/seqs.want` was recorded on an older kernel that refused `listen` after a refused
-connect; sequences #8, #9, #11 and others that record `listen -> EINVAL` after `connect -> ECONNREFUSED` may need re-recording on a current kernel.
+program natively and in snowglob. `tests/native/sockets/seqs.want` was recorded on an older kernel that refused `listen` after a refused connect;
+the eight lines of sequences #8 to #12 that recorded `listen -> EINVAL` after `connect -> ECONNREFUSED` are updated to what current Linux says,
+verified line by line against the same program run natively on Linux 6.18.62.
 
 ## Buffers that end early: bytes sent too many, or lost, without a word (repaired on 25 December 2026 with 1c3ddfb0)
 

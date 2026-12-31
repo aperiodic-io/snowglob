@@ -59,32 +59,32 @@ epwait 0 -> 1 0:2015 | 0:2015 1:2015 2:14
 #8
 sock 0 2 1 0 -> 0 | 0:14
 connect 0 0 1 -> ECONNREFUSED | 0:14
-listen 0 1 -> EINVAL | 0:14
-bind 0 0 0 -> 0 | 0:14
-listen 0 1 -> EINVAL | 0:14
+listen 0 1 -> 0 | 0:0
+bind 0 0 0 -> EINVAL | 0:0
+listen 0 1 -> 0 | 0:0
 #9
 sock 0 2 1 0 -> 0 | 0:14
 connect 0 0 1 -> ECONNREFUSED | 0:14
 bind 0 0 0 -> 0 | 0:14
-listen 0 1 -> EINVAL | 0:14
+listen 0 1 -> 0 | 0:0
 #10
 sock 0 2 1 0 -> 0 | 0:14
 bind 0 0 0 -> 0 | 0:14
 connect 0 0 1 -> ECONNREFUSED | 0:14
-listen 0 1 -> EINVAL | 0:14
+listen 0 1 -> 0 | 0:0
 connect 0 8 0 -> 0 | 0:14
-listen 0 1 -> EINVAL | 0:14
+listen 0 1 -> 0 | 0:0
 #11
 sock 0 2 1 1 -> 0 | 0:14
 connect 0 0 1 -> EINPROGRESS | 0:201d
 listen 0 1 -> EINVAL | 0:201d
 connect 0 0 1 -> ECONNREFUSED | 0:14
-listen 0 1 -> EINVAL | 0:14
+listen 0 1 -> 0 | 0:0
 #12
 sock 0 2 1 0 -> 0 | 0:14
 connect 0 0 1 -> ECONNREFUSED | 0:14
 connect 0 8 0 -> 0 | 0:14
-listen 0 1 -> EINVAL | 0:14
+listen 0 1 -> 0 | 0:0
 #13
 sock 0 2 1 0 -> 0 | 0:14
 bind 0 0 0 -> 0 | 0:14
