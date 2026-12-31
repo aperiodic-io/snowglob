@@ -352,7 +352,6 @@ machine and its disk aren't touched by this.
 
 * `O_ASYNC` and `F_SETSIG` are accepted and no signal ever comes (nginx asks for it and does not depend on it).
 * A socket buffer larger than the default is reported as set and gives the stream no more room.
-* A thread made with `CLONE_VFORK` as well does not make its maker wait.
 * `TCP_CORK` does not hold data back, and there is no `TIME_WAIT`: a port is free at once.
 
 Reproduce: not written down.
