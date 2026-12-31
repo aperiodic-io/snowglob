@@ -552,6 +552,11 @@ fn the_edges_tools_meet() {
 fn the_calls_supervisors_make() {
     against_linux("proccalls")
 }
+/// `pidfd_getfd`: a descriptor of another process duplicated into one's own, with the ptrace permission rules.
+#[test]
+fn pidfd_getfd_duplicates_a_descriptor() {
+    against_linux("pidfdgetfd")
+}
 /// The control of the test above: with a memfd's own descriptor counted as a writer (PK_MEMFDWRITER=1), as before, it can't run.
 #[test]
 #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]

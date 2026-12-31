@@ -334,6 +334,19 @@ impl K<'_> {
             k.m.kill_target(p as i32, a[1] as i32, Some(me))?;
             Ok(0)
         },
+        438 pidfd_getfd => {
+            if a[2] != 0 { return Err(Errno::EINVAL) }
+            let p = match k.file(a[0])?.1.kind { FileKind::Pidfd(p) => p, _ => return Err(Errno::EBADF) };
+            let file = {
+                let target = k.m.procs.get(p).filter(|p| p.exit.is_none()).ok_or(Errno::ESRCH)?;
+                // The same right as ptrace attach with the real ids (PTRACE_MODE_ATTACH_REALCREDS).
+                if !k.may_access(target, k.m.creds_of(target), true) { return Err(Errno::EPERM) }
+                target.fds.get(a[1] as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)?
+            };
+            k.m.files.get(file).ok_or(Errno::EBADF)?;
+            k.m.hold_file(file);
+            k.install(file, 0, false)
+        },
         // memory
         186 msgget => k.sys_msgget(a[0], a[1]),
         187 msgctl => k.sys_msgctl(a[0], a[1], a[2]),
