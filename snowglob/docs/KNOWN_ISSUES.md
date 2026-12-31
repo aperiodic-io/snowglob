@@ -67,15 +67,6 @@ working directory and root of its own with `unshare(CLONE_FS)`. Ours refuses any
 directory, root and umask, and the table of descriptors, are kept per process here; a repair gives a thread its own. Reproduce:
 `cargo test --release -p snowglob-crystal --test abi -- --ignored --exact a_thread_unshares_what_is_its_own` (`tests/guest/unshare_thread.c`).
 
-## No address can be added to a device, not even in a network of its own (29 December 2026, main 0bf8889, open)
-
-Found by running snowglob's tests in snowglob: `a_public_address_of_this_host_is_not_reached` (`crates/mold/src/http.rs`) puts 8.7.6.5 on
-`lo:0` in a network namespace of its own, as `ip addr add ... label lo:0` or `ifconfig lo:0` do. Here `SIOCSIFADDR` gives `ENODEV` for the
-label and `EPERM` for a device itself, and binding to such an address `EADDRNOTAVAIL`: a machine's devices are lo with 127.0.0.1 and eth0
-with its own address, fixed. Linux lets the owner of the network add addresses and labels. A repair is a part of the network model of
-its own, not small. Reproduce: `cargo test --release -p snowglob-crystal --test abi -- --ignored --exact an_address_of_its_own_on_lo`
-(`tests/guest/ifaddr.c`).
-
 ## snowglob doesn't run inside its own machine (29 December 2026, main 0bf8889, open)
 
 So the CI job `dogfood` runs only tests that start no machine and confine no process. `snowglob check` in a machine says what is missing,

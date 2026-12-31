@@ -2513,7 +2513,10 @@ fn tenants_have_their_own_rules() {
     });
     // SAFETY: a plain query.
     let user: &[&str] = if unsafe { libc::geteuid() } == 0 { &["--network-user", "54321"] } else { &[] };
-    let _s = serve_with(&root, port, &keys[0], &[&["--multi", "--network", rules.to_str().unwrap()], user].concat());
+    // The log goes into a file, so that a wrong first answer can be printed with it.
+    let mut server = Command::new(SNOWGLOB);
+    server.stderr(std::fs::File::create(root.join("err")).unwrap());
+    let _s = serve_by(server, &root, port, &keys[0], &[&["--multi", "--network", rules.to_str().unwrap()], user].concat());
     let get = |i: usize, name: &str| {
         let policy =
             format!(r#"{{"session_id":"s","network":{{"allow":[{{"host":"{name}.example.com","ports":[{out}],"plain":true}}]}}}}"#);
@@ -2537,11 +2540,22 @@ fn tenants_have_their_own_rules() {
         if st != 200 {
             return format!("{st} {}", String::from_utf8_lossy(&b));
         }
-        let code = format!("try: print(sys.say(sys.c('{name}.example.com'), 'I am {i}'))\nexcept OSError as e: print(type(e).__name__)");
+        let code = format!(
+            "import sys\ntry: print(sys.say(sys.c('{name}.example.com'), 'I am {i}'))\nexcept OSError as e: print(type(e).__name__)"
+        );
         let (_, b) = c.call("POST", "/v1/sessions/s/rpc", snowglob_base_server::obj! {"code" => code}.to_string().as_bytes()).unwrap();
         J::parse(&b).unwrap().get("result").get("output").str().unwrap_or("?").into()
     };
-    assert_eq!(get(0, "for-a"), "you said I am 0\n");
+    // The first answer was once PermissionError under load, and why isn't known (issue #77): if it is wrong again, show what there is.
+    let first = get(0, "for-a");
+    if first != "you said I am 0\n" {
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| format!("{p}: {e}"));
+        eprintln!("--- audit.jsonl of tenant a\n{}", read("network/a/audit.jsonl"));
+        eprintln!("--- the server's output\n{}\n--- the server's log\n{}", read("out"), read("err"));
+        let df = Command::new("df").arg("-h").arg(&root).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        eprintln!("--- free disk space\n{}", df.unwrap_or_else(|e| format!("df: {e}")));
+    }
+    assert_eq!(first, "you said I am 0\n");
     assert_eq!(get(1, "for-b"), "you said I am 1\n");
     // Neither has what the other may, and who has no rules has no network.
     for (i, name) in [(0, "for-b"), (1, "for-a"), (2, "for-a")] {

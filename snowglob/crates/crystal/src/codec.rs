@@ -274,6 +274,9 @@ fn sane(m: &Machine) -> bool {
             && (p.ppid == 0 || m.procs.get(p.ppid).is_some_and(|q| q.exit.is_none()))
             && spaces_ok(m, p)
     };
+    if !m.nets.iter().all(|(id, n)| n.sane(id)) {
+        return false;
+    }
     // No file is mapped executable here and shared writable there; see `alias_ok`.
     let (mut code, mut data) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
     for v in m.mms.iter().flat_map(|m| m.1.vmas()) {
@@ -1134,6 +1137,34 @@ mod tests {
             let t = block(m);
             m.waiters.extend([(Chan::PipeR(0), t), (Chan::PipeR(0), t)]);
         }));
+    }
+    /// A name longer than a device's would be copied past the end of an `ifreq`; the rest no kernel can have made either.
+    #[test]
+    fn addresses_that_no_kernel_gave_are_refused() {
+        use crate::nspace::NetNs;
+        let sane = |net: u32, addrs: &[(&str, [u8; 4])]| {
+            let addrs: Vec<_> = addrs.iter().map(|a| (a.0.as_bytes().into(), a.1)).collect();
+            NetNs { user: 0, serial: 1, up: true, given: !addrs.is_empty(), addrs }.sane(net)
+        };
+        let good: (&str, [u8; 4]) = ("lo:0123456789ab", [8, 7, 6, 5]);
+        assert!(sane(1, &[good, ("lo", [127, 0, 0, 1])]) && sane(0, &[]));
+        assert!(!sane(0, &[good]), "the first network's are fixed");
+        for bad in ["lo:0123456789abc", "eth0", "lo0", "lo:\0"] {
+            assert!(!sane(1, &[(bad, [8, 7, 6, 5])]), "{bad:?}");
+        }
+        for bad in [[0, 1, 2, 3], [0; 4], [224, 0, 0, 1], [255; 4]] {
+            assert!(!sane(1, &[("lo:0", bad)]), "{bad:?}");
+        }
+        assert!(!sane(1, &[good, ("lo:1", good.1)]), "one address twice");
+        let many: Vec<(String, [u8; 4])> = (0..65).map(|i| (format!("lo:{i}"), [8, 0, 0, i])).collect();
+        let many: Vec<(&str, [u8; 4])> = many.iter().map(|a| (a.0.as_str(), a.1)).collect();
+        assert!(sane(1, &many[..64]) && !sane(1, &many));
+    }
+    /// And the whole machine is asked, when it is read.
+    #[test]
+    fn a_stored_machine_with_such_an_address_is_refused() {
+        let lo = |a| move |m: &mut Machine| m.nets.get_mut(0).unwrap().addrs.push((b"lo:0".as_slice().into(), a));
+        assert!(!with(lo([8, 7, 6, 5])));
     }
     #[test]
     fn another_layout_is_refused() {
