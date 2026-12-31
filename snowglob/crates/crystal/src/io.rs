@@ -1536,6 +1536,7 @@ impl K<'_> {
                 } else {
                     FileOwner::default()
                 };
+                eprintln!("DEBUG cmd=8 v={v} owner.kind={} owner.pid={}", owner.kind, owner.pid);
                 if let Some(f) = self.m.files.get_mut(id) {
                     f.owner = owner;
                 }
@@ -1553,6 +1554,7 @@ impl K<'_> {
             }
             9 => {
                 let o = f.owner;
+                eprintln!("DEBUG fcntl cmd=9 kind={} pid={}", o.kind, o.pid);
                 let v = if o.kind == F_OWNER_PGRP { (self.vp(o.pid) as i64).wrapping_neg() } else { self.vp(o.pid) as i64 };
                 Ok(v as u64)
             }
@@ -1579,12 +1581,14 @@ impl K<'_> {
                     return Err(Errno::ESRCH);
                 }
                 if let Some(f) = self.m.files.get_mut(id) {
+                    eprintln!("DEBUG fcntl cmd=15 storing kind={kind} pid={real}");
                     f.owner = FileOwner { kind, pid: real };
                 }
                 Ok(0)
             }
             16 => {
                 let o = f.owner;
+                eprintln!("DEBUG fcntl cmd=16 read kind={} pid={}", o.kind, o.pid);
                 if o.kind != F_OWNER_TID && o.kind != F_OWNER_PID && o.kind != F_OWNER_PGRP {
                     return Err(Errno::EINVAL);
                 }
