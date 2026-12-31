@@ -846,18 +846,13 @@ impl Space<'_> {
         match self.fs.map_of(v.ino).and_then(|m| m.get(p)) {
             Some(f) => Some(f),
             None => {
-                if self.past_eof(v, va) {
+                if p << 12 >= self.fs.stat(v.ino).map_or(0, |s| s.size) {
                     self.note = Note::Bus;
                     return None;
                 }
                 Some(zero_page())
             }
         }
-    }
-    /// Whether the page of `va` lies beyond the end of its file, where Linux sends SIGBUS: also for a private page
-    /// copied before the file was cut, which stays in `mm.pages` while its file offset is past the new end.
-    fn past_eof(&self, v: &Vma, va: u64) -> bool {
-        v.ino != 0 && v.page_of(va) << 12 >= self.fs.stat(v.ino).map_or(0, |s| s.size)
     }
 }
 
@@ -883,13 +878,7 @@ impl Mmu for Space<'_> {
                 }
                 let r = self.mm.pages.write(idx, self.max_own);
                 let ptr = match self.there(r)? {
-                    Write::Moved(p) | Write::Own(p) => {
-                        if self.past_eof(&v, va) {
-                            self.note = Note::Bus;
-                            return None;
-                        }
-                        p
-                    }
+                    Write::Moved(p) | Write::Own(p) => p,
                     Write::Missing => {
                         let r = if v.ino == 0 { Ok(Frame::zeroed()) } else { self.file_page(&v, va)?.copy() };
                         let f = self.there(r)?;
@@ -913,10 +902,6 @@ impl Mmu for Space<'_> {
                     // Writable at once saves the next fault. The engine that translates code would have to forget more on `share`.
                     let r = self.mm.pages.read(idx, v.prot & WR != 0);
                     if let Some((p, writable)) = self.there(r)? {
-                        if self.past_eof(&v, va) {
-                            self.note = Note::Bus;
-                            return None;
-                        }
                         return Some(host(p, writable, &v));
                     }
                 }

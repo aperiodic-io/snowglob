@@ -1,7 +1,8 @@
 // A private page copied before its file was cut stays readable here, where Linux sends SIGBUS
 // (gVisor MMapDeathTest.TruncateAfterCOWBreak). Map private, write to a page (the copy), cut the
 // file below it, read or write the page: SIGBUS, also in a child after fork. A page within the new
-// end stays readable, and a page never copied was already refused. Compared with this host's Linux
+// end stays readable, and a page never copied was already refused. A copy wholly past the new end is gone for good, as on
+// Linux: when the file grows again, the page reads the file. Compared with this host's Linux
 // by `a_private_page_copied_before_a_cut_is_bus` (abi.rs).
 #include "t.h"
 static sigjmp_buf jb;
@@ -25,6 +26,38 @@ static void one(const char *what, off_t len, off_t at, off_t cut, int dowrite) {
         printf("%s: sig %d code %d addr %d\n", what, sig, code, addr == (long)(p + at));
     }
     assert(!munmap((void *)p, len) && !close(f));
+}
+// The file grows again after the cut: Linux threw the copy of a page wholly past the new end away, and the page reads the
+// file again (zeroes). The copy of the page that holds the new end stays, as does a copy before it; a copy in a child after
+// fork goes as well. Also for a page that was a hole in the file when it was copied.
+static void regrow(void) {
+    int f = memfd_create("g", 0);
+    assert(f >= 0 && !ftruncate(f, 4 * 4096) && pwrite(f, "abcdefgh", 8, 2 * 4096) == 8);
+    volatile char *p = mmap(0, 4 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, f, 0);
+    assert(p != MAP_FAILED);
+    p[100] = 'A', p[4096 + 5] = 'B', p[2 * 4096 + 1] = 'C', p[3 * 4096 + 2] = 'D';
+    assert(!ftruncate(f, 4096 + 10) && !ftruncate(f, 4 * 4096));
+    printf("regrow: %d %d %d %d %d\n", p[100], p[4096 + 5], p[2 * 4096 + 1], p[2 * 4096], p[3 * 4096 + 2]);
+    p[3 * 4096 + 2] = 'E';
+    int go[2], back[2];
+    assert(!pipe(go) && !pipe(back));
+    pid_t c = fork();
+    assert(c >= 0);
+    if (!c) {
+        char x;
+        assert(write(go[1], "r", 1) == 1 && read(back[0], &x, 1) == 1);
+        printf("regrow child: %d\n", p[3 * 4096 + 2]);
+        _exit(0);
+    }
+    char x;
+    assert(read(go[0], &x, 1) == 1);
+    assert(!ftruncate(f, 4096) && !ftruncate(f, 4 * 4096));
+    assert(write(back[1], "g", 1) == 1);
+    int st;
+    assert(waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    printf("regrow parent: %d\n", p[3 * 4096 + 2]);
+    assert(!munmap((void *)p, 4 * 4096) && !close(f));
+    close(go[0]), close(go[1]), close(back[0]), close(back[1]);
 }
 // The child copies a page, the parent cuts the file below it, the child reads the page.
 static void after_fork(void) {
@@ -69,6 +102,23 @@ int main(void) {
     // Copied page beyond the cut: SIGBUS on read and on write.
     one("copied read", 8192, 4096, 4096, 0);
     one("copied write", 8192, 4096, 4096, 1);
+    // Copied page beyond the cut, after its copied neighbour within the end was read: SIGBUS all the same.
+    {
+        int f = memfd_create("b", 0);
+        assert(f >= 0 && !ftruncate(f, 8192));
+        volatile char *p = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE, f, 0);
+        assert(p != MAP_FAILED);
+        p[0] = 'A', p[4096] = 'B';
+        assert(!ftruncate(f, 4096));
+        if (!sigsetjmp(jb, 1)) {
+            printf("neighbour: %d\n", p[0]);
+            (void)p[4096];
+            printf("copied after neighbour: no signal\n");
+        } else {
+            printf("copied after neighbour: sig %d code %d addr %d\n", sig, code, addr == (long)(p + 4096));
+        }
+        assert(!munmap((void *)p, 8192) && !close(f));
+    }
     // Copied page within the new end: no signal.
     one("copied within", 8192, 0, 4096, 0);
     // Never copied, beyond the cut: SIGBUS as before.
@@ -84,5 +134,6 @@ int main(void) {
     }
     assert(!munmap((void *)p, 8192) && !close(f));
     after_fork();
+    regrow();
     return 0;
 }

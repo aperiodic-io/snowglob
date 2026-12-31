@@ -633,7 +633,8 @@ fn a_mapping_sees_what_is_written_after_fallocate() {
 fn a_mapping_sees_what_is_written_after_a_cut() {
     against_linux("fallocate_cut")
 }
-/// A private page copied before its file was cut is beyond the new end: Linux sends SIGBUS for it, also in a child after fork.
+/// A private page copied before its file was cut is beyond the new end: Linux sends SIGBUS for it, also in a child after fork and
+/// after a neighbour within the end was read, and throws the copy away: when the file grows again, the page reads the file.
 #[test]
 fn a_private_page_copied_before_a_cut_is_bus() {
     against_linux("trunc_cow")
