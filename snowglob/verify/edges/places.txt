@@ -222,3 +222,5 @@ crystal/memsys.rs | 1 | only to have the page there; the word is not looked at
     self.peek(va2)?;
 flurry/guest.rs | 1 | proof a_piece_lies_in_its_page, and used once; the page is asked for writing in the same line
     let p = unsafe { Piece::new(page(self, va, Access::Write)?, va, data.len()) };
+flurry/guest.rs | 1 | proof a_piece_lies_in_its_page; the page is asked for writing in the same turn of the loop and the piece used once
+    let piece = unsafe { Piece::new(p, va, data.len()) };
