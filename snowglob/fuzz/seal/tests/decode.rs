@@ -9,6 +9,10 @@ use snowglob_seal::varint::{get, get32, put, take, unzigzag, zigzag};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
+#[path = "../../watch.rs"]
+mod watch;
+use watch::Watch;
+
 struct Rng(u64);
 impl Rng {
     fn below(&mut self, n: u64) -> u64 {
@@ -21,7 +25,8 @@ impl Rng {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
-        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 8
+        // Any width, so that small numbers, the top bits and the edges all come.
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> (self.0 >> 58)
     }
     fn byte(&mut self) -> u8 {
         self.below(256) as u8
@@ -38,6 +43,7 @@ fn varints_round_trip_and_refuse() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     let end_time = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("varints_round_trip_and_refuse");
     while Instant::now() < end_time {
         // Round-trip: a stored number comes back.
         let v = r.next();
@@ -62,6 +68,7 @@ fn varints_round_trip_and_refuse() {
         if let Some(t) = take(&mut inp2, want) {
             assert!(t.len() as u64 == want && t.len() <= b.len(), "take returned too much");
         }
+        watch.done();
         n += 1;
     }
     println!("varint: {n} rounds");
@@ -74,6 +81,7 @@ fn guest_ranges_do_not_crash() {
     let mut r = Rng(0xD1B5_4A32_D192_ED03);
     let end_time = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("guest_ranges_do_not_crash");
     while Instant::now() < end_time {
         let va = r.next();
         let len = r.next();
@@ -101,6 +109,7 @@ fn guest_ranges_do_not_crash() {
         // Aligned addresses and page-sized lengths, the common case.
         let aligned = va & !(PAGE - 1);
         let _ = range(aligned, len & 0xffff);
+        watch.done();
         n += 1;
     }
     println!("guest: {n} rounds");
@@ -113,6 +122,7 @@ fn places_do_not_crash() {
     let mut r = Rng(0x1234_5678_9ABC_DEF0);
     let end_time = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("places_do_not_crash");
     while Instant::now() < end_time {
         let shift = r.below(64) as u32;
         // `has_word` needs len a power of two of at least 8; smaller stops at the overflow check.
@@ -127,6 +137,7 @@ fn places_do_not_crash() {
         let (at, sz, len) = (r.next() as usize, r.next() as usize, r.next() as usize);
         let _ = inside(at, sz, len);
         let _ = inside(usize::MAX, usize::MAX, usize::MAX);
+        watch.done();
         n += 1;
     }
     println!("place: {n} rounds");
@@ -149,6 +160,7 @@ fn addresses_do_not_crash() {
         "169.254.169.254/32",
         "fd00:ec2::254/128",
     ];
+    let watch = Watch::new("addresses_do_not_crash");
     while Instant::now() < end_time {
         // CIDR parse: samples mutated and random strings.
         let s = if r.below(2) == 0 {
@@ -185,6 +197,7 @@ fn addresses_do_not_crash() {
         let _ = never(ip);
         let g = Guard::default();
         let _ = g.allows(ip, r.next() as u16, &[]);
+        watch.done();
         n += 1;
     }
     println!("addr: {n} rounds");
@@ -197,11 +210,13 @@ fn calls_do_not_crash() {
     let mut r = Rng(0x5EED_5EED_5EED_5EED);
     let end_time = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("calls_do_not_crash");
     while Instant::now() < end_time {
         let left = r.next();
         let all = r.next() as usize;
         let done = failed(left, all);
         assert!(done <= all, "failed returned {done} > {all}");
+        watch.done();
         n += 1;
     }
     println!("calls: {n} rounds");

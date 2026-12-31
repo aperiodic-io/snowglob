@@ -1,10 +1,14 @@
 //! `decompress.rs`: layer decompression chosen by magic bytes. Compressed samples from the crate's
-//! tests are mutated and read back: no panic, no hang, and a small input decompresses to a bounded
-//! output (read with a cap, as the caller in `lib.rs` does with its budget). `FUZZ_SECS` sets the
+//! tests are mutated and read back up to a cap, as the caller in `lib.rs` does with its budget: no
+//! panic, no hang. `FUZZ_SECS` sets the
 //! running time (default 10).
 use snowglob_mold::decompress::open;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
+
+#[path = "../../watch.rs"]
+mod watch;
+use watch::Watch;
 
 struct Rng(u64);
 impl Rng {
@@ -87,7 +91,7 @@ impl Read for Bits<'_> {
     }
 }
 
-/// Open `b` and read at most `MAX_OUT` bytes; no panic, no hang, bounded output.
+/// Open `b` and read at most `MAX_OUT` bytes; no panic, no hang.
 fn check(b: &[u8], most: usize) {
     let Ok(mut r) = open(Bits(b, most)) else { return };
     let mut total = 0u64;
@@ -112,6 +116,7 @@ fn compressed_survive_mutation() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("compressed_survive_mutation");
     while Instant::now() < end {
         let sample = &samples[r.below(samples.len() as u64) as usize];
         let b = damage(&mut r, sample);
@@ -121,6 +126,7 @@ fn compressed_survive_mutation() {
         for most in [1, 6, 4096, usize::MAX] {
             check(&b, most);
         }
+        watch.done();
         n += 1;
     }
     println!("decompress: {n} mutations");
@@ -133,12 +139,14 @@ fn random_bytes_do_not_crash() {
     let mut r = Rng(0x1234_5678_9ABC_DEF0);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("random_bytes_do_not_crash");
     while Instant::now() < end {
         let len = r.below(2048) as usize;
         let b: Vec<u8> = (0..len).map(|_| r.byte()).collect();
         for most in [1, 6, usize::MAX] {
             check(&b, most);
         }
+        watch.done();
         n += 1;
     }
     println!("decompress random: {n} inputs");

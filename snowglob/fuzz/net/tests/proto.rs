@@ -1,8 +1,13 @@
 //! `proto.rs`: the frames between the worker and the broker. Valid messages from the crate's tests are
-//! encoded, mutated, and parsed again: no panic, no hang, and what parses encodes back to the same bytes.
+//! encoded, mutated, and parsed again: no panic, no hang, and what parses encodes to bytes that parse
+//! to the same message.
 //! `FUZZ_SECS` sets the running time (default 10).
 use snowglob_net::proto::{Frames, Message, ToBroker, ToWorker, BODY_MAX};
 use std::time::{Duration, Instant};
+
+#[path = "../../watch.rs"]
+mod watch;
+use watch::Watch;
 
 struct Rng(u64);
 impl Rng {
@@ -96,10 +101,9 @@ fn damage(r: &mut Rng, good: &[u8]) -> Vec<u8> {
     b
 }
 
-/// Parse every frame in `b`; each that parses must encode without panic to bounded bytes that
-/// parse again. (An empty `Data` body encodes to no frame at all, so the round-trip is not
-/// exact for it; the check is that encoding and re-parsing never panic and stay bounded.)
-fn check<M: Message>(b: &[u8], step: usize) {
+/// Parse every frame in `b`; each that parses must encode to bounded bytes that parse to the same message.
+/// (An empty `Data` body encodes to no frame at all, so nothing is compared for it.)
+fn check<M: Message + PartialEq + std::fmt::Debug>(b: &[u8], step: usize) {
     let (mut f, mut at) = (Frames::default(), 0);
     while at < b.len() {
         let end = (at + step).min(b.len());
@@ -112,10 +116,11 @@ fn check<M: Message>(b: &[u8], step: usize) {
                     m.encode(&mut out);
                     // A frame is at most BODY_MAX + 13 bytes; the copy is bounded by that.
                     assert!(out.len() <= BODY_MAX + 13 + 8, "encoded frame too large: {}", out.len());
-                    // Re-parsing what was encoded must not panic.
+                    // What was encoded parses to the same message.
                     let (mut f2, mut count) = (Frames::default(), 0);
                     f2.push(&out);
-                    while let Ok(Some(_)) = f2.take::<M>() {
+                    while let Ok(Some(back)) = f2.take::<M>() {
+                        assert_eq!(back, m, "encode and parse changed it");
                         count += 1;
                         assert!(count <= 64, "encoding one message gave too many frames");
                     }
@@ -137,15 +142,17 @@ fn broker_frames_survive_mutation() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("broker_frames_survive_mutation");
     while Instant::now() < end {
         let b = damage(&mut r, &encoded);
-        // A small input must not cause a large allocation: cap the mutated size.
+        // Keep inputs small, so that many of them run.
         if b.len() > 64 << 10 {
             continue;
         }
         for step in [1, 7, usize::MAX] {
             check::<ToBroker>(&b, step);
         }
+        watch.done();
         n += 1;
     }
     println!("broker: {n} mutations");
@@ -162,6 +169,7 @@ fn worker_frames_survive_mutation() {
     let mut r = Rng(0xD1B5_4A32_D192_ED03);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("worker_frames_survive_mutation");
     while Instant::now() < end {
         let b = damage(&mut r, &encoded);
         if b.len() > 64 << 10 {
@@ -170,6 +178,7 @@ fn worker_frames_survive_mutation() {
         for step in [1, 7, usize::MAX] {
             check::<ToWorker>(&b, step);
         }
+        watch.done();
         n += 1;
     }
     println!("worker: {n} mutations");
@@ -182,6 +191,7 @@ fn random_bytes_are_refused_or_parsed() {
     let mut r = Rng(0x1234_5678_9ABC_DEF0);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("random_bytes_are_refused_or_parsed");
     while Instant::now() < end {
         let len = r.below(512) as usize;
         let b: Vec<u8> = (0..len).map(|_| r.byte()).collect();
@@ -189,6 +199,7 @@ fn random_bytes_are_refused_or_parsed() {
             check::<ToBroker>(&b, step);
             check::<ToWorker>(&b, step);
         }
+        watch.done();
         n += 1;
     }
     println!("random: {n} inputs");

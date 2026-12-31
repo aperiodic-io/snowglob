@@ -5,6 +5,10 @@
 use snowglob_base_edge::http::{first, unescape, whole, MAX_BODY};
 use std::time::{Duration, Instant};
 
+#[path = "../../watch.rs"]
+mod watch;
+use watch::Watch;
+
 struct Rng(u64);
 impl Rng {
     fn below(&mut self, n: u64) -> u64 {
@@ -36,6 +40,8 @@ const REQUESTS: &[&str] = &[
     "PUT /a HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\nhello",
     "HEAD /a HTTP/1.1\r\n\r\n",
     "GET /a=b&c=d HTTP/1.1\r\nAuthorization: yes\r\n\r\n",
+    // Signing in, the one chunked request whose body `whole` reads.
+    "POST /api/console/login HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
 ];
 
 const WORDS: &[&[u8]] = &[
@@ -111,6 +117,7 @@ fn requests_survive_mutation() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("requests_survive_mutation");
     while Instant::now() < end {
         let sample = REQUESTS[r.below(REQUESTS.len() as u64) as usize];
         let b = damage(&mut r, sample.as_bytes());
@@ -123,6 +130,7 @@ fn requests_survive_mutation() {
             let cut = r.below(b.len() as u64) as usize;
             check(&b[..cut]);
         }
+        watch.done();
         n += 1;
     }
     println!("edge http: {n} mutations");
@@ -135,10 +143,12 @@ fn random_bytes_do_not_crash() {
     let mut r = Rng(0x1234_5678_9ABC_DEF0);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("random_bytes_do_not_crash");
     while Instant::now() < end {
         let len = r.below(2048) as usize;
         let b: Vec<u8> = (0..len).map(|_| r.byte()).collect();
         check(&b);
+        watch.done();
         n += 1;
     }
     println!("edge http random: {n} inputs");
@@ -152,6 +162,7 @@ fn unescape_survives_mutation() {
     let mut r = Rng(0xD1B5_4A32_D192_ED03);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("unescape_survives_mutation");
     while Instant::now() < end {
         let sample = samples[r.below(samples.len() as u64) as usize];
         let b = damage(&mut r, sample.as_bytes());
@@ -161,15 +172,13 @@ fn unescape_survives_mutation() {
                 let _ = unescape(s, plus);
             }
         }
-        n += 1;
-    }
-    // Random bytes as Latin-1 (always valid UTF-8 when mapped to chars).
-    while Instant::now() < end {
+        // And a random ASCII string.
         let len = r.below(64) as usize;
         let s: String = (0..len).map(|_| (r.byte() % 128) as char).collect();
         for plus in [false, true] {
             let _ = unescape(&s, plus);
         }
+        watch.done();
         n += 1;
     }
     println!("unescape: {n} inputs");

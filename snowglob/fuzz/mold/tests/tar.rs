@@ -1,9 +1,13 @@
 //! `tar.rs`: the streaming tar reader for hostile input. Archives built like the crate's tests are
-//! mutated and read: no panic, no hang, content never exceeds what the header declares, and the
-//! bytes read stay bounded by the input. `FUZZ_SECS` sets the running time (default 10).
+//! mutated and read: no panic, no hang, an entry's content never exceeds the size it declares, and the
+//! content read stays bounded by the input. `FUZZ_SECS` sets the running time (default 10).
 use snowglob_mold::tar::Reader;
 use std::io::Read;
 use std::time::{Duration, Instant};
+
+#[path = "../../watch.rs"]
+mod watch;
+use watch::Watch;
 
 struct Rng(u64);
 impl Rng {
@@ -125,8 +129,8 @@ impl Read for Bits<'_> {
     }
 }
 
-/// Read every entry; content read must not exceed what the header declared, and the total
-/// must stay within the input size plus a bound for extension headers.
+/// Read every entry; its content must not exceed the size it declares, and the total must stay
+/// within the input size plus two blocks.
 fn check(b: &[u8], most: usize) {
     let mut r = Reader::new(Bits(b, most));
     let mut total_content = 0u64;
@@ -148,7 +152,7 @@ fn check(b: &[u8], most: usize) {
                         Ok(0) => break,
                         Ok(n) => {
                             total_content += n as u64;
-                            left = left.saturating_sub(n as u64);
+                            left = left.checked_sub(n as u64).expect("more content than the entry declares");
                             // Content read must not exceed the input size: the reader can only
                             // return bytes it was given.
                             assert!(total_content <= b.len() as u64 + 2 * 512, "read more than the input holds");
@@ -156,7 +160,6 @@ fn check(b: &[u8], most: usize) {
                         Err(_) => break,
                     }
                 }
-                let _ = left;
             }
         }
     }
@@ -168,8 +171,15 @@ fn archives_survive_mutation() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("archives_survive_mutation");
     while Instant::now() < end {
-        let b = damage(&mut r, &good);
+        let mut b = damage(&mut r, &good);
+        // Without this the checksum stops every damaged header before the decoder sees its fields.
+        if r.below(2) == 0 {
+            for h in b.chunks_exact_mut(512).filter(|h| h[257..262] == *b"ustar") {
+                seal(h);
+            }
+        }
         if b.len() > 256 << 10 {
             continue;
         }
@@ -181,6 +191,7 @@ fn archives_survive_mutation() {
             let cut = r.below(b.len() as u64) as usize;
             check(&b[..cut], 512);
         }
+        watch.done();
         n += 1;
     }
     println!("tar: {n} mutations");
@@ -193,12 +204,14 @@ fn random_bytes_do_not_crash() {
     let mut r = Rng(0x1234_5678_9ABC_DEF0);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("random_bytes_do_not_crash");
     while Instant::now() < end {
         let len = r.below(4096) as usize;
         let b: Vec<u8> = (0..len).map(|_| r.byte()).collect();
         for most in [1, 512, usize::MAX] {
             check(&b, most);
         }
+        watch.done();
         n += 1;
     }
     println!("tar random: {n} inputs");

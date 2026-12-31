@@ -5,6 +5,10 @@ use snowglob_net::fuzz_secret;
 use snowglob_net::http::{Request, Response};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[path = "../../watch.rs"]
+mod watch;
+use watch::Watch;
 use zeroize::Zeroizing;
 
 struct Rng(u64);
@@ -126,6 +130,7 @@ fn requests_survive_mutation() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("requests_survive_mutation");
     while Instant::now() < end {
         let sample = REQUESTS[r.below(REQUESTS.len() as u64) as usize];
         let b = damage(&mut r, sample.as_bytes());
@@ -135,6 +140,7 @@ fn requests_survive_mutation() {
         for step in [1, 7, 4096, usize::MAX] {
             check_request(&secret, &b, step);
         }
+        watch.done();
         n += 1;
     }
     println!("requests: {n} mutations");
@@ -147,6 +153,7 @@ fn responses_survive_mutation() {
     let mut r = Rng(0xD1B5_4A32_D192_ED03);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("responses_survive_mutation");
     while Instant::now() < end {
         let sample = RESPONSES[r.below(RESPONSES.len() as u64) as usize];
         let b = damage(&mut r, sample.as_bytes());
@@ -156,6 +163,7 @@ fn responses_survive_mutation() {
         for step in [1, 7, 4096, usize::MAX] {
             check_response(&secret, &b, step);
         }
+        watch.done();
         n += 1;
     }
     println!("responses: {n} mutations");
@@ -169,6 +177,7 @@ fn random_bytes_do_not_crash() {
     let mut r = Rng(0x1234_5678_9ABC_DEF0);
     let end = Instant::now() + limit();
     let mut n = 0u64;
+    let watch = Watch::new("random_bytes_do_not_crash");
     while Instant::now() < end {
         let len = r.below(1024) as usize;
         let b: Vec<u8> = (0..len).map(|_| r.byte()).collect();
@@ -176,6 +185,7 @@ fn random_bytes_do_not_crash() {
             check_request(&secret, &b, step);
             check_response(&secret, &b, step);
         }
+        watch.done();
         n += 1;
     }
     println!("random: {n} inputs");
