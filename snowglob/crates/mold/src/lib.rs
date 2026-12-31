@@ -14,7 +14,8 @@
 
 mod cache;
 mod config;
-mod decompress;
+#[doc(hidden)]
+pub mod decompress;
 mod error;
 pub mod helper;
 mod http;
