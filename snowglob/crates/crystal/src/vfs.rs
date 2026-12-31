@@ -862,10 +862,19 @@ impl K<'_> {
             return Err(Errno::EINVAL);
         }
         let (s, dev) = self.do_stat(dfd, path, flags)?;
+        // The mount id, for STATX_MNT_ID: the same resolution as `do_stat`, which keeps only the device.
+        // Shown as in `/proc/PID/mountinfo` and `fdinfo`: the internal id plus one, never zero.
+        let mnt_id = if flags & AT_EMPTY_PATH != 0 && (path == 0 || self.get_n::<1>(path)? == [0]) && dfd as i32 != AT_FDCWD {
+            let f = self.fd(dfd)?;
+            self.m.files.get(f).map_or(0, |f| f.m)
+        } else {
+            self.at_path(dfd, path, flags)?.m
+        };
+        let mnt_id = mnt_id.wrapping_add(1).max(1);
         let (uid, gid) = (self.vuid(s.uid), self.vgid(s.gid));
         let mut b = [0u8; 256];
         let mut w = |o: usize, d: &[u8]| b[o..o + d.len()].copy_from_slice(d);
-        w(0, &0x7ffu32.to_le_bytes());
+        w(0, &0x17ffu32.to_le_bytes());
         w(4, &4096u32.to_le_bytes());
         w(16, &s.nlink.to_le_bytes());
         w(20, &uid.to_le_bytes());
@@ -881,6 +890,7 @@ impl K<'_> {
         w(128, &((s.rdev >> 8) as u32).to_le_bytes());
         w(132, &((s.rdev & 0xff) as u32).to_le_bytes());
         w(140, &(dev as u32).to_le_bytes());
+        w(144, &(mnt_id as u64).to_le_bytes());
         self.put(out, &b)?;
         Ok(0)
     }
@@ -1337,15 +1347,25 @@ impl K<'_> {
             return Err(Errno::EPERM);
         }
         match mode {
-            // KEEP_SIZE only reserves space, which memory does not need. What there is not is not promised either.
-            1 if end.saturating_sub(size.max(off)) / 4096 > self.m.fs.room(ino) => return Err(Errno::ENOSPC),
-            1 => {}
+            // KEEP_SIZE reserves space without changing the size.
+            1 => {
+                let e = self.m.fs.epoch();
+                self.fsw().reserve(ino, off, len)?;
+                self.sync_tlb(e);
+                self.code_changed(ino);
+                self.m.note(ino, MODIFY);
+            }
             0 => {
+                // Reserve first: if the room does not suffice, nothing has changed.
+                let e = self.m.fs.epoch();
+                self.fsw().reserve(ino, off, len)?;
                 if end > size {
-                    if (end - size) / 4096 > self.m.fs.room(ino) {
-                        return Err(Errno::ENOSPC);
-                    }
-                    return self.truncate(ino, end);
+                    // `truncate` clears translations, notes the change and drops set-id bits.
+                    self.truncate(ino, end)?;
+                } else {
+                    self.sync_tlb(e);
+                    self.code_changed(ino);
+                    self.m.note(ino, MODIFY);
                 }
             }
             // PUNCH_HOLE | KEEP_SIZE, ZERO_RANGE

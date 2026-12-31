@@ -446,6 +446,13 @@ impl Fs {
         i.stat.ctime = now;
         Ok(())
     }
+    /// Set atime to now, as a read does under relatime; ctime stays, as on Linux.
+    pub fn touch_atime(&mut self, ino: Ino) -> Result<(), Errno> {
+        let now = self.now;
+        let i = self.inode_mut(ino).ok_or(Errno::ENOENT)?;
+        i.stat.atime = now;
+        Ok(())
+    }
 
     // ---- data; permissions are checked at open, by the caller ----
 
@@ -632,6 +639,41 @@ impl Fs {
             (i.mtime, i.ctime) = (now, now);
             Ok(moved)
         })
+    }
+
+    /// Reserve pages for a byte range, as `fallocate` does: pages that are not there are allocated
+    /// as zeroes, so `st_blocks` counts them. The size does not change. `ENOSPC` before anything
+    /// is allocated if the room does not suffice.
+    pub fn reserve(&mut self, ino: Ino, off: u64, len: u64) -> Result<(), Errno> {
+        let end = off.checked_add(len).filter(|&e| e <= MAX_SIZE).ok_or(Errno::EFBIG)?;
+        let first = off / PAGE;
+        let last = end.div_ceil(PAGE);
+        let missing = (first..last).filter(|&idx| !self.has_page(ino, idx)).count() as u64;
+        if missing > self.room(ino) {
+            return Err(Errno::ENOSPC);
+        }
+        let now = self.now;
+        let mut added = 0u64;
+        let mut unread = None;
+        let Some(i) = self.inode_mut(ino) else { return Err(Errno::ENOENT) };
+        let Body::File(m) = &mut i.body else { return Err(Errno::EINVAL) };
+        for idx in first..last {
+            if m.get(idx).is_none() {
+                match m.own_ptr(idx) {
+                    Ok(_) => added += 1,
+                    Err(e) => {
+                        unread = Some(e);
+                        break;
+                    }
+                }
+            }
+        }
+        if added > 0 {
+            i.stat.pages += added;
+            (i.stat.mtime, i.stat.ctime) = (now, now);
+        }
+        self.charge(ino, added, 0);
+        self.seen(unread.map_or(Ok(()), Err))
     }
     /// Run `f`, which reports which pages moved or vanished, and settle the accounts. After an error any may have moved.
     fn edit_pages(&mut self, ino: Ino, f: impl FnOnce(&mut Stat, &mut PageMap) -> Result<Moves, Unread>) -> Result<(), Errno> {
