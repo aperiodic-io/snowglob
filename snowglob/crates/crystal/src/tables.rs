@@ -32,7 +32,7 @@ pub(crate) fn fault(m: &Machine) -> Option<&'static str> {
         ("threads wait for their turn once, and nobody is forgotten", turns),
         ("threads of a process are listed once", |m| m.procs.iter().all(|(_, p)| once(p.threads.iter()))),
         ("descriptors below the hint are in use", |m| {
-            m.procs.iter().all(|(_, p)| p.fds.get(..p.fd_hint).is_some_and(|v| v.iter().all(Option::is_some)))
+            m.tasks.iter().all(|(_, t)| t.fds.get(..t.fd_hint).is_some_and(|v| v.iter().all(Option::is_some)))
         }),
         ("timers of a process are in order", |m| m.procs.iter().all(|(_, p)| rising(p.timers.iter().map(|t| t.id)))),
         ("a semaphore is undone once", |m| m.procs.iter().all(|(_, p)| once(p.sem_undo.iter().map(|u| (u.0, u.1))))),
@@ -73,7 +73,7 @@ pub(crate) fn fault(m: &Machine) -> Option<&'static str> {
 #[cfg(debug_assertions)]
 pub(crate) fn due(m: &Machine) -> bool {
     let notes: usize = m.eventfds.iter().filter_map(|e| e.1.notes.as_ref()).map(|n| n.queued()).sum();
-    let held: usize = m.procs.iter().map(|(_, p)| p.fds.len() + p.sem_undo.len() + p.timers.len()).sum();
+    let held: usize = m.tasks.iter().map(|(_, t)| t.fds.len()).sum::<usize>() + m.procs.iter().map(|(_, p)| p.sem_undo.len() + p.timers.len()).sum::<usize>();
     let maps: usize = m.mms.iter().map(|x| x.1.vmas().len()).sum();
     let long = notes + held + maps + m.epolls.weighed() / 32 + m.locks.len() + m.waiters.len() + m.seals.len();
     m.syscalls.is_multiple_of(1 + (long + m.files.len() + m.socks.len() + m.shms.len()) as u64 / 256)

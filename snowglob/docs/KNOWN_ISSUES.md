@@ -50,14 +50,6 @@ changes the layout of stored machines, so it waits for a change that changes it 
 `snowglob/`: `cargo test --release -p snowglob-crystal --test abi -- --ignored --exact the_owner_of_a_file_is_asked_and_set_with_ex`
 (`crates/crystal/tests/guest/ownex.c`, compared with Linux; it fails until this is repaired).
 
-## A thread of several can't unshare `CLONE_FS` or `CLONE_FILES` (29 December 2026, main 0bf8889, open)
-
-Found by running snowglob's tests in snowglob: `matches_host_tmpfs` (`crates/fs/tests/host.rs`) gives a thread of its test program a
-working directory and root of its own with `unshare(CLONE_FS)`. Ours refuses any `unshare` in a process with more than one thread with
-`EINVAL`; Linux refuses only what a thread can't have alone (`CLONE_NEWUSER`, `CLONE_VM`, `CLONE_SIGHAND`, `CLONE_THREAD`). Working
-directory, root and umask, and the table of descriptors, are kept per process here; a repair gives a thread its own. Reproduce:
-`cargo test --release -p snowglob-crystal --test abi -- --ignored --exact a_thread_unshares_what_is_its_own` (`tests/guest/unshare_thread.c`).
-
 ## No address can be added to a device, not even in a network of its own (29 December 2026, main 0bf8889, open)
 
 Found by running snowglob's tests in snowglob: `a_public_address_of_this_host_is_not_reached` (`crates/mold/src/http.rs`) puts 8.7.6.5 on

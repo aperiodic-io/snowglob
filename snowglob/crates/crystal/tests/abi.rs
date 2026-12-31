@@ -117,7 +117,6 @@ fn the_owner_of_a_file_is_asked_and_set_with_ex() {
 }
 /// One thread of several takes cwd, root and umask of its own, or descriptors. Found by running snowglob's tests in snowglob.
 #[test]
-#[ignore = "known issue: docs/KNOWN_ISSUES.md, a thread of several can't unshare CLONE_FS or CLONE_FILES"]
 fn a_thread_unshares_what_is_its_own() {
     against_linux("unshare_thread")
 }

@@ -282,7 +282,7 @@ fn sane(m: &Machine) -> bool {
         }
         ends.extend(path);
     }
-    let shares = |id: u32| m.procs.iter().filter(|p| p.1.exit.is_none() && p.1.fsc == id).count();
+    let shares = |id: u32| m.tasks.iter().filter(|t| m.procs.get(t.1.pid).is_some_and(|p| p.exit.is_none()) && t.1.fsc == id).count();
     if !counts_ok(m) || !trees_end(m) || !m.fscs.iter().all(|(id, c)| c.users as usize == shares(id) && c.users > 0) {
         return false;
     }
@@ -336,7 +336,7 @@ fn counts_ok(m: &Machine) -> bool {
 /// Every descriptor that stands for an open file: in a process's table, or on its way over a socket.
 fn holders(m: &Machine) -> impl Iterator<Item = u32> + '_ {
     let sent = m.socks.iter().flat_map(|(_, s)| s.anc.iter().flat_map(|a| &a.1).chain(s.rq.iter().flat_map(|q| &q.files)));
-    let open = m.procs.iter().flat_map(|p| p.1.fds.iter().flatten().map(|f| &f.file));
+    let open = m.tasks.iter().flat_map(|t| t.1.fds.iter().flatten().map(|f| &f.file));
     sent.chain(open).copied()
 }
 /// In debug builds, after every call: an open file is counted at least as often as it is held. Counted too rarely it is
@@ -355,7 +355,11 @@ pub(crate) fn count_fault(m: &Machine) -> Option<String> {
     }
     let weigh: usize = m.procs.iter().map(|(_, p)| crate::util::Weight::weight(p)).sum();
     if m.procs.weighed() != weigh {
-        return Some(format!("descriptor tables: {} bytes charged, {weigh} held", m.procs.weighed()));
+        return Some(format!("process tables: {} bytes charged, {weigh} held", m.procs.weighed()));
+    }
+    let weigh: usize = m.tasks.iter().map(|(_, t)| crate::util::Weight::weight(t)).sum();
+    if m.tasks.weighed() != weigh {
+        return Some(format!("descriptor tables: {} bytes charged, {weigh} held", m.tasks.weighed()));
     }
     if let Some(rule) = crate::tables::due(m).then(|| crate::tables::fault(m)).flatten() {
         return Some(format!("no longer true: {rule}"));
@@ -465,7 +469,7 @@ fn spaces_ok(m: &Machine, p: &Proc) -> bool {
         && m.pidns.get(s.pid_kids).is_some()
         && m.nets.get(s.net).is_some()
         && (p.exit.is_some()
-            || m.fscs.get(p.fsc).is_some()
+            || p.threads.iter().filter_map(|&t| m.tasks.get(t)).all(|t| m.fscs.get(t.fsc).is_some())
                 && m.utses.get(s.uts).is_some()
                 && m.ipcs.get(s.ipc).is_some()
                 && m.cgroups.get(s.cgroup).is_some()
@@ -746,6 +750,10 @@ mod tests {
             let id = m.procs.iter().next().unwrap().0;
             m.procs.get_mut(id).unwrap()
         }
+        fn first_task(m: &mut Machine) -> &mut Task {
+            let id = m.tasks.iter().next().unwrap().0;
+            m.tasks.get_mut(id).unwrap()
+        }
         fn tid(m: &Machine) -> u32 {
             m.tasks.iter().next().unwrap().0
         }
@@ -820,13 +828,13 @@ mod tests {
                     p.threads.push(p.threads[0]);
                 }),
             ),
-            ("descriptors", harm(|m| first(m).fd_hint = 4)),
+            ("descriptors", harm(|m| first_task(m).fd_hint = 4)),
             (
                 "descriptors",
                 harm(|m| {
-                    let f = first(m).fds[1].unwrap().file;
+                    let f = first_task(m).fds[1].unwrap().file;
                     m.files.get_mut(f).unwrap().refs += 1; // too high a count is no fault
-                    std::sync::Arc::make_mut(&mut first(m).fds)[1] = None;
+                    std::sync::Arc::make_mut(&mut first_task(m).fds)[1] = None;
                 }),
             ),
             (

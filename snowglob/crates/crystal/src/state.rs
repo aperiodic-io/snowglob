@@ -105,6 +105,12 @@ pub struct Task {
     pub creds: Arc<crate::creds::Creds>,
     pub tid: u32,
     pub pid: u32,
+    /// Table of descriptors, shared with CLONE_FILES, a thread's own after unshare(CLONE_FILES).
+    pub fds: Arc<Vec<Option<Fd>>>,
+    /// Every descriptor below this is in use.
+    pub fd_hint: usize,
+    /// Working folder, root and umask, in `Machine::fscs`; shared with CLONE_FS, a thread's own after unshare(CLONE_FS).
+    pub fsc: u32,
     /// Stale for the current task while the machine runs.
     pub regs: snowglob_flurry::RegsPlace,
     pub run: Run,
@@ -171,7 +177,7 @@ impl Count {
         (0..4).for_each(|i| self.io[i] = self.io[i].saturating_add(o.io[i]));
     }
 }
-codec!(struct Task { creds, nice, tid, pid, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
+codec!(struct Task { creds, nice, tid, pid, fds, fd_hint, fsc, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct SigAction {
@@ -281,11 +287,6 @@ pub struct Proc {
     pub sid: u32,
     pub mm: u32,
     pub threads: Vec<u32>,
-    pub fds: Arc<Vec<Option<Fd>>>,
-    /// Every descriptor below this is in use.
-    pub fd_hint: usize,
-    /// Working folder, root and umask, in `Machine::fscs`.
-    pub fsc: u32,
     pub ns: crate::nspace::Spaces,
     /// Remembered only.
     pub persona: u32,
@@ -345,7 +346,7 @@ impl Proc {
         [&self.exe_path, &self.cmdline, &self.environ]
     }
 }
-codec!(struct Proc { pid, ppid, pgid, sid, mm, threads, fds, fd_hint, fsc, ns, persona, left,
+codec!(struct Proc { pid, ppid, pgid, sid, mm, threads, ns, persona, left,
     actions, pending, rlimits, exe, exe_m, exe_path, cmdline, environ, auxv, itimer, cpu_timers, nice, sem_undo, lock_on, timers, stopped, report, exit, exit_sig, pdeathsig,
     spawned, tty, did_exec, oom_adj, core_filter, loginuid, dumpable, subreaper, started, cpu, child_cpu, count, child_count });
 

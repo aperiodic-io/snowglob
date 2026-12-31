@@ -1272,7 +1272,7 @@ impl K<'_> {
         if n < 0 {
             return Err(Errno::EINVAL);
         }
-        let n = (n as usize).min(self.proc().fds.len().max(64));
+        let n = (n as usize).min(self.task().fds.len().max(64));
         self.timeout(|k| k.rel_timeout(limit))?;
         let bytes = n.div_ceil(64) * 8;
         let mut inp = [vec![0u8; bytes], vec![0u8; bytes], vec![0u8; bytes]];
@@ -1481,9 +1481,9 @@ impl K<'_> {
         match cmd {
             0 => self.sys_dup(fd, arg, false),
             1030 => self.sys_dup(fd, arg, true),
-            1 => Ok(self.proc().fds[slot].is_some_and(|f| f.cloexec) as u64),
+            1 => Ok(self.task().fds[slot].is_some_and(|f| f.cloexec) as u64),
             2 => {
-                if let Some(f) = &mut Arc::make_mut(&mut self.proc_mut().fds)[slot] {
+                if let Some(f) = &mut Arc::make_mut(&mut self.task_mut().fds)[slot] {
                     f.cloexec = arg & 1 != 0;
                 }
                 Ok(0)

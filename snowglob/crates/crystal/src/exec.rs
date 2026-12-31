@@ -500,7 +500,7 @@ impl K<'_> {
                 self.m.parent_renumber(pid, tid);
             }
         }
-        self.m.close_fds(pid, |_, f| f.cloexec);
+        self.m.close_fds(tid, |_, f| f.cloexec);
         self.m.fs.incref(img.exe);
         let readable = self.m.fs.access(img.exe, 4, &self.cred()).is_ok();
         let seen = Loc::fs(img.exe_m, img.exe);

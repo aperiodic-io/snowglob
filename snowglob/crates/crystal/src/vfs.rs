@@ -217,9 +217,13 @@ impl K<'_> {
     }
 
     // ---- descriptors ----
+    /// Stop sharing the table of descriptors with other threads.
+    pub fn own_fds(&mut self) {
+        Arc::make_mut(&mut self.task_mut().fds);
+    }
     #[inline]
     pub fn fd(&self, fd: u64) -> Result<u32, Errno> {
-        self.proc().fds.get(fd as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)
+        self.task().fds.get(fd as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)
     }
     #[inline]
     pub fn file(&self, fd: u64) -> Result<(u32, &File), Errno> {
@@ -231,8 +235,8 @@ impl K<'_> {
     }
     /// EMFILE if no slot is left. Asked before anything is made, emptied or taken from a queue, which nobody could then use.
     pub fn slot_left(&self) -> Result<(), Errno> {
-        let p = self.proc();
-        let i = (p.fd_hint..p.fds.len()).find(|&i| p.fds[i].is_none()).unwrap_or(p.fds.len().max(p.fd_hint));
+        let t = self.task();
+        let i = (t.fd_hint..t.fds.len()).find(|&i| t.fds[i].is_none()).unwrap_or(t.fds.len().max(t.fd_hint));
         if i < self.fd_limit() {
             Ok(())
         } else {
@@ -242,29 +246,29 @@ impl K<'_> {
     /// Put an already counted reference to `file` in the lowest free slot at or above `min`.
     pub fn install(&mut self, file: u32, min: usize, cloexec: bool) -> Res {
         let limit = self.fd_limit();
-        let p = self.proc_mut();
-        let from = min.max(p.fd_hint);
-        let i = (from..p.fds.len()).find(|&i| p.fds[i].is_none()).unwrap_or(p.fds.len().max(from));
+        let t = self.task_mut();
+        let from = min.max(t.fd_hint);
+        let i = (from..t.fds.len()).find(|&i| t.fds[i].is_none()).unwrap_or(t.fds.len().max(from));
         if i >= limit {
             self.m.drop_file(file);
             return Err(if min >= limit { Errno::EINVAL } else { Errno::EMFILE });
         }
-        let grows = i >= p.fds.len() && i >= crate::kern::FREE_FDS;
+        let grows = i >= t.fds.len() && i >= crate::kern::FREE_FDS;
         if grows {
-            let len = p.fds.len();
+            let len = t.fds.len();
             if let Err(e) = self.m.room_for(crate::kern::table_bytes(i + 1) - crate::kern::table_bytes(len)) {
                 self.m.drop_file(file);
                 return Err(e);
             }
         }
-        let p = self.proc_mut();
-        let v = Arc::make_mut(&mut p.fds);
+        let t = self.task_mut();
+        let v = Arc::make_mut(&mut t.fds);
         if i >= v.len() {
             v.resize(i + 1, None);
         }
         v[i] = Some(Fd { file, cloexec });
-        if min <= p.fd_hint {
-            p.fd_hint = i + 1;
+        if min <= t.fd_hint {
+            t.fd_hint = i + 1;
         }
         Ok(i as u64)
     }
@@ -282,14 +286,14 @@ impl K<'_> {
         self.install(f, 0, cloexec)
     }
     pub fn sys_close(&mut self, fd: u64) -> Res {
-        let p = self.proc_mut();
+        let t = self.task_mut();
         let i = fd as u32 as usize;
-        if p.fds.get(i).copied().flatten().is_none() {
+        if t.fds.get(i).copied().flatten().is_none() {
             return Err(Errno::EBADF);
         }
-        let Some(f) = Arc::make_mut(&mut p.fds)[i].take() else { return Err(Errno::EBADF) };
-        p.fd_hint = p.fd_hint.min(i);
-        let pid = p.pid;
+        let Some(f) = Arc::make_mut(&mut t.fds)[i].take() else { return Err(Errno::EBADF) };
+        t.fd_hint = t.fd_hint.min(i);
+        let pid = t.pid;
         self.m.release_fd(pid, f.file);
         Ok(0)
     }
@@ -298,18 +302,18 @@ impl K<'_> {
         if first > last || flags & !6 != 0 {
             return Err(Errno::EINVAL);
         }
-        // A thread cannot have a table of its own here, as with unshare: the others would lose their descriptors.
-        if flags & 2 != 0 && self.proc().threads.len() > 1 {
-            return Err(Errno::EINVAL);
+        // CLOSE_RANGE_UNSHARE: a thread gets a table of its own, as with unshare(CLONE_FILES).
+        if flags & 2 != 0 {
+            self.own_fds();
         }
         if flags & 4 == 0 {
-            let pid = self.proc().pid;
-            self.m.close_fds(pid, |i, _| (first..=last).contains(&i));
+            let tid = self.m.cur;
+            self.m.close_fds(tid, |i, _| (first..=last).contains(&i));
             return Ok(0);
         }
-        let n = self.proc().fds.len();
+        let n = self.task().fds.len();
         for i in first..=last.min(n.max(1) - 1) {
-            if let Some(Some(f)) = Arc::make_mut(&mut self.proc_mut().fds).get_mut(i) {
+            if let Some(Some(f)) = Arc::make_mut(&mut self.task_mut().fds).get_mut(i) {
                 f.cloexec = true;
             }
         }
@@ -332,19 +336,19 @@ impl K<'_> {
         if new >= self.fd_limit() {
             return Err(Errno::EBADF);
         }
-        let len = self.proc().fds.len();
+        let len = self.task().fds.len();
         let grows = new >= len && new >= crate::kern::FREE_FDS;
         if grows {
             self.m.room_for(crate::kern::table_bytes(new + 1) - crate::kern::table_bytes(len))?;
         }
         self.m.hold_file(f);
-        let p = self.proc_mut();
-        let v = Arc::make_mut(&mut p.fds);
+        let t = self.task_mut();
+        let v = Arc::make_mut(&mut t.fds);
         if new >= v.len() {
             v.resize(new + 1, None);
         }
         let was = v[new].replace(Fd { file: f, cloexec: flags != 0 });
-        let pid = p.pid;
+        let pid = t.pid;
         if let Some(w) = was {
             self.m.release_fd(pid, w.file);
         }
@@ -974,7 +978,7 @@ impl K<'_> {
     }
     /// Put a new working folder or root in place.
     fn set_fsc(&mut self, l: Loc, root: bool) -> Res {
-        let id = self.proc().fsc;
+        let id = self.task().fsc;
         self.m.hold(l.at);
         let c = self.m.fscs.get_mut(id).ok_or(Errno::EINVAL)?;
         let was = std::mem::replace(if root { &mut c.root } else { &mut c.cwd }, l);

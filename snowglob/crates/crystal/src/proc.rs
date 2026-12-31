@@ -135,9 +135,6 @@ impl Machine {
                 sid: pid,
                 mm,
                 threads: vec![pid],
-                fds: Arc::new(fds),
-                fd_hint: 3,
-                fsc,
                 ns: Spaces::default(),
                 persona: 0,
                 left: None,
@@ -179,18 +176,21 @@ impl Machine {
         self.count_tables();
         let mut regs = snowglob_flurry::RegsPlace::default();
         crate::arch::start(&mut regs, img.pc, img.sp);
-        self.tasks.insert(pid, Task::new(pid, pid, regs, Machine::comm(&path), first));
+        self.tasks.insert(pid, Task::new(pid, pid, regs, Machine::comm(&path), first, Arc::new(fds), 3, fsc));
         self.line_up(pid, crate::queue::Why::New);
         Ok(pid)
     }
 }
 impl Task {
-    fn new(tid: u32, pid: u32, regs: snowglob_flurry::RegsPlace, name: [u8; 16], creds: Arc<Creds>) -> Task {
+    fn new(tid: u32, pid: u32, regs: snowglob_flurry::RegsPlace, name: [u8; 16], creds: Arc<Creds>, fds: Arc<Vec<Option<Fd>>>, fd_hint: usize, fsc: u32) -> Task {
         Task {
             creds,
             nice: 0,
             tid,
             pid,
+            fds,
+            fd_hint,
+            fsc,
             regs,
             run: Run::Ready,
             mask: 0,
@@ -326,8 +326,8 @@ impl K<'_> {
             return Err(Errno::EPERM);
         }
         // A new process gets a table of its own; a large one has to fit into the machine.
-        if !thread && self.proc().fds.len() > crate::kern::FREE_FDS {
-            let used = self.proc().fds.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+        if !thread && flags & CLONE_FILES == 0 && self.task().fds.len() > crate::kern::FREE_FDS {
+            let used = self.task().fds.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
             self.m.room_for(crate::kern::table_bytes(used))?;
         }
         let (pid, cur) = (self.pid(), self.m.cur);
@@ -342,7 +342,23 @@ impl K<'_> {
             regs.x[4] = tls;
         }
         let me = self.task();
-        let mut t = Task::new(tid, if thread { pid } else { tid }, regs, me.name, creds);
+        // Descriptors: shared with CLONE_FILES (always for a thread), a copy otherwise.
+        // The child does not have the descriptor for itself.
+        // As Linux does, the child's table ends where the highest open descriptor is.
+        let (fds, fd_hint) = if thread || flags & CLONE_FILES != 0 {
+            (me.fds.clone(), me.fd_hint)
+        } else {
+            let (mut fds, fd_hint) = (me.fds.clone(), me.fd_hint);
+            if fds.len() > crate::kern::FREE_FDS {
+                let used = fds.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+                if used < fds.len() {
+                    fds = std::sync::Arc::new(fds[..used].to_vec());
+                }
+            }
+            (fds, fd_hint)
+        };
+        // The fs context is set below, once what can fail has passed: shared with CLONE_FS, a copy otherwise.
+        let mut t = Task::new(tid, if thread { pid } else { tid }, regs, me.name, creds, fds, fd_hint, me.fsc);
         t.mask = me.saved_mask.unwrap_or(me.mask);
         (t.filters, t.strict) = (me.filters.clone(), me.strict);
         (t.affinity, t.policy, t.ioprio, t.slack) = (me.affinity, me.policy, me.ioprio, (me.slack.0, me.slack.0));
@@ -355,6 +371,14 @@ impl K<'_> {
         }
         if thread {
             self.m.number(own.pid, tid)?;
+            if flags & CLONE_FS != 0 {
+                if let Some(f) = self.m.fscs.get_mut(t.fsc) {
+                    f.users += 1;
+                }
+            } else {
+                let f = self.fsc().clone();
+                t.fsc = self.m.new_fsc(f);
+            }
             let seen = self.vp(tid);
             if flags & CLONE_PARENT_SETTID != 0 {
                 let _ = self.put_u32(ptid, seen);
@@ -382,15 +406,6 @@ impl K<'_> {
             self.m.recharge(c);
             c
         };
-        // The child does not have the descriptor for itself.
-        // As Linux does, the child's table ends where the highest open descriptor is.
-        let (mut fds, fd_hint) = (self.proc().fds.clone(), self.proc().fd_hint);
-        if fds.len() > crate::kern::FREE_FDS {
-            let used = fds.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
-            if used < fds.len() {
-                fds = std::sync::Arc::new(fds[..used].to_vec());
-            }
-        }
         let mut made = Ok(());
         if flags & CLONE_PIDFD != 0 {
             made = self.new_fd(FileKind::Pidfd(tid), O_RDWR, 0, true).and_then(|fd| {
@@ -446,25 +461,23 @@ impl K<'_> {
             child_count: Default::default(),
             left: None,
             ns: Spaces { pid: ns.pid_kids, ..ns },
-            fds,
-            fd_hint,
             ..p.clone()
         };
         if c.exit_sig > 64 {
             c.exit_sig = 0;
         }
-        let files: Vec<u32> = c.fds.iter().flatten().map(|f| f.file).collect();
+        let files: Vec<u32> = t.fds.iter().flatten().map(|f| f.file).collect();
         let exe = c.exe;
         files.into_iter().for_each(|f| self.m.hold_file(f));
         if flags & CLONE_FS != 0 {
-            if let Some(f) = self.m.fscs.get_mut(c.fsc) {
+            if let Some(f) = self.m.fscs.get_mut(t.fsc) {
                 f.users += 1;
             }
         } else {
             let f = self.fsc().clone();
-            c.fsc = self.m.new_fsc(f);
+            t.fsc = self.m.new_fsc(f);
             if ns.mnt != own.mnt {
-                self.m.move_fsc(c.fsc, own.mnt, ns.mnt);
+                self.m.move_fsc(t.fsc, own.mnt, ns.mnt);
             }
         }
         if exe != 0 {

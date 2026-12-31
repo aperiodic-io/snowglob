@@ -266,7 +266,7 @@ impl K<'_> {
         164 setrlimit => k.sys_prlimit(0, a[0], a[1], 0),
         165 getrusage => k.sys_getrusage(a[0] as i32, a[1]),
         166 umask => {
-            let f = k.proc().fsc;
+            let f = k.task().fsc;
             let f = k.m.fscs.get_mut(f).ok_or(Errno::EINVAL)?;
             Ok(std::mem::replace(&mut f.umask, a[0] as u32 & 0o777) as u64)
         },

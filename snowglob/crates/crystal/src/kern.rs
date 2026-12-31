@@ -195,7 +195,7 @@ pub struct Machine {
     /// Realtime minus guest time.
     pub(crate) wall_off: u64,
     pub(crate) rng: Rng,
-    pub(crate) tasks: Map<Task>,
+    pub(crate) tasks: WeighedMap<Task>,
     pub(crate) procs: WeighedMap<Proc>,
     pub(crate) mms: Table<Mm>,
     pub(crate) files: Table<File>,
@@ -345,6 +345,13 @@ impl Machine {
     }
     pub fn task(&self, tid: u32) -> Option<&Task> {
         self.tasks.get(tid)
+    }
+    /// The leader thread of a process, or the first that is left: whose descriptors and fs context /proc shows.
+    pub fn leader_task(&self, p: &Proc) -> Option<&Task> {
+        p.threads
+            .iter()
+            .find_map(|&id| self.tasks.get(id).filter(|t| t.tid == p.pid))
+            .or_else(|| p.threads.iter().find_map(|&id| self.tasks.get(id)))
     }
     pub fn emit(&mut self, e: Event) {
         match (&e, self.out.last_mut()) {
@@ -663,13 +670,14 @@ impl Machine {
             4096
         }
     }
-    pub fn close_fds(&mut self, pid: Pid, pick: impl Fn(usize, &Fd) -> bool) {
-        let Some(p) = self.procs.get_mut(pid) else { return };
+    pub fn close_fds(&mut self, tid: u32, pick: impl Fn(usize, &Fd) -> bool) {
+        let Some(t) = self.tasks.get_mut(tid) else { return };
+        let pid = t.pid;
         let mut gone = Vec::new();
-        for (i, f) in Arc::make_mut(&mut p.fds).iter_mut().enumerate() {
+        for (i, f) in Arc::make_mut(&mut t.fds).iter_mut().enumerate() {
             if f.as_ref().is_some_and(|f| pick(i, f)) {
                 gone.extend(f.take());
-                p.fd_hint = p.fd_hint.min(i);
+                t.fd_hint = t.fd_hint.min(i);
             }
         }
         let mut ended = Vec::new();
@@ -774,11 +782,19 @@ impl Machine {
     /// End one thread, and the process with its last thread. `status` is a raw wait status.
     pub fn exit_task(&mut self, tid: u32, status: i32) {
         let Some(t) = self.tasks.get(tid) else { return };
-        let (pid, clear, robust) = (t.pid, t.clear_tid, t.robust);
+        let (pid, clear, robust, fsc) = (t.pid, t.clear_tid, t.robust, t.fsc);
         if let (Some(p), true) = (self.procs.get(pid), robust != 0) {
             self.robust_exit(p.mm, self.vpid(p.ns.pid, tid), robust);
         }
+        let spawned = self.procs.get(pid).is_some_and(|p| p.spawned);
+        let exit_cwd = if spawned {
+            self.fscs.get(fsc).and_then(|c| self.path_seen(c.cwd, c.root).ok()).map(|p| p.0)
+        } else {
+            None
+        };
+        self.close_fds(tid, |_, _| true);
         self.reap_task(tid, status);
+        self.drop_fsc(fsc);
         self.pi_exit(tid);
         let Some(p) = self.procs.get_mut(pid) else { return };
         p.threads.retain(|&t| t != tid);
@@ -795,7 +811,7 @@ impl Machine {
             }
         }
         if last {
-            self.exit_proc(pid, status);
+            self.exit_proc(pid, status, exit_cwd);
         } else {
             self.parent_thread_ended(pid, tid);
         }
@@ -849,18 +865,29 @@ impl Machine {
     }
     pub fn exit_group(&mut self, pid: Pid, status: i32) {
         let Some(p) = self.procs.get(pid) else { return };
-        let (mm, ns) = (p.mm, p.ns.pid);
+        let (mm, ns, spawned) = (p.mm, p.ns.pid, p.spawned);
+        let mut exit_cwd = None;
         for t in p.threads.clone() {
             if let Some(head) = self.tasks.get(t).map(|t| t.robust).filter(|&r| r != 0) {
                 self.robust_exit(mm, self.vpid(ns, t), head);
             }
-            self.reap_task(t, status);
+            if let Some(task) = self.tasks.get(t) {
+                let fsc = task.fsc;
+                if spawned && exit_cwd.is_none() {
+                    exit_cwd = self.fscs.get(fsc).and_then(|c| self.path_seen(c.cwd, c.root).ok()).map(|p| p.0);
+                }
+                self.close_fds(t, |_, _| true);
+                self.reap_task(t, status);
+                self.drop_fsc(fsc);
+            } else {
+                self.reap_task(t, status);
+            }
             self.pi_exit(t);
         }
         if let Some(p) = self.procs.get_mut(pid) {
             p.threads.clear();
             if p.exit.is_none() {
-                self.exit_proc(pid, status);
+                self.exit_proc(pid, status, exit_cwd);
             }
         }
     }
@@ -872,8 +899,7 @@ impl Machine {
                 && self.procs.get(p.ppid).is_some_and(|q| q.exit.is_none() && q.sid == p.sid && q.pgid != pgid)
         })
     }
-    fn exit_proc(&mut self, pid: Pid, status: i32) {
-        self.close_fds(pid, |_, _| true);
+    fn exit_proc(&mut self, pid: Pid, status: i32, exit_cwd: Option<Vec<u8>>) {
         let Some(p) = self.procs.get_mut(pid) else { return };
         p.exit = Some(status);
         p.stopped = false;
@@ -882,10 +908,9 @@ impl Machine {
         p.itimer = Itimer::default();
         p.cpu_timers = Default::default();
         p.pending = Pending::default();
-        p.fds = Default::default();
         let undo = std::mem::take(&mut p.sem_undo);
-        let (mm, ppid, fsc, exe, spawned, exit_sig, tty, ns) = (p.mm, p.ppid, p.fsc, p.exe, p.spawned, p.exit_sig, p.tty, p.ns.pid);
-        (p.mm, p.fsc, p.exe_m) = (u32::MAX, u32::MAX, NO_MOUNT);
+        let (mm, ppid, exe, spawned, exit_sig, tty, ns) = (p.mm, p.ppid, p.exe, p.spawned, p.exit_sig, p.tty, p.ns.pid);
+        (p.mm, p.exe_m) = (u32::MAX, NO_MOUNT);
         self.undo_sems(undo);
         if let (Some(m), Some(p)) = (self.mms.get(mm), self.procs.get_mut(pid)) {
             p.count.peak = p.count.peak.max(m.most() as u64);
@@ -939,12 +964,10 @@ impl Machine {
             }
         }
         if spawned {
-            let c = self.fscs.get(fsc).map(|c| (c.cwd, c.root));
-            let cwd = c.and_then(|(c, r)| self.path_seen(c, r).ok()).map_or(b"/".to_vec(), |p| p.0);
+            let cwd = exit_cwd.unwrap_or(b"/".to_vec());
             let status = if status & 0x7f != 0 { 128 + (status & 0x7f) } else { status >> 8 & 0xff };
             self.emit(Event::Exit { pid, status, cwd });
         }
-        self.drop_fsc(fsc);
         if exe != 0 {
             self.fs.decref(exe);
         }
@@ -1077,7 +1100,7 @@ impl Machine {
         self.tasks.get(id).map(|t| t.nice).or_else(|| self.procs.get(id).map(|p| p.nice))
     }
     pub(crate) fn mem_tables(&self) -> usize {
-        let held = self.tables.saturating_add(self.epolls.weighed()).saturating_add(self.procs.weighed());
+        let held = self.tables.saturating_add(self.epolls.weighed()).saturating_add(self.procs.weighed()).saturating_add(self.tasks.weighed());
         held.saturating_add(self.ttys.weighed()).saturating_add(wait_bytes(self.waiters.capacity())).div_ceil(4096)
     }
     /// Looks at all processes, so only whoever changed a large table, list or text calls it. A list or text that fork or
@@ -1819,7 +1842,7 @@ mod plain_collections {
         ("Msg.files", "weighed with its queue (queues.rs)"),
         ("Trouble.data", "weighed with its queue (queues.rs)"),
         ("Cork.data", "weighed with its queue (queues.rs)"),
-        ("Proc.fds", "charged: the weight of its process"),
+        ("Task.fds", "charged: the weight of its process"),
         ("Cred.groups", "charged by count_tables, a list that several share once"),
         ("Mm.vmas", "charged: list_frames in Mm::cost"),
         ("Pending.q", "a share of the machine for signals and timers (K2)"),

@@ -191,8 +191,10 @@ impl Machine {
     }
 
     // ---- working folder and root ----
+    /// The fs context of a process, as /proc shows it: its leader thread's, or the first that is left.
     pub fn fsc(&self, p: &Proc) -> &FsCtx {
-        self.fscs.get(p.fsc).expect("fs context")
+        let t = self.leader_task(p).expect("fs context");
+        self.fscs.get(t.fsc).expect("fs context")
     }
     pub fn new_fsc(&mut self, c: FsCtx) -> u32 {
         self.hold(c.cwd.at);
@@ -589,14 +591,14 @@ impl K<'_> {
         Me { pid: self.pid(), tid: self.m.cur }
     }
     pub fn fsc(&self) -> &FsCtx {
-        self.m.fsc(self.proc())
+        self.m.fscs.get(self.task().fsc).expect("fs context")
     }
     /// Stop sharing the working folder with others.
     pub fn own_fsc(&mut self) {
         if self.fsc().users > 1 {
             let c = self.fsc().clone();
-            let (old, new) = (self.proc().fsc, self.m.new_fsc(c));
-            self.proc_mut().fsc = new;
+            let (old, new) = (self.task().fsc, self.m.new_fsc(c));
+            self.task_mut().fsc = new;
             self.m.drop_fsc(old);
         }
     }
