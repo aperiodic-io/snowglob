@@ -92,7 +92,10 @@ impl Book {
                 continue;
             }
             // Both run. Or one runs now, and the other did while this one had the page as it still has it: nothing took it away since.
-            let before = |x: &Process, theirs: Entry, mine: Entry| x.inside == 0 && theirs.since < x.left && mine.since < x.left;
+            // Not one whose frame was given back since it took it, and who doesn't run: it doesn't have that frame any more, and if it
+            // runs with it, that is (a). Our kernel may have kept the page of `p` when the frame came to it again (`kept`).
+            let gave = self.uses.get(&e.frame).copied().unwrap_or(0) != o.use_;
+            let before = |x: &Process, theirs: Entry, mine: Entry| x.inside == 0 && !gave && theirs.since < x.left && mine.since < x.left;
             if me.inside > 0 && other.inside > 0 || me.inside > 0 && before(other, o, e) {
                 bad = Some(format!(
                     "(b): frame {} is mapped by process {p} (machine {:x}, may write: {}) and by process {q} (machine {:x}, may write: {}), and both run or ran",

@@ -45,6 +45,10 @@ int main(void) {
     ex("after pgrp my group");
     set("pid 0", F_OWNER_PID, 0);
     ex("after pid 0");
+    set("tid me", F_OWNER_TID, getpid());
+    ex("after tid me");
+    set("pgrp 0", F_OWNER_PGRP, 0);
+    ex("after pgrp 0");
     // Refused: a type that isn't one, an owner that isn't there, a struct that isn't readable.
     set("type 7", 7, getpid());
     set("type -1", -1, getpid());

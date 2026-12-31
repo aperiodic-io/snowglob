@@ -84,7 +84,7 @@ macro_rules! fields {
 }
 
 /// Raise the last number when a type below `Machine` is stored in another way; the machine's own fields count by themselves.
-const MAGIC: u64 = 0x6d6f_7465_0017 | layout(NAMES) << 48;
+const MAGIC: u64 = 0x6d6f_7465_0018 | layout(NAMES) << 48;
 const NAMES: &str = {
     macro_rules! names { ($($f:ident),*) => { concat!($(stringify!($f), ","),*) }; }
     fields!(names)
@@ -548,7 +548,8 @@ mod tests {
             Fs::new(),
             crate::Config { hostname: "t".into(), mem_limit_frames: 16384, max_procs: 100, seed: [7; 32], wall_ns: 0 },
         );
-        let file = |gen, kind| File { refs: 1, flags: 0, pos: 0, ino: 0, m: NO_MOUNT, kind, owner: 0, sig: 0, own: None, gen };
+        let file =
+            |gen, kind| File { refs: 1, flags: 0, pos: 0, ino: 0, m: NO_MOUNT, kind, owner: 0, owner_kind: 0, sig: 0, own: None, gen };
         m.pipes.insert(Pipe { readers: 1, writers: 1, cap: 4096, ..Default::default() });
         m.files.insert(file(1, FileKind::Pipe(0, true, true)));
         m.files.insert(file(2, FileKind::ProcFile(P::PidFile(1, 3))));
@@ -998,7 +999,7 @@ mod tests {
     #[test]
     fn another_layout_is_refused() {
         assert_ne!(super::layout("tasks,procs,"), super::layout("tasks,cookie,procs,"));
-        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0017);
+        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0018);
         assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ns_serial,"));
     }
 }
