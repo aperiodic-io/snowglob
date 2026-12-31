@@ -212,8 +212,13 @@ impl<'a> Client<'a> {
         match resp.status().as_u16() {
             200 => Ok(resp),
             404 => Err(Error::NotFound(what())),
-            // Docker Hub also answers 401 for repositories that do not exist.
-            401 | 403 => Err(Error::Unauthorized(format!("{}: no such repository, or it needs credentials", what()))),
+            // Docker Hub also answers 401 for repositories that do not exist. With no credentials configured, a 401
+            // most likely means a missing public image, and "access denied" would mislead; with credentials, it means
+            // they were refused.
+            401 | 403 => {
+                let prefix = if matches!(self.creds, Auth::Anonymous) { "" } else { "access denied: " };
+                Err(Error::Unauthorized(format!("{prefix}{}: no such repository, or it needs credentials", what())))
+            }
             status => Err(Error::Http { status, url: url.to_string() }),
         }
     }
