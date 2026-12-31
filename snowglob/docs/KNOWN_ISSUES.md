@@ -17,11 +17,14 @@ with data that differs from Linux: each one is refused openly or differs in a fi
 count above an int, and `mmap` with every bit of the flags set (`upstream_suites_differences_are_gone` in `crates/crystal/tests/abi.rs`).
 `rangetypes` and `multirangetypes` of `postgres-regress` came from the setup (`random_page_cost`, see `tests/upstream/README.md`).
 
-* **Refused with `ENOSYS`:**
-  * `clone3`: glibc falls back to `clone`, but the 11 `CloneTest.Clone3*` cases of `gvisor-abi` `fork` and kselftest's `pidfd_wait` call it
-    directly.
 * **Refused otherwise:**
-  * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`.
+  * `clone3` with `set_tid` (a child with a chosen number): `EINVAL`.
+  * `clone3` with `CLONE_INTO_CGROUP` (a child born in a given cgroup): `EINVAL`, also where the descriptor is bad and Linux says
+    `EBADF`.
+  * `clone` and `clone3` with `CLONE_PIDFD` and `CLONE_THREAD` (a pidfd of a thread, Linux 6.9): `EINVAL`, as older kernels say.
+  * `CLONE_PARENT` from the machine's own process 1 is allowed, where Linux refuses it to an init (`EINVAL`).
+  * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`. Basic `CLONE_PARENT` works (test `clone3_and_clone_parent` in
+    `crates/crystal/tests/abi.rs`); what the upstream cases ask for beyond it is not yet identified.
   * An `epoll` set in a set in a set is refused with `ELOOP` one level before Linux would: `EpollTest.CycleOfThreeDisallowed`.
   * `chdir` into `/proc/self/fd/N` of a deleted directory gives `ENOENT`: `UnlinkTest.ChdirProcSelfFdParentDeleted`.
   * `getdents` into a buffer shorter than the count says gives `EFAULT`, where Linux returns the entries that fit:
