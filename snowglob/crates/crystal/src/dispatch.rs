@@ -334,6 +334,13 @@ impl K<'_> {
             k.m.kill_target(p as i32, a[1] as i32, Some(me))?;
             Ok(0)
         },
+        // POSIX message queues
+        180 mq_open => k.sys_mq_open(a[0], a[1], a[2], a[3]),
+        181 mq_unlink => k.sys_mq_unlink(a[0]),
+        182 mq_timedsend => k.sys_mq_timedsend(a[0], a[1], a[2], a[3], a[4]),
+        183 mq_timedreceive => k.sys_mq_timedreceive(a[0], a[1], a[2], a[3], a[4]),
+        184 mq_notify => k.sys_mq_notify(a[0], a[1]),
+        185 mq_getsetattr => k.sys_mq_getsetattr(a[0], a[1], a[2]),
         // memory
         186 msgget => k.sys_msgget(a[0], a[1]),
         187 msgctl => k.sys_msgctl(a[0], a[1], a[2]),
@@ -405,7 +412,15 @@ impl K<'_> {
     fn seekable(&self, f: u32, at: u64) -> Result<bool, Errno> {
         let k = &self.m.files.get(f).ok_or(Errno::EBADF)?.kind;
         if at != u64::MAX
-            && matches!(k, FileKind::Pipe(..) | FileKind::Sock(_) | FileKind::Epoll(_) | FileKind::Event(_) | FileKind::Timer(_))
+            && matches!(
+                k,
+                FileKind::Pipe(..)
+                    | FileKind::Sock(_)
+                    | FileKind::Epoll(_)
+                    | FileKind::Event(_)
+                    | FileKind::Timer(_)
+                    | FileKind::PosixMsgQ(_)
+            )
         {
             return Err(Errno::ESPIPE);
         }

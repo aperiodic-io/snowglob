@@ -488,6 +488,11 @@ fn semaphore_undo_is_memory() {
     assert!((10..56).contains(&made) && out.contains("then ENOMEM"), "{out}");
     assert!(out.ends_with("after they ended: 0, value 1\n"), "{out}");
 }
+/// POSIX message queues: open, send, receive, attributes, unlink; a queue survives fork.
+#[test]
+fn posix_message_queues() {
+    against_linux("posixmq")
+}
 #[test]
 fn empty_lines_take_room() {
     against_linux("empty_lines")

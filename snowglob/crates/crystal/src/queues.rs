@@ -2,7 +2,7 @@
 //! limit like pages do, and has its own share of that. Linux does the same with tcp_mem, udp_mem and the memory group.
 use crate::kern::Machine;
 use crate::net::MSG_COST;
-use crate::state::{Msg, Pipe, Sock};
+use crate::state::{Msg, Pipe, PosixMsgQ, Sock};
 use crate::sysv::MsgQ;
 use crate::util::{Listed, Weight};
 use std::mem::size_of;
@@ -92,6 +92,19 @@ impl Weight for MsgQ {
         }
     }
 }
+impl Weight for PosixMsgQ {
+    fn weight(&self) -> usize {
+        size_of::<PosixMsgQ>() + ROUND + self.name.capacity() + self.bytes + self.msgs.capacity() * (size_of::<(u32, Vec<u8>)>() + ROUND)
+    }
+    fn slack(&self) -> bool {
+        self.msgs.is_empty() && self.msgs.capacity() > 0
+    }
+    fn trim(&mut self) {
+        if self.msgs.is_empty() {
+            self.msgs = Default::default();
+        }
+    }
+}
 
 /// PK_UNCOUNTED=1, the control of the tests: queues cost nothing.
 fn uncounted() -> bool {
@@ -108,7 +121,7 @@ impl Machine {
     #[inline]
     pub fn weigh(&mut self) {
         let old = self.queue_bytes();
-        if self.socks.weigh() | self.pipes.weigh() | self.msgqs.weigh() {
+        if self.socks.weigh() | self.pipes.weigh() | self.msgqs.weigh() | self.posix_msgqs.weigh() {
             self.weighed(old / 4096);
         }
         let old = (self.epolls.weighed(), self.procs.weighed(), self.ttys.weighed());
@@ -130,7 +143,8 @@ impl Machine {
             self.socks.sweep();
             self.pipes.sweep();
             self.msgqs.sweep();
-            let _ = self.socks.weigh() | self.pipes.weigh() | self.msgqs.weigh();
+            self.posix_msgqs.sweep();
+            let _ = self.socks.weigh() | self.pipes.weigh() | self.msgqs.weigh() | self.posix_msgqs.weigh();
         }
         self.share_memory();
     }
@@ -138,7 +152,7 @@ impl Machine {
         if uncounted() {
             0
         } else {
-            self.socks.weighed() + self.pipes.weighed() + self.msgqs.weighed()
+            self.socks.weighed() + self.pipes.weighed() + self.msgqs.weighed() + self.posix_msgqs.weighed()
         }
     }
     /// Pages that queues take.

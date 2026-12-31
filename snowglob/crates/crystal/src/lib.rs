@@ -23,6 +23,7 @@ mod kern;
 mod mcast;
 mod memsys;
 mod mount;
+mod mq;
 mod net;
 mod netlink;
 mod nspace;
@@ -280,6 +281,7 @@ impl Machine {
             shms: Default::default(),
             sems: Default::default(),
             msgqs: Default::default(),
+            posix_msgqs: Default::default(),
             locks: Default::default(),
             seals: Default::default(),
             waiters: Vec::new(),

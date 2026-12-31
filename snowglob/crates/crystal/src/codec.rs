@@ -43,6 +43,7 @@ macro_rules! fields {
             shms,
             sems,
             msgqs,
+            posix_msgqs,
             locks,
             seals,
             waiters,

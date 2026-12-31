@@ -317,7 +317,7 @@ impl K<'_> {
             FileKind::Tty(t) => self.tty_read(t, iov, nb),
             FileKind::Ptm(t) => self.ptm_read(t, iov, nb),
             FileKind::Dir | FileKind::ProcDir(_) => Err(Errno::EISDIR),
-            FileKind::Epoll(_) | FileKind::Pidfd(_) => Err(Errno::EINVAL),
+            FileKind::Epoll(_) | FileKind::Pidfd(_) | FileKind::PosixMsgQ(_) => Err(Errno::EINVAL),
             FileKind::Path(_) | FileKind::Pipe(..) => Err(Errno::EBADF),
         }
     }
@@ -574,7 +574,9 @@ impl K<'_> {
             FileKind::Tty(t) => self.tty_write(t, iov, nb),
             FileKind::Ptm(t) => self.ptm_write(t, iov),
             FileKind::Dir | FileKind::ProcDir(_) | FileKind::Pipe(..) | FileKind::Path(_) => Err(Errno::EBADF),
-            FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) | FileKind::Pidfd(_) => Err(Errno::EINVAL),
+            FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) | FileKind::Pidfd(_) | FileKind::PosixMsgQ(_) => {
+                Err(Errno::EINVAL)
+            }
         }
     }
     /// Add the number at `va` to an eventfd; false if there is no room for it.
@@ -655,7 +657,7 @@ impl K<'_> {
             FileKind::Maps(..) => 0,
             FileKind::IdMap(_, _, o) => o.0.len() as u64,
             FileKind::Null | FileKind::Zero | FileKind::Full | FileKind::Random => return Ok(0),
-            FileKind::Event(_) | FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) => return Ok(0),
+            FileKind::Event(_) | FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) | FileKind::PosixMsgQ(_) => return Ok(0),
             FileKind::Path(_) => return Err(Errno::EBADF),
             _ => return Err(Errno::ESPIPE),
         };
@@ -1095,6 +1097,7 @@ impl K<'_> {
                     FileKind::Timer(i) => drop(self.m.timerfds.remove(i)),
                     FileKind::Epoll(i) => drop(self.m.epolls.remove(i)),
                     FileKind::Sock(i) => drop(self.m.socks.remove(i)),
+                    FileKind::PosixMsgQ(i) => self.m.drop_posix_msgq(i),
                     _ => {}
                 }
                 Err(e)
@@ -1155,6 +1158,11 @@ impl K<'_> {
                 (if set != 0 { IN } else { 0 }, set, 0)
             }
             FileKind::Pidfd(p) => (if self.m.procs.get(p).is_none_or(|p| p.exit.is_some()) { RD } else { 0 }, 0, 0),
+            FileKind::PosixMsgQ(q) => self.m.posix_msgqs.get(q).map_or((ERR, 0, 0), |q| {
+                let rd = if q.msgs.is_empty() { 0 } else { RD };
+                let wr = if q.msgs.len() as i64 >= q.max_msgs { 0 } else { WR };
+                (rd | wr, 0, 0)
+            }),
             FileKind::Epoll(e) => {
                 let ready = depth < 3
                     && self.m.epolls.get(e).is_some_and(|v| {
@@ -1202,6 +1210,12 @@ impl K<'_> {
                 self.chans.push(Chan::Signal(pid));
             }
             FileKind::Pidfd(p) => self.chans.push(Chan::Exit(p)),
+            FileKind::PosixMsgQ(q) => {
+                self.chans.push(Chan::MqR(q));
+                if wr {
+                    self.chans.push(Chan::MqW(q));
+                }
+            }
             FileKind::Epoll(e) if depth < 3 => {
                 // What another thread arms in it from now on counts too.
                 self.chans.push(Chan::Event(EP_CHAN | e));
@@ -1501,6 +1515,7 @@ impl K<'_> {
                             | FileKind::Timer(_)
                             | FileKind::Signal(_)
                             | FileKind::Pidfd(_)
+                            | FileKind::PosixMsgQ(_)
                     );
                 Ok((f.flags & !crate::state::MEMFD_OWN | if named && f.flags & O_PATH == 0 { 0o100000 } else { 0 }) as u64)
             }

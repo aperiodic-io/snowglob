@@ -21,7 +21,6 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
   * `clone3`: glibc falls back to `clone`, but the 11 `CloneTest.Clone3*` cases of `gvisor-abi` `fork` and kselftest's `pidfd_wait` call it
     directly.
   * `pidfd_getfd`: kselftest's `pidfd_getfd_test`.
-  * The POSIX message queues (`mq_open`): open-posix `fork_19-1`.
 * **Refused otherwise:**
   * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`.
   * An `epoll` set in a set in a set is refused with `ELOOP` one level before Linux would: `EpollTest.CycleOfThreeDisallowed`.
