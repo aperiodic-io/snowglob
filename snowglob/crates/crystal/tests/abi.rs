@@ -724,6 +724,12 @@ fn clock() {
 fn net() {
     against_linux("net")
 }
+/// An AF_INET6 UDP socket connected to an IPv4 address shows a v4-mapped source, and connect(AF_UNSPEC) resets it.
+/// python3 -m http.server aborts in getaddrinfo without this. Issue #172.
+#[test]
+fn udp_v4mapped() {
+    against_linux("udp_v4mapped")
+}
 
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.
 #[test]
