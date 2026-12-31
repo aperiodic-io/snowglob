@@ -25,8 +25,8 @@ const EP_PATHS: [u32; EP_NESTS as usize + 1] = [u32::MAX, 500, 100, 50, 10];
 /// each is looked at once.
 #[derive(Default)]
 pub struct Walk {
-    /// Sets and whether they are ready.
-    ready: BTreeMap<u32, bool>,
+    /// Sets, whether they are ready, and the generations of their ready items, for EPOLLET on a set watching a set.
+    ready: BTreeMap<u32, (bool, u64, u64)>,
     /// Sets, and files with whether writing is waited for, whose channels are noted.
     sets: BTreeSet<u32>,
     files: BTreeSet<(u32, bool)>,
@@ -1228,21 +1228,29 @@ impl K<'_> {
             }),
             FileKind::Epoll(e) => {
                 let known = walk.ready.get(&e).copied();
-                let ready = known.unwrap_or_else(|| {
+                let (ready, rgen, wgen) = known.unwrap_or_else(|| {
                     // Said before the look, so that not even a circle would be followed.
-                    walk.ready.insert(e, false);
-                    let ready = depth <= EP_NESTS
-                        && self.m.epolls.get(e).is_some_and(|v| {
-                            v.iter().any(|i| {
+                    walk.ready.insert(e, (false, 0, 0));
+                    let (mut ready, mut rgen, mut wgen) = (false, 0u64, 0u64);
+                    if depth <= EP_NESTS {
+                        if let Some(v) = self.m.epolls.get(e) {
+                            for i in v.iter() {
                                 walk.looked = walk.looked.saturating_add(1);
                                 let (m, r, w) = self.poll_file(i.file, depth.saturating_add(1), walk);
-                                ep_ready(i, m, r, w) != 0
-                            })
-                        });
-                    walk.ready.insert(e, ready);
-                    ready
+                                if ep_ready(i, m, r, w) != 0 {
+                                    ready = true;
+                                    // News on any item is news on the set: an outer set watching this one with EPOLLET
+                                    // must see each, so the generations of all ready items make the set's own.
+                                    rgen = rgen.wrapping_add(r);
+                                    wgen = wgen.wrapping_add(w);
+                                }
+                            }
+                        }
+                    }
+                    walk.ready.insert(e, (ready, rgen, wgen));
+                    (ready, rgen, wgen)
                 });
-                (if ready { RD } else { 0 }, 0, 0)
+                (if ready { RD } else { 0 }, rgen, wgen)
             }
             FileKind::Tty(t) => self.tty_poll(t, false),
             FileKind::Ptm(t) => self.tty_poll(t, true),
