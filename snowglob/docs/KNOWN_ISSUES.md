@@ -17,8 +17,6 @@ with data that differs from Linux: each one is refused openly or differs in a fi
 count above an int, and `mmap` with every bit of the flags set (`upstream_suites_differences_are_gone` in `crates/crystal/tests/abi.rs`).
 `rangetypes` and `multirangetypes` of `postgres-regress` came from the setup (`random_page_cost`, see `tests/upstream/README.md`).
 
-* **Refused with `ENOSYS`:**
-  * The POSIX message queues (`mq_open`): open-posix `fork_19-1`.
 * **Refused otherwise:**
   * `clone3` with `set_tid` (a child with a chosen number): `EINVAL`.
   * `clone3` with `CLONE_INTO_CGROUP` (a child born in a given cgroup): `EINVAL`, also where the descriptor is bad and Linux says
@@ -40,6 +38,15 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
   * **A private page copied before its file was cut** stays readable, where Linux sends `SIGBUS`: `MMapDeathTest.TruncateAfterCOWBreak`.
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
+
+## POSIX message queues: what is left out (31 December 2026, open)
+
+* `mq_notify` with `SIGEV_THREAD`, which glibc builds on a netlink socket, gets `EINVAL`. `SIGEV_SIGNAL` and `SIGEV_NONE` work.
+* There is no `mqueue` file system to mount (`/dev/mqueue`) and no `/proc/sys/fs/mqueue`: the limits are Linux's defaults.
+* A namespace has at most 256 queues also for a process with `CAP_SYS_RESOURCE`, which Linux lets have more.
+* `RLIMIT_MSGQUEUE` is counted for each real user, not also for the users that made its user namespace.
+* Messages take of the quarter of the machine that all queues share, 640 bytes each and their data: `mq_send` gets `ENOMEM` there, also
+  where the queue has room.
 
 ## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
 
