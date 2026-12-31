@@ -637,17 +637,17 @@ impl Machine {
     }
 }
 
-/// Whether waiting for a lock of `owner` would close a cycle back to `me`.
+/// Whether waiting for a lock of the table `owner` would close a cycle back to the table `me`.
 pub fn lock_cycle(m: &Machine, me: u32, owner: u32) -> bool {
-    let waits = |p: &Proc| m.waiters.iter().any(|w| w.0 == Chan::Lock && p.threads.contains(&w.1));
     let mut at = owner;
     for _ in 0..1000 {
         if at == me {
             return true;
         }
-        match m.procs.get(at) {
-            Some(p) if p.lock_on != 0 && waits(p) => at = p.lock_on,
-            _ => return false,
+        let waits = m.waiters.iter().filter(|w| w.0 == Chan::Lock).filter_map(|w| m.tasks.get(w.1));
+        match waits.filter(|t| t.fdt == at).find_map(|t| t.lock_on.checked_sub(1)) {
+            Some(next) => at = next,
+            None => return false,
         }
     }
     false

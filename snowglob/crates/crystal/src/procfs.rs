@@ -197,7 +197,7 @@ impl Machine {
     }
     pub fn proc_fd(&self, me: Me, m: u32, pid: u32, n: u32) -> Result<u32, Errno> {
         let p = self.shows(m, pid).ok_or(Errno::ENOENT)?;
-        let t = self.leader_task(p).ok_or(Errno::ENOENT)?;
+        let t = self.shown_fdt(p).ok_or(Errno::ENOENT)?;
         let f = t.fds.get(n as usize).copied().flatten().map(|f| f.file).ok_or(Errno::ENOENT)?;
         self.may_peek(me, p)?;
         Ok(f)
@@ -481,7 +481,7 @@ impl K<'_> {
             P::FdDir(i) | P::FdInfoDir(i) => {
                 let k = if matches!(p, P::FdDir(_)) { Kind::Symlink } else { Kind::File };
                 if let Some(p) = self.m.shows(m, i).filter(|p| self.m.may_peek(self.me(), p).is_ok()) {
-                    if let Some(t) = self.m.leader_task(p) {
+                    if let Some(t) = self.m.shown_fdt(p) {
                         t.fds.iter().enumerate().filter(|f| f.1.is_some()).for_each(|f| add(f.0.to_string(), k));
                     }
                 }
@@ -768,7 +768,13 @@ impl K<'_> {
                 let f = self.m.files.get(self.m.proc_fd(self.me(), m, pid, n)?).ok_or(Errno::ENOENT)?;
                 let mnt = f.m.wrapping_add(1).max(1);
                 // Kept with the descriptor here, and shown with the file as Linux shows it.
-                let cloexec = self.m.procs.get(pid).and_then(|p| self.m.leader_task(p)).and_then(|t| t.fds.get(n as usize).copied().flatten()).is_some_and(|d| d.cloexec);
+                let cloexec = self
+                    .m
+                    .procs
+                    .get(pid)
+                    .and_then(|p| self.m.shown_fdt(p))
+                    .and_then(|t| t.fds.get(n as usize).copied().flatten())
+                    .is_some_and(|d| d.cloexec);
                 let _ = write!(
                     s,
                     "pos:\t{}\nflags:\t0{:o}\nmnt_id:\t{mnt}\nino:\t{}\n",
@@ -997,7 +1003,7 @@ impl K<'_> {
                     _ => "zombie",
                 };
                 write!(s, "Name:\t{comm}\nUmask:\t{:04o}\nState:\t{state} ({word})\nTgid:\t{pid}\nNgid:\t0\nPid:\t{tid}\nPPid:\t{}\nTracerPid:\t{}\nUid:\t{ru}\t{eu}\t{su}\t{fu}\nGid:\t{rg}\t{eg}\t{sg}\t{fg}\nFDSize:\t{}\nGroups:\t{} \n{nums}VmPeak:\t{kb} kB\nVmSize:\t{kb} kB\nVmLck:\t{lck} kB\nVmPin:\t0 kB\nVmHWM:\t{hwm} kB\nVmRSS:\t{} kB\nRssAnon:\t{} kB\nRssFile:\t{} kB\nRssShmem:\t{} kB\nVmData:\t{} kB\nVmStk:\t{} kB\nVmExe:\t{} kB\nVmLib:\t{} kB\nVmSwap:\t0 kB\nThreads:\t{}\nSigQ:\t0/1024\nSigPnd:\t{:016x}\nShdPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{ign:016x}\nSigCgt:\t{cgt:016x}\nCapInh:\t{:016x}\nCapPrm:\t{:016x}\nCapEff:\t{eff:016x}\nCapBnd:\t{:016x}\nCapAmb:\t{:016x}\nNoNewPrivs:\t{}\nSeccomp:\t{}\nSeccomp_filters:\t{}\nCpus_allowed:\t{cpus:x}\nCpus_allowed_list:\t{list}\nMems_allowed:\t1\nMems_allowed_list:\t0\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t{}\n",
-                    if p.exit.is_some() { 0 } else { self.m.fsc(p).umask }, v(p.ppid), lead.and_then(|t| self.m.tasks.get(t.trace.by)).map_or(0, |t| v(t.pid)), lead.map_or(0, |t| t.fds.len()), g.join(" "), rss * 4, anon * 4, files * 4, memory * 4, data / 1024, stack / 1024, exe / 1024, lib / 1024, p.threads.len(),
+                    if p.exit.is_some() { 0 } else { self.m.fsc(p).umask }, v(p.ppid), lead.and_then(|t| self.m.tasks.get(t.trace.by)).map_or(0, |t| v(t.pid)), self.m.shown_fdt(p).map_or(0, |t| t.fds.len()), g.join(" "), rss * 4, anon * 4, files * 4, memory * 4, data / 1024, stack / 1024, exe / 1024, lib / 1024, p.threads.len(),
                     lead.map_or(0, |t| t.pending.set), p.pending.set, lead.map_or(0, |t| t.mask), cap.inheritable, cap.permitted, cap.bounding, cap.ambient, who.no_new_privs() as u8,
                     lead.map_or(0, |t| if t.strict { 1 } else { 2 * !t.filters.is_empty() as u8 }), lead.map_or(0, |t| t.filters.len()), lead.map_or(0, |t| t.count.waits), lead.map_or(0, |t| t.count.turns),
                     tid = v(own), pid = v(p.pid), ru = self.vuid(who.ruid()), eu = self.vuid(who.cred().uid), su = self.vuid(who.suid()), rg = self.vgid(who.rgid()), eg = self.vgid(who.cred().gid), sg = self.vgid(who.sgid()), fu = self.vuid(who.fs().0), fg = self.vgid(who.fs().1), lck = mm.map_or(0, |m| m.locked() / 1024), kb = size / 1024, hwm = (mm.map_or(0, |m| m.most() as u64) + files + memory) * 4,

@@ -187,6 +187,7 @@ pub struct Machine {
     pub(crate) mounts: Table<Mount>,
     pub(crate) over: crate::mount::Over,
     pub(crate) fscs: Table<FsCtx>,
+    pub(crate) fdts: Weighed<FdTable>,
     /// Counts all namespaces and mounts ever made; 0: there was never any but the first.
     pub(crate) ns_serial: u32,
     pub(crate) hostname: Arc<[u8]>,
@@ -198,7 +199,7 @@ pub struct Machine {
     /// Realtime minus guest time.
     pub(crate) wall_off: u64,
     pub(crate) rng: Rng,
-    pub(crate) tasks: WeighedMap<Task>,
+    pub(crate) tasks: Map<Task>,
     pub(crate) procs: WeighedMap<Proc>,
     pub(crate) mms: Table<Mm>,
     pub(crate) files: Table<File>,
@@ -357,6 +358,10 @@ impl Machine {
             .iter()
             .find_map(|&id| self.tasks.get(id).filter(|t| t.tid == p.pid))
             .or_else(|| p.threads.iter().find_map(|&id| self.tasks.get(id)))
+    }
+    /// The table of descriptors that /proc shows for a process: that of `leader_task`.
+    pub(crate) fn shown_fdt(&self, p: &Proc) -> Option<&FdTable> {
+        self.fdts.get(self.leader_task(p)?.fdt)
     }
     pub fn emit(&mut self, e: Event) {
         match (&e, self.out.last_mut()) {
@@ -675,11 +680,51 @@ impl Machine {
             4096
         }
     }
-    pub fn close_fds(&mut self, tid: u32, pick: impl Fn(usize, &Fd) -> bool) {
-        let Some(t) = self.tasks.get_mut(tid) else { return };
-        let pid = t.pid;
+    // ---- tables of descriptors ----
+    pub(crate) fn fdt(&self, id: u32) -> &FdTable {
+        self.fdts.get(id).expect("descriptor table")
+    }
+    /// A copy of a table for one user, which ends where the highest open descriptor is, as Linux makes it. `new_fdt` takes it.
+    pub(crate) fn copy_fdt(&self, id: u32) -> FdTable {
+        let t = self.fdt(id);
+        let len = if t.fds.len() > FREE_FDS { t.used() } else { t.fds.len() };
+        FdTable { users: 1, fds: t.fds[..len].to_vec(), fd_hint: t.fd_hint }
+    }
+    /// A table from a copy: it holds each of its files.
+    pub(crate) fn new_fdt(&mut self, t: FdTable) -> u32 {
+        t.fds.iter().flatten().for_each(|f| self.hold_file(f.file));
+        self.fdts.insert(t)
+    }
+    /// The table of a new thread or process: the copy made for it, or else that of its maker, with one user more.
+    pub(crate) fn child_fdt(&mut self, shared: u32, copy: Option<FdTable>) -> u32 {
+        if let Some(copy) = copy {
+            return self.new_fdt(copy);
+        }
+        if let Some(t) = self.fdts.get_mut(shared) {
+            t.users += 1;
+        }
+        shared
+    }
+    /// One user less. With the last one its files are closed.
+    pub(crate) fn drop_fdt(&mut self, id: u32) {
+        let Some(t) = self.fdts.get_mut(id) else { return };
+        t.users = t.users.saturating_sub(1);
+        if t.users > 0 {
+            return;
+        }
+        self.close_fds(id, |_, _| true);
+        self.fdts.remove(id);
+        // Its number is given out again: no lock of it may stay.
+        if self.locks.iter().any(|l| l.owner == LockOwner::Table(id)) {
+            Arc::make_mut(&mut self.locks).retain(|l| l.owner != LockOwner::Table(id));
+            self.wake(Chan::Lock);
+        }
+    }
+    /// Close the descriptors of a table that `pick` chooses.
+    pub fn close_fds(&mut self, table: u32, pick: impl Fn(usize, &Fd) -> bool) {
+        let Some(t) = self.fdts.get_mut(table) else { return };
         let mut gone = Vec::new();
-        for (i, f) in Arc::make_mut(&mut t.fds).iter_mut().enumerate() {
+        for (i, f) in t.fds.iter_mut().enumerate() {
             if f.as_ref().is_some_and(|f| pick(i, f)) {
                 gone.extend(f.take());
                 t.fd_hint = t.fd_hint.min(i);
@@ -687,21 +732,22 @@ impl Machine {
         }
         let mut ended = Vec::new();
         for f in gone {
-            self.unlock_fd(pid, f.file);
+            self.unlock_fd(table, f.file);
             self.drop_into(f.file, &mut ended);
         }
         self.unwatch(ended);
     }
     /// What close(2) does beyond emptying the slot.
-    pub fn release_fd(&mut self, pid: Pid, file: u32) {
-        self.unlock_fd(pid, file);
+    pub fn release_fd(&mut self, table: u32, file: u32) {
+        self.unlock_fd(table, file);
         self.drop_file(file);
     }
-    /// Whoever closes a file loses the locks that its process has on it.
-    fn unlock_fd(&mut self, pid: Pid, file: u32) {
+    /// Whoever closes a file loses the record locks that its table has on it.
+    fn unlock_fd(&mut self, table: u32, file: u32) {
         let ino = self.files.get(file).map_or(0, |f| f.ino);
-        if ino != 0 && self.locks.iter().any(|l| l.ino == ino && l.owner == LockOwner::Proc(pid)) {
-            Arc::make_mut(&mut self.locks).retain(|l| !(l.ino == ino && l.owner == LockOwner::Proc(pid)));
+        let owner = LockOwner::Table(table);
+        if ino != 0 && self.locks.iter().any(|l| l.ino == ino && l.owner == owner) {
+            Arc::make_mut(&mut self.locks).retain(|l| !(l.ino == ino && l.owner == owner));
             self.wake(Chan::Lock);
         }
     }
@@ -788,17 +834,13 @@ impl Machine {
     /// End one thread, and the process with its last thread. `status` is a raw wait status.
     pub fn exit_task(&mut self, tid: u32, status: i32) {
         let Some(t) = self.tasks.get(tid) else { return };
-        let (pid, clear, robust, fsc) = (t.pid, t.clear_tid, t.robust, t.fsc);
+        let (pid, clear, robust, fsc, fdt) = (t.pid, t.clear_tid, t.robust, t.fsc, t.fdt);
         if let (Some(p), true) = (self.procs.get(pid), robust != 0) {
             self.robust_exit(p.mm, self.vpid(p.ns.pid, tid), robust);
         }
         let spawned = self.procs.get(pid).is_some_and(|p| p.spawned);
-        let exit_cwd = if spawned {
-            self.fscs.get(fsc).and_then(|c| self.path_seen(c.cwd, c.root).ok()).map(|p| p.0)
-        } else {
-            None
-        };
-        self.close_fds(tid, |_, _| true);
+        let exit_cwd = if spawned { self.fscs.get(fsc).and_then(|c| self.path_seen(c.cwd, c.root).ok()).map(|p| p.0) } else { None };
+        self.drop_fdt(fdt);
         self.reap_task(tid, status);
         self.drop_fsc(fsc);
         self.pi_exit(tid);
@@ -878,11 +920,11 @@ impl Machine {
                 self.robust_exit(mm, self.vpid(ns, t), head);
             }
             if let Some(task) = self.tasks.get(t) {
-                let fsc = task.fsc;
+                let (fsc, fdt) = (task.fsc, task.fdt);
                 if spawned && exit_cwd.is_none() {
                     exit_cwd = self.fscs.get(fsc).and_then(|c| self.path_seen(c.cwd, c.root).ok()).map(|p| p.0);
                 }
-                self.close_fds(t, |_, _| true);
+                self.drop_fdt(fdt);
                 self.reap_task(t, status);
                 self.drop_fsc(fsc);
             } else {
@@ -925,10 +967,6 @@ impl Machine {
         self.wake(Chan::Vfork(pid));
         self.wake(Chan::Exit(pid));
         self.gone_ready(pid, status);
-        if self.locks.iter().any(|l| l.owner == LockOwner::Proc(pid)) {
-            Arc::make_mut(&mut self.locks).retain(|l| l.owner != LockOwner::Proc(pid));
-            self.wake(Chan::Lock);
-        }
         if let Some(t) = tty.filter(|&t| self.ttys.get(t).is_some_and(|t| t.sid == pid)) {
             let fg = self.ttys.get(t).map_or(0, |t| t.fg);
             if let Some(t) = self.ttys.get_mut(t) {
@@ -1106,7 +1144,8 @@ impl Machine {
         self.tasks.get(id).map(|t| t.nice).or_else(|| self.procs.get(id).map(|p| p.nice))
     }
     pub(crate) fn mem_tables(&self) -> usize {
-        let held = self.tables.saturating_add(self.epolls.weighed()).saturating_add(self.procs.weighed()).saturating_add(self.tasks.weighed());
+        let held =
+            self.tables.saturating_add(self.epolls.weighed()).saturating_add(self.procs.weighed()).saturating_add(self.fdts.weighed());
         held.saturating_add(self.ttys.weighed()).saturating_add(wait_bytes(self.waiters.capacity())).div_ceil(4096)
     }
     /// Looks at all processes, so only whoever changed a large table, list or text calls it. A list or text that fork or
@@ -1904,7 +1943,7 @@ mod plain_collections {
         ("Msg.files", "weighed with its queue (queues.rs)"),
         ("Trouble.data", "weighed with its queue (queues.rs)"),
         ("Cork.data", "weighed with its queue (queues.rs)"),
-        ("Task.fds", "charged: the weight of its process"),
+        ("FdTable.fds", "charged: the weight of its table"),
         ("Task.held", "at most MAX_HELD_FDS, four"),
         ("Sending.files", "at most SCM_MAX, one list per thread that waits"),
         ("Cred.groups", "charged by count_tables, a list that several share once"),

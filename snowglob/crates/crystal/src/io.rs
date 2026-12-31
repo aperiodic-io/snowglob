@@ -1272,7 +1272,7 @@ impl K<'_> {
         if n < 0 {
             return Err(Errno::EINVAL);
         }
-        let n = (n as usize).min(self.task().fds.len().max(64));
+        let n = (n as usize).min(self.fdt().fds.len().max(64));
         self.timeout(|k| k.rel_timeout(limit))?;
         let bytes = n.div_ceil(64) * 8;
         let mut inp = [vec![0u8; bytes], vec![0u8; bytes], vec![0u8; bytes]];
@@ -1493,9 +1493,9 @@ impl K<'_> {
         match cmd {
             0 => self.sys_dup(fd, arg, false),
             1030 => self.sys_dup(fd, arg, true),
-            1 => Ok(self.task().fds[slot].is_some_and(|f| f.cloexec) as u64),
+            1 => Ok(self.fdt().fds[slot].is_some_and(|f| f.cloexec) as u64),
             2 => {
-                if let Some(f) = &mut Arc::make_mut(&mut self.task_mut().fds)[slot] {
+                if let Some(f) = &mut self.fdt_mut().fds[slot] {
                     f.cloexec = arg & 1 != 0;
                 }
                 Ok(0)
@@ -1525,8 +1525,8 @@ impl K<'_> {
             }
             5 | 36 => self.get_lock(id, arg, cmd == 36),
             6 | 7 => {
-                let pid = self.pid();
-                self.set_lock(fd, id, arg, LockOwner::Proc(pid), cmd == 7)
+                let table = self.task().fdt;
+                self.set_lock(fd, id, arg, LockOwner::Table(table), cmd == 7)
             }
             37 | 38 => self.set_lock(fd, id, arg, LockOwner::File(id), cmd == 38),
             8 | 10 => {
@@ -1662,7 +1662,7 @@ impl K<'_> {
             return Err(Errno::EINVAL);
         }
         let ino = self.m.files.get(id).map_or(0, |f| f.ino);
-        let owner = if ofd { LockOwner::File(id) } else { LockOwner::Proc(self.pid()) };
+        let owner = if ofd { LockOwner::File(id) } else { LockOwner::Table(self.task().fdt) };
         match self.conflict(ino, s, e, ty == 1, owner) {
             None => self.put(at, &2i16.to_le_bytes())?,
             Some(l) => {
@@ -1671,7 +1671,7 @@ impl K<'_> {
                 b[8..16].copy_from_slice(&l.start.to_le_bytes());
                 let len = if l.end == u64::MAX { 0 } else { l.end - l.start };
                 b[16..24].copy_from_slice(&len.to_le_bytes());
-                let pid = if let LockOwner::Proc(p) = l.owner { self.vp(p) as i32 } else { -1 };
+                let pid = if let LockOwner::Table(_) = l.owner { self.vp(l.pid) as i32 } else { -1 };
                 b[24..28].copy_from_slice(&pid.to_le_bytes());
                 self.put(at, &b)?;
             }
@@ -1688,7 +1688,7 @@ impl K<'_> {
         }
         let ino = f.ino;
         let r = self.do_lock(ino, s, e, ty, owner, wait);
-        if wait && ty != 2 && matches!(owner, LockOwner::Proc(_)) && self.resumed && r.is_ok() && self.fd_now(fd) != Ok(id) {
+        if wait && ty != 2 && matches!(owner, LockOwner::Table(_)) && self.resumed && r.is_ok() && self.fd_now(fd) != Ok(id) {
             let _ = self.do_lock(ino, s, e, 2, owner, false);
             return Err(Errno::EBADF);
         }
@@ -1701,12 +1701,14 @@ impl K<'_> {
                 if !wait {
                     return Err(Errno::EAGAIN);
                 }
-                if let (LockOwner::Proc(me), Some(Lock { owner: LockOwner::Proc(p), .. })) = (owner, hit) {
-                    if crate::sysv::lock_cycle(self.m, me, p) {
+                let mut on = 0;
+                if let (LockOwner::Table(me), Some(Lock { owner: LockOwner::Table(other), .. })) = (owner, hit) {
+                    if crate::sysv::lock_cycle(self.m, me, other) {
                         return Err(Errno::EDEADLK);
                     }
-                    self.proc_mut().lock_on = p;
+                    on = other + 1;
                 }
+                self.task_mut().lock_on = on;
                 return Err(self.block_on(Chan::Lock));
             }
             if self.m.locks.len() >= 16384 {
@@ -1731,7 +1733,8 @@ impl K<'_> {
             }
         }
         if ty != 2 {
-            out.push(Lock { ino, start: s, end: e, excl: ty == 1, owner });
+            let pid = if let LockOwner::Table(_) = owner { self.pid() } else { 0 };
+            out.push(Lock { ino, start: s, end: e, excl: ty == 1, owner, pid });
         }
         self.m.locks = Arc::new(out);
         self.m.wake(Chan::Lock);

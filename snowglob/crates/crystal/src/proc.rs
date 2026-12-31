@@ -152,7 +152,6 @@ impl Machine {
                 cpu_timers: Default::default(),
                 nice: 0,
                 sem_undo: vec![],
-                lock_on: 0,
                 timers: Vec::new(),
                 stopped: false,
                 report: 0,
@@ -175,23 +174,24 @@ impl Machine {
             },
         );
         self.count_tables();
+        let fdt = self.fdts.insert(FdTable { users: 1, fds, fd_hint: 3 });
         let mut regs = snowglob_flurry::RegsPlace::default();
         crate::arch::start(&mut regs, img.pc, img.sp);
-        self.tasks.insert(pid, Task::new(pid, pid, regs, Machine::comm(&path), first, Arc::new(fds), 3, fsc));
+        self.tasks.insert(pid, Task::new(pid, pid, regs, Machine::comm(&path), first, fdt, fsc));
         self.line_up(pid, crate::queue::Why::New);
         Ok(pid)
     }
 }
 impl Task {
-    fn new(tid: u32, pid: u32, regs: snowglob_flurry::RegsPlace, name: [u8; 16], creds: Arc<Creds>, fds: Arc<Vec<Option<Fd>>>, fd_hint: usize, fsc: u32) -> Task {
+    fn new(tid: u32, pid: u32, regs: snowglob_flurry::RegsPlace, name: [u8; 16], creds: Arc<Creds>, fdt: u32, fsc: u32) -> Task {
         Task {
             creds,
             nice: 0,
             tid,
             pid,
-            fds,
-            fd_hint,
+            fdt,
             fsc,
+            lock_on: 0,
             regs,
             run: Run::Ready,
             mask: 0,
@@ -297,7 +297,7 @@ impl K<'_> {
         // Namespaces belong to processes here, so a thread cannot have its own. No time namespaces.
         if (thread && (new != 0 || own.pid != own.pid_kids))
             || flags & 0x80 != 0
-            // Threads share descriptors here, processes do not. LeakSanitizer's tracer asks for it and gets a copy, which does for what it does.
+            // Threads are made with shared descriptors, processes with their own. LeakSanitizer's tracer may be a process that shares them.
             || thread != (flags & CLONE_FILES != 0) && flags & (CLONE_THREAD | CLONE_VM | CLONE_UNTRACED) != CLONE_VM | CLONE_UNTRACED
             || (flags & CLONE_FS != 0 && new & (CLONE_NEWNS | CLONE_NEWUSER) != 0)
             || (flags & CLONE_SYSVSEM != 0 && new & CLONE_NEWIPC != 0)
@@ -329,9 +329,8 @@ impl K<'_> {
             return Err(Errno::EPERM);
         }
         // A new process gets a table of its own; a large one has to fit into the machine.
-        if !thread && flags & CLONE_FILES == 0 && self.task().fds.len() > crate::kern::FREE_FDS {
-            let used = self.task().fds.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
-            self.m.room_for(crate::kern::table_bytes(used))?;
+        if flags & CLONE_FILES == 0 && self.fdt().fds.len() > crate::kern::FREE_FDS {
+            self.m.room_for(crate::kern::table_bytes(self.fdt().used()))?;
         }
         let (pid, cur) = (self.pid(), self.m.cur);
         let (creds, ns) = self.new_spaces(flags)?;
@@ -344,24 +343,12 @@ impl K<'_> {
         if flags & CLONE_SETTLS != 0 {
             regs.x[4] = tls;
         }
+        // Descriptors: shared with CLONE_FILES, else a copy, made before a pidfd is given out: the child does not have that one.
+        let table = self.task().fdt;
+        let copy = (flags & CLONE_FILES == 0).then(|| self.m.copy_fdt(table));
         let me = self.task();
-        // Descriptors: shared with CLONE_FILES (always for a thread), a copy otherwise.
-        // The child does not have the descriptor for itself.
-        // As Linux does, the child's table ends where the highest open descriptor is.
-        let (fds, fd_hint) = if thread || flags & CLONE_FILES != 0 {
-            (me.fds.clone(), me.fd_hint)
-        } else {
-            let (mut fds, fd_hint) = (me.fds.clone(), me.fd_hint);
-            if fds.len() > crate::kern::FREE_FDS {
-                let used = fds.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
-                if used < fds.len() {
-                    fds = std::sync::Arc::new(fds[..used].to_vec());
-                }
-            }
-            (fds, fd_hint)
-        };
-        // The fs context is set below, once what can fail has passed: shared with CLONE_FS, a copy otherwise.
-        let mut t = Task::new(tid, if thread { pid } else { tid }, regs, me.name, creds, fds, fd_hint, me.fsc);
+        // The table and the fs context are set below, once what can fail has passed.
+        let mut t = Task::new(tid, if thread { pid } else { tid }, regs, me.name, creds, table, me.fsc);
         t.mask = me.saved_mask.unwrap_or(me.mask);
         (t.filters, t.strict) = (me.filters.clone(), me.strict);
         (t.affinity, t.policy, t.ioprio, t.slack) = (me.affinity, me.policy, me.ioprio, (me.slack.0, me.slack.0));
@@ -382,6 +369,7 @@ impl K<'_> {
                 let f = self.fsc().clone();
                 t.fsc = self.m.new_fsc(f);
             }
+            t.fdt = self.m.child_fdt(table, copy);
             let seen = self.vp(tid);
             if flags & CLONE_PARENT_SETTID != 0 {
                 let _ = self.put_u32(ptid, seen);
@@ -447,7 +435,6 @@ impl K<'_> {
             itimer: Default::default(),
             cpu_timers: Default::default(),
             sem_undo: vec![],
-            lock_on: 0,
             timers: Vec::new(),
             stopped: false,
             report: 0,
@@ -469,9 +456,7 @@ impl K<'_> {
         if c.exit_sig > 64 {
             c.exit_sig = 0;
         }
-        let files: Vec<u32> = t.fds.iter().flatten().map(|f| f.file).collect();
         let exe = c.exe;
-        files.into_iter().for_each(|f| self.m.hold_file(f));
         if flags & CLONE_FS != 0 {
             if let Some(f) = self.m.fscs.get_mut(t.fsc) {
                 f.users += 1;
@@ -483,6 +468,7 @@ impl K<'_> {
                 self.m.move_fsc(t.fsc, own.mnt, ns.mnt);
             }
         }
+        t.fdt = self.m.child_fdt(table, copy);
         if exe != 0 {
             self.m.fs.incref(exe);
         }

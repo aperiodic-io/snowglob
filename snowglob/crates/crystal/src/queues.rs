@@ -59,7 +59,6 @@ impl Listed for crate::state::EpItem {
     }
 }
 /// A process's undo entries, beyond the size that every process may have for nothing.
-/// The descriptor table is counted on each thread that holds it (`Weight for Task`).
 impl Weight for crate::state::Proc {
     fn weight(&self) -> usize {
         crate::kern::undo_bytes(self.sem_undo.len())
@@ -69,9 +68,8 @@ impl Weight for crate::state::Proc {
     }
     fn trim(&mut self) {}
 }
-/// A thread's descriptor table, beyond the size that every thread may have for nothing. Threads and sharers have it in common
-/// and each counts it.
-impl Weight for crate::state::Task {
+/// A descriptor table, beyond the size that every process may have for nothing; charged once, however many threads have it.
+impl Weight for crate::state::FdTable {
     fn weight(&self) -> usize {
         crate::kern::table_bytes(self.fds.len())
     }
@@ -122,12 +120,12 @@ impl Machine {
         if self.socks.weigh() | self.pipes.weigh() | self.msgqs.weigh() {
             self.weighed(old / 4096);
         }
-        let old = (self.epolls.weighed(), self.procs.weighed(), self.tasks.weighed(), self.ttys.weighed());
+        let old = (self.epolls.weighed(), self.procs.weighed(), self.fdts.weighed(), self.ttys.weighed());
         self.epolls.weigh();
         self.procs.weigh();
-        self.tasks.weigh();
+        self.fdts.weigh();
         self.ttys.weigh();
-        if (self.epolls.weighed(), self.procs.weighed(), self.tasks.weighed(), self.ttys.weighed()) != old {
+        if (self.epolls.weighed(), self.procs.weighed(), self.fdts.weighed(), self.ttys.weighed()) != old {
             self.share_memory();
         }
     }

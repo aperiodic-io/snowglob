@@ -97,6 +97,23 @@ impl Pending {
     }
 }
 
+/// A table of descriptors, as Linux's `files_struct`: what its users open and close, they all see. Its record locks are its own.
+#[derive(Clone)]
+pub struct FdTable {
+    /// The threads that have it.
+    pub users: u32,
+    pub fds: Vec<Option<Fd>>,
+    /// Every descriptor below this is in use.
+    pub fd_hint: usize,
+}
+codec!(struct FdTable { users, fds, fd_hint });
+impl FdTable {
+    /// Up to where descriptors are open.
+    pub(crate) fn used(&self) -> usize {
+        self.fds.iter().rposition(Option::is_some).map_or(0, |i| i + 1)
+    }
+}
+
 #[derive(Clone)]
 pub struct Task {
     /// A thread's own, as in Linux.
@@ -105,12 +122,12 @@ pub struct Task {
     pub creds: Arc<crate::creds::Creds>,
     pub tid: u32,
     pub pid: u32,
-    /// Table of descriptors, shared with CLONE_FILES, a thread's own after unshare(CLONE_FILES).
-    pub fds: Arc<Vec<Option<Fd>>>,
-    /// Every descriptor below this is in use.
-    pub fd_hint: usize,
+    /// Table of descriptors, in `Machine::fdts`; shared with CLONE_FILES, a thread's own after unshare(CLONE_FILES).
+    pub fdt: u32,
     /// Working folder, root and umask, in `Machine::fscs`; shared with CLONE_FS, a thread's own after unshare(CLONE_FS).
     pub fsc: u32,
+    /// While it waits for a record lock: the table that has the one in the way, plus 1, else 0. To find deadlocks.
+    pub lock_on: u32,
     /// Stale for the current task while the machine runs.
     pub regs: snowglob_flurry::RegsPlace,
     pub run: Run,
@@ -181,7 +198,7 @@ impl Count {
         (0..4).for_each(|i| self.io[i] = self.io[i].saturating_add(o.io[i]));
     }
 }
-codec!(struct Task { creds, nice, tid, pid, fds, fd_hint, fsc, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, held, sending, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
+codec!(struct Task { creds, nice, tid, pid, fdt, fsc, lock_on, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, held, sending, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct SigAction {
@@ -312,8 +329,6 @@ pub struct Proc {
     pub nice: i32,
     /// SEM_UNDO: (set, semaphore, adjustment at exit).
     pub sem_undo: Vec<(u32, u32, i32)>,
-    /// Owner of the lock that an F_SETLKW of this process waits for.
-    pub lock_on: u32,
     pub timers: Vec<PosixTimer>,
     pub stopped: bool,
     /// Stop/continue state change not yet reported to the parent: signal, or -1 for continued.
@@ -353,7 +368,7 @@ impl Proc {
     }
 }
 codec!(struct Proc { pid, ppid, pgid, sid, mm, threads, ns, persona, left,
-    actions, pending, rlimits, exe, exe_m, exe_path, cmdline, environ, auxv, itimer, cpu_timers, nice, sem_undo, lock_on, timers, stopped, report, exit, exit_sig, pdeathsig,
+    actions, pending, rlimits, exe, exe_m, exe_path, cmdline, environ, auxv, itimer, cpu_timers, nice, sem_undo, timers, stopped, report, exit, exit_sig, pdeathsig,
     spawned, tty, did_exec, oom_adj, oom_adj_min, core_filter, loginuid, dumpable, subreaper, started, cpu, child_cpu, count, child_count });
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -685,13 +700,13 @@ codec!(struct Shm { key, ns, ino, size, mode, uid, gid, cuid, cgid, cpid, lpid, 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LockOwner {
     /// fcntl(F_SETLK).
-    Proc(u32),
+    Table(u32),
     /// flock and F_OFD_SETLK.
     File(u32),
     /// flock: independent of byte-range locks.
     Flock(u32),
 }
-codec!(enum LockOwner { 0 => Proc(p), 1 => File(f), 2 => Flock(f) });
+codec!(enum LockOwner { 0 => Table(t), 1 => File(f), 2 => Flock(f) });
 
 #[derive(Clone, Copy, Debug)]
 pub struct Lock {
@@ -701,8 +716,10 @@ pub struct Lock {
     pub end: u64,
     pub excl: bool,
     pub owner: LockOwner,
+    /// Who took a record lock, as F_GETLK says; 0 for the others.
+    pub pid: u32,
 }
-codec!(struct Lock { ino, start, end, excl, owner });
+codec!(struct Lock { ino, start, end, excl, owner, pid });
 #[cfg(test)]
 mod memfd_own {
     use super::*;

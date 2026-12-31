@@ -40,6 +40,17 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
 
+## A thread can't leave a namespace alone, and `/proc` shows its own descriptors and folder as the leader's (31 December 2026, open)
+
+A thread of several can unshare `CLONE_FS` and `CLONE_FILES`. Two things are still not as in Linux:
+
+* `unshare` of a namespace or of `CLONE_SYSVSEM` in a process with several threads is refused with `EINVAL`: they belong to a process
+  here.
+* `/proc/thread-self/fd` and `/proc/PID/task/TID/fd` (also `fdinfo`, `cwd`, `root`) show what the leader thread has, or the first one
+  left. A thread that has a table, folder or root of its own reads the leader's there. Reproduce, from `snowglob/`:
+  `cargo test --release -p snowglob-crystal --test abi -- --ignored --exact a_thread_sees_what_is_its_own_in_proc`
+  (`crates/crystal/tests/guest/thr_proc.c`, compared with Linux; it fails until this is repaired).
+
 
 ## No address can be added to a device, not even in a network of its own (29 December 2026, main 0bf8889, open)
 

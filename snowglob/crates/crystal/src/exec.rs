@@ -470,6 +470,12 @@ impl K<'_> {
         let (c, me, mnt) = (self.fsc().clone(), self.me(), self.proc().ns.mnt);
         let (caps, no_new_privs) = (*self.creds().caps(), self.creds().no_new_privs() || self.held_down());
         let mut find = |m: &mut Machine, p: &[u8]| m.program(me, &cred, c.root, c.cwd, p);
+        // A table that others than the threads of this process have is copied below, after which nothing can fail.
+        let table = self.task().fdt;
+        let ours = self.proc().threads.iter().filter(|&&t| self.m.tasks.get(t).is_some_and(|t| t.fdt == table)).count();
+        if self.fdt().users as usize > ours {
+            self.room_to_own_fds()?;
+        }
         let img = self.m.build_image(place, &name, &args, &env, &cred, caps, (ruid, rgid), own, no_new_privs, mnt, &mut find)?;
         if crate::tracing() {
             let a: Vec<_> = args.iter().map(|a| String::from_utf8_lossy(a).into_owned()).collect();
@@ -500,7 +506,10 @@ impl K<'_> {
                 self.m.parent_renumber(pid, tid);
             }
         }
-        self.m.close_fds(tid, |_, f| f.cloexec);
+        // As Linux: a table of one's own, then close-on-exec. The thread may have the process's number by now.
+        self.own_fds();
+        let table = self.task().fdt;
+        self.m.close_fds(table, |_, f| f.cloexec);
         self.m.fs.incref(img.exe);
         let readable = self.m.fs.access(img.exe, 4, &self.cred()).is_ok();
         let seen = Loc::fs(img.exe_m, img.exe);

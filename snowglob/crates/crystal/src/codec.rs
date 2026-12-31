@@ -77,13 +77,14 @@ macro_rules! fields {
             mntns,
             mounts,
             fscs,
+            fdts,
             ns_serial
         )
     };
 }
 
 /// Raise the last number when a type below `Machine` is stored in another way; the machine's own fields count by themselves.
-const MAGIC: u64 = 0x6d6f_7465_0019 | layout(NAMES) << 48;
+const MAGIC: u64 = 0x6d6f_7465_001f | layout(NAMES) << 48;
 const NAMES: &str = {
     macro_rules! names { ($($f:ident),*) => { concat!($(stringify!($f), ","),*) }; }
     fields!(names)
@@ -343,7 +344,7 @@ fn counts_ok(m: &Machine) -> bool {
 /// Every descriptor that stands for an open file: in a process's table, on its way over a socket, or held by a call that waits.
 fn holders(m: &Machine) -> impl Iterator<Item = u32> + '_ {
     let sent = m.socks.iter().flat_map(|(_, s)| s.anc.iter().flat_map(|a| &a.1).chain(s.rq.iter().flat_map(|q| &q.files)));
-    let open = m.tasks.iter().flat_map(|t| t.1.fds.iter().flatten().map(|f| &f.file));
+    let open = m.fdts.iter().flat_map(|(_, t)| t.fds.iter().flatten().map(|f| &f.file));
     let waited = m.tasks.iter().flat_map(|(_, t)| t.held.iter().map(|h| &h.1).chain(t.sending.iter().flat_map(|s| &s.files)));
     sent.chain(open).chain(waited).copied()
 }
@@ -365,9 +366,9 @@ pub(crate) fn count_fault(m: &Machine) -> Option<String> {
     if m.procs.weighed() != weigh {
         return Some(format!("process tables: {} bytes charged, {weigh} held", m.procs.weighed()));
     }
-    let weigh: usize = m.tasks.iter().map(|(_, t)| crate::util::Weight::weight(t)).sum();
-    if m.tasks.weighed() != weigh {
-        return Some(format!("descriptor tables: {} bytes charged, {weigh} held", m.tasks.weighed()));
+    let weigh: usize = m.fdts.iter().map(|(_, t)| crate::util::Weight::weight(t)).sum();
+    if m.fdts.weighed() != weigh {
+        return Some(format!("descriptor tables: {} bytes charged, {weigh} held", m.fdts.weighed()));
     }
     if let Some(rule) = crate::tables::due(m).then(|| crate::tables::fault(m)).flatten() {
         return Some(format!("no longer true: {rule}"));
@@ -840,6 +841,10 @@ mod tests {
             let id = m.tasks.iter().next().unwrap().0;
             m.tasks.get_mut(id).unwrap()
         }
+        fn first_table(m: &mut Machine) -> &mut FdTable {
+            let id = m.tasks.iter().next().unwrap().1.fdt;
+            m.fdts.get_mut(id).unwrap()
+        }
         fn tid(m: &Machine) -> u32 {
             m.tasks.iter().next().unwrap().0
         }
@@ -866,7 +871,7 @@ mod tests {
             })
         }
         fn lock(m: &mut Machine, start: u64, end: u64, excl: bool, owner: LockOwner) {
-            std::sync::Arc::make_mut(&mut m.locks).push(Lock { ino: 1, start, end, excl, owner });
+            std::sync::Arc::make_mut(&mut m.locks).push(Lock { ino: 1, start, end, excl, owner, pid: 0 });
         }
         fn futex(tid: u32) -> FutexWait {
             FutexWait { key: FutexKey { shared: false, space: 0, off: 64 }, tid, mask: 1, pi: 0 }
@@ -914,13 +919,15 @@ mod tests {
                     p.threads.push(p.threads[0]);
                 }),
             ),
-            ("descriptors", harm(|m| first_task(m).fd_hint = 4)),
+            ("descriptors", harm(|m| first_table(m).fd_hint = 4)),
+            ("tables of descriptors", harm(|m| first_table(m).users += 1)),
+            ("tables of descriptors", harm(|m| first_task(m).fdt = 7)),
             (
                 "descriptors",
                 harm(|m| {
-                    let f = first_task(m).fds[1].unwrap().file;
+                    let f = first_table(m).fds[1].unwrap().file;
                     m.files.get_mut(f).unwrap().refs += 1; // too high a count is no fault
-                    std::sync::Arc::make_mut(&mut first_task(m).fds)[1] = None;
+                    first_table(m).fds[1] = None;
                 }),
             ),
             (
@@ -956,7 +963,7 @@ mod tests {
             ("a key", harm(|m| m.two_with_key(5))),
             ("mounts", harm(|m| m.mounts.get_mut(0).unwrap().ns = 3)),
             ("mounts", harm(|m| m.mntns.get_mut(0).unwrap().root = 999)),
-            ("locks", harm(|m| lock(m, 0, 9, true, LockOwner::Proc(9999)))),
+            ("locks", harm(|m| lock(m, 0, 9, true, LockOwner::Table(9999)))),
             ("locks", harm(|m| lock(m, 0, 9, true, LockOwner::File(99)))),
             (
                 "locks",
@@ -1037,7 +1044,7 @@ mod tests {
     #[test]
     fn another_layout_is_refused() {
         assert_ne!(super::layout("tasks,procs,"), super::layout("tasks,cookie,procs,"));
-        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0019);
+        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_001f);
         assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ns_serial,"));
     }
 }

@@ -524,9 +524,12 @@ impl K<'_> {
             return Err(Errno::EINVAL);
         }
         if flags & FILES != 0 {
-            self.own_fds();
+            self.room_to_own_fds()?;
         }
         let (creds, ns) = self.new_spaces(flags)?;
+        if flags & FILES != 0 {
+            self.own_fds();
+        }
         if flags & (FS | CLONE_NEWNS | CLONE_NEWUSER) != 0 {
             self.own_fsc();
         }
