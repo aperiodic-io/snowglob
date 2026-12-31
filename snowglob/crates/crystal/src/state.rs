@@ -447,7 +447,7 @@ pub struct File {
     /// The mount it was opened through, or `NO_MOUNT`.
     pub m: u32,
     pub kind: FileKind,
-    /// F_SETOWN / F_SETSIG.
+    /// F_SETOWN / F_SETOWN_EX; F_SETSIG is refused, so `sig` stays 0.
     pub owner: i32,
     /// Whose `owner` is, as F_GETOWN_EX names it: a thread (also of a file nobody set), a process or a group.
     pub owner_kind: u8,

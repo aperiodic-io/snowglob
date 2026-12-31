@@ -37,8 +37,8 @@ pub const O_NOATIME: u32 = 0o1000000;
 pub const O_CLOEXEC: u32 = 0o2000000;
 pub const O_PATH: u32 = 0o10000000;
 pub const O_TMPFILE: u32 = 0o20000000;
-/// Flags kept in the open file description.
-const KEEP: u32 = O_ACCMODE | O_APPEND | O_NONBLOCK | O_DSYNC | 0o4000000 | O_DIRECT | O_NOATIME | O_NOFOLLOW | O_ASYNC | O_DIRECTORY;
+/// Flags kept in the open file description. O_ASYNC is not among them: the signal it promises never comes, so it is refused.
+const KEEP: u32 = O_ACCMODE | O_APPEND | O_NONBLOCK | O_DSYNC | 0o4000000 | O_DIRECT | O_NOATIME | O_NOFOLLOW | O_DIRECTORY;
 /// The device of what has no name and no type either: eventfd, epoll, timers, signals.
 const ANON_DEV: u64 = 0xe;
 
@@ -488,6 +488,10 @@ impl K<'_> {
 
     // ---- open ----
     pub fn sys_openat(&mut self, dfd: u64, path: u64, flags: u32, mode: u32) -> Res {
+        // O_ASYNC promises a signal on every event that never comes; refused openly, not silently kept.
+        if flags & O_ASYNC != 0 {
+            return Err(Errno::EINVAL);
+        }
         // What contradicts itself is refused before the path is read. O_TMPFILE goes with O_DIRECTORY, so that old kernels refuse it.
         if flags & O_PATH == 0
             && (flags & O_TMPFILE != 0 && (flags & O_DIRECTORY == 0 || flags & O_ACCMODE == 0)

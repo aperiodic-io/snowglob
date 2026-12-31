@@ -72,7 +72,7 @@ and each is needed:
 * seccomp filters (`SECCOMP_SET_MODE_FILTER`): refused, so neither a worker nor the server can give up system calls;
 * their notifications (`SECCOMP_FILTER_FLAG_NEW_LISTENER`, `EINVAL`): how system calls of a guest come to our kernel;
 * a confined process that stops at a system call and hands its registers over, which rests on the two above;
-* a signal for each write to a pipe (`F_SETSIG`; accepted, but no signal comes, see below): how a guest is stopped when its time is up;
+* a signal for each write to a pipe (`F_SETSIG`, refused with `EINVAL`, as `O_ASYNC` is): how a guest is stopped when its time is up;
 * Landlock: "not implemented" (`--allow-no-landlock` would go without it).
 
 Also refused for want of them: the walls of `crates/dome` (its unit tests), the broker of `crates/net` (`tests/broker.rs`), and every test that
@@ -350,7 +350,6 @@ machine and its disk aren't touched by this.
 
 ## Differences from Linux that nothing says (26 December 2026, commit not recorded)
 
-* `O_ASYNC` and `F_SETSIG` are accepted and no signal ever comes (nginx asks for it and does not depend on it).
 * A socket buffer larger than the default is reported as set and gives the stream no more room.
 * A thread made with `CLONE_VFORK` as well does not make its maker wait.
 * `TCP_CORK` does not hold data back, and there is no `TIME_WAIT`: a port is free at once.

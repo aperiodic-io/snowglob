@@ -114,6 +114,35 @@ fn leftovers2() {
 fn the_owner_of_a_file_is_asked_and_set_with_ex() {
     against_linux("ownex")
 }
+/// O_ASYNC and F_SETSIG are refused openly, where Linux accepts them and sends a signal that here never comes.
+/// F_SETOWN and F_GETOWN still work, so this is not compared with Linux: the answers are meant to differ.
+#[test]
+fn async_io_is_refused_openly() {
+    let Some(bin) = build("async_refused") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let st = vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out);
+    assert_eq!(st, 0, "{out}");
+    let want = "\
+open O_ASYNC: -1 EINVAL
+F_SETFL O_ASYNC pipe: -1 EINVAL
+FIOASYNC pipe on: -1 ENOTTY
+F_SETSIG pipe: -1 EINVAL
+F_SETFL O_ASYNC socket: -1 EINVAL
+FIOASYNC socket on: -1 ENOTTY
+F_SETSIG socket: -1 EINVAL
+F_SETOWN pipe: 0 ok
+F_GETOWN pipe is me: 1
+F_SETOWN_EX pipe: 0 ok
+F_GETOWN_EX pipe: type 1 is me 1
+F_GETSIG pipe: 0
+F_SETFL O_NONBLOCK pipe: 0 ok
+F_GETFL pipe: O_NONBLOCK 1 O_ASYNC 0
+";
+    assert_eq!(out, want);
+    let u = vm.m.usage();
+    assert_eq!((u.procs, u.threads, u.mem_frames, u.open_files), (0, 0, 0, 0), "leaked");
+}
 /// One thread of several takes cwd, root and umask of its own, or descriptors. Found by running snowglob's tests in snowglob.
 #[test]
 fn a_thread_unshares_what_is_its_own() {

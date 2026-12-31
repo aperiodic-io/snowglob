@@ -1733,7 +1733,11 @@ impl K<'_> {
                 Ok((f.flags & !crate::state::MEMFD_OWN | if named && f.flags & O_PATH == 0 { 0o100000 } else { 0 }) as u64)
             }
             4 => {
-                const SET: u32 = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME | O_ASYNC;
+                // O_ASYNC is refused: the signal it promises never comes.
+                if arg as u32 & O_ASYNC != 0 {
+                    return Err(Errno::EINVAL);
+                }
+                const SET: u32 = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME;
                 if let Some(f) = self.m.files.get_mut(id) {
                     f.flags = f.flags & !SET | arg as u32 & SET;
                 }
@@ -1745,25 +1749,23 @@ impl K<'_> {
                 self.set_lock(fd, id, arg, LockOwner::Table(table), cmd == 7)
             }
             37 | 38 => self.set_lock(fd, id, arg, LockOwner::File(id), cmd == 38),
-            8 | 10 => {
+            // F_SETSIG is refused: the signal it names never comes, O_ASYNC being refused.
+            10 => Err(Errno::EINVAL),
+            8 => {
                 let v = arg as i32;
-                if cmd == 10 && !(0..=64).contains(&v) || cmd == 8 && v == i32::MIN {
+                if v == i32::MIN {
                     return Err(Errno::EINVAL);
                 }
-                let v = if cmd == 8 { self.rp_signed(v)? } else { v };
+                let v = self.rp_signed(v)?;
                 let there = v == 0
                     || self.m.tasks.get(v.unsigned_abs()).is_some()
                     || self.m.procs.iter().any(|(p, q)| if v > 0 { p == v as u32 } else { q.pgid == v.unsigned_abs() });
-                if cmd == 8 && !there {
+                if !there {
                     return Err(Errno::ESRCH);
                 }
                 if let Some(f) = self.m.files.get_mut(id) {
-                    if cmd == 8 {
-                        f.owner = v;
-                        f.owner_kind = if v < 0 { 2 } else { 1 };
-                    } else {
-                        f.sig = v;
-                    }
+                    f.owner = v;
+                    f.owner_kind = if v < 0 { 2 } else { 1 };
                 }
                 Ok(0)
             }
@@ -2009,20 +2011,8 @@ impl K<'_> {
                 });
             }
             0x5450 | 0x5451 => return self.sys_fcntl(fd, 2, (cmd == 0x5451) as u64),
-            // Kept, but SIGIO never comes. nginx asks for it on a pair of sockets, and does not depend on it.
-            0x5452 => {
-                let on = self.get_u32(arg)? != 0;
-                let able =
-                    matches!(kind, FileKind::Pipe(..) | FileKind::Sock(_) | FileKind::Tty(_) | FileKind::Ptm(_) | FileKind::HostOut(..))
-                        || matches!(kind, FileKind::Event(e) if self.notes_len(e).is_some());
-                if on && !able {
-                    return Err(Errno::ENOTTY);
-                }
-                if let Some(f) = self.m.files.get_mut(id) {
-                    f.flags = f.flags & !O_ASYNC | if on { O_ASYNC } else { 0 };
-                }
-                return Ok(0);
-            }
+            // FIOASYNC: refused for every file, as O_ASYNC is; the signal it promises never comes.
+            0x5452 => return Err(Errno::ENOTTY),
             // FIGETBSZ
             2 if ino != 0 => {
                 self.put_u32(arg, 4096)?;
