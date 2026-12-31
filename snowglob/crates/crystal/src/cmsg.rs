@@ -12,7 +12,7 @@ use snowglob_fs::{cap, Errno};
 
 pub const MSG_CTRUNC: u32 = 8;
 /// Descriptors in flight per message, as on Linux.
-const SCM_MAX: usize = 253;
+pub(crate) const SCM_MAX: usize = 253;
 const SOL_IP: i32 = 0;
 const SOL_IPV6: i32 = 41;
 
@@ -65,6 +65,15 @@ pub struct Cork {
     pub seg: usize,
 }
 codec!(struct Cork { data, to, from, way, seg });
+
+/// What a sendmsg that waits took from its control message when it began. It isn't read again.
+#[derive(Clone)]
+pub struct Sending {
+    /// References that belong to the call.
+    pub files: Vec<u32>,
+    pub cred: Option<(u32, u32, u32)>,
+}
+codec!(struct Sending { files, cred });
 
 /// The control messages of one sendmsg.
 #[derive(Clone, Default)]
@@ -193,7 +202,7 @@ impl K<'_> {
         }
         let mut files = Vec::new();
         for f in fds {
-            files.push(self.fd(f as u64)?);
+            files.push(self.fd_now(f as u64)?);
         }
         if !files.is_empty() {
             // Each descriptor in flight takes room although no process has it open.
