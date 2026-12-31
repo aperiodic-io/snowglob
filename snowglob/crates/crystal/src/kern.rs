@@ -45,7 +45,9 @@ pub use cost::*;
 pub const PAGE_COST: u64 = 32;
 /// Machine-wide bound on open file descriptions, pipes and sockets.
 pub const MAX_FILES: usize = 16384;
-pub(crate) const MAX_HELD_FDS: usize = crate::cmsg::SCM_MAX + 1;
+/// The numbers that one call names and may wait with; no call that waits names more than a few. What a sendmsg passes on is
+/// not among them (`Task::sending`).
+pub(crate) const MAX_HELD_FDS: usize = 4;
 /// What each process has for nothing: tables and lists beyond these are memory of the machine.
 pub(crate) const FREE_FDS: usize = 1024;
 pub(crate) const FREE_GROUPS: usize = 64;
@@ -763,7 +765,7 @@ impl Machine {
                 (p.left, p.nice) = (Some(creds), nice);
             }
         }
-        let held = self.tasks.get_mut(tid).map(|t| std::mem::take(&mut t.held)).unwrap_or_default();
+        self.release_files(tid);
         let gone = self.tasks.remove(tid);
         self.forget_waits(|t| t == tid);
         self.futexes.retain(|w| w.tid != tid);
@@ -774,7 +776,6 @@ impl Machine {
         if let Some(t) = gone {
             self.trace_ended(&t, status);
         }
-        self.drop_files(held.into_iter().map(|(_, file)| file));
     }
     /// End one thread, and the process with its last thread. `status` is a raw wait status.
     pub fn exit_task(&mut self, tid: u32, status: i32) {
@@ -1198,6 +1199,26 @@ impl K<'_> {
     }
 }
 
+impl Machine {
+    /// The call of this thread lets go of the files it holds.
+    pub(crate) fn release_files(&mut self, tid: u32) {
+        let Some(t) = self.tasks.get_mut(tid) else { return };
+        let (held, sending) = (std::mem::take(&mut t.held), t.sending.take());
+        self.drop_files(held.into_iter().map(|(_, file)| file).chain(sending.into_iter().flat_map(|s| s.files)));
+    }
+    /// A process stops. On Linux that ends the sleeps of its threads, and they begin their calls again when it goes on: they
+    /// let go of their files now, and look their numbers up afresh then. A call that has done a part keeps what it has.
+    pub(crate) fn stop_calls(&mut self, pid: Pid) {
+        for tid in self.procs.get(pid).map_or(vec![], |p| p.threads.clone()) {
+            if self.tasks.get(tid).is_some_and(|t| t.done == 0 && (!t.held.is_empty() || t.sending.is_some())) {
+                self.release_files(tid);
+                // Its wait was for the old file.
+                self.make_ready(tid);
+            }
+        }
+    }
+}
+
 impl<'a> K<'a> {
     pub fn new(m: &'a mut Machine, cpu: Hands<'a>, regs: &'a mut Box<snowglob_flurry::Regs>) -> K<'a> {
         K {
@@ -1345,7 +1366,7 @@ impl K<'_> {
         let resolved = std::mem::take(&mut *self.resolved.borrow_mut());
         let tid = self.m.cur;
         for (fd, file) in resolved {
-            if self.m.tasks.get(tid).is_none_or(|t| t.held.iter().any(|&(at, _)| at == fd)) {
+            if self.m.tasks.get(tid).is_none_or(|t| t.held.len() >= MAX_HELD_FDS || t.held.iter().any(|&(at, _)| at == fd)) {
                 continue;
             }
             self.m.hold_file(file);
@@ -1353,12 +1374,10 @@ impl K<'_> {
                 t.held.push((fd, file));
             }
         }
-        debug_assert!(self.m.tasks.get(tid).is_none_or(|t| t.held.len() <= MAX_HELD_FDS));
     }
     pub(crate) fn release_held(&mut self) {
         self.resolved.borrow_mut().clear();
-        let held = self.m.tasks.get_mut(self.m.cur).map(|t| std::mem::take(&mut t.held)).unwrap_or_default();
-        self.m.drop_files(held.into_iter().map(|(_, file)| file));
+        self.m.release_files(self.m.cur);
     }
     /// Is there room to note what this call waits for? A thread that waits for a few things always may.
     fn may_wait(&self) -> bool {
@@ -1863,7 +1882,8 @@ mod plain_collections {
         ("Trouble.data", "weighed with its queue (queues.rs)"),
         ("Cork.data", "weighed with its queue (queues.rs)"),
         ("Proc.fds", "charged: the weight of its process"),
-        ("Task.held", "at most SCM_MAX + 1: one socket and its SCM_RIGHTS descriptors"),
+        ("Task.held", "at most MAX_HELD_FDS, four"),
+        ("Sending.files", "at most SCM_MAX, one list per thread that waits"),
         ("Cred.groups", "charged by count_tables, a list that several share once"),
         ("Mm.vmas", "charged: list_frames in Mm::cost"),
         ("Pending.q", "a share of the machine for signals and timers (K2)"),

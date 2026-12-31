@@ -66,6 +66,15 @@ pub struct Cork {
 }
 codec!(struct Cork { data, to, from, way, seg });
 
+/// What a sendmsg that waits took from its control message when it began. It isn't read again.
+#[derive(Clone)]
+pub struct Sending {
+    /// References that belong to the call.
+    pub files: Vec<u32>,
+    pub cred: Option<(u32, u32, u32)>,
+}
+codec!(struct Sending { files, cred });
+
 /// The control messages of one sendmsg.
 #[derive(Clone, Default)]
 pub struct Ctl {
@@ -193,7 +202,7 @@ impl K<'_> {
         }
         let mut files = Vec::new();
         for f in fds {
-            files.push(self.fd(f as u64)?);
+            files.push(self.fd_now(f as u64)?);
         }
         if !files.is_empty() {
             // Each descriptor in flight takes room although no process has it open.

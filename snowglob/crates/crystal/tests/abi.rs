@@ -194,6 +194,21 @@ fn fd_pipe_read_wakes_on_the_old_file() {
 fn fd_exit_releases_a_sleepers_files() {
     against_linux("fdexit")
 }
+/// A sendmsg that waits for room sends the files that its control message named when it began, as Linux.
+#[test]
+fn fd_sendmsg_reads_its_control_message_once() {
+    against_linux("fdscm")
+}
+/// Rewriting the control message of a sleeping sendmsg doesn't make it hold ever more files.
+#[test]
+fn fd_sendmsg_holds_no_more_files_at_each_wakeup() {
+    against_linux("fdscmgrow")
+}
+/// A stop ends the sleep: the files held for it are let go, and after SIGCONT the call begins again, as Linux.
+#[test]
+fn fd_stop_and_continue_looks_the_number_up_again() {
+    against_linux("fdstop")
+}
 #[test]
 fn fd_signal_ends_or_restarts_the_old_call() {
     against_linux("fdsignal")
@@ -1763,4 +1778,31 @@ fn the_clock_page_needs_no_memory_once_files_have_all() {
     let out = run_for(&mut cpu, &mut m, 20_000_000_000);
     let out = String::from_utf8_lossy(&out);
     assert!(out.contains("filled") && out.contains("ok clockpage") && !out.contains("ended with"), "{out}");
+}
+/// The files that a sleeping call holds, and those it is about to send, go into a saved machine and come out of it.
+#[test]
+fn fd_saved_asleep_with_files_in_hand() {
+    for name in ["fdscm", "fdscmgrow", "fdstop", "fdreused"] {
+        let Some(bin) = build(name) else { return };
+        // A name of its own: the other tests of these programs keep Linux's output in files named after the program.
+        let own = bin.with_file_name(format!("snowglob-saved-{name}-{}", std::process::id()));
+        std::fs::rename(&bin, &own).unwrap();
+        let bin = own;
+        let q = reference(name, &bin);
+        let mut rnd = Rnd(seed());
+        let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), vec![], 0);
+        m.spawn(spawn(&["/t"])).unwrap();
+        let begun = std::time::Instant::now();
+        while !m.processes().is_empty() {
+            assert!(begun.elapsed() < PATIENCE, "{name} hangs after {saved} saves: {}", String::from_utf8_lossy(&out));
+            // Longer each time, so that a slow host gets to the end.
+            let slice = 1_500_000 << (begun.elapsed().as_secs() / 5).min(8);
+            out.extend(run_for(&mut cpu, &mut m, 20_000 + rnd.next() % slice));
+            m = reload(&m);
+            saved += 1;
+        }
+        out.extend(text(m.events()));
+        assert_eq!(String::from_utf8_lossy(&q.stdout), String::from_utf8_lossy(&out), "{name} after {saved} saves");
+        assert_eq!(m.usage().open_files, 0, "{name} leaked");
+    }
 }

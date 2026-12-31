@@ -504,6 +504,7 @@ impl K<'_> {
                             }
                         }
                         self.park();
+                        self.m.stop_calls(pid);
                         self.m.halting.push((pid, s.sig));
                         self.m.halted();
                         self.m.halt_stopped(pid);
