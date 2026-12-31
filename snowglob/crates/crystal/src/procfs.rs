@@ -341,7 +341,7 @@ impl Machine {
     }
     /// The path of an entry, with the numbers that this process namespace has.
     pub fn proc_path(&self, ns: u32, p: P) -> Vec<u8> {
-        let v = |i: u32| self.vpid(ns, i);
+        let v = |i: u32| self.vpid(ns, i & !REAPED);
         let f = |l: &[&str], i: u8| l.get(i as usize).copied().unwrap_or("").to_string();
         match p {
             P::Root => "/".into(),
@@ -432,7 +432,7 @@ impl K<'_> {
             _ => 0o444,
         };
         let t = self.wall() as i64;
-        let ino = 2 << 40 | (a as u64) << 56 | (pid as u64) << 16 | (b as u64 & 0xffff);
+        let ino = 2 << 40 | (a as u64) << 56 | ((pid & !REAPED) as u64) << 16 | (b as u64 & 0xffff);
         let nlink = match p {
             // Chromium's sandbox counts its threads this way.
             P::TaskDir(i) => 2 + self.m.procs.get(i).map_or(0, |p| p.threads.len() as u32),
@@ -523,6 +523,11 @@ impl K<'_> {
                     FileKind::Timer(_) => b"anon_inode:[timerfd]".to_vec(),
                     FileKind::Signal(_) => b"anon_inode:[signalfd]".to_vec(),
                     FileKind::Pidfd(_) => b"anon_inode:[pidfd]".to_vec(),
+                    FileKind::PosixMsgQ(q) => self
+                        .m
+                        .posix_msgqs
+                        .get(*q)
+                        .map_or_else(Vec::new, |q| [&b"/"[..], &q.name, if q.unlinked { b" (deleted)" } else { b"" }].concat()),
                     FileKind::ProcFile(p) | FileKind::Maps(p, ..) => self.loc_path(Loc::proc(f.m, *p)),
                     FileKind::Text(_) | FileKind::IdMap(..) => b"/proc".to_vec(),
                     FileKind::Tty(t) if self.m.ttys.get(*t).is_some_and(|t| t.host != 0) => b"/dev/console".to_vec(),

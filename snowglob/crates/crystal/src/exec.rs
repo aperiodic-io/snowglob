@@ -509,7 +509,8 @@ impl K<'_> {
         // As Linux: a table of one's own, then close-on-exec. The thread may have the process's number by now.
         self.own_fds();
         let table = self.task().fdt;
-        self.m.close_fds(table, |_, f| f.cloexec);
+        self.m.close_fds(table, pid, |_, f| f.cloexec);
+        self.m.mq_exec(pid);
         self.m.fs.incref(img.exe);
         let readable = self.m.fs.access(img.exe, 4, &self.cred()).is_ok();
         let seen = Loc::fs(img.exe_m, img.exe);

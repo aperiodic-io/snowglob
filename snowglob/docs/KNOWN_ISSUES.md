@@ -20,8 +20,6 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
 * **Refused with `ENOSYS`:**
   * `clone3`: glibc falls back to `clone`, but the 11 `CloneTest.Clone3*` cases of `gvisor-abi` `fork` and kselftest's `pidfd_wait` call it
     directly.
-  * `pidfd_getfd`: kselftest's `pidfd_getfd_test`.
-  * The POSIX message queues (`mq_open`): open-posix `fork_19-1`.
 * **Refused otherwise:**
   * `CLONE_PARENT`: `CloneTest.CloneParent*` in `fork`.
   * An `epoll` set in a set in a set is refused with `ELOOP` one level before Linux would: `EpollTest.CycleOfThreeDisallowed`.
@@ -30,10 +28,8 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
     `GetdentsTest/*.PartialBuffer`.
   * `/proc/sys/fs/nr_open` can't be written (`EROFS`): `RlimitTest.DupLimitedByNROpenSysctl`.
 * **A field or a signal differs:**
-  * **No atime moves on a read** (`read`, `mmap`), although the mounts say `relatime`: open-posix `mmap_13-1`.
-  * **`statx` gives no mount id**, and its mask says so: `StatTest.StatxMntId*`.
-  * **`fallocate` checks the room but doesn't reserve it**, so `st_blocks` counts only pages that were written:
-    `StatSparseTest.TmpfsSparseBlocks`, `StatSparseTest.MemfdGrowSealedFallocateNoBlocks`.
+  * **No atime moves on `mmap`, `sendfile`, `splice` or `copy_file_range`**, although the mounts say `relatime` (`read`
+    moves it): open-posix `mmap_13-1`.
   * **A send buffer larger than snowglob's own** isn't given (and `getsockopt` says so), so writes that it would let through still wait:
     the 12 `StreamUnixSocketPairTest.IncreasedSocketSendBufUnblocksWrites` cases of `socket_unix_stream`.
   * **A private page copied before its file was cut** stays readable, where Linux sends `SIGBUS`: `MMapDeathTest.TruncateAfterCOWBreak`.
@@ -50,7 +46,22 @@ A thread of several can unshare `CLONE_FS` and `CLONE_FILES`. Two things are sti
   left. A thread that has a table, folder or root of its own reads the leader's there. Reproduce, from `snowglob/`:
   `cargo test --release -p snowglob-crystal --test abi -- --ignored --exact a_thread_sees_what_is_its_own_in_proc`
   (`crates/crystal/tests/guest/thr_proc.c`, compared with Linux; it fails until this is repaired).
+## POSIX message queues: what is left out (31 December 2026, open)
 
+* `mq_notify` with `SIGEV_THREAD`, which glibc builds on a netlink socket, gets `EINVAL`. `SIGEV_SIGNAL` and `SIGEV_NONE` work.
+* There is no `mqueue` file system to mount (`/dev/mqueue`) and no `/proc/sys/fs/mqueue`: the limits are Linux's defaults.
+* A namespace has at most 256 queues also for a process with `CAP_SYS_RESOURCE`, which Linux lets have more.
+* `RLIMIT_MSGQUEUE` is counted for each real user, not also for the users that made its user namespace.
+* Messages take of the quarter of the machine that all queues share, 640 bytes each and their data: `mq_send` gets `ENOMEM` there, also
+  where the queue has room.
+
+## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
+
+Found by review. A pidfd, and the folder `/proc/PID` itself, stay those of their process once it has been reaped. A file or folder below it
+that was opened before (`status`, `fd`), an `O_PATH` descriptor of it and a working directory in it are named by the number alone: once
+another process has it, they show that one, where Linux answers that the process is gone. What may be seen is checked against the new
+process. Reproduce: as `crates/crystal/tests/guest/pidfdreused.c`, with `/proc/PID/status` opened before the process ends and read after its
+number came again.
 
 ## No address can be added to a device, not even in a network of its own (29 December 2026, main 0bf8889, open)
 

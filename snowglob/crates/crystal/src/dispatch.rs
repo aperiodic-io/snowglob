@@ -334,6 +334,28 @@ impl K<'_> {
             k.m.kill_target(p as i32, a[1] as i32, Some(me))?;
             Ok(0)
         },
+        // POSIX message queues
+        180 mq_open => k.sys_mq_open(a[0], a[1], a[2], a[3]),
+        181 mq_unlink => k.sys_mq_unlink(a[0]),
+        182 mq_timedsend => k.sys_mq_timedsend(a[0], a[1], a[2], a[3], a[4]),
+        183 mq_timedreceive => k.sys_mq_timedreceive(a[0], a[1], a[2], a[3], a[4]),
+        184 mq_notify => k.sys_mq_notify(a[0], a[1]),
+        185 mq_getsetattr => k.sys_mq_getsetattr(a[0], a[1], a[2]),
+        438 pidfd_getfd => {
+            if a[2] != 0 { return Err(Errno::EINVAL) }
+            let p = match k.file(a[0])?.1.kind { FileKind::Pidfd(p) => p, _ => return Err(Errno::EBADF) };
+            let file = {
+                let target = k.m.procs.get(p).ok_or(Errno::ESRCH)?;
+                // The same right as ptrace attach with the real ids (PTRACE_MODE_ATTACH_REALCREDS). Linux asks it first, also of
+                // a process that ended and is not yet reaped.
+                if !k.may_access(target, k.m.creds_of(target), true) { return Err(Errno::EPERM) }
+                if target.exit.is_some() { return Err(Errno::ESRCH) }
+                k.m.shown_fdt(target).ok_or(Errno::ESRCH)?.fds.get(a[1] as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)?
+            };
+            k.m.files.get(file).ok_or(Errno::EBADF)?;
+            k.m.hold_file(file);
+            k.install(file, 0, true)
+        },
         // memory
         186 msgget => k.sys_msgget(a[0], a[1]),
         187 msgctl => k.sys_msgctl(a[0], a[1], a[2]),

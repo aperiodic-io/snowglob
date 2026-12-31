@@ -2,7 +2,7 @@
 //! limit like pages do, and has its own share of that. Linux does the same with tcp_mem, udp_mem and the memory group.
 use crate::kern::Machine;
 use crate::net::MSG_COST;
-use crate::state::{Msg, Pipe, Sock};
+use crate::state::{Msg, Pipe, PosixMsgQ, Sock};
 use crate::sysv::MsgQ;
 use crate::util::{Listed, Weight};
 use std::mem::size_of;
@@ -101,6 +101,22 @@ impl Weight for MsgQ {
         }
     }
 }
+impl Weight for PosixMsgQ {
+    fn weight(&self) -> usize {
+        // Each message costs what a datagram does, so their number ends, also of those without bytes. Saturating: a saved
+        // machine is weighed before it is looked at.
+        let spare = self.msgs.capacity().saturating_sub(self.msgs.len()) * size_of::<(u32, Vec<u8>)>();
+        (size_of::<PosixMsgQ>() + ROUND + self.name.capacity() + spare + self.msgs.len() * MSG_COST).saturating_add(self.bytes)
+    }
+    fn slack(&self) -> bool {
+        self.msgs.is_empty() && self.msgs.capacity() > 0
+    }
+    fn trim(&mut self) {
+        if self.msgs.is_empty() {
+            self.msgs = Default::default();
+        }
+    }
+}
 
 /// PK_UNCOUNTED=1, the control of the tests: queues cost nothing.
 fn uncounted() -> bool {
@@ -117,7 +133,7 @@ impl Machine {
     #[inline]
     pub fn weigh(&mut self) {
         let old = self.queue_bytes();
-        if self.socks.weigh() | self.pipes.weigh() | self.msgqs.weigh() {
+        if self.socks.weigh() | self.pipes.weigh() | self.msgqs.weigh() | self.posix_msgqs.weigh() {
             self.weighed(old / 4096);
         }
         let old = (self.epolls.weighed(), self.procs.weighed(), self.fdts.weighed(), self.ttys.weighed());
@@ -140,7 +156,8 @@ impl Machine {
             self.socks.sweep();
             self.pipes.sweep();
             self.msgqs.sweep();
-            let _ = self.socks.weigh() | self.pipes.weigh() | self.msgqs.weigh();
+            self.posix_msgqs.sweep();
+            let _ = self.socks.weigh() | self.pipes.weigh() | self.msgqs.weigh() | self.posix_msgqs.weigh();
         }
         self.share_memory();
     }
@@ -148,7 +165,7 @@ impl Machine {
         if uncounted() {
             0
         } else {
-            self.socks.weighed() + self.pipes.weighed() + self.msgqs.weighed()
+            self.socks.weighed() + self.pipes.weighed() + self.msgqs.weighed() + self.posix_msgqs.weighed()
         }
     }
     /// Pages that queues take.
@@ -159,9 +176,9 @@ impl Machine {
     fn queue_left(&self) -> usize {
         (self.mem_limit / 4 * 4096).saturating_sub(self.queue_bytes()).min(self.free_frames().saturating_mul(4096))
     }
-    /// No more pipes and sockets: with the least that each may hold they would take more than half of the machine.
+    /// No more pipes, sockets and message queues: with the least that each may hold they would take more than half of the machine.
     pub fn no_more_queues(&self) -> bool {
-        (self.socks.len() + self.pipes.len()) * LEAST >= self.mem_limit * 2048 && !uncounted()
+        (self.socks.len() + self.pipes.len() + self.posix_msgqs.len()) * LEAST >= self.mem_limit * 2048 && !uncounted()
     }
     /// Of `room` that a queue with `held` bytes has: what it may use now. An empty one always gets something, so nobody waits for ever.
     #[inline]
