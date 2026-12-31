@@ -1853,6 +1853,11 @@ fn room_in_a_queue_wakes_other_senders() {
         .map(|(how, end)| (room(how, end, "asleep"), room(how, "0 asleep", "back")));
     against_linux_but("queue_room", &new_old.each_ref().map(|(new, old)| (new.as_str(), old.as_str())))
 }
+/// A send that is refused for the partner's full queue is news for who waits for room of the socket since before it had that partner.
+#[test]
+fn a_refused_send_wakes_who_waited_before_the_socket_had_a_partner() {
+    against_linux("lostroom")
+}
 #[test]
 fn maps_text() {
     against_linux("maps_text")

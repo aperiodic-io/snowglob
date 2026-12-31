@@ -1629,6 +1629,13 @@ impl K<'_> {
         }
         if self.m.queue_full(id, target) {
             if nb || self.sock_deadline(timeo)? {
+                // As on Linux the refused message gives its room in the send buffer back: news for epoll, and who polls this
+                // socket looks again and waits for the queue of the partner that it has by now.
+                if self.s(id)?.wmem.saturating_mul(4) <= self.m.unix_sndbuf(self.s(id)?) {
+                    let s = self.s_mut(id)?;
+                    s.wgen = s.wgen.wrapping_add(1);
+                    self.m.wake(Chan::SockW(id));
+                }
                 return Err(Errno::EAGAIN);
             }
             return Err(self.block_on(Chan::SockQ(target)));
