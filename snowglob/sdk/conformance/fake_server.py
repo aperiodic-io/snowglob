@@ -675,9 +675,10 @@ class Handler(BaseHTTPRequestHandler):
         except Fail as e:
             srv.count["errors"] += 1
             j = {"ok": False, "error": e.message}
-            if e.status == 429:
-                srv.count["limited"] += 1
-                return self.json(429, {**j, "retry_after_s": e.retry}, Retry_After=str(e.retry))
+            if e.status in (429, 503):
+                if e.status == 429:
+                    srv.count["limited"] += 1
+                return self.json(e.status, {**j, "retry_after_s": e.retry}, Retry_After=str(e.retry))
             self.json(e.status, j)
         finally:
             if key:

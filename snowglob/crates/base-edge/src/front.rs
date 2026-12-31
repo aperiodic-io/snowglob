@@ -18,13 +18,11 @@ use std::time::{Duration, Instant};
 
 use crate::api::console::token as login_key;
 use crate::auth::{mark_of, shown, signs_in, Mark, Shown};
-use crate::http::{crowded, inspect, First, Request, BUSY, PEEK, STRANGER_TIME};
+use crate::http::{busy_reply, crowded, error_response, inspect, First, Request, PEEK, STRANGER_TIME};
 use crate::json::J;
 use crate::util::{ct_eq, hex, hmac, lock, sha256};
 
 const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
-const LARGE: &[u8] = b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-const SLOW: &[u8] = b"HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 /// Where a tenant's data lives below the data directory of a server with several tenants. No
 /// tenant's directory contains another's, because each worker may access all of its own.
@@ -346,7 +344,7 @@ impl Tenants {
                 Ok(n) => n,
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {
                     if Instant::now() >= deadline {
-                        return refuse(&mut s, SLOW);
+                        return refuse(&mut s, &error_response(408, "request timed out", None));
                     }
                     continue;
                 }
@@ -355,14 +353,14 @@ impl Tenants {
             match inspect(&buf[..n]) {
                 First::Ready(r) => break Some(r),
                 First::Malformed => break None,
-                First::TooLarge => return refuse(&mut s, LARGE),
+                First::TooLarge => return refuse(&mut s, &error_response(413, "request body too large", None)),
                 First::Wait { expect } => {
                     // The control of a test (PK_SIGNIN411=1): a sign-in not whole at the first look is refused, as before.
                     if snowglob_flake::switch("PK_SIGNIN411").is_ok() {
-                        return refuse(&mut s, b"HTTP/1.1 411 Length Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        return refuse(&mut s, &error_response(411, "length required", None));
                     }
                     if crowded() {
-                        return refuse(&mut s, BUSY);
+                        return refuse(&mut s, busy_reply());
                     }
                     if expect && !continued {
                         if s.write_all(CONTINUE).is_err() {
@@ -375,7 +373,7 @@ impl Tenants {
                         pause = Duration::from_millis(1);
                     }
                     let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
-                        return refuse(&mut s, SLOW);
+                        return refuse(&mut s, &error_response(408, "request timed out", None));
                     };
                     if peer_gone(&s, left.min(pause)) {
                         // One last peek in case the body arrived together with the peer's FIN.
@@ -386,7 +384,7 @@ impl Tenants {
                         match inspect(&buf[..m]) {
                             First::Ready(r) => break Some(r),
                             First::Malformed => break None,
-                            First::TooLarge => return refuse(&mut s, LARGE),
+                            First::TooLarge => return refuse(&mut s, &error_response(413, "request body too large", None)),
                             First::Wait { .. } => return,
                         }
                     }
@@ -406,11 +404,9 @@ impl Tenants {
             say!(&tenant, "refused", "snowglob: tenant {tenant}: {e}");
             // Too little memory for another tenant is no secret of anybody's, and the client should know why it waits.
             if e.kind() == io::ErrorKind::OutOfMemory {
-                let body = crate::obj! {"ok" => false, "error" => e.to_string()}.to_string();
-                let head = format!("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                return refuse(&mut s, [head.as_bytes(), body.as_bytes()].concat().as_slice());
+                return refuse(&mut s, &error_response(503, &e.to_string(), Some(1)));
             }
-            refuse(&mut s, BUSY);
+            refuse(&mut s, busy_reply());
         }
     }
 }
@@ -734,6 +730,21 @@ mod tests {
         }
         String::from_utf8_lossy(&out).into_owned()
     }
+    fn assert_error(resp: &str, status: u16, retry: bool) {
+        let (head, body) = resp.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{resp:?}");
+        assert!(head.contains("Content-Type: application/json\r\n"), "{resp:?}");
+        let j = J::parse(body.as_bytes()).unwrap();
+        assert_eq!(j.get("ok"), &J::Bool(false), "{resp:?}");
+        assert!(j.get("error").str().is_some_and(|e| !e.is_empty()), "{resp:?}");
+        if retry {
+            let after = j.get("retry_after_s").u64().unwrap();
+            assert!(after > 0 && head.contains(&format!("Retry-After: {after}\r\n")), "{resp:?}");
+        } else {
+            assert!(!head.contains("Retry-After:") && j.get("retry_after_s") == &J::Null, "{resp:?}");
+        }
+    }
+
     fn start_worker_pool() -> std::sync::Arc<crate::http::Pool> {
         crate::http::serve(
             16,
@@ -888,7 +899,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// A sign-in whose body cannot fit in `FREE_BODY` or `PEEK` gets `413 Content Too Large` (never `411` or `100 Continue`), and is not routed.
+    /// A sign-in whose body cannot fit in `FREE_BODY` or `PEEK` gets `413 Payload Too Large` (never `411` or `100 Continue`), and is not routed.
     #[test]
     fn sign_in_too_large_gets_413_without_100_continue() {
         let root = tenants("large", 2);
@@ -926,6 +937,7 @@ mod tests {
             h.join().unwrap();
             assert_eq!(resp.matches("100 Continue").count(), 0, "{name}: {resp:?}");
             assert!(resp.starts_with("HTTP/1.1 413 "), "{name}: {resp:?}");
+            assert_error(&resp, 413, false);
             assert!(lock(&routed).is_empty(), "{name}: should not be routed");
         }
         std::fs::remove_dir_all(root).unwrap();
@@ -948,6 +960,7 @@ mod tests {
         h.join().unwrap();
         assert!(t0.elapsed() < Duration::from_secs(4), "expect stall took {:?}", t0.elapsed());
         assert!(rest.starts_with("HTTP/1.1 408 "), "expect stall: {rest:?}");
+        assert_error(&rest, 408, false);
         assert!(lock(&routed).is_empty());
 
         // Case B: Chunked drip every 250ms.
@@ -972,9 +985,29 @@ mod tests {
         h.join().unwrap();
         assert!(t0.elapsed() < Duration::from_secs(4), "chunked drip took {:?}", t0.elapsed());
         assert!(resp.starts_with("HTTP/1.1 408 "), "chunked drip: {resp:?}");
+        assert_error(&resp, 408, false);
         assert!(lock(&routed).is_empty());
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_tenant_that_cannot_start_gets_a_json_503() {
+        for kind in [io::ErrorKind::OutOfMemory, io::ErrorKind::Other] {
+            let root = tenants("start-error", 2);
+            let t = std::sync::Arc::new(Tenants::new(root.clone(), [7; 32]));
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let (server, _) = l.accept().unwrap();
+            let h = std::thread::spawn(move || t.route(server, |_, _, _| Err(io::Error::from(kind))));
+            c.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+            let mut resp = String::new();
+            c.read_to_string(&mut resp).unwrap();
+            h.join().unwrap();
+            assert_error(&resp, 503, true);
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     /// Normal sign-ins and non-sign-in `Expect: 100-continue` requests keep working unchanged.

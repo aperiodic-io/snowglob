@@ -75,7 +75,7 @@ class RateLimited(APIError):
 
 
 class ServerError(APIError):
-    """5xx."""
+    """5xx. For 503, `retry_after` is the server's requested delay in seconds when it supplies one."""
 
 
 def api_error(status: int, message: str, retry_after: Optional[float]) -> APIError:
