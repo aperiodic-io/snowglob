@@ -412,15 +412,7 @@ impl K<'_> {
     fn seekable(&self, f: u32, at: u64) -> Result<bool, Errno> {
         let k = &self.m.files.get(f).ok_or(Errno::EBADF)?.kind;
         if at != u64::MAX
-            && matches!(
-                k,
-                FileKind::Pipe(..)
-                    | FileKind::Sock(_)
-                    | FileKind::Epoll(_)
-                    | FileKind::Event(_)
-                    | FileKind::Timer(_)
-                    | FileKind::PosixMsgQ(_)
-            )
+            && matches!(k, FileKind::Pipe(..) | FileKind::Sock(_) | FileKind::Epoll(_) | FileKind::Event(_) | FileKind::Timer(_))
         {
             return Err(Errno::ESPIPE);
         }

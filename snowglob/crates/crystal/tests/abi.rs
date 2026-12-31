@@ -1718,3 +1718,37 @@ fn the_clock_page_needs_no_memory_once_files_have_all() {
     let out = String::from_utf8_lossy(&out);
     assert!(out.contains("filled") && out.contains("ok clockpage") && !out.contains("ended with"), "{out}");
 }
+/// Message queues against Linux: rights, limits, notification, errnos.
+#[test]
+fn mqreview() {
+    against_linux("mqreview")
+}
+/// A descriptor whose IPC namespace ended never leads to another one's queue.
+#[test]
+fn mqspace() {
+    against_linux("mqspace")
+}
+/// A notification asked for by one user is not a signal to a setuid program that its process becomes.
+#[test]
+fn mqkill() {
+    against_linux("mqkill")
+}
+#[test]
+fn mqmore() {
+    against_linux("mqmore")
+}
+/// Messages without bytes count against the memory of the machine, so that their number ends. Not compared with Linux: the
+/// limits of the user have to be raised first, which needs a right that the host may not give.
+#[test]
+fn mqzero() {
+    let Some(bin) = build("mqzero") else { return };
+    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, ..config() }));
+    assert_eq!(vm.exec(spawn(&["/t"])), 0);
+    let out = String::from_utf8_lossy(&vm.out);
+    assert!(out.starts_with("mq_open(\"/z\", O_CREAT | O_RDWR, 0600, &a) = -1 EMFILE\n"), "{out}");
+    let n: u64 = out.rsplit(' ').nth(1).and_then(|n| n.parse().ok()).expect("a count");
+    // A quarter of the machine is for queues, and a message costs more than 64 bytes of it.
+    assert!(out.contains("ended with ENOMEM after") && n > 1000 && n < (32 << 20) / 4 / 64, "{out}");
+}

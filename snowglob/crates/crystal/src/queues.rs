@@ -94,7 +94,10 @@ impl Weight for MsgQ {
 }
 impl Weight for PosixMsgQ {
     fn weight(&self) -> usize {
-        size_of::<PosixMsgQ>() + ROUND + self.name.capacity() + self.bytes + self.msgs.capacity() * (size_of::<(u32, Vec<u8>)>() + ROUND)
+        // Each message costs what a datagram does, so their number ends, also of those without bytes. Saturating: a saved
+        // machine is weighed before it is looked at.
+        let spare = self.msgs.capacity().saturating_sub(self.msgs.len()) * size_of::<(u32, Vec<u8>)>();
+        (size_of::<PosixMsgQ>() + ROUND + self.name.capacity() + spare + self.msgs.len() * MSG_COST).saturating_add(self.bytes)
     }
     fn slack(&self) -> bool {
         self.msgs.is_empty() && self.msgs.capacity() > 0

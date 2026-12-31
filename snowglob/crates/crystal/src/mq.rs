@@ -1,27 +1,94 @@
-//! POSIX message queues: named, with priorities, living in an IPC namespace. What guests put in them is memory of the
-//! machine, counted like the bytes of pipes and System V queues. A queue outlives the descriptors that opened it until
-//! `mq_unlink`; then it goes when the last one closes.
+//! POSIX message queues: named, with priorities, living in an IPC namespace, with the errnos and checks of Linux's
+//! `ipc/mqueue.c`. What guests put in them is memory of the machine, counted like the bytes of pipes and System V queues,
+//! and each queue is charged to the RLIMIT_MSGQUEUE of the user who made it. A queue outlives the descriptors that opened
+//! it until `mq_unlink`, or until its namespace is gone; then it goes when the last one closes.
 use crate::guest::Reach;
 use snowglob_fs::{cap, Errno};
 
-use crate::kern::{Res, K};
+use crate::kern::{Machine, Res, K};
+use crate::net::MSG_COST;
 use crate::state::*;
-use crate::vfs::{O_CLOEXEC, O_CREAT, O_EXCL, O_NONBLOCK};
+use crate::vfs::{O_ACCMODE, O_APPEND, O_CREAT, O_EXCL, O_NONBLOCK, O_RDWR, O_WRONLY};
+use crate::Pid;
 
 /// Limits, as Linux's /proc/sys/fs/mqueue/ says by default.
-const MAX_MSGS: i64 = 10;
-const MAX_MSGSIZE: i64 = 8192;
-const MAX_QUEUES: usize = 256;
-const DFLT_MSGS: i64 = 10;
-const DFLT_MSGSIZE: i64 = 8192;
-/// struct mq_attr: four longs.
-const ATTR_LEN: usize = 32;
-/// sigev_notify as the kernel reads it: 0 is a signal, 1 is none, 4 is a thread's.
-const SIGEV_SIGNAL: u32 = 0;
-const SIGEV_NONE: u32 = 1;
-const SIGEV_THREAD_ID: u32 = 4;
+const MSG_MAX: i64 = 10;
+const MSGSIZE_MAX: i64 = 8192;
+const QUEUES_MAX: usize = 256;
+/// What not even CAP_SYS_RESOURCE goes beyond.
+pub(crate) const HARD_MSGMAX: i64 = 65536;
+pub(crate) const HARD_MSGSIZEMAX: i64 = 16 << 20;
+/// Priorities are below this.
+pub(crate) const PRIO_MAX: u32 = 32768;
+/// struct mq_attr: eight longs, of which four are used.
+const ATTR_LEN: usize = 64;
+/// sigev_notify as the kernel reads it: 0 is a signal, 1 is none. 2, a thread made by the C library, is not supported.
+pub(crate) const SIGEV_SIGNAL: u32 = 0;
+pub(crate) const SIGEV_NONE: u32 = 1;
 /// si_code of a notification from a message queue.
 const SI_MESGQ: i32 = -3;
+/// RLIMIT_MSGQUEUE.
+const RLIMIT: usize = 12;
+/// What `fstat` says is its size.
+pub(crate) const FILE_SIZE: u64 = 80;
+
+/// What a queue of these limits counts for against RLIMIT_MSGQUEUE, as Linux computes it: all it could hold, a message
+/// header each, and a node for each priority.
+fn charge(max_msgs: i64, max_msgsize: i64) -> u64 {
+    let n = max_msgs as u64;
+    n.saturating_mul(max_msgsize as u64).saturating_add(n * 48 + n.min(PRIO_MAX as u64) * 48)
+}
+
+impl PosixMsgQ {
+    /// Whether this could be a queue that the calls made; a saved machine is not believed.
+    pub(crate) fn sound(&self) -> bool {
+        (1..=255).contains(&self.name.len())
+            && !self.name.contains(&b'/')
+            && self.mode <= 0o7777
+            && (1..=HARD_MSGMAX).contains(&self.max_msgs)
+            && (1..=HARD_MSGSIZEMAX).contains(&self.max_msgsize)
+            && self.msgs.len() <= self.max_msgs as usize
+            && self.msgs.iter().all(|(p, d)| *p < PRIO_MAX && d.len() <= self.max_msgsize as usize)
+            && self.msgs.iter().zip(self.msgs.iter().skip(1)).all(|(a, b)| a.0 >= b.0)
+            && Some(self.bytes) == self.msgs.iter().try_fold(0usize, |n, m| n.checked_add(m.1.len()))
+            && (!self.unlinked || self.refs > 0)
+            && match self.notify {
+                None => self.notify_pid == 0,
+                Some((sig, _, how)) => (0..=64).contains(&sig) && how <= SIGEV_NONE && self.notify_pid != 0,
+            }
+    }
+}
+
+impl Machine {
+    /// A process closed a descriptor of `file`: if it is of a queue that it asked to hear from, that ends, as on Linux.
+    pub(crate) fn mq_flush(&mut self, pid: Pid, file: u32) {
+        let Some(&FileKind::PosixMsgQ(id)) = self.files.get(file).map(|f| &f.kind) else { return };
+        if self.posix_msgqs.get(id).is_some_and(|q| q.notify_pid == pid) {
+            if let Some(q) = self.posix_msgqs.get_mut(id) {
+                (q.notify, q.notify_pid) = (None, 0);
+            }
+        }
+    }
+    /// The process runs another program now, which asked for nothing: the slot stays taken until the next message into an
+    /// empty queue, and no signal comes, as on Linux.
+    pub(crate) fn mq_exec(&mut self, pid: Pid) {
+        for id in self.posix_msgqs.iter().filter(|q| q.1.notify_pid == pid).map(|q| q.0).collect::<Vec<_>>() {
+            if let Some(n) = self.posix_msgqs.get_mut(id).and_then(|q| q.notify.as_mut()) {
+                (n.0, n.1) = (0, 0);
+            }
+        }
+    }
+    /// The queue is gone, or nobody can reach it any more.
+    pub(crate) fn mq_remove(&mut self, id: u32) {
+        self.posix_msgqs.remove(id);
+        self.mq_wake(id);
+    }
+    fn mq_wake(&mut self, id: u32) {
+        self.wake(Chan::MqR(id));
+        self.wake(Chan::MqRecv(id));
+        self.wake(Chan::MqW(id));
+    }
+}
 
 impl K<'_> {
     /// The IPC namespace of the caller.
@@ -33,321 +100,290 @@ impl K<'_> {
         let ns = self.mq_ns();
         self.m.ipcs.get(ns).map_or(0, |n| n.user)
     }
-    /// Read a queue name. glibc strips the leading slash before the call; a direct call may keep it. No other slash is allowed.
+    /// Read a queue name, with the errnos of Linux's lookup of one name. The C library strips the leading slash before the
+    /// call, so a slash that arrives here is one too many.
     fn mq_name(&mut self, at: u64) -> Result<Vec<u8>, Errno> {
-        let n = self.get_str(at, 255, Errno::ENAMETOOLONG)?;
-        let n = if n.first() == Some(&b'/') { &n[1..] } else { &n[..] };
-        if n.is_empty() || n.contains(&b'/') {
-            return Err(Errno::EINVAL);
+        let n = self.get_path(at)?;
+        match &n[..] {
+            b"" => Err(Errno::ENOENT),
+            b"." | b".." => Err(Errno::EACCES),
+            _ if n.contains(&b'/') => Err(Errno::EACCES),
+            _ if n.len() > 255 => Err(Errno::ENAMETOOLONG),
+            _ => Ok(n),
         }
-        Ok(n.to_vec())
     }
-    /// The queue a descriptor points at, and whether the caller may use it as `want` says: 4 to read, 2 to write.
-    fn mq_find(&self, fd: u64, want: u32) -> Result<(u32, &PosixMsgQ), Errno> {
+    /// The queue of an open file.
+    fn mq_of(&self, fd: u64) -> Result<(u32, &PosixMsgQ, u32), Errno> {
         let f = self.file(fd)?.1;
         let FileKind::PosixMsgQ(q) = f.kind else { return Err(Errno::EBADF) };
-        let queue = self.m.posix_msgqs.get(q).ok_or(Errno::EBADF)?;
-        let c = self.creds().cred();
-        let shift = if c.uid == queue.uid {
+        Ok((q, self.m.posix_msgqs.get(q).ok_or(Errno::EBADF)?, f.flags))
+    }
+    /// Whether the caller may open the queue with access mode `acc`. The mode of the queue counts only when it is opened;
+    /// afterwards the access mode of the descriptor does.
+    fn mq_permit(&self, q: &PosixMsgQ, acc: u32) -> Result<(), Errno> {
+        if acc == O_ACCMODE {
+            return Err(Errno::EINVAL);
+        }
+        let want = [4, 2, 6][acc as usize];
+        let c = self.files_as();
+        let shift = if c.uid == q.uid {
             6
-        } else if c.in_group(queue.gid) {
+        } else if c.in_group(q.gid) {
             3
         } else {
             0
         };
-        if self.capable_in(self.mq_ns_user(), cap::IPC_OWNER) || queue.mode >> shift & want == want {
-            Ok((q, queue))
+        let user = self.mq_ns_user();
+        if q.mode >> shift & want == want
+            || self.capable_in(user, cap::DAC_OVERRIDE)
+            || want == 4 && self.capable_in(user, cap::DAC_READ_SEARCH)
+        {
+            Ok(())
         } else {
             Err(Errno::EACCES)
         }
+    }
+    /// One more open file of the queue, if the caller may have it.
+    pub(crate) fn mq_reopen(&mut self, id: u32, acc: u32) -> Result<(), Errno> {
+        self.mq_permit(self.m.posix_msgqs.get(id).ok_or(Errno::ENOENT)?, acc)?;
+        let q = self.m.posix_msgqs.get_mut(id).ok_or(Errno::ENOENT)?;
+        q.refs = q.refs.checked_add(1).ok_or(Errno::ENFILE)?;
+        Ok(())
     }
     /// Look a queue up by name in the caller's IPC namespace.
     fn mq_by_name(&self, name: &[u8]) -> Option<(u32, &PosixMsgQ)> {
         let ns = self.mq_ns();
         self.m.posix_msgqs.iter().find(|(_, q)| q.ns == ns && !q.unlinked && q.name == name)
     }
-    /// struct mq_attr from the caller.
-    fn get_mq_attr(&mut self, at: u64) -> Result<(i64, i64, i64, i64), Errno> {
+    /// struct mq_attr from the caller: flags, maxmsg, msgsize.
+    fn get_mq_attr(&mut self, at: u64) -> Result<(i64, i64, i64), Errno> {
         let mut b = [0u8; ATTR_LEN];
         self.get(at, &mut b)?;
         let l = |o: usize| i64::from_le_bytes(b[o..o + 8].try_into().unwrap());
-        Ok((l(0), l(8), l(16), l(24)))
-    }
-    /// struct mq_attr to the caller.
-    fn put_mq_attr(&mut self, at: u64, flags: i64, maxmsg: i64, msgsize: i64, curmsgs: i64) -> Result<(), Errno> {
-        let mut b = [0u8; ATTR_LEN];
-        for (o, v) in [(0, flags), (8, maxmsg), (16, msgsize), (24, curmsgs)] {
-            b[o..o + 8].copy_from_slice(&v.to_le_bytes());
-        }
-        self.put(at, &b)
-    }
-    /// Whether the descriptor is non-blocking.
-    fn mq_nonblock(&self, fd: u64) -> bool {
-        self.file(fd).is_ok_and(|(_, f)| f.flags & O_NONBLOCK != 0)
+        Ok((l(0), l(8), l(16)))
     }
 
     // ---- the calls ----
 
     pub fn sys_mq_open(&mut self, name: u64, oflag: u64, mode: u64, attr: u64) -> Res {
+        let attr = if attr != 0 { Some(self.get_mq_attr(attr)?) } else { None };
         let name = self.mq_name(name)?;
+        // Other flags, O_TRUNC among them, mean nothing here, as on Linux.
         let oflag = oflag as u32;
-        let accmode = oflag & 3;
-        if oflag & !(3 | O_CREAT | O_EXCL | O_NONBLOCK | O_CLOEXEC) != 0 {
-            return Err(Errno::EINVAL);
-        }
-        let ns = self.mq_ns();
-        if let Some((q, queue)) = self.mq_by_name(&name) {
+        let flags = oflag & (O_ACCMODE | O_NONBLOCK | O_APPEND);
+        if let Some((q, _)) = self.mq_by_name(&name) {
             if oflag & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL {
                 return Err(Errno::EEXIST);
             }
-            let c = self.creds().cred();
-            let want = match accmode {
-                0 => 4, // O_RDONLY
-                1 => 2, // O_WRONLY
-                _ => 6, // O_RDWR
-            };
-            let shift = if c.uid == queue.uid {
-                6
-            } else if c.in_group(queue.gid) {
-                3
-            } else {
-                0
-            };
-            if !self.capable_in(self.mq_ns_user(), cap::IPC_OWNER) && queue.mode >> shift & want != want {
-                return Err(Errno::EACCES);
-            }
-            if let Some(queue) = self.m.posix_msgqs.get_mut(q) {
-                queue.refs += 1;
-            }
-            let flags = accmode | oflag & (O_NONBLOCK | O_CLOEXEC);
-            return self.new_obj(FileKind::PosixMsgQ(q), flags, oflag & O_CLOEXEC != 0);
+            self.mq_reopen(q, oflag & O_ACCMODE)?;
+            return self.new_obj(FileKind::PosixMsgQ(q), flags, true);
         }
         if oflag & O_CREAT == 0 {
             return Err(Errno::ENOENT);
         }
-        if self.m.posix_msgqs.iter().filter(|(_, q)| q.ns == ns && !q.unlinked).count() >= MAX_QUEUES {
+        let ns = self.mq_ns();
+        // Unlinked queues count until they are gone.
+        if self.m.posix_msgqs.iter().filter(|(_, q)| q.ns == ns).count() >= QUEUES_MAX {
             return Err(Errno::ENOSPC);
         }
-        let (mut max_msgs, mut max_msgsize) = (DFLT_MSGS, DFLT_MSGSIZE);
-        if attr != 0 {
-            let (_, a_maxmsg, a_msgsize, _) = self.get_mq_attr(attr)?;
-            if a_maxmsg <= 0 || a_msgsize <= 0 {
+        let (mut max_msgs, mut max_msgsize) = (MSG_MAX, MSGSIZE_MAX);
+        if let Some((_, msgs, size)) = attr {
+            let may = self.capable_in(0, cap::SYS_RESOURCE);
+            let (top_msgs, top_size) = if may { (HARD_MSGMAX, HARD_MSGSIZEMAX) } else { (MSG_MAX, MSGSIZE_MAX) };
+            if !(1..=top_msgs).contains(&msgs) || !(1..=top_size).contains(&size) {
                 return Err(Errno::EINVAL);
             }
-            let user = self.mq_ns_user();
-            if a_maxmsg > MAX_MSGS && !self.capable_in(user, cap::SYS_RESOURCE) {
-                return Err(Errno::EINVAL);
-            }
-            if a_msgsize > MAX_MSGSIZE && !self.capable_in(user, cap::SYS_RESOURCE) {
-                return Err(Errno::EINVAL);
-            }
-            (max_msgs, max_msgsize) = (a_maxmsg.min(i32::MAX as i64), a_msgsize.min(i32::MAX as i64));
+            (max_msgs, max_msgsize) = (msgs, size);
         }
-        let c = self.creds().cred().clone();
-        let now = self.wall() / 1_000_000_000;
+        // RLIMIT_MSGQUEUE, one sum for each real user over the queues it made: what is gone is no longer in it.
+        let payer = self.creds().ruid();
+        let used = self.m.posix_msgqs.iter().filter(|q| q.1.payer == payer);
+        let used = used.fold(0u64, |n, (_, q)| n.saturating_add(charge(q.max_msgs, q.max_msgsize)));
+        let limit = self.proc().rlimits.get(RLIMIT).map_or(u64::MAX, |r| r.0);
+        if used.saturating_add(charge(max_msgs, max_msgsize)) > limit {
+            return Err(Errno::EMFILE);
+        }
+        let mode = mode as u32 & 0o7777 & !self.fsc().umask;
+        let c = self.files_as();
+        let (uid, gid) = (c.uid, c.gid);
         let q = PosixMsgQ {
             name,
             ns,
-            uid: c.uid,
-            gid: c.gid,
-            mode: mode as u32 & 0o777,
+            uid,
+            gid,
+            mode,
             msgs: Default::default(),
             bytes: 0,
             max_msgs,
             max_msgsize,
             notify: None,
             notify_pid: 0,
-            times: (0, 0, now),
+            times: (0, 0, self.wall() / 1_000_000_000),
             unlinked: false,
             refs: 1,
+            payer,
         };
         let id = self.m.posix_msgqs.insert(q);
-        let flags = accmode | oflag & (O_NONBLOCK | O_CLOEXEC);
-        match self.new_obj(FileKind::PosixMsgQ(id), flags, oflag & O_CLOEXEC != 0) {
-            Ok(fd) => Ok(fd),
-            Err(e) => {
-                self.m.posix_msgqs.remove(id);
-                Err(e)
-            }
-        }
+        self.new_obj(FileKind::PosixMsgQ(id), flags, true).inspect_err(|_| self.m.mq_remove(id))
     }
 
     pub fn sys_mq_unlink(&mut self, name: u64) -> Res {
         let name = self.mq_name(name)?;
-        let Some((id, _)) = self.mq_by_name(&name) else { return Err(Errno::ENOENT) };
-        let c = self.creds().cred().clone();
-        let user = self.mq_ns_user();
-        {
-            let q = self.m.posix_msgqs.get(id).ok_or(Errno::ENOENT)?;
-            if !self.capable_in(user, cap::SYS_ADMIN) && c.uid != q.uid && !self.capable_in(user, cap::IPC_OWNER) {
-                return Err(Errno::EACCES);
-            }
+        let Some((id, q)) = self.mq_by_name(&name) else { return Err(Errno::ENOENT) };
+        // As in a directory with the sticky bit: the owner of the queue or of the directory, which is who made the
+        // namespace.
+        let (owner, user) = (q.uid, self.mq_ns_user());
+        let dir = self.m.users.get(user).filter(|_| user != 0).map_or(0, |n| n.owner);
+        let uid = self.files_as().uid;
+        if uid != owner && uid != dir && !self.capable_in(user, cap::FOWNER) {
+            return Err(Errno::EPERM);
         }
-        let now = self.wall() / 1_000_000_000;
-        let gone = {
-            let q = self.m.posix_msgqs.get_mut(id).ok_or(Errno::ENOENT)?;
-            q.unlinked = true;
-            q.times.2 = now;
-            q.refs == 0
-        };
-        if gone {
-            self.m.posix_msgqs.remove(id);
-            self.m.wake(Chan::MqR(id));
-            self.m.wake(Chan::MqW(id));
+        let q = self.m.posix_msgqs.get_mut(id).ok_or(Errno::ENOENT)?;
+        q.unlinked = true;
+        if q.refs == 0 {
+            self.m.mq_remove(id);
         }
         Ok(0)
     }
 
     pub fn sys_mq_timedsend(&mut self, fd: u64, msg: u64, len: u64, prio: u64, abs_timeout: u64) -> Res {
-        if prio > 32768 {
+        self.timeout(|k| k.abs_timeout(abs_timeout, true))?;
+        let prio = prio as u32;
+        if prio >= PRIO_MAX {
             return Err(Errno::EINVAL);
         }
-        self.timeout(|k| k.abs_timeout(abs_timeout, true))?;
-        let nonblock = self.mq_nonblock(fd);
-        let (id, max_msgs, max_msgsize, cur_bytes, cur_msgs) = {
-            let (id, q) = self.mq_find(fd, 2)?;
-            (id, q.max_msgs, q.max_msgsize, q.bytes, q.msgs.len())
-        };
-        if len as i64 > max_msgsize {
+        let (id, q, flags) = self.mq_of(fd)?;
+        if !matches!(flags & O_ACCMODE, O_WRONLY | O_RDWR) {
+            return Err(Errno::EBADF);
+        }
+        if len > q.max_msgsize as u64 {
             return Err(Errno::EMSGSIZE);
         }
-        if cur_msgs as i64 >= max_msgs {
-            if nonblock || self.timed_out() {
+        let len = len as usize;
+        let full = q.msgs.len() as i64 >= q.max_msgs;
+        let held = q.bytes + q.msgs.len() * MSG_COST;
+        if full {
+            // Linux takes the message in before it looks for room.
+            self.get_n::<1>(msg).map(drop).or_else(|e| if len == 0 { Ok(()) } else { Err(e) })?;
+            if flags & O_NONBLOCK != 0 {
                 return Err(Errno::EAGAIN);
+            }
+            if self.timed_out() {
+                return Err(Errno::ETIMEDOUT);
             }
             return Err(self.block_on(Chan::MqW(id)));
         }
         self.m.weigh();
-        if !self.m.message_fits(len as usize, cur_bytes) {
+        if !self.m.message_fits(len, held) {
             return Err(Errno::ENOMEM);
         }
-        let mut b = vec![0u8; len as usize];
+        let mut b = vec![0u8; len];
         self.get(msg, &mut b)?;
         let now = self.wall() / 1_000_000_000;
-        let notify = {
-            let q = self.m.posix_msgqs.get_mut(id).ok_or(Errno::EBADF)?;
-            q.bytes += b.len();
-            let at = q.msgs.iter().position(|(p, _)| *p < prio as u32).unwrap_or(q.msgs.len());
-            q.msgs.insert(at, (prio as u32, b));
-            q.times.0 = now;
-            if q.msgs.len() == 1 {
-                q.notify.take()
-            } else {
-                None
-            }
-        };
+        // A receiver that waits takes the message, and nobody else is told. Nor is anybody told about the message of a
+        // sender that had to wait: on Linux a receiver moves it in.
+        let told = !self.resumed && !self.m.waiters.iter().any(|w| w.0 == Chan::MqRecv(id));
+        let q = self.m.posix_msgqs.get_mut(id).ok_or(Errno::EBADF)?;
+        q.bytes += b.len();
+        let at = q.msgs.partition_point(|(p, _)| *p >= prio);
+        q.msgs.insert(at, (prio, b));
+        q.times.2 = now;
+        let notify = if told && q.msgs.len() == 1 { q.notify.take().map(|n| (n, std::mem::take(&mut q.notify_pid))) } else { None };
         self.m.wake(Chan::MqR(id));
-        if let Some((sig, val, tid)) = notify {
-            let pid = self.m.posix_msgqs.get(id).map_or(0, |q| q.notify_pid);
-            if pid != 0 && sig > 0 {
-                let (sender, uid) = (self.pid(), self.creds().cred().uid);
-                self.m.send_sig(pid, if tid == 0 { None } else { Some(tid) }, SigInfo { sig, code: SI_MESGQ, pid: sender, uid, val });
-            }
+        self.m.wake(Chan::MqRecv(id));
+        if let Some(((sig, val, SIGEV_SIGNAL), pid)) = notify {
+            // Without a look at whether the sender may signal that process, as Linux: the process asked for it itself.
+            let (sender, uid) = (self.pid(), self.creds().ruid());
+            self.m.send_sig(pid, None, SigInfo { sig, code: SI_MESGQ, pid: sender, uid, val });
         }
         Ok(0)
     }
 
     pub fn sys_mq_timedreceive(&mut self, fd: u64, msg: u64, len: u64, prio: u64, abs_timeout: u64) -> Res {
         self.timeout(|k| k.abs_timeout(abs_timeout, true))?;
-        let nonblock = self.mq_nonblock(fd);
-        let (id, max_msgsize, empty) = {
-            let (id, q) = self.mq_find(fd, 4)?;
-            (id, q.max_msgsize, q.msgs.is_empty())
-        };
-        if (len as i64) < max_msgsize {
+        let (id, q, flags) = self.mq_of(fd)?;
+        if !matches!(flags & O_ACCMODE, 0 | O_RDWR) {
+            return Err(Errno::EBADF);
+        }
+        if len < q.max_msgsize as u64 {
             return Err(Errno::EMSGSIZE);
         }
-        if empty {
-            if nonblock || self.timed_out() {
+        if q.msgs.is_empty() {
+            if flags & O_NONBLOCK != 0 {
                 return Err(Errno::EAGAIN);
             }
-            return Err(self.block_on(Chan::MqR(id)));
+            if self.timed_out() {
+                return Err(Errno::ETIMEDOUT);
+            }
+            return Err(self.block_on(Chan::MqRecv(id)));
         }
         let now = self.wall() / 1_000_000_000;
-        let (p, data) = {
-            let q = self.m.posix_msgqs.get_mut(id).ok_or(Errno::EBADF)?;
-            let (p, data) = q.msgs.pop_front().expect("not empty");
-            q.bytes = q.bytes.saturating_sub(data.len());
-            q.times.1 = now;
-            (p, data)
-        };
+        let q = self.m.posix_msgqs.get_mut(id).ok_or(Errno::EBADF)?;
+        let (p, data) = q.msgs.pop_front().ok_or(Errno::EAGAIN)?;
+        q.bytes = q.bytes.saturating_sub(data.len());
+        q.times.2 = now;
+        // The message is taken whatever becomes of the caller's buffers, so there is room now.
+        self.m.wake(Chan::MqW(id));
         if prio != 0 {
             self.put_u32(prio, p)?;
         }
         self.put(msg, &data)?;
-        self.m.wake(Chan::MqW(id));
         Ok(data.len() as u64)
     }
 
     pub fn sys_mq_notify(&mut self, fd: u64, notification: u64) -> Res {
-        let (id, _) = self.mq_find(fd, 4)?;
-        if notification == 0 {
-            if let Some(q) = self.m.posix_msgqs.get_mut(id) {
-                q.notify = None;
-                q.notify_pid = 0;
-            }
-            return Ok(0);
+        let mut wanted = None;
+        if notification != 0 {
+            let b = self.get_n::<64>(notification)?;
+            let val = u64::from_le_bytes(b[..8].try_into().unwrap());
+            let sig = i32::from_le_bytes(b[8..12].try_into().unwrap());
+            let how = u32::from_le_bytes(b[12..16].try_into().unwrap());
+            wanted = Some(match how {
+                SIGEV_SIGNAL if (0..=64).contains(&sig) => (sig, val, how),
+                SIGEV_NONE => (0, 0, how),
+                _ => return Err(Errno::EINVAL),
+            });
         }
-        self.get_n::<64>(notification)?;
-        let val = self.get_u64(notification)?;
-        let sig = self.get_u32(notification.wrapping_add(8))? as i32;
-        let notify = self.get_u32(notification.wrapping_add(12))?;
-        let tid = match notify {
-            SIGEV_SIGNAL => {
-                if !(0..=64).contains(&sig) {
-                    return Err(Errno::EINVAL);
-                }
-                0
-            }
-            SIGEV_NONE => {
-                if let Some(q) = self.m.posix_msgqs.get_mut(id) {
-                    q.notify = None;
-                    q.notify_pid = 0;
-                }
-                return Ok(0);
-            }
-            SIGEV_THREAD_ID => {
-                if !(0..=64).contains(&sig) {
-                    return Err(Errno::EINVAL);
-                }
-                let t = self.get_u32(notification.wrapping_add(16))?;
-                let t = self.rp(t).map_err(|_| Errno::EINVAL)?;
-                if !self.proc().threads.contains(&t) {
-                    return Err(Errno::EINVAL);
-                }
-                t
-            }
-            _ => return Err(Errno::EINVAL),
-        };
-        let pid = self.pid();
-        if self.m.posix_msgqs.get(id).is_some_and(|q| q.notify.is_some() && q.notify_pid != pid) {
-            return Err(Errno::EBUSY);
+        let (id, q, _) = self.mq_of(fd)?;
+        let (taken, mine) = (q.notify.is_some(), q.notify_pid == self.pid());
+        match wanted {
+            None if !(taken && mine) => return Ok(0),
+            Some(_) if taken => return Err(Errno::EBUSY),
+            _ => {}
         }
-        if let Some(q) = self.m.posix_msgqs.get_mut(id) {
-            q.notify = if sig == 0 { None } else { Some((sig, val, tid)) };
-            q.notify_pid = pid;
-        }
+        let pid = if wanted.is_some() { self.pid() } else { 0 };
+        let q = self.m.posix_msgqs.get_mut(id).ok_or(Errno::EBADF)?;
+        (q.notify, q.notify_pid) = (wanted, pid);
         Ok(0)
     }
 
     pub fn sys_mq_getsetattr(&mut self, fd: u64, newattr: u64, oldattr: u64) -> Res {
-        let (_, q) = self.mq_find(fd, 0)?;
-        let (max_msgs, max_msgsize, curmsgs) = (q.max_msgs, q.max_msgsize, q.msgs.len() as i64);
-        let nonblock = self.mq_nonblock(fd);
-        if oldattr != 0 {
-            let flags = if nonblock { O_NONBLOCK as i64 } else { 0 };
-            self.put_mq_attr(oldattr, flags, max_msgs, max_msgsize, curmsgs)?;
+        let new = if newattr != 0 { Some(self.get_mq_attr(newattr)?.0) } else { None };
+        if new.is_some_and(|f| f & !(O_NONBLOCK as i64) != 0) {
+            return Err(Errno::EINVAL);
         }
-        if newattr != 0 {
-            let (new_flags, _, _, _) = self.get_mq_attr(newattr)?;
-            if new_flags & !(O_NONBLOCK as i64) != 0 {
-                return Err(Errno::EINVAL);
-            }
+        let (_, q, flags) = self.mq_of(fd)?;
+        let old = [(flags & O_NONBLOCK) as i64, q.max_msgs, q.max_msgsize, q.msgs.len() as i64];
+        if let Some(new) = new {
             let id = self.fd(fd)?;
             if let Some(f) = self.m.files.get_mut(id) {
-                f.flags = f.flags & !O_NONBLOCK | new_flags as u32 & O_NONBLOCK;
+                f.flags = f.flags & !O_NONBLOCK | new as u32 & O_NONBLOCK;
             }
         }
+        if oldattr != 0 {
+            let mut b = [0u8; ATTR_LEN];
+            old.iter().enumerate().for_each(|(i, v)| b[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes()));
+            self.put(oldattr, &b)?;
+        }
         Ok(0)
+    }
+
+    /// What `read` of a queue's descriptor gives, as Linux's: what it holds and who is told about the next message.
+    pub(crate) fn mq_status(&self, id: u32) -> Result<Vec<u8>, Errno> {
+        let q = self.m.posix_msgqs.get(id).ok_or(Errno::EBADF)?;
+        let (how, sig) = q.notify.map_or((0, 0), |n| (n.2, if n.2 == SIGEV_SIGNAL { n.0 } else { 0 }));
+        let pid = if q.notify.is_some() { self.vp(q.notify_pid) } else { 0 };
+        let line = format!("QSIZE:{:<10} NOTIFY:{how:<5} SIGNO:{sig:<5} NOTIFY_PID:{pid:<6}\n", q.bytes);
+        Ok(line.into_bytes())
     }
 }

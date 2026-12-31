@@ -148,6 +148,7 @@ impl K<'_> {
                     | FileKind::IdMap(..)
                     | FileKind::Zero
                     | FileKind::Null
+                    | FileKind::PosixMsgQ(_)
             )
         {
             return Err(Errno::ESPIPE);
@@ -224,12 +225,13 @@ impl K<'_> {
                 self.fill(iov, len, |_, b| b.copy_from_slice(&z[..b.len()]))
             }
             FileKind::Random => self.fill(iov, len, |k, b| k.m.rng.fill(b)),
-            FileKind::Text(_) | FileKind::ProcFile(_) | FileKind::IdMap(..) => {
+            FileKind::Text(_) | FileKind::ProcFile(_) | FileKind::IdMap(..) | FileKind::PosixMsgQ(_) => {
                 let pos = at.unwrap_or(f.pos);
                 let t = match &f.kind {
                     FileKind::Text(t) => t.clone(),
                     FileKind::IdMap(_, _, o) => o.0.clone(),
                     FileKind::ProcFile(p) => self.proc_text(f.m, *p)?.into(),
+                    FileKind::PosixMsgQ(q) => self.mq_status(*q)?.into(),
                     _ => return Err(Errno::EBADF),
                 };
                 let n = self.scatter(iov, 0, t.get(pos as usize..).unwrap_or(&[]))?;
@@ -317,7 +319,7 @@ impl K<'_> {
             FileKind::Tty(t) => self.tty_read(t, iov, nb),
             FileKind::Ptm(t) => self.ptm_read(t, iov, nb),
             FileKind::Dir | FileKind::ProcDir(_) => Err(Errno::EISDIR),
-            FileKind::Epoll(_) | FileKind::Pidfd(_) | FileKind::PosixMsgQ(_) => Err(Errno::EINVAL),
+            FileKind::Epoll(_) | FileKind::Pidfd(_) => Err(Errno::EINVAL),
             FileKind::Path(_) | FileKind::Pipe(..) => Err(Errno::EBADF),
         }
     }
@@ -657,7 +659,8 @@ impl K<'_> {
             FileKind::Maps(..) => 0,
             FileKind::IdMap(_, _, o) => o.0.len() as u64,
             FileKind::Null | FileKind::Zero | FileKind::Full | FileKind::Random => return Ok(0),
-            FileKind::Event(_) | FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) | FileKind::PosixMsgQ(_) => return Ok(0),
+            FileKind::Event(_) | FileKind::Epoll(_) | FileKind::Timer(_) | FileKind::Signal(_) => return Ok(0),
+            FileKind::PosixMsgQ(_) => crate::mq::FILE_SIZE,
             FileKind::Path(_) => return Err(Errno::EBADF),
             _ => return Err(Errno::ESPIPE),
         };

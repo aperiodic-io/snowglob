@@ -551,9 +551,13 @@ impl Machine {
             self.wake(Chan::MsgW(i));
         }
         for i in self.posix_msgqs.iter().filter(|q| q.1.ns == ns).map(|q| q.0).collect::<Vec<_>>() {
-            self.posix_msgqs.remove(i);
-            self.wake(Chan::MqR(i));
-            self.wake(Chan::MqW(i));
+            // Who still has a descriptor goes on using it; the name and the slot are what go.
+            if let Some(q) = self.posix_msgqs.get_mut(i) {
+                (q.unlinked, q.ns) = (true, u32::MAX);
+                if q.refs == 0 {
+                    self.mq_remove(i);
+                }
+            }
         }
         let shm: Vec<u32> = self.shms.iter().filter(|s| s.1.ns == ns).map(|s| s.0).collect();
         for &i in &shm {

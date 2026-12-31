@@ -39,6 +39,15 @@ count above an int, and `mmap` with every bit of the flags set (`upstream_suites
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
 
+## POSIX message queues: what is left out (31 December 2026, open)
+
+* `mq_notify` with `SIGEV_THREAD`, which glibc builds on a netlink socket, gets `EINVAL`. `SIGEV_SIGNAL` and `SIGEV_NONE` work.
+* There is no `mqueue` file system to mount (`/dev/mqueue`) and no `/proc/sys/fs/mqueue`: the limits are Linux's defaults.
+* A namespace has at most 256 queues also for a process with `CAP_SYS_RESOURCE`, which Linux lets have more.
+* `RLIMIT_MSGQUEUE` is counted for each real user, not also for the users that made its user namespace.
+* Messages take of the quarter of the machine that all queues share, 640 bytes each and their data: `mq_send` gets `ENOMEM` there, also
+  where the queue has room.
+
 ## `F_SETOWN_EX` and `F_GETOWN_EX` are refused, and with them glibc's `F_GETOWN` (29 December 2026, main 0bf8889, open)
 
 Found by running snowglob's tests in snowglob (`scripts/dogfood.sh`): `fcntl` 15 and 16 give `EINVAL`, where Linux sets and tells the owner of

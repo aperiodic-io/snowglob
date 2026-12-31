@@ -36,13 +36,14 @@ pub enum Chan {
     Sem(u32),
     MsgR(u32),
     MsgW(u32),
-    /// POSIX message queues.
+    /// POSIX message queues: who polls for a message, who waits for room, and who waits in a receive.
     MqR(u32),
     MqW(u32),
+    MqRecv(u32),
 }
 codec!(enum Chan { 0 => PipeR(i), 1 => PipeW(i), 2 => SockR(i), 3 => SockW(i), 4 => Event(i), 5 => Timer(i),
     6 => TtyR(i), 7 => TtyW(i), 8 => Child(i), 9 => Vfork(i), 10 => Signal(i), 11 => Exit(i), 12 => Lock, 13 => Fifo(i),
-    14 => Sem(i), 15 => MsgR(i), 16 => MsgW(i), 17 => MqR(i), 18 => MqW(i) });
+    14 => Sem(i), 15 => MsgR(i), 16 => MsgW(i), 17 => MqR(i), 18 => MqW(i), 19 => MqRecv(i) });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FutexKey {
@@ -694,18 +695,20 @@ pub struct PosixMsgQ {
     pub max_msgs: i64,
     /// mq_msgsize: how large one may be.
     pub max_msgsize: i64,
-    /// Notification registered with mq_notify: (signal, value, tid; 0 tid: the process).
+    /// Notification registered with mq_notify: (signal, value, sigev_notify).
     pub notify: Option<(i32, u64, u32)>,
     /// pid of the process registered for notification.
     pub notify_pid: u32,
     /// Times of the last send, receive and change, in seconds.
     pub times: (u64, u64, u64),
-    /// Set by mq_unlink: gone when the last descriptor closes.
+    /// Set by mq_unlink, or when its namespace ended: gone when the last descriptor closes.
     pub unlinked: bool,
     /// Open file descriptions that point here.
     pub refs: u32,
+    /// Real user who made it, whose RLIMIT_MSGQUEUE it counts against.
+    pub payer: u32,
 }
-codec!(struct PosixMsgQ { name, ns, uid, gid, mode, msgs, bytes, max_msgs, max_msgsize, notify, notify_pid, times, unlinked, refs });
+codec!(struct PosixMsgQ { name, ns, uid, gid, mode, msgs, bytes, max_msgs, max_msgsize, notify, notify_pid, times, unlinked, refs, payer });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LockOwner {

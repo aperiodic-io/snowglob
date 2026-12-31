@@ -662,9 +662,7 @@ impl Machine {
         let Some(q) = self.posix_msgqs.get_mut(id) else { return };
         q.refs = q.refs.saturating_sub(1);
         if q.refs == 0 && q.unlinked {
-            self.posix_msgqs.remove(id);
-            self.wake(Chan::MqR(id));
-            self.wake(Chan::MqW(id));
+            self.mq_remove(id);
         }
     }
     /// Buffer size for new pipes and sockets. Shrinks when a guest makes very many.
@@ -698,6 +696,7 @@ impl Machine {
     }
     /// Whoever closes a file loses the locks that its process has on it.
     fn unlock_fd(&mut self, pid: Pid, file: u32) {
+        self.mq_flush(pid, file);
         let ino = self.files.get(file).map_or(0, |f| f.ino);
         if ino != 0 && self.locks.iter().any(|l| l.ino == ino && l.owner == LockOwner::Proc(pid)) {
             Arc::make_mut(&mut self.locks).retain(|l| !(l.ino == ino && l.owner == LockOwner::Proc(pid)));
@@ -1365,6 +1364,7 @@ impl K<'_> {
             Chan::MsgW(i) => (16, i),
             Chan::MqR(i) => (17, i),
             Chan::MqW(i) => (18, i),
+            Chan::MqRecv(i) => (19, i),
         });
         self.chans.dedup();
         let held = wait_bytes(self.m.waiters.capacity());
