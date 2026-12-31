@@ -1191,7 +1191,7 @@ impl K<'_> {
                     self.chans.push(Chan::SockW(s));
                     // A datagram socket also waits for its partner's queue.
                     if let Some(Peer::Sock(p)) = self.m.socks.get(s).filter(|s| s.ty == crate::net::DGRAM).map(|s| s.peer) {
-                        self.chans.push(Chan::SockW(p));
+                        self.chans.push(Chan::SockQ(p));
                     }
                 }
             }

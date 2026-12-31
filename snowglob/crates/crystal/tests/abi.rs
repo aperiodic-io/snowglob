@@ -1644,6 +1644,10 @@ fn sender_wakes() {
     against_linux("sender_wakes")
 }
 #[test]
+fn room_in_a_queue_wakes_other_senders() {
+    against_linux("queue_room")
+}
+#[test]
 fn maps_text() {
     against_linux("maps_text")
 }

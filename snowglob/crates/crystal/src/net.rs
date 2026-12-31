@@ -325,11 +325,8 @@ impl Machine {
         if let Some(s) = self.socks.get_mut(at) {
             s.qgen += 1;
         }
-        // A socket that sends to itself waits for its own buffer, whose quarter above says when it wakes; a socket that
-        // sends to another waits for room in that one's queue, and everyone waiting for it hears of the room at once.
-        if at != owner.0 {
-            self.wake(Chan::SockW(at));
-        }
+        // Who waits for room in this queue hears of it at once; who waits for its own buffer waits for the quarter above.
+        self.wake(Chan::SockQ(at));
     }
     fn empty_queue(&mut self, id: u32) {
         let Some(s) = self.socks.get_mut(id) else { return };
@@ -1634,7 +1631,7 @@ impl K<'_> {
             if nb || self.sock_deadline(timeo)? {
                 return Err(Errno::EAGAIN);
             }
-            return Err(self.block_on(Chan::SockW(target)));
+            return Err(self.block_on(Chan::SockQ(target)));
         }
         if !self.m.message_fits(len, self.s(target)?.rq_bytes) {
             return Err(NOBUFS);
