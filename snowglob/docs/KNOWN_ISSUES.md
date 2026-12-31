@@ -385,11 +385,6 @@ the state before 5d1c0e0 (`SEED=1798187626876481665 FUZZ=160`; the seed alone do
 proven. Suspected: process 1 got a parent that didn't exist, its next child got that number, and following the parents went round in a circle. That is
 refused now, and a circle would end the process with a message. Since the parents are looked at it was not seen in 290,000 records.
 
-## At the memory limit a small process can go instead of the big one (25 December 2026, commit not recorded)
-
-When all memory of a machine is used, our kernel ends whichever process wants the next page. Linux ends the one that uses most. So a database or a shell can go
-because of a program beside it that took everything. Not repaired; a machine that shows 137 for a small program is short of memory.
-
 ## The probe of a worker's walls ended early, once in a while (27 December 2026, on main d7df8cc; repaired with cc5cd266)
 
 `mote-cpu`'s `native::tests::a_worker_cannot_reach_the_host_or_another_tenant` failed once in `cargo test --release --workspace` on main d7df8cc,
