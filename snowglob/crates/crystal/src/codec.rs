@@ -239,8 +239,15 @@ fn sane(m: &Machine) -> bool {
     if !files_ok(m) || !pids_ok(m) || !crate::ptrace::tracers_ok(m) || crate::tables::fault(m).is_some() {
         return false;
     }
-    let task_ok =
-        |(id, t): (u32, &Task)| t.tid == id && id != 0 && m.procs.get(t.pid).is_some_and(|p| p.exit.is_none() && p.threads.contains(&id));
+    let held_ok = |t: &Task| {
+        (t.held.is_empty() || t.in_sys)
+            && t.held.len() <= crate::kern::MAX_HELD_FDS
+            && t.held.iter().map(|h| h.0).collect::<std::collections::BTreeSet<_>>().len() == t.held.len()
+            && t.sending.as_ref().is_none_or(|s| t.in_sys && s.files.len() <= crate::cmsg::SCM_MAX)
+    };
+    let task_ok = |(id, t): (u32, &Task)| {
+        t.tid == id && id != 0 && held_ok(t) && m.procs.get(t.pid).is_some_and(|p| p.exit.is_none() && p.threads.contains(&id))
+    };
     let proc_ok = |(id, p): (u32, &Proc)| {
         let alive = p.exit.is_none();
         p.pid == id
@@ -333,11 +340,12 @@ fn counts_ok(m: &Machine) -> bool {
         && m.users.iter().all(|(_, n)| short(&[n.level]) && runs(&n.uid) && runs(&n.gid))
         && m.pidns.iter().all(|(_, n)| short(&[n.level]))
 }
-/// Every descriptor that stands for an open file: in a process's table, or on its way over a socket.
+/// Every descriptor that stands for an open file: in a process's table, on its way over a socket, or held by a call that waits.
 fn holders(m: &Machine) -> impl Iterator<Item = u32> + '_ {
     let sent = m.socks.iter().flat_map(|(_, s)| s.anc.iter().flat_map(|a| &a.1).chain(s.rq.iter().flat_map(|q| &q.files)));
     let open = m.procs.iter().flat_map(|p| p.1.fds.iter().flatten().map(|f| &f.file));
-    sent.chain(open).copied()
+    let waited = m.tasks.iter().flat_map(|(_, t)| t.held.iter().map(|h| &h.1).chain(t.sending.iter().flat_map(|s| &s.files)));
+    sent.chain(open).chain(waited).copied()
 }
 /// In debug builds, after every call: an open file is counted at least as often as it is held. Counted too rarely it is
 /// freed under somebody, and the next one to be opened takes its place under their descriptor. From first review's
@@ -528,7 +536,7 @@ mod tests {
             Fs::new(),
             crate::Config { hostname: "t".into(), mem_limit_frames: 16384, max_procs: 100, seed: [7; 32], wall_ns: 0 },
         );
-        let file = |kind| File { refs: 1, flags: 0, pos: 0, ino: 0, m: NO_MOUNT, kind, owner: 0, sig: 0, own: None };
+        let file = |kind| File { refs: 1, flags: 0, pos: 0, ino: 0, m: NO_MOUNT, kind, owner: 0, owner_kind: 0, sig: 0, own: None };
         m.pipes.insert(Pipe { readers: 1, writers: 1, cap: 4096, ..Default::default() });
         m.files.insert(file(FileKind::Pipe(0, true, true)));
         m.files.insert(file(FileKind::ProcFile(P::PidFile(1, 3))));
@@ -550,6 +558,28 @@ mod tests {
         let mut c = full;
         c.add(&full);
         assert_eq!((c.waits, c.turns, c.faults, c.peak, c.io), (u64::MAX, u64::MAX, u64::MAX, 1, [u64::MAX; 4]));
+    }
+    #[test]
+    fn a_waiting_call_keeps_its_files_after_a_load() {
+        let mut m = Machine::new(
+            Fs::new(),
+            crate::Config { hostname: "t".into(), mem_limit_frames: 16384, max_procs: 100, seed: [7; 32], wall_ns: 0 },
+        );
+        traced(&mut m, |_, _| 0, 0);
+        let tid = m.tasks.iter().next().unwrap().0;
+        let file = m.new_file(FileKind::Null, 0, 0).unwrap();
+        let sent = m.new_file(FileKind::Null, 0, 0).unwrap();
+        let t = m.tasks.get_mut(tid).unwrap();
+        t.in_sys = true;
+        t.held = vec![(7, file)];
+        t.sending = Some(crate::cmsg::Sending { files: vec![sent], cred: Some((1, 2, 3)) });
+        let loaded = again(&m).unwrap();
+        assert_eq!(loaded.tasks.get(tid).unwrap().held, vec![(7, file)]);
+        let s = loaded.tasks.get(tid).unwrap().sending.as_ref().unwrap();
+        assert_eq!((&s.files, s.cred), (&vec![sent], Some((1, 2, 3))));
+        assert!(loaded.files.get(sent).is_some());
+        assert!(loaded.files.get(file).is_some());
+        assert!(again(&loaded).is_some());
     }
     /// A long environment that processes share by fork is charged once, also in a machine that was saved and read again.
     #[test]
@@ -672,6 +702,62 @@ mod tests {
             ("an eventfd that is not there", kind(FileKind::Event(0))),
             ("a timer that is not there", kind(FileKind::Timer(0))),
             ("a terminal that is not there", kind(FileKind::Tty(0))),
+            (
+                "a call that ended with held files",
+                with(|m| {
+                    traced(m, |_, _| 0, 0);
+                    let t = m.tasks.iter().next().unwrap().0;
+                    m.tasks.get_mut(t).unwrap().held = vec![(0, 0)];
+                }),
+            ),
+            (
+                "a descriptor held twice by one call",
+                with(|m| {
+                    traced(m, |_, _| 0, 0);
+                    let t = m.tasks.iter().next().unwrap().0;
+                    let t = m.tasks.get_mut(t).unwrap();
+                    t.in_sys = true;
+                    t.held = vec![(0, 0), (0, 0)];
+                }),
+            ),
+            (
+                "too many descriptors held by one call",
+                with(|m| {
+                    traced(m, |_, _| 0, 0);
+                    let t = m.tasks.iter().next().unwrap().0;
+                    let t = m.tasks.get_mut(t).unwrap();
+                    t.in_sys = true;
+                    t.held = (0..=crate::kern::MAX_HELD_FDS as u64).map(|fd| (fd, 0)).collect();
+                }),
+            ),
+            (
+                "a call that ended with files to send",
+                with(|m| {
+                    traced(m, |_, _| 0, 0);
+                    let t = m.tasks.iter().next().unwrap().0;
+                    m.tasks.get_mut(t).unwrap().sending = Some(crate::cmsg::Sending { files: vec![], cred: None });
+                }),
+            ),
+            (
+                "too many files to send",
+                with(|m| {
+                    traced(m, |_, _| 0, 0);
+                    let t = m.tasks.iter().next().unwrap().0;
+                    let t = m.tasks.get_mut(t).unwrap();
+                    t.in_sys = true;
+                    t.sending = Some(crate::cmsg::Sending { files: vec![0; crate::cmsg::SCM_MAX + 1], cred: None });
+                }),
+            ),
+            (
+                "a file to send that is not there",
+                with(|m| {
+                    traced(m, |_, _| 0, 0);
+                    let t = m.tasks.iter().next().unwrap().0;
+                    let t = m.tasks.get_mut(t).unwrap();
+                    t.in_sys = true;
+                    t.sending = Some(crate::cmsg::Sending { files: vec![999], cred: None });
+                }),
+            ),
             ("a file that nobody holds", with(|m| m.files.get_mut(1).unwrap().refs = 0)),
             ("a pipe with fewer readers than files", with(|m| m.pipes.get_mut(0).unwrap().readers = 0)),
             (

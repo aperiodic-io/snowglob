@@ -11,7 +11,7 @@ use snowglob_fs::{Errno, Kind};
 use crate::cmsg::*;
 use crate::guest::Iov;
 use crate::io::*;
-use crate::kern::{Machine, Res, K, MAX_FILES};
+use crate::kern::{Machine, Res, BLOCK, K, MAX_FILES, MORE};
 use crate::mcast::group;
 use crate::netlink::{nl_addr, NETLINK};
 use crate::ports::*;
@@ -1714,9 +1714,13 @@ impl K<'_> {
             self.cpu.icount += self.m.socks.len() as u64 / 2;
         }
         let iov = self.iov(h[2], h[3] as u32 as u64)?;
-        let mut ctl = Ctl::default();
+        // Only AF_UNIX sends wait with anything from the control message. Linux reads it, and takes its files, once.
+        let unix = self.s(id)?.family == UNIX;
+        let kept = if unix && self.resumed { self.task_mut().sending.take() } else { None };
+        let fresh = kept.is_none();
+        let mut ctl = kept.map_or_else(Ctl::default, |k| Ctl { files: k.files, cred: k.cred, ..Ctl::default() });
         // A datagram that is being put together takes no more advice.
-        if h[4] != 0 && h[5] > 0 && self.s(id)?.cork.is_none() {
+        if fresh && h[4] != 0 && h[5] > 0 && self.s(id)?.cork.is_none() {
             if h[5] > 65536 {
                 return Err(Errno::ENOBUFS);
             }
@@ -1745,7 +1749,20 @@ impl K<'_> {
                 }
             };
         }
-        self.sock_send(id, &iov, flags | if nb { MSG_DONTWAIT } else { 0 }, to, ctl)
+        let flags = flags | if nb { MSG_DONTWAIT } else { 0 };
+        if !unix {
+            return self.sock_send(id, &iov, flags, to, ctl);
+        }
+        // `sock_send` gives back the references of `ctl`; these are for the next try, if there is one.
+        let next = Sending { files: ctl.files.clone(), cred: ctl.cred };
+        next.files.iter().for_each(|&f| self.m.hold_file(f));
+        let r = self.sock_send(id, &iov, flags, to, ctl);
+        if matches!(r, Err(BLOCK | MORE)) {
+            self.task_mut().sending = Some(next);
+        } else {
+            self.m.drop_files(next.files);
+        }
+        r
     }
     pub fn sys_recvmsg(&mut self, fd: u64, msg: u64, flags: u64) -> Res {
         let (id, nb) = self.sock(fd)?;

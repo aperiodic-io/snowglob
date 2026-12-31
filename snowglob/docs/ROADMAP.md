@@ -77,3 +77,16 @@ code-cache pressure with many different templates · long soak for leaks.
 Independent security review done, its findings fixed · fuzzers clean for 1 h each · acked commits
 survive `kill -9` in 1,000 trials · Postgres acceptance suite passes · SDK tests pass · 24 h soak
 without memory growth · every published number reproducible by one command · limits documented.
+
+## After 1.0: native arm64
+
+Linux arm64 hosts running arm64 images, 4 KiB pages. 1.0 is amd64 only ([PORTING.md](PORTING.md)): neither use above needs
+arm64, and the port moves the code that the release review and the proofs cover. The plan, its probes and its estimate
+(39 to 78 engineer-days) are proposed in [pull request 196](https://github.com/leader0-hq/snowglob/pull/196). In order:
+
+1. **Split by processor, amd64 only** (P1 to P5 of the plan, 9 to 18 days): a release of its own, with stored machines unchanged.
+2. **A first static program on real arm64 hardware** (A1, A2). Estimate again here before going on.
+3. **Linux programs, copies and restart** (A3, A4).
+4. **Images, packages and qualification** (Q1, Q2), with the release gate above met on arm64 too.
+
+The plan's first step, a repair of who owns the guest's clock page, does not wait for the port.
