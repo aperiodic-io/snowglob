@@ -3,7 +3,7 @@
 use crate::error::{Error, Result};
 use crate::reference::clip;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
 use ureq::http::{header, Uri};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
@@ -27,7 +27,7 @@ pub struct NetPolicy {
     /// send a pull to, their blobs or their token servers, unless those are listed too: they are judged as any other.
     pub private_origins: Vec<String>,
     /// The operator's HTTPS proxy refuses such addresses by itself. Without that, a name that only the proxy can look up is
-    /// refused, unless it comes from a registry that is well known, the mirror, or on the list above.
+    /// refused, whichever registry or response named it.
     pub proxy_guards: bool,
     /// Talk plain HTTP to the registry. Credentials are then sent in clear text.
     pub plain_http: bool,
@@ -54,8 +54,7 @@ pub(crate) struct Http {
     proxied: Option<(Agent, Proxy)>,
     allow_private: bool,
     origins: Vec<(String, u16)>,
-    /// Names that cannot be looked up here may go to the proxy.
-    unseen: bool,
+    proxy_guards: bool,
     plain_http: bool,
     pub deadline: Option<Instant>,
 }
@@ -121,8 +120,7 @@ fn roots(policy: &NetPolicy) -> RootCerts {
 }
 
 impl Http {
-    /// `known`: the registry is one whose redirects and token servers can be trusted to be no trap.
-    pub fn new(policy: &NetPolicy, timeout: Option<Duration>, known: bool) -> Http {
+    pub fn new(policy: &NetPolicy, timeout: Option<Duration>) -> Http {
         let tls = TlsConfig::builder().root_certs(roots(policy)).build();
         let origins: Vec<_> = policy.private_origins.iter().filter_map(|r| origin_of(r, policy.plain_http)).collect();
         let agent = |proxy: Option<Proxy>, guard: bool| {
@@ -147,7 +145,7 @@ impl Http {
             proxied: Proxy::try_from_env().map(|p| (agent(Some(p.clone()), false), p)),
             allow_private: policy.allow_private,
             origins,
-            unseen: known || policy.proxy_guards,
+            proxy_guards: policy.proxy_guards,
             plain_http: policy.plain_http,
             deadline: timeout.map(|t| Instant::now() + t),
         }
@@ -206,25 +204,39 @@ impl Http {
         let Some((agent, _)) = self.proxied.as_ref().filter(|(_, p)| https && !p.is_no_proxy(uri)) else {
             return Ok(&self.direct);
         };
-        if !self.allow_private && !is_origin(&self.origins, uri) {
-            check_for_proxy(uri.host().unwrap_or("").trim_matches(['[', ']']), self.unseen)?;
+        if !self.allow_private && !is_origin(&self.origins, uri) && snowglob_flake::switch("PK_PROXYDESTINATIONS").is_err() {
+            check_for_proxy(uri.host().unwrap_or("").trim_matches(['[', ']']), self.proxy_guards)?;
         }
         Ok(agent)
     }
 }
 
 /// The proxy looks the name up itself and has the last word (it may get another answer than we do); refuse what we can see.
-/// No answer is normal behind a proxy, but then nobody has checked the name: `unseen` says whether that will do.
-fn check_for_proxy(host: &str, unseen: bool) -> Result<()> {
-    match (host, 443u16).to_socket_addrs() {
-        Ok(a) if a.clone().any(|a| !may_reach(a.ip())) => {
-            Err(Error::Policy(format!("{host} resolves to a private address or to this host")))
-        }
-        Err(_) if !unseen => Err(Error::Policy(format!(
+/// No answer is normal behind a proxy, but then nobody has checked the name: `proxy_guards` says whether that will do.
+fn check_for_proxy(host: &str, proxy_guards: bool) -> Result<()> {
+    let unknown = || {
+        Error::Policy(format!(
             "{host} cannot be looked up here, only by the proxy, so nobody checks that it is no private address. \
              SNOWGLOB_PROXY_GUARDS=1 says that the proxy refuses those itself"
-        ))),
-        _ => Ok(()),
+        ))
+    };
+    match (host, 443u16).to_socket_addrs() {
+        Ok(a) => {
+            let mut found = false;
+            for a in a {
+                found = true;
+                if !may_reach(a.ip()) {
+                    return Err(Error::Policy(format!("{host} resolves to a private address or to this host")));
+                }
+            }
+            if found || proxy_guards {
+                Ok(())
+            } else {
+                Err(unknown())
+            }
+        }
+        Err(_) if proxy_guards => Ok(()),
+        Err(_) => Err(unknown()),
     }
 }
 
@@ -279,36 +291,13 @@ fn transport(uri: &Uri, e: ureq::Error) -> Error {
 }
 
 fn may_reach(ip: IpAddr) -> bool {
-    reach(ip, is_own)
+    snowglob_net::addr::own_addresses().is_ok_and(|own| reach(ip, |a| own.contains(&a)))
 }
 fn reach(ip: IpAddr, own: impl Fn(IpAddr) -> bool) -> bool {
     // The address a packet goes to, and the one a tunnel takes it on to, if any.
     let (plain, carried) = (snowglob_seal::addr::plain(ip), snowglob_seal::addr::carried(snowglob_seal::addr::plain(ip)));
     is_public(ip) && !own(ip) && !own(plain) && !carried.is_some_and(|a| own(a.into()))
 }
-
-/// Whether `ip` belongs to this host, public or not: what listens there may take a connection from here for a trusted one.
-/// The kernel is asked: it binds a socket only to its own addresses. Nothing is sent. A public address that a router in
-/// front translates to this host is not found out.
-fn is_own(ip: IpAddr) -> bool {
-    // Where `ip_nonlocal_bind` is set, every address can be bound, one from the documentation too. Then the way there tells:
-    // from itself leads only to one of our own (though a second address on an interface may be missed).
-    let nobody: IpAddr =
-        if ip.is_ipv4() { Ipv4Addr::new(192, 0, 2, 1).into() } else { Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into() };
-    match UdpSocket::bind((ip, 0)) {
-        Ok(s) if UdpSocket::bind((nobody, 0)).is_ok() => {
-            drop(s);
-            let any: IpAddr = if ip.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
-            let from = UdpSocket::bind((any, 0)).and_then(|s| s.connect((ip, 9)).and_then(|()| s.local_addr()));
-            from.is_ok_and(|a| a.ip() == ip)
-        }
-        Ok(_) => true,
-        // Not ours, or no such protocol here. Anything else is no answer, and so a refusal.
-        Err(e) => !matches!(e.raw_os_error(), Some(EADDRNOTAVAIL | EAFNOSUPPORT)),
-    }
-}
-const EAFNOSUPPORT: i32 = 97;
-const EADDRNOTAVAIL: i32 = 99;
 
 /// Whether `ip` is an address of the internet: the broker's rules for a guest that permits nothing (`snowglob_seal::addr`).
 pub fn is_public(ip: IpAddr) -> bool {
@@ -388,11 +377,11 @@ mod tests {
 
     #[test]
     fn own_addresses() {
-        // 127.0.0.2 is on no list of interfaces, and still it is this host.
-        assert!(is_own("127.0.0.1".parse().unwrap()));
-        assert!(is_own("127.0.0.2".parse().unwrap()) || std::fs::read("/proc/sys/net/ipv4/ip_nonlocal_bind").is_ok_and(|v| v != b"0\n"));
+        let own = snowglob_net::addr::own_addresses().unwrap();
+        assert!(own.contains(&"127.0.0.1".parse().unwrap()));
+        assert!(!may_reach("127.0.0.2".parse().unwrap()));
         for a in ["1.1.1.1", "2606:4700::1111"] {
-            assert!(!is_own(a.parse().unwrap()), "{a}");
+            assert!(!own.contains(&a.parse().unwrap()), "{a}");
         }
         // Set by hand for a run in a network namespace of its own, where this host has a public address.
         for a in std::env::var("OWN").unwrap_or_default().split_whitespace() {

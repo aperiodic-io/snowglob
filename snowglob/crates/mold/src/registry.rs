@@ -13,19 +13,6 @@ use std::time::{Duration, Instant};
 
 pub(crate) const MAX_MANIFEST: u64 = 4 << 20;
 const ATTEMPTS: u32 = 4;
-/// Registries that are used behind a proxy without a name service of one's own, see [`NetPolicy::proxy_guards`].
-const KNOWN: &[&str] = &[
-    "docker.io",
-    "ghcr.io",
-    "quay.io",
-    "gcr.io",
-    "mirror.gcr.io",
-    "registry.k8s.io",
-    "public.ecr.aws",
-    "mcr.microsoft.com",
-    "registry.gitlab.com",
-];
-
 const MANIFEST_TYPES: &[&str] = &[
     "application/vnd.oci.image.index.v1+json",
     "application/vnd.docker.distribution.manifest.list.v2+json",
@@ -144,11 +131,9 @@ impl<'a> Client<'a> {
         if !valid_host(host) {
             return Err(Error::InvalidReference(format!("bad mirror host {host}")));
         }
-        // Whoever runs these does not lead us into our own network. Anybody can name a registry of his own, though.
-        let known = KNOWN.contains(&r.registry.as_str()) || net.docker_mirror.as_deref() == Some(host) || net.registries.is_some();
         let scheme = if net.plain_http && host != "registry-1.docker.io" { "http" } else { "https" };
         Ok(Client {
-            http: Http::new(net, timeout, known),
+            http: Http::new(net, timeout),
             base: format!("{scheme}://{host}/v2/{}", r.repository),
             repo: &r.repository,
             creds,
