@@ -88,27 +88,30 @@ jobs:
         run: |
           . /etc/os-release && echo "image: $PRETTY_NAME"
           echo "kernel: $(uname -r)"; nproc; free -m; df -h . /tmp
+          # The server gives up root's capabilities, and then can't go through the runner's home directory (mode 750) to
+          # SNOWGLOB_REAL_DATA in the checkout: "Permission denied" from every test until 1 January 2027. setup.sh opens it.
+          sh packaging/public-ci/setup.sh
       - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with: { workspaces: snowglob, cache-on-failure: true, save-if: "true" }
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: ${{ runner.temp }}/real-data
+          path: snowglob/target/real-data
           key: real-images-${{ github.sha }}
           restore-keys: |
             real-images-
       - name: The tests
         run: |
-          mkdir -p "$RUNNER_TEMP/real-data"
+          mkdir -p target/real-data
           rc=0
           sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never \
-              SNOWGLOB_REAL_DATA="$RUNNER_TEMP/real-data" \
+              SNOWGLOB_REAL_DATA="$GITHUB_WORKSPACE/snowglob/target/real-data" \
               sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 100m cargo test --locked --release -p snowglob-base-server --test real -- --include-ignored --show-output --test-threads=1' || rc=$?
-          sudo chown -R "$(id -u):$(id -g)" target "$RUNNER_TEMP/real-data" 2> /dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" target 2> /dev/null || true
           echo "exit $rc"; exit $rc
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: ${{ runner.temp }}/real-data
+          path: snowglob/target/real-data
           key: real-images-${{ github.sha }}
 
   # The conformance suite (sdk/conformance) against the real server with real machines, and the published
@@ -218,6 +221,9 @@ jobs:
         run: |
           . /etc/os-release && echo "image: $PRETTY_NAME"
           echo "kernel: $(uname -r)"; nproc; free -m; date +%T
+          # Linux as the reference, as in ci.yml's hostile job: "walls, user/root" compare with Linux in a new user namespace,
+          # where Ubuntu's AppArmor takes the capabilities away and its /dev is noexec (350 and 345 lines wrong until 1 January 2027).
+          sh packaging/public-ci/setup.sh
       - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with: { workspaces: snowglob, save-if: "true" }

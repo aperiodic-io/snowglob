@@ -8,7 +8,7 @@ WORKFLOW = ROOT / ".github" / "workflows" / "night.yml"
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 CHOWN = 'sudo chown -R "$(id -u):$(id -g)" target'
 SCORE = "echo 0 > /proc/self/oom_score_adj"
-REAL_DATA = "${{ runner.temp }}/real-data"
+SETUP = "sh packaging/public-ci/setup.sh"
 
 
 def job(text, name):
@@ -37,15 +37,12 @@ def problems(text):
         out.append("memory: a failed score write does not stop the job")
     if not re.search(r"(?m)^\s*sudo env .* sh -c '\n", memory):
         out.append("memory: the score is not set in the shell that starts every server")
-    real = job(text, "real-images")
-    if "target/real-data" in real:
-        out.append("real-images: the data directory is still below the runner home")
-    if real.count(REAL_DATA) != 2:
-        out.append("real-images: both cache steps do not use the temporary directory")
-    if 'SNOWGLOB_REAL_DATA="$RUNNER_TEMP/real-data"' not in real:
-        out.append("real-images: the tests do not use the temporary data directory")
-    if f'{CHOWN} "$RUNNER_TEMP/real-data"' not in real:
-        out.append("real-images: the temporary data directory is not handed back before the cache save")
+    # The server gives up root's capabilities and can't go through the runner's home (mode 750) to the data directory;
+    # setup.sh opens it. It also makes the host Linux as the reference, which "walls" in native-full compares with.
+    for name in ("real-images", "native-full"):
+        machine = step(job(text, name), "The machine")
+        if SETUP not in machine:
+            out.append(f"{name}: the runner is not set up as the reference (packaging/public-ci/setup.sh)")
     native = step(job(text, "native-full"), "The full set")
     if "tests/native/runner.sh native.log" not in native:
         out.append("native-full: the host's results are not judged by runner.sh")
@@ -67,13 +64,19 @@ def remove_last(text, needle):
     return head + tail if found else text
 
 
+def remove_setup(text, name):
+    start = text.index(job(text, name))
+    at = text.index(f"          {SETUP}\n", start)
+    return text[:at] + text[at + len(f"          {SETUP}\n"):]
+
+
 def controls(text):
     return [
         ("perf-gate", remove_last(text, f"          {CHOWN} 2> /dev/null || true\n")),
         ("memory", remove_last(text, f"          {SCORE} || exit 1\n")),
         ("memory fail-closed", text.replace(f"{SCORE} || exit 1", SCORE, 1)),
-        ("real-images", text.replace(REAL_DATA, "snowglob/target/real-data")),
-        ("real-images ownership", text.replace(f'{CHOWN} "$RUNNER_TEMP/real-data"', CHOWN, 1)),
+        ("real-images", remove_setup(text, "real-images")),
+        ("native-full setup", remove_setup(text, "native-full")),
         ("native-full", text.replace("tests/native/runner.sh native.log", 'grep -q "ALL AS EXPECTED" native.log')),
     ]
 
