@@ -105,9 +105,14 @@ fn ways(b: &[u8], mut f: impl FnMut(u8, usize)) -> Result<bool, Leak> {
     }
     let short = b.len() < LONGEST;
     let b = &b[..b.len().min(LONGEST)];
+    let planted = planted();
     const LEADS: &[u8; 3] = b"\\%&";
     // What the end of the bytes cuts: more may come, or, at the end of the look, it is not known what it is.
-    let cut = || if short { Ok(true) } else { Err(Leak::Unread) };
+    let cut = || match (short, planted) {
+        (true, _) => Ok(true),
+        (false, Some(Planted::Look)) => Ok(false),
+        (false, _) => Err(Leak::Unread),
+    };
     // For each of these, the positions after the bytes that wrote one: to be read on from, and all so far, position `i` as bit
     // `i - 1`. Each layer ends further on, so they are read in order, each once. Most ways of writing are one layer, and nothing
     // is left to read.
@@ -119,8 +124,9 @@ fn ways(b: &[u8], mut f: impl FnMut(u8, usize)) -> Result<bool, Leak> {
         (b'%', Some(d)) => d.is_ascii_hexdigit(),
         (_, Some(d)) => *d == b'#' || NAMES.iter().any(|(name, _)| name[0] == *d),
     };
-    let mut layer = |v: u8, end: usize, todo: &mut [u64; 3]| {
-        if let Some(k) = LEADS.iter().position(|e| *e == v).filter(|_| goes_on(v, end)) {
+    let mut layer = |lead: u8, v: u8, end: usize, todo: &mut [u64; 3]| {
+        let same = planted != Some(Planted::Layers) || v == lead;
+        if let Some(k) = LEADS.iter().position(|e| *e == v).filter(|_| same && goes_on(v, end)) {
             let bit = 1 << (end - 1);
             if seen[k] & bit == 0 {
                 seen[k] |= bit;
@@ -130,7 +136,7 @@ fn ways(b: &[u8], mut f: impl FnMut(u8, usize)) -> Result<bool, Leak> {
     };
     let read = one(c, &b[1..], |v, n| {
         f(v, 1 + n);
-        layer(v, 1 + n, &mut todo);
+        layer(c, v, 1 + n, &mut todo);
     });
     let mut more = if read.is_ok() { false } else { cut()? };
     while todo != [0; 3] {
@@ -154,7 +160,7 @@ fn ways(b: &[u8], mut f: impl FnMut(u8, usize)) -> Result<bool, Leak> {
             }
             let read = one(c, &b[i..], |v, n| {
                 f(v, i + n);
-                layer(v, i + n, &mut todo);
+                layer(c, v, i + n, &mut todo);
             });
             if read.is_err() {
                 more |= cut()?;
@@ -233,6 +239,23 @@ fn number(r: &[u8], i: usize, base: u32, min: usize, max: usize) -> Result<Optio
         return Err(Open);
     }
     Ok(u8::try_from(v).ok().filter(|_| n >= min).map(|v| (v, i + n)))
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Planted {
+    /// What the end of the look cuts is taken for nothing.
+    Look,
+    /// Only a layer of the same kind is read: `%252F` and `\\/`, not `%5C/`.
+    Layers,
+}
+/// The control of the tests (PK_ONELOOK), each half of the search taken away: with `1`, what the end of the look cuts is taken for
+/// nothing, as before; with `layers`, a layer is read only below one of its own kind. Only builds with the feature hostile hear it.
+fn planted() -> Option<Planted> {
+    static P: std::sync::OnceLock<Option<Planted>> = std::sync::OnceLock::new();
+    *P.get_or_init(|| match snowglob_flake::switch("PK_ONELOOK").as_deref() {
+        Ok("layers") => Some(Planted::Layers),
+        Ok(_) => Some(Planted::Look),
+        Err(_) => None,
+    })
 }
 /// Names of characters that HTML knows, and what they stand for.
 const NAMES: &[(&[u8], u8)] = &[
@@ -552,6 +575,33 @@ mod tests {
         }
         // Most are read, the others too long for one look.
         assert!(read > 2000 && cut > 10, "{read} read, {cut} cut");
+    }
+    /// The control of `long_runs_and_mixed_layers_hide_nothing`, with each half of the search taken away (PK_ONELOOK): with what
+    /// the end of the look cuts taken for nothing (`1`), long runs let the key pass; with a layer read only below one of its own
+    /// kind (`layers`), layers of two kinds do. A run that ends in the key fails, not one that ran nothing.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_way_of_writing_read_only_in_part_is_noticed() {
+        let run = |fault: Option<&str>| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if let Some(how) = fault {
+                c.env("PK_ONELOOK", how);
+            }
+            let out = c.args(["--exact", "leak::tests::long_runs_and_mixed_layers_hide_nothing"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            println!(
+                "{fault:?}: {}",
+                text.lines().filter(|l| l.contains("missed") || l.contains("test result")).collect::<Vec<_>>().join("; ")
+            );
+            (
+                out.status.success() && text.contains("1 passed"),
+                text.contains("a run of backslashes: "),
+                text.contains("a layer of another kind: "),
+            )
+        };
+        assert_eq!(run(None), (true, false, false), "without the fault");
+        assert_eq!(run(Some("1")), (false, true, false), "with what the look cuts taken for nothing");
+        assert_eq!(run(Some("layers")), (false, false, true), "with layers of one kind only");
     }
     thread_local!(pub(super) static WAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
     thread_local!(pub(super) static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });

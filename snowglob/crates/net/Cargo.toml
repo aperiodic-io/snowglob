@@ -6,8 +6,14 @@ license.workspace = true
 publish.workspace = true
 description = "Outbound networking for guests: policy, name table, and the broker that owns the host sockets"
 
+[features]
+# For tests only: the switches of `snowglob_flake::switch`, such as PK_ONELOOK=1.
+hostile = ["snowglob-flake/hostile"]
+
 [dependencies]
 snowglob-dome.workspace = true
+# For the switches of the tests (`snowglob_flake::switch`), which only builds with its feature hostile read.
+snowglob-flake = { workspace = true, default-features = false }
 snowglob-seal.workspace = true
 libc.workspace = true
 serde = { version = "1", features = ["derive"] }
