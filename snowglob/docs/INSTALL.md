@@ -121,6 +121,8 @@ docker logs snowglob                                          # whether the temp
 docker cp snowglob:/data/initial-keys - | tar -xO             # the first keys (mode 0600, uid 65532): the image has no cat
 ```
 
+Don't give it `-t`: with a terminal the first start shows the keys there, and `docker logs` keeps them.
+
 The image holds the static program, its licences and SBOM, and nothing else; it runs as uid 65532. A bind-mounted
 `/data` must be writable by that user. Other commands: `docker exec snowglob snowglob keys manager me --data /data`.
 

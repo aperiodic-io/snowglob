@@ -125,7 +125,7 @@ class Server:
         self.url = m[1]
         while self.key is None:
             # An older server prints the first key in the log; this one writes it to a file of mode 0600 in the
-            # data directory just after the listening line, so the file may not be there yet.
+            # data directory before the listening line; the loop also waits for it, which costs nothing.
             said = self.said()
             k = re.search(r"^API key: (\S+)", said, re.M)
             if k:
