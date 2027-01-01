@@ -1,6 +1,7 @@
 // recvmsg of descriptors into a control buffer that can't be written, or only in part: as Linux's `scm_detach_fds`, a descriptor
 // becomes the receiver's only where its number could be written, the message is received all the same, MSG_CTRUNC says that
-// some were lost, and msg_controllen counts only what was written.
+// some were lost, and msg_controllen counts only what was written. Credentials that can't be written whole leave their place to
+// the descriptors.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -39,7 +40,7 @@ static void receive(const char *what, int s, void *ctl, size_t room) {
            !!(h.msg_flags & MSG_CTRUNC), open_files() - before);
     if (n > 0 && h.msg_controllen >= sizeof(struct cmsghdr)) {
         struct cmsghdr *m = CMSG_FIRSTHDR(&h);
-        printf(" cmsg_len %zu", m->cmsg_len);
+        printf(" cmsg_len %zu type %d", m->cmsg_len, m->cmsg_type);
     }
     printf("\n");
 }
@@ -57,5 +58,15 @@ int main(void) {
     receive("the header doesn't fit", s[0], m + 4096 - 8, 40);
     send_files(s[1], 2);
     receive("all fit", s[0], m, 40);
+    // With the sender's credentials first: where they can't be written whole, the descriptors take their place, as on Linux.
+    int on = 1;
+    setsockopt(s[0], SOL_SOCKET, SO_PASSCRED, &on, sizeof on);
+    int ends[] = {16, 20, 24, 28, 36, 52, 56};
+    for (int i = 0; i < 7; i++) {
+        char what[64];
+        snprintf(what, sizeof what, "credentials, %d bytes to write", ends[i]);
+        send_files(s[1], 3);
+        receive(what, s[0], m + 4096 - ends[i], 72);
+    }
     return 0;
 }

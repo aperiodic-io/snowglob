@@ -100,19 +100,6 @@ pub struct Cmsgs {
     pub end: usize,
 }
 impl Cmsgs {
-    /// How far a program that got the first `wrote` bytes finds whole messages: as Linux's `put_cmsg`, the buffer moves on only
-    /// past one that was written.
-    pub fn whole(&self, wrote: usize) -> usize {
-        let mut at = 0;
-        while at + 16 <= self.end {
-            let len = u64::from_le_bytes(self.b[at..at + 8].try_into().unwrap_or_default()) as usize;
-            if at + len > wrote {
-                break;
-            }
-            at = (at + len).next_multiple_of(8).min(self.room);
-        }
-        at
-    }
     pub fn put(&mut self, level: i32, ty: i32, data: &[u8]) {
         let left = self.room.saturating_sub(self.b.len());
         if left < 16 {
@@ -347,27 +334,44 @@ impl K<'_> {
         }
         Ok((t, c))
     }
-    /// Writes the control messages to `va`, and says how long they are. As Linux, one that can't be written is left out and the
-    /// message is received all the same; a descriptor of `given` is the receiver's only where its number was written
-    /// (`scm_detach_fds`), and the others are closed again.
+    /// Writes the control messages to `va` one after the other, as Linux's `put_cmsg` and `scm_detach_fds`, and says how long
+    /// they are. One that can't be written whole is left out, and the next goes in its place; the message is received all the
+    /// same. SCM_RIGHTS, the last, gets the numbers of `given` one by one: a descriptor whose number can't be written is closed
+    /// again, and the header says how many were written.
     pub fn put_cmsgs(&mut self, va: u64, c: &mut Cmsgs, given: &[(usize, u32)]) -> Result<usize, Errno> {
-        let wrote = if c.end == 0 { 0 } else { self.put_partial(va, &c.b[..c.end]).unwrap_or(0) };
-        if wrote >= c.end {
-            return Ok(c.b.len());
+        let rights = given.first().map(|g| g.0 - 16);
+        let (mut at, mut cur) = (0, 0);
+        while at + 16 <= rights.unwrap_or(c.end) {
+            let len = u64::from_le_bytes(c.b[at..at + 8].try_into().unwrap_or_default()) as usize;
+            if self.put_partial(va.wrapping_add(cur as u64), &c.b[at..at + len]).ok() == Some(len) {
+                cur += len.next_multiple_of(8).min(c.room - cur);
+            }
+            at = (at + len).next_multiple_of(8).min(c.room);
         }
-        let mut used = c.whole(wrote);
-        let kept = given.iter().filter(|(at, _)| at + 4 <= wrote).count();
+        if rights.is_none() {
+            return Ok(cur);
+        }
+        let mut kept = 0;
+        for &(_, fd) in given {
+            if self.put(va.wrapping_add((cur + 16 + 4 * kept) as u64), &fd.to_le_bytes()).is_err() {
+                break;
+            }
+            kept += 1;
+        }
         for &(_, fd) in &given[kept..] {
             let _ = self.sys_close(fd.into());
             c.cut = true;
         }
-        if let Some(&(first, _)) = given.first().filter(|_| kept > 0 && kept < given.len()) {
-            // Its header says how many it has.
+        if kept > 0 {
             let len = 16 + 4 * kept;
-            self.put_u64(va.wrapping_add(first as u64 - 16), len as u64)?;
-            used = (first - 16 + len.next_multiple_of(8)).min(c.room);
+            let mut h = (len as u64).to_le_bytes().to_vec();
+            h.extend(1i32.to_le_bytes());
+            h.extend(1i32.to_le_bytes());
+            if self.put(va.wrapping_add(cur as u64), &h).is_ok() {
+                cur += len.next_multiple_of(8).min(c.room - cur);
+            }
         }
-        Ok(used)
+        Ok(cur)
     }
     /// Hands the descriptors of a message to the caller: as many as fit, the others are closed. Says where in `c` the number of
     /// each one given goes, and the number.
