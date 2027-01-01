@@ -88,7 +88,7 @@ macro_rules! fields {
 }
 
 /// Raise the last number when a type below `Machine` is stored in another way; the machine's own fields count by themselves.
-const MAGIC: u64 = 0x6d6f_7465_0030 | layout(NAMES) << 48;
+const MAGIC: u64 = 0x6d6f_7465_0031 | layout(NAMES) << 48;
 const NAMES: &str = {
     macro_rules! names { ($($f:ident),*) => { concat!($(stringify!($f), ","),*) }; }
     fields!(names)
@@ -585,7 +585,7 @@ mod tests {
             owner_ids: (0, 0),
             own: None,
         };
-        m.pipes.insert(Pipe { readers: 1, writers: 1, cap: 4096, ..Default::default() });
+        m.pipes.insert(crate::pipe::Pipe::open(1));
         m.files.insert(file(FileKind::Pipe(0, true, true)));
         m.files.insert(file(FileKind::ProcFile(P::PidFile(1, 3))));
         let mut mm = Mm::new();
@@ -1298,7 +1298,7 @@ mod tests {
     #[test]
     fn another_layout_is_refused() {
         assert_ne!(super::layout("tasks,procs,"), super::layout("tasks,cookie,procs,"));
-        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0030);
+        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0031);
         assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ep_serial,"));
     }
 }

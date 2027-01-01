@@ -770,6 +770,27 @@ fn atime_check_cost() {
         );
     }
 }
+/// What writing to a pipe and reading from it costs: p50 and p99 of 5 runs for each kind in `pipe_bench.c`, which checks the bytes.
+/// Not a gate; run with `--nocapture` to see the numbers, and in turn with another commit's to compare. `PIPE_MODES=byte,full`
+/// runs only those.
+#[test]
+fn pipe_cost() {
+    let Some(bin) = build("pipe_bench") else { return };
+    let only = std::env::var("PIPE_MODES").ok();
+    let wanted = |m: &&str| only.as_ref().is_none_or(|o| o.split(',').any(|o| o == *m));
+    for mode in ["byte", "page", "full", "many"].into_iter().filter(wanted) {
+        let mut times: Vec<_> = (0..5)
+            .map(|_| {
+                let mut vm = Vm::new(machine(&bin));
+                let start = std::time::Instant::now();
+                assert_eq!(vm.exec(spawn(&["/t", mode])), 0, "{mode}");
+                start.elapsed()
+            })
+            .collect();
+        times.sort();
+        eprintln!("pipe_cost {mode}: p50 {:?}, p99 {:?}, 5 runs", times[2], times[4]);
+    }
+}
 /// `statx` gives the mount id and says so in its mask, as Linux does.
 #[test]
 fn statx_gives_the_mount_id() {
@@ -792,6 +813,39 @@ fn atime_moves_only_where_linux_moves_it() {
 #[test]
 fn only_the_owner_sets_noatime_later() {
     against_linux("setfl_noatime")
+}
+/// Issue #280: a pipe has room for 16 pages, however little lies in each: for write, poll, epoll, splice, sendfile and tee, with
+/// packets, after F_SETPIPE_SZ, and for calls that wait for room.
+#[test]
+fn a_pipe_counts_its_room_in_pages() {
+    against_linux("pipe_slots")
+}
+/// Issue #280: the pipes of a user who has very many are small, but a few bytes that go round in one never fill it.
+#[test]
+fn a_small_pipe_never_fills_with_few_bytes() {
+    against_linux("pipe_tokens")
+}
+/// Issue #280, in a machine stored and read back between the steps: how full each page is, where a page that was read in part ends,
+/// which pages are packets and which are written to further, and a writer that waits for a page.
+#[test]
+fn a_stored_pipe_keeps_its_pages() {
+    let Some(bin) = build("pipe_slots_stored") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let mut out = run_for(&mut cpu, &mut m, 10_000_000_000);
+    for _ in 0..3 {
+        m = reload(&m);
+        m.write_stdin(pid, b"x");
+        out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    }
+    let mut linux = Command::new(&bin).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut linux.stdin.take().unwrap(), b"xxx").unwrap();
+    let want = linux.wait_with_output().unwrap();
+    assert!(want.status.success());
+    let (want, got) = (String::from_utf8_lossy(&want.stdout), String::from_utf8_lossy(&out));
+    assert!(want.ends_with("end\n"), "{want}");
+    assert_eq!(got, want);
 }
 /// Pipes, sockets and memfds are on no mount of the guest, and get no mount id of one.
 #[test]
