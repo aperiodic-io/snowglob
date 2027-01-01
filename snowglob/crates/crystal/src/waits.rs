@@ -82,8 +82,8 @@ fn waits(m: &Machine, t: &Task, nr: u64, first: u64, c: Chan) -> bool {
         Chan::Vfork(p) => p == t.vfork && (m.tasks.get(p).is_some() || m.procs.get(p).is_some_and(|p| p.exit.is_none())),
         // fcntl, flock.
         Chan::Lock => matches!(nr, 25 | 32),
-        // openat, which notes the pipe beside the count of its openings (`open_fifo`).
-        Chan::Fifo(p) => nr == 56 && t.done >> 32 == p as u64 + 1 && m.pipes.get(p).is_some_and(|p| p.fifo != 0),
+        // openat. Not which FIFO: it looks its path up again each time it is woken.
+        Chan::Fifo(_) => nr == 56,
         // semtimedop, semop, msgrcv, msgsnd. Who waits for what is removed is woken.
         Chan::Sem(i) => matches!(nr, 192 | 193) && crate::sysv::names(&m.sems, first, i),
         Chan::MsgR(i) => nr == 188 && crate::sysv::names(&m.msgqs, first, i),

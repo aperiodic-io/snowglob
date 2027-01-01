@@ -92,7 +92,7 @@ int main(void) {
     socketpair(AF_UNIX, SOCK_DGRAM, 0, grams); while (send(grams[0], "a", 1, MSG_DONTWAIT) == 1) {}
     deaf = socket(AF_UNIX, SOCK_DGRAM, 0); assert(!bind(deaf, (void *)&at3, sizeof at3)); late = socket(AF_UNIX, SOCK_DGRAM, 0);
     while (sendto(late, "a", 1, MSG_DONTWAIT, (void *)&at3, sizeof at3) == 1) {}
-    mkfifo("fifo", 0600);
+    mkfifo("fifo", 0600); close(open("noted", O_CREAT | O_RDWR, 0600));
     sem = semget(IPC_PRIVATE, 2, 0600); semctl(sem, 0, SETVAL, 1);
     in = msgget(IPC_PRIVATE, 0600); out = msgget(IPC_PRIVATE, 0600);
     struct msg *m = calloc(1, sizeof *m); m->type = 3; while (msgsnd(out, m, 8192, IPC_NOWAIT) == 0) {}
@@ -126,14 +126,14 @@ int main(void) {
     semctl(sem, 0, SETVAL, 0); semctl(sem, 1, SETVAL, 1);
     m->type = 9; msgsnd(in, m, 5, 0); msgrcv(out, m, 8192, 0, 0);
     char b[16]; mq_send(mqr, "abc", 3, 0); mq_receive(mqw, b, 16, 0);
-    unlink("fifo");
+    unlink("noted");
     write(ptm, "x", 1); drain(ptm);
     pthread_mutex_unlock(&mutex);
     /* For the child, the vfork child, select and epoll. */
     write(go[1], "gogo", 4); close(go[1]);
     for (int i = 0; i < n; i++) { pthread_join(all[i].t, 0); printf("%s: %ld %s\n", all[i].name, all[i].r, all[i].e ? strerrorname_np(all[i].e) : ""); }
     semctl(sem, 0, IPC_RMID); msgctl(in, IPC_RMID, 0); msgctl(out, IPC_RMID, 0); mq_unlink(took); mq_unlink(gave);
-    unlink("l"); unlink("c"); unlink("d"); unlink("f"); rmdir(dir);
+    unlink("l"); unlink("c"); unlink("d"); unlink("f"); unlink("fifo"); rmdir(dir);
     puts("end");
     return 0;
 }
