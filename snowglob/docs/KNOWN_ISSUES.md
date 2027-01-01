@@ -93,20 +93,6 @@ Only on toolchains newer than the pinned one (packaging/toolchain, 1.97.0): with
 d87413a. With rustc 1.100.1 it finds 20 places, new lints of that version (`clippy::chunks_exact_to_as_chunks`, `deprecated` for
 `fetch_update`). Reproduce: `RUSTUP_TOOLCHAIN=$(cat packaging/toolchain) scripts/check.sh fast --only clippy`.
 
-## Clippy with the feature `tape` or `model` fails in `staged.rs` (29 December 2026, main aa16a7d6)
-
-`check.sh` runs clippy without these features, so nothing gates on it. With either, the store's own tests don't pass `-D warnings`:
-`crates/storage/src/staged.rs:400`, "struct `Free` is never constructed" (dead code under those features). The test programs pass,
-`tests/power.rs` among them. Reproduce, from `snowglob/`, with the pinned toolchain:
-`cargo clippy --release -p snowglob-storage --features tape --lib --tests -- -D warnings`.
-
-## A memfd made before a store can't run while its own descriptor is open (29 December 2026, open)
-
-A program written into a memfd runs with `execveat` while the descriptor of `memfd_create` is still open, as on Linux. The mark that
-allows it isn't stored, so that versions with the same `data` line still read each other's machines ([RELEASE.md](RELEASE.md)). After a
-store, also when a session goes on in another server, a memfd made before it counts that descriptor as a writer, and its run gets
-`ETXTBSY` as before; one made after runs. Test: `abi::a_memfd_made_before_a_store`.
-
 ## `a_program_that_cuts_its_memory_to_pieces_lives` could miss its 40 s limit on a slow host (29 December 2026, main 5c33b720; the limit replaced)
 
 The guest of `crates/base-server/tests/mapped.rs` maps 22 areas of 24 MiB and unmaps every other page until it is refused, about 67,000 calls. It had a fixed limit of 40 s. On a 4-CPU host running as root it took 36 to 40 s and failed in some runs on every commit tried, back to before the watchdog change 2bce97c2; on another 4-CPU host without root it takes about 7 s, on GitHub's ubuntu-latest (4 CPUs, as root) 10 to 13 s in six runs of one commit. A failing run ended at 40.3 s with the guest silent (`...; 40.0 s; ""`). The case now runs until the guest ends and gives up only once the machine has made no system call for 20 s, so a slow host no longer fails it; it still has to end with `ok cuts: ... then refused`. Why the first host is five times slower is not found yet (open). To see it: `cargo test --release -p snowglob-base-server --test mapped a_program_that_cuts_its_memory_to_pieces_lives -- --nocapture`, which prints the time in its line `MAPPED cuts`.
@@ -114,19 +100,6 @@ The guest of `crates/base-server/tests/mapped.rs` maps 22 areas of 24 MiB and un
 ## A TCP listener that was shut down before `listen` gave connections that weren't shut (28 and 29 December 2026, repaired with fb1cae47)
 
 In the random sequences of `tests/native/test.sh`, about 1 in several thousand sequences differed: `shutdown` on a TCP socket that has no connection yet, then `listen`, then a nonblocking `connect` to it. The entry said 2005 on ours and 4 on Linux; it is the other way round (in `seq.py`'s output `N:` is Linux): Linux gives each new connection the listener's ended directions. With the sending side ended the caller reads its end at once (`poll` 2005), and the accepted socket refuses to send (EPIPE); with both ended, what the caller then sends is answered with a reset. Ours gave a whole connection. It isn't rare and doesn't depend on time: every such sequence differed, but the generator seldom makes one. Repaired in `sys_connect` (`crates/crystal/src/net.rs`), with sequences #368 to #370 of `sockets/seqs` recorded on Linux; seeds 233083114 and 7, 20000 sequences each, now differ in none. The sequence of 28 December (`poll after send`) wasn't kept, so whether it was the same isn't known. Not changed: a connection from outside the machine to such a listener still comes as a whole one; no test sends one.
-
-## `the_image_helper_keeps_to_its_own` fails when TMPDIR is under a directory only root may enter (28 December 2026, open)
-
-The test (`crates/dome/src/sandbox.rs`) makes its folders in `std::env::temp_dir()` and gives the image helper, which is
-not root, the right to write in `unpack`. Under a TMPDIR whose parents are mode 0700 and owned by root it fails at "the page
-file": the helper doesn't get there. Likely the parents, not the walls, keep it out; not checked. Seen on main as well, so
-`check.sh fast` is run without TMPDIR. To reproduce, as root:
-
-```sh
-mkdir -p /root/t/tmp && chmod 700 /root/t
-TMPDIR=/root/t/tmp cargo test -p snowglob-dome --lib the_image_helper_keeps_to_its_own   # fails
-cargo test -p snowglob-dome --lib the_image_helper_keeps_to_its_own                      # passes
-```
 
 ## Machines stored before their answer can still hold every slot (28 December 2026, store-turns, open)
 

@@ -1026,12 +1026,22 @@ mod tests {
         const EVENT: &[u8] = &[1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         const SHORT: &[u8] = &[0; 15];
         const LONGER: &[u8] = &[1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0];
+        /// A file opened as `memfd_create` opens it, with or without the seals that make its inode a memfd.
+        fn memfd(m: &mut Machine, sealed: bool) -> u32 {
+            let i = m.fs.anon_inode(true).unwrap();
+            if sealed {
+                std::sync::Arc::make_mut(&mut m.seals).push((i, 0));
+            }
+            m.new_file(FileKind::Reg, crate::vfs::O_RDWR | MEMFD_OWN, i).unwrap()
+        }
         fn harm(f: impl FnOnce(&mut Machine) + 'static) -> Harm {
             Box::new(f)
         }
         let all: Vec<(&str, Harm)> = vec![
             ("seals", harm(|m| m.seals = vec![(9, 1), (4, 1)].into())),
             ("seals", harm(|m| m.seals = vec![(4, 1), (4, 0)].into())),
+            // The mark of a memfd's own descriptor on a file read and written that is no memfd: a writer's file could be run.
+            ("seals", harm(|m| _ = memfd(m, false))),
             ("inotify", notes(&[(1, 9), (2, 4)], &[], 0)),
             ("inotify", notes(&[(1, 4), (1, 9)], &[], 0)),
             ("inotify", notes(&[(0, 4)], &[], 0)),
@@ -1181,6 +1191,7 @@ mod tests {
             let t = block(m);
             m.waiters.extend([(Chan::PipeR(0), t), (Chan::PipeR(0), t)]);
         }));
+        assert!(with(|m| _ = memfd(m, true)), "a memfd with the mark of its own descriptor");
     }
     /// A name longer than a device's would be copied past the end of an `ifreq`; the rest no kernel can have made either.
     #[test]
