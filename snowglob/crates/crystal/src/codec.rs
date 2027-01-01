@@ -87,7 +87,7 @@ macro_rules! fields {
 }
 
 /// Raise the last number when a type below `Machine` is stored in another way; the machine's own fields count by themselves.
-const MAGIC: u64 = 0x6d6f_7465_002e | layout(NAMES) << 48;
+const MAGIC: u64 = 0x6d6f_7465_002f | layout(NAMES) << 48;
 const NAMES: &str = {
     macro_rules! names { ($($f:ident),*) => { concat!($(stringify!($f), ","),*) }; }
     fields!(names)
@@ -260,6 +260,7 @@ fn sane(m: &Machine) -> bool {
             && t.held.len() <= crate::kern::MAX_HELD_FDS
             && t.held.iter().map(|h| h.0).collect::<std::collections::BTreeSet<_>>().len() == t.held.len()
             && t.sending.as_ref().is_none_or(|s| t.in_sys && s.files.len() <= crate::cmsg::SCM_MAX)
+            && t.mmsg < 1024
     };
     let task_ok = |(id, t): (u32, &Task)| {
         t.tid == id && id != 0 && held_ok(t) && m.procs.get(t.pid).is_some_and(|p| p.exit.is_none() && p.threads.contains(&id))
@@ -817,6 +818,15 @@ mod tests {
                     t.sending = Some(crate::cmsg::Sending { files: vec![999], cred: None });
                 }),
             ),
+            (
+                "a sendmmsg further than any call goes",
+                with(|m| {
+                    traced(m, |_, _| 0, 0);
+                    let t = m.tasks.iter().next().unwrap().0;
+                    let t = m.tasks.get_mut(t).unwrap();
+                    (t.in_sys, t.mmsg) = (true, 1024);
+                }),
+            ),
             ("a file that nobody holds", with(|m| m.files.get_mut(1).unwrap().refs = 0)),
             ("a pipe with fewer readers than files", with(|m| m.pipes.get_mut(0).unwrap().readers = 0)),
             (
@@ -1224,7 +1234,7 @@ mod tests {
     #[test]
     fn another_layout_is_refused() {
         assert_ne!(super::layout("tasks,procs,"), super::layout("tasks,cookie,procs,"));
-        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_002e);
+        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_002f);
         assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ns_serial,"));
     }
 }

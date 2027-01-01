@@ -20,4 +20,6 @@ fn main() {
     build("stub_probe.elf", "-DSNOWGLOB_PROBE");
     build("stub_probe_nowall.elf", "-DSNOWGLOB_PROBE -DSNOWGLOB_NOWALL");
     build("stub_probe_fence.elf", "-DSNOWGLOB_PROBE -DSNOWGLOB_FENCED");
+    build("stub_memset_probe.elf", "-DSNOWGLOB_MEMSET_PROBE");
+    build("stub_memset_probe_control.elf", "-DSNOWGLOB_MEMSET_PROBE -DSNOWGLOB_MEMSET_CONTROL");
 }

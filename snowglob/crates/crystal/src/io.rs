@@ -412,8 +412,8 @@ impl K<'_> {
     /// Atime of a file that was read, as the mount's flags say: never under `noatime` or through a read-only mount, not for a
     /// directory under `nodiratime`, always under `strictatime`, and under `relatime` (the default)
     /// only when atime is behind mtime or ctime or a day old. ctime does not move, as on Linux.
-    fn update_atime(&mut self, ino: Ino, m: u32) {
-        use crate::mount::{MS_NOATIME, MS_NODIRATIME, MS_RDONLY, MS_RELATIME, MS_STRICTATIME};
+    pub(crate) fn update_atime(&mut self, ino: Ino, m: u32) {
+        use crate::mount::{MS_NOATIME, MS_NODIRATIME, MS_RDONLY, MS_RELATIME};
         let flags = self.m.mnt_flags(m);
         if flags & (MS_NOATIME | MS_RDONLY) != 0 {
             return;
@@ -423,12 +423,11 @@ impl K<'_> {
             return;
         }
         let now = self.wall() as i64;
-        if flags & MS_STRICTATIME == 0 {
-            // Relatime (also when no atime flag is set at all): only what is behind or a day old.
-            let relatime = flags & MS_RELATIME != 0 || flags & (MS_NOATIME | MS_STRICTATIME) == 0;
-            if relatime && s.atime > s.mtime && s.atime > s.ctime && now.saturating_sub(s.atime) < 24 * 60 * 60 * 1_000_000_000 {
-                return;
-            }
+        // Relatime: only what is behind or a day old. A mount keeps MS_RELATIME unless it was made `noatime` or
+        // `strictatime` (mount.rs), as Linux's MNT_RELATIME; without it, and without MS_NOATIME, atime is strict.
+        let fresh = s.atime > s.mtime && s.atime > s.ctime && now.saturating_sub(s.atime) < 24 * 60 * 60 * 1_000_000_000;
+        if flags & MS_RELATIME != 0 && fresh {
+            return;
         }
         if s.atime != now {
             let _ = self.fsw().touch_atime(ino);
@@ -692,6 +691,18 @@ impl K<'_> {
         self.m.send_sig(pid, Some(tid), SigInfo { sig: SIGPIPE, code: SI_USER, pid, uid, val: 0 });
         Err(Errno::EPIPE)
     }
+    /// Linux's `wait_for_space` before sendfile or splice read a file into pipe `p`: `EPIPE` without readers, then wait for
+    /// room, or `EAGAIN` with `nb`. Before the file is read, so a call that finds no room leaves its atime alone.
+    fn pipe_space(&mut self, p: u32, nb: bool) -> Result<(), Errno> {
+        let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
+        if q.readers == 0 {
+            return self.epipe().map(|_| ());
+        }
+        if self.m.pipe_room(q) > 0 {
+            return Ok(());
+        }
+        Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::PipeW(p)) })
+    }
 
     /// Where reading of `maps` stands after `pos` bytes: the address to go on at and what is left of a record.
     fn maps_seek(&mut self, m: u32, p: crate::state::P, mut pos: u64) -> (u64, Vec<u8>) {
@@ -829,7 +840,7 @@ impl K<'_> {
             return Err(Errno::EINVAL);
         }
         let (iid, i) = self.file(inp)?;
-        let (ikind, iflags, ino, ipos) = (i.kind.clone(), i.flags, i.ino, i.pos);
+        let (ikind, iflags, ino, ipos, im) = (i.kind.clone(), i.flags, i.ino, i.pos, i.m);
         let (oid, o) = self.file(out)?;
         let (okind, mut oflags, oino, opos) = (o.kind.clone(), o.flags, o.ino, o.pos);
         if crate::vfs::no_read(iflags) || crate::vfs::no_write(oflags) {
@@ -865,9 +876,16 @@ impl K<'_> {
                 b => b,
             },
             FileKind::Reg => {
+                // Into a pipe (the other end is one): room first, as on Linux, and only then is the file read.
+                if let FileKind::Pipe(p, ..) = okind {
+                    self.pipe_space(p, oflags & O_NONBLOCK != 0)?;
+                }
                 let mut b = vec![0; len];
                 let n = self.m.fs.read_at(ino, src, &mut b)?;
                 b.truncate(n);
+                if iflags & crate::vfs::O_NOATIME == 0 {
+                    self.update_atime(ino, im);
+                }
                 if n == 0 {
                     return Ok(0);
                 }
@@ -947,7 +965,7 @@ impl K<'_> {
         let (oid, o) = self.file(out)?;
         let (okind, oflags, oino) = (o.kind.clone(), o.flags, o.ino);
         let (iid, i) = self.file(inp)?;
-        let (ino, ipos) = (i.ino, i.pos);
+        let (ino, ipos, iflags, im) = (i.ino, i.pos, i.flags, i.m);
         if !matches!(i.kind, FileKind::Reg) || (copy_range && okind != FileKind::Reg) {
             return Err(Errno::EINVAL);
         }
@@ -997,6 +1015,16 @@ impl K<'_> {
         let len = len.min(MAX_RW) as usize;
         if self.did() > 0 && okind != FileKind::Reg {
             return Ok(self.did());
+        }
+        // Into a pipe, as Linux's splice_file_to_pipe: room first, and a call for nothing reads nothing. Into a file or a
+        // socket the file is read first (atime moves also for nothing, and when the socket then takes nothing);
+        // copy_file_range stops before that when there is nothing to copy.
+        let pipe = if let FileKind::Pipe(p, ..) = okind { Some(p) } else { None };
+        if let Some(p) = pipe {
+            self.pipe_space(p, oflags & O_NONBLOCK != 0)?;
+        }
+        if (len > 0 || !copy_range && pipe.is_none()) && iflags & crate::vfs::O_NOATIME == 0 {
+            self.update_atime(ino, im);
         }
         let start = (self.done & !BUSY) as usize;
         let mut done = start;

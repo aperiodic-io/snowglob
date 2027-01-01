@@ -27,7 +27,7 @@ PORT=${DOGFOOD_PORT:-8787}
 URL=http://127.0.0.1:$PORT
 PY="python3 -I $TREE/scripts/dogfood.py"
 # Each shard is the arguments of one `cargo test`; one line each. Left out, as the machine lacks what they need (docs/KNOWN_ISSUES.md):
-# what starts machines or confines processes (base-server, scene, pk, flurry, dome, the broker of net, crystal's tests but its
+# what starts machines or confines processes (base-server, pk, flurry, dome, the broker of net, crystal's tests but its
 # unit tests, and of those the codec's), `matches_host_tmpfs` (a thread that unshares CLONE_FS) and
 # `commits_at_the_same_time_share_flushes` (it counts on flushes that take time; on tmpfs it fails on Linux as well) and
 # `a_public_address_of_this_host_is_not_reached` (an address of its own on lo).

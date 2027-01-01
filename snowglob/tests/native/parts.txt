@@ -127,7 +127,6 @@ snowglob/crates/net/*                         none
 snowglob/crates/base-sched/*                       none
 snowglob/crates/base-edge/*                        none
 snowglob/crates/storage/*                     none
-snowglob/crates/scene/*                    none
 snowglob/crates/noise.rs                      none
 snowglob/crates/not_run.rs                    none
 AGENTS.md                                 none

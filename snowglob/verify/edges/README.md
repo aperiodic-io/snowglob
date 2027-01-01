@@ -63,8 +63,6 @@ Tried and not done: the name in a DNS question (`question` in `crates/net/src/dn
 | DNS question (`net/src/dns.rs`) | an answer is one to this question; its address stands for the name in the packet, read a second time in another way |
 | tar (`mold/src/tar.rs`) | the same entries, content or error however the bytes arrive; no content less than announced without an error. The checksum of the damaged headers is right, or nothing would come past it |
 | users of an image and its description (`mold/src/config.rs`) | never the number that means "leave the owner as it is" |
-| rows of a guest's Postgres (`scene/src/pg.rs`) | read inside of what came |
-| prepared steps (`scene/src/store.rs`) | a damaged file is no step |
 | files of machines (`storage/src/image.rs`) | the last state or none, and the file is left alone |
 | the log (`storage/src/wal.rs`) | the beginning of what was written, unchanged, or an error |
 

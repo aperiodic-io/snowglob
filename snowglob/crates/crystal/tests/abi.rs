@@ -395,6 +395,33 @@ fn fd_signal_ends_or_restarts_the_old_call() {
 fn fd_recvmmsg_keeps_linux_message_boundaries() {
     against_linux("fdmmsg")
 }
+/// sendmmsg and recvmmsg where a message waits: on a full stream and a full datagram socket with a reader that comes late, each
+/// message of the call waits as a call of its own and arrives whole, the file passed in the second one included. A time limit,
+/// a signal or a fault after a part reports what went and sends nothing more; recvmmsg's second message begins afresh.
+#[test]
+fn every_message_of_sendmmsg_that_waits_arrives_as_in_linux() {
+    against_linux("mmsgwait")
+}
+/// The same, saved and read back after every slice and whenever all of it waits: also while a later message of the call waits.
+#[test]
+fn every_message_of_sendmmsg_that_waits_arrives_after_a_restore() {
+    let Some(bin) = build("mmsgwait") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    while !m.processes().is_empty() && saved < 20_000 {
+        let r = cpu.run(&mut m, 2_000_000, &AtomicBool::new(false));
+        out.extend(text(m.events()));
+        if let Run::Idle { wake_at: Some(t) } = r {
+            m.advance_to(t);
+        }
+        (m, saved) = (reload(&m), saved + 1);
+    }
+    out.extend(text(m.events()));
+    assert!(saved > 20 && m.processes().is_empty(), "saved {saved} times\n{}", String::from_utf8_lossy(&out));
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "after {saved} saves");
+}
 /// Pages punched out of a shared file read as zeroes through every mapping of it, also in a child, while the rest of the file stays
 /// mapped. Our kernel names the pages of such a hole, as runs, since a hole that took the whole file from everybody who mapped it made
 /// a slab that gives cells back by MADV_REMOVE 88 times slower than on Linux.
@@ -712,22 +739,36 @@ fn stat_says_which_signals_are_blocked() {
 fn a_read_moves_atime_under_relatime() {
     against_linux("atime")
 }
-/// The speed cost of the atime check: times 100,000 reads of one byte and prints ns per read.
-/// Not a gate; run with `--nocapture` to see the number.
+/// The speed cost of the atime check: times 100,000 reads or sendfiles of one byte and prints p50 and p99: reads of a file
+/// and of a memfd (strict atime), sendfiles into a file and into a pipe. `ATIME_MODES=memfd,pipe` runs only those, for
+/// `perf stat` (instructions don't depend on what else runs).
+/// Not a gate; run with `--nocapture` to see the numbers.
 #[test]
 fn atime_check_cost() {
     let Some(bin) = build("atime_bench") else { return };
-    let mut times = Vec::new();
-    for _ in 0..5 {
-        let mut vm = Vm::new(machine(&bin));
-        let start = std::time::Instant::now();
-        let st = vm.exec(spawn(&["/t"]));
-        times.push(start.elapsed());
-        assert_eq!(st, 0);
+    let only = std::env::var("ATIME_MODES").ok();
+    for mode in ["read", "sendfile", "pipe", "memfd"] {
+        if only.as_ref().is_some_and(|o| !o.split(',').any(|m| m == mode)) {
+            continue;
+        }
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let mut vm = Vm::new(machine(&bin));
+            let start = std::time::Instant::now();
+            let st = vm.exec(spawn(&["/t", mode]));
+            times.push(start.elapsed());
+            assert_eq!(st, 0);
+        }
+        times.sort();
+        let (p50, p99) = (times[2], times[4]);
+        eprintln!(
+            "atime_check_cost {mode}: p50 {:?} ({:?}/op), p99 {:?} ({:?}/op), 5 rounds of 100000 operations",
+            p50,
+            p50 / 100_000,
+            p99,
+            p99 / 100_000
+        );
     }
-    times.sort();
-    let p50 = times[2];
-    eprintln!("atime_check_cost: p50 {:?} over 5 rounds, 100000 reads each: {:?} per read", p50, p50 / 100_000);
 }
 /// `statx` gives the mount id and says so in its mask, as Linux does.
 #[test]
@@ -739,7 +780,10 @@ fn statx_gives_the_mount_id() {
 fn fallocate_reserves_blocks() {
     against_linux("fallocate_blocks")
 }
-/// atime stays with `O_NOATIME` and on read-only and `noatime` mounts, and moves on a read that gets nothing.
+/// atime stays with `O_NOATIME` and on read-only and `noatime` mounts, and moves on a read that gets nothing; the same for
+/// mmap (private and shared), sendfile, splice and copy_file_range. Into a pipe, sendfile and splice look for room before they
+/// read, as Linux does: a full pipe gives `EAGAIN` and leaves atime, also for a call past the end. `strictatime` mounts and
+/// memfds (on Linux's internal mount, which has no relatime) move an atime that is ahead.
 #[test]
 fn atime_moves_only_where_linux_moves_it() {
     against_linux("atime_flags")

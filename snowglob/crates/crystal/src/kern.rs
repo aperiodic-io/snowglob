@@ -1968,7 +1968,7 @@ impl K<'_> {
             t.in_sys = false;
             t.until = None;
             t.check |= t.done & BUSY != 0;
-            t.done = 0;
+            (t.done, t.mmsg) = (0, 0);
         }
         self.release_held();
         self.call_ends();

@@ -162,9 +162,9 @@ fn die(m: &str) -> ! {
     std::process::exit(2)
 }
 /// `serve` and `run` confine the process first and then ask for a slot; the parent of the confined processes starts here, before that.
-fn engine() -> MakeSlot {
-    snowglob_base_server::vm::prepare();
-    Box::new(Slot::plain)
+fn engine() -> Result<MakeSlot, String> {
+    snowglob_base_server::vm::prepare().map_err(|e| e.to_string())?;
+    Ok(Box::new(Slot::plain))
 }
 /// The last commit with the engines for RISC-V programs and with `--durability replay`.
 const LAST: &str = "f9de542c";
@@ -419,7 +419,7 @@ fn main() {
                     die(&format!("cannot start the image helper: {e}"));
                 }
             }
-            serve(cfg, o, engine(), kind(), |_: &Arc<_>| {}).map_err(|e| e.to_string())
+            serve(cfg, o, engine().unwrap_or_else(|e| die(&e)), kind(), |_: &Arc<_>| {}).map_err(|e| e.to_string())
         }
         "run" => {
             let mut spec = snowglob_base_server::run::Spec { sandbox, args: tail, ..Default::default() };
@@ -465,7 +465,7 @@ fn main() {
             }
             cfg.data = data;
             snowglob_base_server::serve::prepare();
-            snowglob_base_server::run::run(cfg, spec, engine(), kind())
+            snowglob_base_server::run::run(cfg, spec, engine().unwrap_or_else(|e| die(&e)), kind())
         }
         "exec" => {
             let s = a.opt("-s");
@@ -579,7 +579,7 @@ fn main() {
             a.done();
             cfg.data = Some(data.unwrap_or_else(default_data));
             snowglob_base_server::serve::prepare();
-            snowglob_base_server::run::recover(cfg, engine(), kind())
+            snowglob_base_server::run::recover(cfg, engine().unwrap_or_else(|e| die(&e)), kind())
         }
         "bench" => {
             let image = a.opt("--image");
@@ -589,7 +589,7 @@ fn main() {
                 cfg.default_image = i;
             }
             cfg.data = Some(data.unwrap_or_else(default_data));
-            snowglob_base_server::bench::bench(cfg, engine(), kind(), save)
+            snowglob_base_server::bench::bench(cfg, engine().unwrap_or_else(|e| die(&e)), kind(), save)
         }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -601,6 +601,8 @@ fn main() {
             if let Some(b) = option_env!("SNOWGLOB_BUILD") {
                 println!("{b}");
             }
+            // What guests see. packaging/release.sh compares it with the sources it built from.
+            println!("guest snowglob-{}/{}", env!("CARGO_PKG_VERSION"), snowglob_crystal::GUEST_VERSION);
             // Two versions with the same line here read each other's machines (docs/OPERATING.md).
             println!("data {}", snowglob_base_server::hub::state());
             Ok(())
