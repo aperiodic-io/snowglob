@@ -258,6 +258,15 @@ fn a_start_on_a_terminal_still_shows_the_key() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// release.sh holds this line against the sources it built from, and an operator reads it before moving machines over.
+#[test]
+fn version_names_the_guest_version() {
+    let o = Command::new(SNOWGLOB).arg("version").output().unwrap();
+    let out = String::from_utf8(o.stdout).unwrap();
+    let want = format!("guest snowglob-{}/{}", env!("CARGO_PKG_VERSION"), snowglob_crystal::GUEST_VERSION);
+    assert!(out.lines().any(|l| l == want), "no line {want:?} in {out:?}");
+}
+
 /// `snowglob inspect | head` is what people type.
 #[test]
 fn a_reader_that_leaves_early_is_no_crash() {
