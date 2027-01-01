@@ -129,18 +129,28 @@ fn signal_driven_io_is_stored() {
     let Some(bin) = build("sigio") else { return };
     let mut plain = Vm::new(machine(&bin));
     plain.exec(spawn(&["/t"]));
-    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
-    m.spawn(spawn(&["/t"])).unwrap();
-    while !m.processes().is_empty() && saved < 3000 {
-        out.extend(run_for(&mut cpu, &mut m, 3_000_000));
-        if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
-            m.advance_to(t);
+    // The program computes little: on a fast host it is over in 8 or 9 turns of 3 ms. Shorter turns until it was saved often
+    // enough. Not short ones at once: a turn shorter than what a restore costs gets nowhere.
+    let mut saved = 0;
+    for turn in (0..7).map(|i| 3_000_000 >> i) {
+        let (mut cpu, mut m, mut out) = (cpus(), machine(&bin), Vec::new());
+        saved = 0;
+        m.spawn(spawn(&["/t"])).unwrap();
+        while !m.processes().is_empty() && saved < 3000 {
+            out.extend(run_for(&mut cpu, &mut m, turn));
+            if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+                m.advance_to(t);
+            }
+            (m, saved) = (reload(&m), saved + 1);
         }
-        (m, saved) = (reload(&m), saved + 1);
+        out.extend(text(m.events()));
+        assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "after {saved} saves, turns of {turn} ns");
+        if saved > 10 {
+            println!("saved {saved} times, turns of {turn} ns");
+            return;
+        }
     }
-    out.extend(text(m.events()));
-    assert!(saved > 10, "saved only {saved} times");
-    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "after {saved} saves");
+    panic!("saved only {saved} times");
 }
 /// Whom SIGIO may reach: who set the owner must be root, or share a user with the process, as Linux's sigio_perm says. Else a
 /// user's process could have another user's process killed by SIGIO. Run as root, compared with what Linux said as root.
