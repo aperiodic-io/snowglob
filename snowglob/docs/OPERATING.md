@@ -174,6 +174,9 @@ All of these take `--data DATA` and run as the same user as the server:
 * New keys count at once, revoked ones within 1 s.
 * A lost key can't be shown again. Make another one. The admin token is a key as well.
 * With `--multi` a new key names its tenant (`sg_acme_...`; until 1.0 one made before 30 December 2026, `mote_acme_...`, too), which is how the front finds it; older keys go on as they are.
+  The front looks for an older key, which names no tenant, in the key file of `local` and at times in those of all tenants, when it doesn't know it
+  yet. Each client address may have 20 such looks at once and 10 more a second (behind `--proxy` the address that the proxy names); beyond them
+  such a key gets 401 until its address has looks again, unless the front has found it meanwhile. Keys that it knows, and new ones, don't count.
 * A key that was in the key file before keys could manage may, until you write `"manage": false` into its entry there (or `true` to let another key manage); that counts like a new key, within 1 s.
 
 ### Who can do what
