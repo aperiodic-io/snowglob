@@ -499,6 +499,16 @@ pub struct CkState {
     /// may keep since then.
     pub last: Vec<u8>,
     pub over: bool,
+    /// What the session was made with, until its first state is stored: should that be refused, this is the state before it.
+    pub made: Option<Made>,
+}
+/// What the record of a session's making says of its machine, apart from what the session knows itself: the same again gives the
+/// machine that a start would make of that record.
+#[derive(Clone)]
+pub struct Made {
+    pub env: Vec<(String, String)>,
+    pub wall: u64,
+    pub seed: Option<[u8; 32]>,
 }
 
 /// How often a machine crashed since the server started, and for how long it rests now. Each crash costs a restored state and
@@ -754,7 +764,7 @@ impl Cell {
             weight,
             asked: AtomicBool::new(false),
             disk_kib: AtomicU64::new(0),
-            ck: Mutex::new(CkState { pager: Pager::default(), file: None, gen: 0, spoilt: false, last: vec![], over: false }),
+            ck: Mutex::new(CkState { pager: Pager::default(), file: None, gen: 0, spoilt: false, last: vec![], over: false, made: None }),
             share: Arc::default(),
             crashes: Default::default(),
             clients: Default::default(),
