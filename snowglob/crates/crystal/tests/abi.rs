@@ -370,6 +370,30 @@ fn clone3_attacks() {
 fn clone3_threads_and_namespaces() {
     against_linux("clone3more")
 }
+/// A thread made with `CLONE_THREAD|CLONE_VFORK` makes its maker wait until the thread ends or execs, as on Linux.
+/// A process child of vfork that execs lets its maker go at the exec, though its number still names a live thread.
+#[test]
+fn a_thread_with_vfork_makes_its_maker_wait() {
+    against_linux("vforkthread")
+}
+/// A machine saved while a vfork parent is blocked resumes with the wait in place: the child ends, the maker reads the flag it wrote.
+#[test]
+fn a_stored_machine_resumes_a_vfork_wait() {
+    let Some(bin) = build("vforkthread") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    while !m.processes().is_empty() && saved < 3000 {
+        out.extend(run_for(&mut cpu, &mut m, 3_000_000));
+        if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+            m.advance_to(t);
+        }
+        (m, saved) = (reload(&m), saved + 1);
+    }
+    out.extend(text(m.events()));
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "vforkthread after {saved} saves");
+}
 /// At the limit of mappings a split is refused as on Linux, and a copy that loses its marked areas still comes to be: half made,
 /// its memory went back, so nothing could show that it leaked (K6 of the first outside review), and the copy failed.
 #[test]
@@ -739,6 +763,18 @@ fn out_of_memory_ends_the_one_linux_chooses() {
         assert_eq!((status, String::from_utf8_lossy(&vm.out).into_owned()), (0, want.to_string()));
     }
 }
+/// The choice at the memory limit is the same on one CPU and on four: the test above in a process of its own for each,
+/// because the number of CPUs is fixed before the first machine starts.
+#[test]
+fn out_of_memory_choice_on_one_and_four_cpus() {
+    for cpus in ["1", "4"] {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.env("CPUS", cpus);
+        let out = c.args(["--exact", "out_of_memory_ends_the_one_linux_chooses"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && text.contains("1 passed"), "CPUS={cpus}: {text}");
+    }
+}
 /// Calls answered yes must have their effect, as on Linux: limits of processes, CPU time, locked memory and queued signals,
 /// MADV_DONTFORK, our own setgroups and uid_map, a socket filter. Before, only a prototype script compared them.
 #[test]
@@ -858,9 +894,8 @@ fn a_memfd_that_cannot_run_is_noticed() {
     assert_eq!(run(false), (true, false), "without the fault");
     assert_eq!(run(true), (false, true), "with it");
 }
-/// What isn't stored: a memfd's own descriptor may run it (above), but the mark that says so stays out of a stored machine, so that an
-/// older version with the same data line reads it as it is. After a store a memfd made before it can't run while that descriptor is
-/// open (ETXTBSY), as before the change; one made after can. The machine is stored at the program's sleep, its first wait for time.
+/// A memfd's own descriptor may run it, also after a store: the mark that says so is stored with the machine. The machine is stored
+/// at the program's sleep, its first wait for time.
 #[test]
 fn a_memfd_made_before_a_store() {
     let Some(bin) = build("memfdstore") else { return };
@@ -889,7 +924,7 @@ fn a_memfd_made_before_a_store() {
         String::from_utf8_lossy(&out).into_owned()
     };
     assert_eq!(run(false), "F_GETFL 100002; exit 3\n", "not stored");
-    assert_eq!(run(true), "F_GETFL 100002; exec ETXTBSY; exit 9\n", "stored at the sleep");
+    assert_eq!(run(true), "F_GETFL 100002; exit 3\n", "stored at the sleep");
 }
 /// At the limit of queued signals one that is only thrown away is accepted, as Linux, which drops it before it counts.
 #[test]
@@ -1024,6 +1059,13 @@ fn udp_v4mapped() {
         return not_run("the host has no IPv6");
     }
     against_linux("udp_v4mapped")
+}
+/// A TCP socket never bound, after a refused connect: Linux lets listen succeed and getsockname
+/// keeps the ephemeral port of the attempt. snowglob refused listen (EINVAL) because the CALLED
+/// flag was set even for a refused blocking connect. Issue #229.
+#[test]
+fn refused_connect_port() {
+    against_linux("refused_connect_port")
 }
 
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.

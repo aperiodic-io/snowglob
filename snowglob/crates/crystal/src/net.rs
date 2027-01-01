@@ -908,6 +908,9 @@ impl K<'_> {
             }
             let e = std::mem::take(&mut s.err);
             self.m.disconnect(id, &mut Vec::new());
+            // The attempt failed and is reported: Linux lets listen go on, so CALLED goes.
+            let s = self.s_mut(id)?;
+            s.opts.retain(|o| (o.0, o.1) != (PRIVATE, CALLED));
             return Err(if e == 0 { Errno(103) } else { Errno(e) }); // ECONNABORTED
         }
         if s.opt(PRIVATE, LISTENED).or(s.opt(PRIVATE, SPENT)).is_some() {
@@ -963,7 +966,10 @@ impl K<'_> {
                         return self.connecting(id);
                     }
                     None => {
-                        self.s_mut(id)?.local = mine;
+                        // A blocking connect that is refused leaves no mark: Linux lets listen go on.
+                        let s = self.s_mut(id)?;
+                        s.local = mine;
+                        s.opts.retain(|o| (o.0, o.1) != (PRIVATE, CALLED));
                         self.m.disconnect(id, &mut Vec::new());
                         return Err(Errno::ECONNREFUSED);
                     }
