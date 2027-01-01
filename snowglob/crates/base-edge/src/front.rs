@@ -220,10 +220,11 @@ impl Keys {
                 say!(
                     tenant,
                     "keys",
-                    "snowglob: the key file of tenant {tenant} is larger than {} MiB: none of its keys counts",
+                    "snowglob: the key file of tenant {tenant} is larger than {} MiB: its keys stay as they were",
                     KEYS_MAX >> 20
                 );
-                return (mark, vec![]);
+                // As for a damaged file, below: its process keeps the keys it had (`Auth::reload`).
+                return (mark, lock(&self.known).files.get(tenant).map(|f| f.1.clone()).unwrap_or_default());
             }
             // Only its own: its process skips the others (`Keys::load`), and its owner would get 401 from it.
             // The control of a test (PK_FOREIGNKEY=1): every key of the file counts, also another tenant's, as before.
@@ -625,6 +626,27 @@ mod tests {
         std::fs::write(&mine, &revoked).unwrap();
         k.read("t0");
         assert_eq!(k.tenant_of(&key), None, "the control: a good revocation did not count");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    /// A key file larger than 16 MiB is refused like a damaged one: the front keeps what it knew, as the tenant's process keeps the
+    /// keys it had. The control: a good file of exactly 16 MiB that revokes the key counts.
+    #[test]
+    fn a_key_file_too_large_keeps_what_the_front_knew() {
+        let root = tenants("too-large", 1);
+        let mine = keys_of(&tenant_dir(&root, "t0"), "t0");
+        let key = format!("sg_{:048x}", 0);
+        let k = Keys::new(root.clone());
+        assert_eq!(k.tenant_of(&key).as_deref(), Some("t0"));
+        let mut b = std::fs::read(&mine).unwrap();
+        b.resize(KEYS_MAX as usize + 1, b' ');
+        std::fs::write(&mine, &b).unwrap();
+        k.read("t0");
+        assert_eq!(k.tenant_of(&key).as_deref(), Some("t0"), "a file too large dropped the keys");
+        let mut b = String::from_utf8(std::fs::read(&mine).unwrap()).unwrap().replace("\"active\":true", "\"active\":false").into_bytes();
+        b.truncate(KEYS_MAX as usize);
+        std::fs::write(&mine, &b).unwrap();
+        k.read("t0");
+        assert_eq!(k.tenant_of(&key), None, "the control: a good revocation of 16 MiB did not count");
         std::fs::remove_dir_all(root).unwrap();
     }
     /// A key counts for the tenant whose file has it only if it is that tenant's: its process skips the others (`Keys::load`), so the

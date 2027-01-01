@@ -28,6 +28,8 @@ struct Seen {
     existed: bool,
     missing: bool,
 }
+/// What a stored key may still grow by: `"active":false` is a byte longer than `true`, and its count of requests may get up to 19 digits.
+const ROOM_PER_KEY: u64 = 32;
 fn read_key_file(p: &Path) -> std::io::Result<(Mark, Vec<u8>)> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
@@ -134,7 +136,7 @@ impl Auth {
     /// Write the counters, and whatever was added by `add`.
     pub fn save(&self) -> std::io::Result<()> {
         let new = self.keys.all();
-        self.change(|| {
+        self.change(false, || {
             self.keys.keep_unstored(new);
             Ok(())
         })
@@ -146,7 +148,7 @@ impl Auth {
     /// The same, saying whether it may manage.
     pub fn make_with(&self, label: &str, admin: bool, manage: bool) -> std::io::Result<(String, Arc<Key>)> {
         let mut made = None;
-        let r = self.change(|| {
+        let r = self.change(true, || {
             let live = self.keys.all().iter().filter(|k| !k.admin && k.expires_unix.is_none() && k.active.load(Relaxed)).count();
             if !admin && live >= self.keys.limits.max_keys {
                 return Err(std::io::Error::new(
@@ -166,14 +168,15 @@ impl Auth {
         made.ok_or_else(|| std::io::Error::other("the key file can't be read"))
     }
     pub fn revoke(&self, id: &str) -> std::io::Result<()> {
-        self.change(|| {
+        self.change(false, || {
             self.keys.all().iter().filter(|k| k.id == id).for_each(|k| k.end());
             Ok(())
         })
     }
     /// The one way to write the key file. The server and `snowglob keys` both do, so whoever does waits for the other, takes what is there, changes
-    /// that and puts it back: nothing that was made or revoked in between is lost.
-    fn change(&self, f: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    /// that and puts it back: nothing that was made or revoked in between is lost. Never a file larger than its readers take (`KEYS_MAX`);
+    /// a `new_key` leaves room for each key of the file to be revoked and to count its requests later, so that those still fit.
+    fn change(&self, new_key: bool, f: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
         use std::os::fd::AsRawFd;
         let Some(p) = &self.path else {
             return f();
@@ -206,7 +209,15 @@ impl Auth {
             Err(e) => return Err(e),
         }
         f()?;
-        crate::wal::write_atomic(p, self.keys.dump().as_bytes())?;
+        let body = self.keys.dump();
+        let room = if new_key { ROOM_PER_KEY * self.keys.all().len() as u64 } else { 0 };
+        if body.len() as u64 + room > snowglob_base_edge::keys::KEYS_MAX {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::FileTooLarge,
+                format!("the key file would be larger than {} MiB", snowglob_base_edge::keys::KEYS_MAX >> 20),
+            ));
+        }
+        crate::wal::write_atomic(p, body.as_bytes())?;
         self.keys.stored();
         *seen = Seen { mark: mark(p), existed: true, ..Seen::default() };
         Ok(())

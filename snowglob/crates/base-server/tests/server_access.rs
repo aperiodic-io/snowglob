@@ -1464,10 +1464,10 @@ fn tenant_key_file(s: &Server, t: &str) -> PathBuf {
     snowglob_base_edge::front::keys_of(&snowglob_base_server::front::tenant_dir(&s.dir, t), t)
 }
 /// With `--multi` the front reads a tenant's key file too, to find whose a key is. A damaged file changes nothing there either:
-/// not a file that isn't JSON, not the records before a damaged one, not a field of the wrong type.
+/// not a file that isn't JSON, not the records before a damaged one, not a field of the wrong type, not one larger than 16 MiB.
 #[test]
 fn a_damaged_key_file_changes_nothing_at_the_front() {
-    let damage: [(&str, fn(&mut J, &str) -> String); 3] = [
+    let damage: [(&str, fn(&mut J, &str) -> String); 4] = [
         ("not json", |j, _| format!("{j},")),
         ("a damaged last record", |j, key| {
             *key_field(key_record(j, key), "active") = J::Bool(false);
@@ -1477,6 +1477,11 @@ fn a_damaged_key_file_changes_nothing_at_the_front() {
         ("a string for a flag", |j, key| {
             *key_field(key_record(j, key), "active") = J::Str("true".into());
             j.to_string()
+        }),
+        ("a file larger than 16 MiB", |j, _| {
+            let mut text = j.to_string();
+            text.push_str(&" ".repeat(snowglob_base_edge::keys::KEYS_MAX as usize + 10 - text.len()));
+            text
         }),
     ];
     let s = Server::new("key-front-damage", "multi");
@@ -1495,4 +1500,68 @@ fn a_damaged_key_file_changes_nothing_at_the_front() {
     *key_field(key_record(&mut j, &key), "active") = J::Bool(false);
     wal::write_atomic(&file, j.to_string().as_bytes()).unwrap();
     wait_for_key(&s, "a good revocation did not count", || key_status(&s, &key, "/v1/sessions") == 401);
+}
+
+/// The server never writes a key file that its readers would refuse (larger than 16 MiB): a new key is refused with 507 and a reason,
+/// and the file stays as it was. A revocation, which adds a byte, still fits: a new key leaves room for that.
+#[test]
+fn the_server_writes_no_key_file_larger_than_its_readers_take() {
+    let s = Server::new("key-file-full", "off");
+    let a = Auth::open(Some(&s.dir), "local", LIMITS).unwrap();
+    let admin = a.add("operator", true, None).0;
+    a.save().unwrap();
+    let file = local_key_file(&s);
+    let mut j = read_key_file(&s);
+    let max = snowglob_base_edge::keys::KEYS_MAX as usize;
+    let filler = |i: usize, label: &str| {
+        J::Obj(vec![
+            ("id".into(), J::Str(format!("key_{i:012x}"))),
+            ("sha256".into(), J::Str(format!("{i:064x}"))),
+            ("prefix".into(), J::Str("sg_".into())),
+            ("label".into(), J::Str(label.into())),
+            ("tenant".into(), J::Str("local".into())),
+            ("admin".into(), J::Bool(false)),
+            ("manage".into(), J::Bool(false)),
+            ("active".into(), J::Bool(false)),
+            ("requests".into(), J::Int(0)),
+            ("created".into(), J::Int(0)),
+        ])
+    };
+    let one = filler(0, "").to_string().len() + 1;
+    let target = max - 100;
+    let n = (target - j.to_string().len()) / one - 1;
+    for i in 0..n {
+        key_records(&mut j).push(filler(i, ""));
+    }
+    let short = target - j.to_string().len() - one;
+    key_records(&mut j).push(filler(n, &"x".repeat(short)));
+    let text = j.to_string();
+    assert_eq!(text.len(), target);
+    wal::write_atomic(&file, text.as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    let mut o = Client::new(&format!("127.0.0.1:{}", s.port), &admin).unwrap();
+    let (st, b) = o.call("POST", "/api/console/keys", b"{\"label\":\"x\"}").unwrap();
+    let b = String::from_utf8_lossy(&b).into_owned();
+    let size = std::fs::metadata(&file).unwrap().len() as usize;
+    assert!(size <= max, "the server wrote a key file of {size} bytes; the answer was {st} {b}");
+    assert_eq!(st, 507, "{b}");
+    assert!(b.contains("16 MiB"), "the answer does not say why: {b}");
+    // The control: a revocation still fits, and counts.
+    let l = J::parse(&o.call("GET", "/api/console/keys", b"").unwrap().1).unwrap();
+    let hash = snowglob_base_edge::util::hex(&snowglob_base_edge::util::sha256(s.key.as_bytes()));
+    let id = read_key_file(&s)
+        .get("keys")
+        .arr()
+        .iter()
+        .find(|r| r.get("sha256").str() == Some(hash.as_str()))
+        .unwrap()
+        .get("id")
+        .str()
+        .unwrap()
+        .to_string();
+    assert!(l.to_string().contains(&id));
+    let (st, b) = o.call("DELETE", &format!("/api/console/keys/{id}"), b"").unwrap();
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    assert!(std::fs::metadata(&file).unwrap().len() as usize <= max);
+    assert_eq!(key_status(&s, &s.key, "/v1/sessions"), 401);
 }

@@ -217,12 +217,18 @@ impl Keys {
     pub fn load(&self, json: &[u8]) -> std::io::Result<()> {
         let parsed = read_key_file(json)?;
         let old = self.all();
+        // By id, not by searching the list for each record: a file of 16 MiB has some 60,000 keys.
+        let mut by_id = std::collections::HashMap::<&str, &Arc<Key>>::new();
+        for o in old.iter().filter(|o| o.expires_unix.is_none()) {
+            // The first of an id, as a search would find it.
+            by_id.entry(o.id.as_str()).or_insert(o);
+        }
         let mut v = Vec::with_capacity(parsed.len());
         for k in parsed {
             if k.tenant != self.tenant {
                 continue;
             }
-            let previous = old.iter().find(|o| o.id == k.id && o.expires_unix.is_none());
+            let previous = by_id.get(k.id.as_str()).copied();
             if let Some(o) = previous.filter(|o| o.hash == k.hash) {
                 o.active.store(k.active && !o.ended.load(Relaxed), Relaxed);
                 o.manage.store(k.manage, Relaxed);
