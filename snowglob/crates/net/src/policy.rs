@@ -182,7 +182,10 @@ fn taken(mode: u32, owner: u32, me: u32) -> Result<(), String> {
         return Err("not a plain file".into());
     }
     if owner != 0 && owner != me {
-        return Err(format!("belongs to user {owner}, not to root or to user {me}, who runs this"));
+        // A file mounted into a container keeps the owner it has outside.
+        return Err(format!(
+            "belongs to user {owner}, not to root or to user {me}, who runs this; give it to root where it lies: sudo chown root: FILE"
+        ));
     }
     if mode & 0o022 != 0 {
         return Err(format!("its group or anybody else may change it (mode {:o}); use chmod go-w", mode & 0o7777));

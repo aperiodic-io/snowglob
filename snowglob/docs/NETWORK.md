@@ -50,7 +50,7 @@ the narrower policy of one session.
 Two words that come back below: the **broker** is the process that makes the connections, one for each tenant; the **worker** is the server process that runs the machines and has no socket to the outside.
 
 The operator's file, readable by the broker and not writable by the worker, sets the tenant's maximum. The comments here are for you: the file is plain JSON, and one with comments is refused.
-The broker takes it only as a plain file (not a link, a FIFO or a directory) of root or of the user that starts the server, which neither its group nor anybody else may change (`chmod go-w`); anything else stops the start with the reason. It opens the file once, looks at it, and reads what it looked at. The directories above it are not looked at: keep them where only you may write.
+The broker takes it only as a plain file (not a link, a FIFO or a directory) of root or of the user that starts the server, which neither its group nor anybody else may change (`chmod go-w`); anything else stops the start with the reason. A file mounted into a container keeps the owner it has outside: give it to root (`sudo chown root: rules.json`) unless the container maps your user to root, as rootless Docker and Podman do. It opens the file once, looks at it, and reads what it looked at. The directories above it are not looked at: keep them where only you may write.
 
 ```jsonc
 {
