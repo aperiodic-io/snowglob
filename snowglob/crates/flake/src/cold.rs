@@ -17,6 +17,11 @@ pub trait Source: Send + Sync {
     fn of(&self) -> Option<u16> {
         None
     }
+    /// What it reads from is kept for these pages alone: its file was replaced or deleted. Whoever has the same pages elsewhere may take
+    /// them over (`take_over`). Once true it stays true.
+    fn left(&self) -> bool {
+        false
+    }
 }
 type Place = (Arc<dyn Source>, u64);
 /// Where the frames of one call of `Frame::cold` come from.
@@ -268,6 +273,44 @@ pub fn bring(v: &[(u32, u64)], from: &Arc<dyn Source>, step: usize) {
         }
     }
 }
+/// Whether `to` may take this page over: it is cold, its source is `left`, and it would count on the same as before.
+fn may_take(from: &dyn Source, to: &dyn Source) -> bool {
+    from.left() && from.of() == to.of()
+}
+/// From now on these pages, each with its key there, are read from `to`, as far as they are still cold and what they came from is
+/// `left`; all others stay as they are. What they came from goes with its last page. Returns how many were taken over.
+///
+/// The caller holds a reference to each frame since before it read the contents that are at `to`: so it is the same page, and a cold
+/// page has the same contents for as long as it is cold. Whoever is reading one now has its old source, and goes on with that.
+pub fn take_over(v: &[(Frame, u64)], to: &Arc<dyn Source>) -> usize {
+    let mut v: Vec<(u32, u64)> =
+        v.iter().filter(|(f, _)| f.is_cold().is_some_and(|(s, _)| may_take(&*s, &**to))).map(|(f, k)| (f.0, *k)).collect();
+    v.sort_unstable();
+    v.dedup_by_key(|x| x.0);
+    let from = Arc::new(From { source: to.clone(), keys: v.iter().map(|x| x.1).collect() });
+    // They go without a lock: the last of a file closes it, and a large one without a name takes the disk a while.
+    let mut old = vec![];
+    let (mut first, mut n) = (0, 0);
+    for c in v.chunk_by(|a, b| a.0 / 64 == b.0 / 64) {
+        let all = c.iter().fold(0, |m, x| m | 1u64 << (x.0 % 64));
+        let mut s = open(c[0].0);
+        // Since we looked, some may have been read.
+        if let Some(parts) = s.get_mut(&(c[0].0 / 64)) {
+            let mut left = 0;
+            for p in parts.iter_mut().filter(|p| p.left & all != 0 && may_take(&*p.from.source, &**to)) {
+                left |= p.left & all;
+                p.left &= !all;
+            }
+            old.extend(parts.extract_if(.., |p| p.left == 0));
+            if left != 0 {
+                n += left.count_ones() as usize;
+                parts.push(Part { all, left, from: from.clone(), first });
+            }
+        }
+        first += c.len();
+    }
+    n
+}
 /// From now on these, in ascending order, are cold.
 fn note(v: &[u32], from: &Arc<dyn Source>, keys: Vec<u64>) {
     COLD.fetch_add(v.len(), Relaxed);
@@ -315,6 +358,80 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A file that is replaced by the next one while others read its pages: page `k` of file `n` is at `k ^ n`, so that a key used with
+    /// another file gives another page.
+    struct Moved(u64, std::sync::atomic::AtomicBool, Option<u16>);
+    impl Source for Moved {
+        fn read(&self, key: u64, to: &mut [u8; PAGE_SIZE]) -> bool {
+            to.chunks_mut(8).for_each(|c| c.copy_from_slice(&(key ^ self.0).to_le_bytes()));
+            true
+        }
+        fn of(&self) -> Option<u16> {
+            self.2
+        }
+        fn left(&self) -> bool {
+            self.1.load(SeqCst)
+        }
+    }
+    /// Pages go from file to file while threads read them, and each reads its own contents, whatever the file it is in. A file that
+    /// nobody has left keeps its pages, as one of another key does, and one that was left goes with the last page.
+    #[test]
+    fn pages_taken_over_are_the_same_pages() {
+        let file = |n: u64, of| Arc::new(Moved(n, Default::default(), of));
+        let n = 5000u64;
+        let mut now = file(0, Some(0));
+        // Not in the order of their keys, and with gaps: a frame's place among its neighbours isn't its key.
+        let all = Frame::cold(&(now.clone() as Arc<dyn Source>), &(0..n).rev().collect::<Vec<_>>());
+        let of = |i: usize| n - 1 - i as u64;
+        let is = |f: &Frame, i: usize, how: &str| {
+            let mut b = [0; PAGE_SIZE];
+            assert!(f.peek(&mut b), "{how}");
+            assert_eq!(u64::from_le_bytes(b[..8].try_into().unwrap()), of(i), "{how}: page {i}");
+        };
+        let to = |m: u64, step: usize| -> Vec<(Frame, u64)> {
+            all.iter().enumerate().step_by(step).map(|(i, f)| (f.clone(), of(i) ^ m)).collect()
+        };
+        let (live, other) = (file(1, Some(0)), file(1, Some(7)));
+        assert_eq!(take_over(&to(1, 1), &(live.clone() as Arc<dyn Source>)), 0, "a file that is still there gave its pages away");
+        now.1.store(true, SeqCst);
+        assert_eq!(take_over(&to(1, 1), &(other as Arc<dyn Source>)), 0, "pages count on another key now");
+        // Some of them only: the rest keeps the old file.
+        let gone = Arc::downgrade(&now);
+        drop(now);
+        assert_eq!(take_over(&to(1, 3), &(live.clone() as Arc<dyn Source>)), (n as usize).div_ceil(3));
+        assert!(gone.upgrade().is_some(), "the file went before its last page");
+        all.iter().enumerate().for_each(|(i, f)| is(f, i, "after a part"));
+        assert_eq!(take_over(&to(1, 1), &(live.clone() as Arc<dyn Source>)), n as usize - (n as usize).div_ceil(3));
+        assert!(gone.upgrade().is_none(), "nobody needs the file, and it is still there");
+        now = live;
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for t in 0..3 {
+                let (all, done, is) = (&all, &done, &is);
+                s.spawn(move || {
+                    let mut x = t * 1000 + 7;
+                    while !done.load(SeqCst) {
+                        x = (x * 7919 + 13) % all.len();
+                        is(&all[x], x, "while it moves");
+                        if x % 5 == t {
+                            assert!(unsafe { all[x].read() }.is_ok());
+                            is(&all[x], x, "once read");
+                        }
+                    }
+                });
+            }
+            let mut moved = 0;
+            for m in 2..60 {
+                let next = file(m, Some(0));
+                now.1.store(true, SeqCst);
+                moved += take_over(&to(m, 1), &(next.clone() as Arc<dyn Source>));
+                now = next;
+            }
+            done.store(true, SeqCst);
+            assert!(moved > 0, "the control: nothing moved");
+        });
+        all.iter().enumerate().for_each(|(i, f)| is(f, i, "at the end"));
+    }
     use crate::Frame;
     use std::sync::{
         atomic::{AtomicU32, Ordering::SeqCst},

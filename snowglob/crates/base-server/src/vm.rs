@@ -853,6 +853,11 @@ pub mod fake {
                     l.push(src.page(d.u()?)?);
                     // Brought in, as a real machine's decoder does: a page of a session read back counts on its key, and one that the
                     // disk doesn't give ends the decoder (`load_session`).
+                    // Of a file with this name they stay on the disk, as most pages of a real machine do that nobody looks at.
+                    if k.ends_with("/unread") {
+                        v.extend_from_slice(&page_bytes(l.last()?));
+                        continue;
+                    }
                     // SAFETY: a page of the source that only this decoder holds; nobody writes it meanwhile.
                     v.extend_from_slice(unsafe { l.last()?.bytes() });
                 }
