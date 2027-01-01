@@ -1470,6 +1470,44 @@ fn save_and_restore_anywhere() {
         assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "{name}");
     }
 }
+
+/// Stopped and continued while its threads compute, call the kernel (`stopstorm`) or wait for each other, for time and for signals
+/// (`stopwake`), or one that is not the leader calls execve (`stopexec`): each stored machine is read back, and debug builds look at
+/// the run queue after every call.
+#[test]
+fn save_and_restore_during_quick_stops() {
+    let mut rnd = Rnd(seed());
+    for name in ["stopstorm", "stopwake", "stopexec"] {
+        let Some(bin) = build(name) else { return };
+        // The guests go on until /stop is there: here from the start, below once saved often enough, whatever the speed of the host.
+        let mut plain = machine(&bin);
+        put_file(plain.fs_mut(), "/stop", b"", 0o644);
+        let mut plain = Vm::new(plain);
+        assert_eq!(plain.exec(spawn(&["/t"])), 0, "{name}");
+        let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), vec![], 0);
+        m.spawn(spawn(&["/t"])).unwrap();
+        let begun = std::time::Instant::now();
+        while !m.processes().is_empty() {
+            assert!(begun.elapsed() < 2 * PATIENCE, "{name} hangs after {saved} saves");
+            let ns = if saved < 3000 { 20_000 + rnd.next() % 1_500_000 } else { 50_000_000 };
+            out.extend(run_for(&mut cpu, &mut m, ns));
+            if saved < 3000 {
+                let n = reload(&m);
+                assert!(image(&n) == image(&m), "{name}: re-encoding differs after {saved} saves");
+                m = n;
+                saved += 1;
+                if saved == 3000 {
+                    put_file(m.fs_mut(), "/stop", b"", 0o644);
+                }
+            }
+        }
+        out.extend(text(m.events()));
+        println!("{name}: saved {saved} times");
+        assert_eq!(saved, 3000, "{name}");
+        assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "{name}");
+    }
+}
+
 #[test]
 fn delta_encoding_and_forks() {
     let Some(bin) = build("procs") else { return };
