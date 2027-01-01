@@ -356,16 +356,38 @@ impl Files {
         cell.last_lsn.store(lsn, Relaxed);
         lsn
     }
-    /// Page-delta logging: the whole machine as metadata plus the pages that changed.
+    /// The machine as it is now, if it fits into what the session may have, or else a position that says it was not stored.
     fn log_image(&self, cell: &Cell, core: &Core) -> u64 {
+        if let Some(lsn) = self.log_state(cell, core, false) {
+            return lsn;
+        }
+        // Its first state is refused, and a checkpoint needs one before it, or the session would hold the log for as long as it has more
+        // than it may keep (a_first_state_beyond_the_share_does_not_hold_the_log). That is the one it was made with: what a start makes
+        // of the record of its making, so nothing that was acknowledged is lost by going back to it. Made without the locks that others
+        // wait for; the machine is locked, so nobody else logs a state of this session in between.
+        let made = lock(&cell.ck).made.clone();
+        if let Some(m) = made {
+            let _counted = count_on(cell.number);
+            let first = Hub::clone_template(&cell.template, &m.env, m.wall, m.seed, cell.access.as_deref()).0;
+            self.log_state(cell, &first, true);
+        }
+        self.log_state(cell, core, false).expect("there is a state before it")
+    }
+    /// Page-delta logging: the whole machine as metadata plus the pages that changed. `first`: it is the state the session was made
+    /// with, which is taken whatever it needs. None: this one is refused, and there is no state before it yet; nothing has happened.
+    fn log_state(&self, cell: &Cell, core: &Core, first: bool) -> Option<u64> {
         // Before the locks that a checkpoint waits for, `cell.ck` and `order`: who waits for its share holds up nobody else
         // (who_waits_for_its_share_holds_up_no_checkpoint). The turn ends after the place.
         let _turn = self.wal.my_turn(share_of(cell));
         let mut ck = lock(&cell.ck);
         let base = cell.template.vm();
         let _g = self.order.read().unwrap_or_else(|e| e.into_inner());
-        // The state before is needed for a checkpoint if this one does not fit. Without one there is no way but to take it.
-        let must = ck.last.is_empty();
+        // The state before is needed for a checkpoint if this one does not fit. After a store that failed there is none that could be
+        // named, and the one the session was made with is too old: there is no way but to take this one.
+        let none = ck.last.is_empty();
+        // The control of a test (PK_NOMADESTATE=1): refused although no state is before it.
+        let planted = snowglob_flake::switch("PK_NOMADESTATE").is_ok();
+        let must = first || none && ck.made.is_none() && !planted;
         // A program that runs on would use up what is left for deletions.
         let full = self.wal.full().filter(|_| !must);
         let fits = |pages: usize| {
@@ -398,9 +420,10 @@ impl Files {
         });
         let lsn = match logged {
             Ok(Ok((lsn, last))) => {
-                (ck.last, ck.over) = (last, false);
+                (ck.last, ck.over, ck.made) = (last, false, None);
                 lsn
             }
+            Ok(Err(_)) if none && !planted => return None,
             Ok(Err(why)) => {
                 cell.share.refused(why);
                 ck.over = true;
@@ -418,7 +441,7 @@ impl Files {
             }
         };
         cell.last_lsn.store(lsn, Relaxed);
-        lsn
+        Some(lsn)
     }
 
     // ---- checkpoints ----
@@ -1013,7 +1036,15 @@ fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Re
     (c.created_ns, c.access, c.number) = (created, access, number);
     c.share = Arc::new(hub.share_of(&owner, Some(t), limits.stored_mib));
     c.share.set(file.len());
-    c.ck = Mutex::new(CkState { pager: Pager::from_pages(&pages), file: Some(file), gen, spoilt: false, last: vec![], over: false });
+    c.ck = Mutex::new(CkState {
+        pager: Pager::from_pages(&pages),
+        file: Some(file),
+        gen,
+        spoilt: false,
+        last: vec![],
+        over: false,
+        made: None,
+    });
     if hub.cfg.durability == Durability::Delta {
         count(c, &lock(&c.core), &mut lock(&c.ck));
     }
@@ -1033,6 +1064,8 @@ fn count(cell: &Cell, core: &Core, ck: &mut CkState) {
         |o, s| unsafe { core.encode(cell.template.vm(), o, s) },
     );
     ck.last = r.map(Records::commit).unwrap_or_default();
+    // It has a state that was stored since it was made, which may have been acknowledged: it must never go back behind that.
+    ck.made = None;
 }
 /// The last image in the log is the machine.
 fn newest(cell: &Cell, recs: &[Vec<u8>], pages: &mut Pages) -> Result<(), String> {
@@ -1457,6 +1490,52 @@ mod tests {
         newest(&cell, &recs, &mut pages).expect("the session is lost");
         let after = snowglob_flake::held(cell.number).1;
         assert!(after >= many, "of {many} pages read back, {after} are counted on the key, {before} were before");
+    }
+    /// A session that a start read back from the log has states that were acknowledged. If a store fails later, there is no state left
+    /// that can be named, and the next one may be beyond the share: the one the session was made with must not take its place, or a
+    /// crash would show a session without all it was told is stored.
+    #[test]
+    fn a_session_read_back_never_goes_back_to_how_it_was_made() {
+        use crate::vm::{fake::Fake, Slot};
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let mut cell = Cell::new(1, "a".into(), t.clone(), true, Hub::clone_template(&t, &[], 1, Some([1; 32]), None).0, Limits::default());
+        let c = Arc::get_mut(&mut cell).unwrap();
+        c.share = Arc::new(crate::share::Share::new(None, true, 0, 1));
+        let made = crate::session::Made { env: vec![], wall: 1, seed: Some([1; 32]) };
+        lock(&c.ck).made = Some(made.clone());
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: PathBuf::new(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 9,
+        };
+        let read_back = || {
+            let recs: Vec<_> = wal.records().iter().filter(|r| r.1[0] == rec::IMAGE).map(|r| r.1.clone()).collect();
+            newest(&cell, &recs, &mut Pages::default()).expect("the session is lost");
+        };
+        lock(&cell.core).s.vm.place("/told", b"told").unwrap();
+        assert!(files.commit(unsafe { files.mark(&cell, &lock(&cell.core), 0) }));
+        // As `recover` does: made by the record of its making, then given its newest state.
+        lock(&cell.ck).made = Some(made);
+        read_back();
+        // As after a checkpoint that failed.
+        lock(&cell.ck).last.clear();
+        lock(&cell.ck).pager.forget();
+        let much: Vec<u8> = (0..512).flat_map(|i| [(i % 255) as u8 + 1; 4096]).collect();
+        lock(&cell.core).s.vm.place("/much", &much).unwrap();
+        unsafe { files.mark(&cell, &lock(&cell.core), 0) };
+        read_back();
+        assert_eq!(lock(&cell.core).s.vm.read_file("/told", 9).as_deref(), Ok(&b"told"[..]), "it was acknowledged");
     }
     /// A checkpoint that fails (a full disk) makes the pager forget its numbers. If the next one stores an older frozen state, its file
     /// has new numbers, while the newest state in the log, which was acknowledged, names the old ones: those pages are in no file and in

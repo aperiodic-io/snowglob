@@ -16,7 +16,7 @@ use crate::net::Net;
 use crate::outbound::{Access, Outbound};
 use crate::room::{count_on, judge, judge_running, Blame, Level, Limits as Bounds, Room, Use};
 use crate::sched::{MakeSlot, Sched};
-use crate::session::{rec, set_env, Cell, Core, Limits, Mode, Msg, Out, Snap, State, Tap};
+use crate::session::{rec, set_env, Cell, Core, Limits, Made, Mode, Msg, Out, Snap, State, Tap};
 use crate::share::{no_more, Account, Share};
 use crate::stored::Stored;
 use crate::tmpl::{Entry, Template};
@@ -625,8 +625,7 @@ impl Hub {
         self.cells.read().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
     }
     /// A machine to start with, and whether it could get the files it needs for the network.
-    fn clone_template(
-        &self,
+    pub(crate) fn clone_template(
         t: &Template,
         env: &[(String, String)],
         wall: u64,
@@ -655,7 +654,7 @@ impl Hub {
         self.memory_for(owner)?;
         let number = self.number(owner);
         let _counted = count_on(number);
-        let core = self.clone_template(t, env, unix_ns(), Some(random()), None).0;
+        let core = Hub::clone_template(t, env, unix_ns(), Some(random()), None).0;
         let mut cell = Cell::new(0, String::new(), t.clone(), false, core, self.cfg.limits);
         Arc::get_mut(&mut cell).unwrap().number = number;
         self.pause.nameless(&cell);
@@ -699,12 +698,13 @@ impl Hub {
         }
         let limits = limits.under(self.cfg.limits);
         let (sid, wall, seed) = (u64::from_le_bytes(random()) >> 1, unix_ns(), random::<32>());
-        let (core, files) = self.clone_template(t, env, wall, Some(seed), access.as_deref());
+        let (core, files) = Hub::clone_template(t, env, wall, Some(seed), access.as_deref());
         files.map_err(|e| (400, e))?;
         let mut cell = Cell::new(sid, name.clone(), t.clone(), durable && self.keep().is_some(), core, limits);
         let c = Arc::get_mut(&mut cell).unwrap();
         (c.access, c.number) = (access, number);
         if c.durable {
+            lock(&c.ck).made = Some(Made { env: env.to_vec(), wall, seed: Some(seed) });
             c.share = Arc::new(self.share_of(owner, Some(t), limits.stored_mib));
         }
         if let Some(w) = self.keep() {
@@ -766,13 +766,14 @@ impl Hub {
             e.s(owner);
             Access::encode(access.as_deref(), &mut e);
             recs.push(e.0);
-            let (core, files) = self.clone_template(&t, &[], wall, seed, access.as_deref());
+            let (core, files) = Hub::clone_template(&t, &[], wall, seed, access.as_deref());
             files.map_err(|e| (400, e))?;
             let mut cell = Cell::new(sid, name, t.clone(), keep.is_some(), core, limits);
             let c = Arc::get_mut(&mut cell).unwrap();
             (c.access, c.number) = (access.clone(), number);
             c.had_kib = AtomicU64::new(had);
             if c.durable {
+                lock(&c.ck).made = Some(Made { env: vec![], wall, seed });
                 c.share = Arc::new(self.share_of(owner, Some(&t), limits.stored_mib));
             }
             if let Some(w) = keep {
@@ -913,7 +914,7 @@ impl Hub {
         let t = by_id.get(&tid)?;
         let number = self.number(&owner);
         let _counted = count_on(number);
-        let (core, files) = self.clone_template(t, &env, wall, seed, access.as_deref());
+        let (core, files) = Hub::clone_template(t, &env, wall, seed, access.as_deref());
         if let Err(e) = files {
             // An older version made it without a word. Its owner shouldn't lose it for that.
             say!(&name, "network", "snowglob: the network of {name} does not work: {e}");
@@ -921,6 +922,7 @@ impl Hub {
         let mut cell = Cell::new(sid, name, t.clone(), true, core, limits);
         let c = Arc::get_mut(&mut cell)?;
         (c.created_ns, c.access, c.number) = (created, access, number);
+        lock(&c.ck).made = Some(Made { env, wall, seed });
         c.share = Arc::new(self.share_of(&owner, Some(t), limits.stored_mib));
         c.last_lsn = AtomicU64::new(lsn);
         c.first_lsn = 0;
