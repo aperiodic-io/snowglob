@@ -129,6 +129,7 @@ In `examples/` of the archive, `sdk/examples/` of a clone. Each reads `SNOWGLOB_
 
 | | |
 |---|---|
+| `attach.py` | A shell or a full-screen program in a machine, with your terminal attached to it: `attach.py -s dev -- sh`. A proof of concept over a published port, not encrypted; `attach_test.py` tests it against a real server |
 | `agent.py` | Tool loop with a scripted model: bash, write_file, undo |
 | `explore.mjs` | Three candidate fixes, in parallel if the server can fork; keep the fastest that is right |
 | `untrusted.py` | Throwaway machines with limits on time, output and memory, tried with snippets that misbehave. Despite its name no advice to run strangers' code: [LIMITS.md](LIMITS.md#whose-code) |
