@@ -147,6 +147,10 @@ docker cp snowglob:/data/initial-keys - | tar -xO             # the first keys (
 
 Don't give it `-t`: with a terminal the first start shows the keys there, and `docker logs` keeps them.
 
+In the container the server listens on `0.0.0.0`, so the web console needs the address that browsers use:
+`serve --listen 0.0.0.0:8787 --data /data --console --public-url http://127.0.0.1:8787` after the image's name (without `--public-url` it
+refuses to start; [OPERATING.md](OPERATING.md#the-web-console)).
+
 The image holds the static program, its licences and SBOM, and nothing else; it runs as uid 65532. A bind-mounted
 `/data` must be writable by that user. Other commands: `docker exec snowglob snowglob keys manager me --data /data`.
 
