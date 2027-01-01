@@ -709,3 +709,137 @@ fn what_the_host_changes_is_stored() {
         assert_eq!(s.client().call("GET", "/v1/sessions/few/files?path=/work/g", b"").unwrap().1, b"1", "{mode}: no CPU time left");
     }
 }
+
+/// The files of sessions that the server has open: those with a name in its directory, and those without one any more.
+fn session_files_open(s: &Server) -> (usize, usize) {
+    let fds = std::fs::read_dir(format!("/proc/{}/fd", s.child.id())).unwrap().flatten();
+    let links = fds.filter_map(|f| Some(std::fs::read_link(f.path()).ok()?.to_str()?.to_string()));
+    let ours: Vec<String> = links.filter(|l| l.starts_with(&format!("{}/s-", s.dir.display()))).collect();
+    let gone = ours.iter().filter(|l| l.ends_with(" (deleted)")).count();
+    (ours.len() - gone, gone)
+}
+/// The names of the sessions' files. Each checkpoint has a new one.
+fn session_files(s: &Server) -> Vec<String> {
+    let names = std::fs::read_dir(&s.dir).unwrap().flatten().map(|f| f.file_name().into_string().unwrap());
+    let mut l: Vec<String> = names.filter(|n| n.starts_with("s-") && !n.ends_with(".tmp")).collect();
+    l.sort();
+    l
+}
+/// A session read back at a start leaves its pages in its file until somebody looks at them. Once a checkpoint has replaced that file,
+/// it is closed all the same: its pages are read from the new one. Before, each such session held a second descriptor and the disk of a
+/// file without a name for as long as the server ran. The same with a copy that shares the pages, whose original is deleted. After
+/// each crash every page is what it was, also those that were written from one file to the next and never looked at.
+#[test]
+fn a_file_that_a_checkpoint_replaced_is_closed() {
+    if really("delta") == "tree" {
+        return does_not_apply("the store has no such files");
+    }
+    let mut s = Server::new("replaced-file", "kept-delta");
+    let want: Vec<u8> = (0..200u32).flat_map(|i| (i + 1).to_le_bytes().repeat(1024)).collect();
+    // A command, and the checkpoint that comes of it.
+    let stored = |s: &Server, name: &str| {
+        let before = session_files(s);
+        let t = Instant::now();
+        loop {
+            exec(&mut s.client(), name, "append /work/f x").unwrap();
+            if session_files(s).iter().any(|f| !before.contains(f)) {
+                return;
+            }
+            assert!(t.elapsed() < Duration::from_secs(20), "no checkpoint");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let closed = |s: &Server, when: &str| {
+        let t = Instant::now();
+        // The file loses its name just before it is closed.
+        while session_files_open(s).1 > 0 {
+            assert!(t.elapsed() < Duration::from_secs(5), "{when}: open and without a name: {}", session_files_open(s).1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let whole = |s: &Server, name: &str, when: &str| {
+        let (st, got) = s.client().call("GET", &format!("/v1/sessions/{name}/files?path=/work/unread"), b"").unwrap();
+        assert!(st == 200 && got == want, "{when}: {name} has other pages");
+    };
+    exec(&mut s.client(), "a", "echo made").unwrap();
+    assert!(s.client().call("PUT", "/v1/sessions/a/files?path=/work/unread", &want).unwrap().0 < 300);
+    stored(&s, "a");
+    s.crash();
+    s.restart();
+    assert!(session_files_open(&s).0 > 0, "the control: nothing is left in the file");
+    for round in 0..3 {
+        stored(&s, "a");
+        closed(&s, &format!("checkpoint {round}"));
+        assert!(session_files_open(&s).0 > 0, "the control: nothing is left in the new file");
+    }
+    s.crash();
+    s.restart();
+    whole(&s, "a", "after a crash");
+    // The copy has the same pages, still in the original's file.
+    assert_eq!(fork(&mut s.client(), "a", "{\"session_id\":\"b\"}").0, 200);
+    stored(&s, "a");
+    closed(&s, "a checkpoint of the original");
+    assert_eq!(s.client().call("DELETE", "/v1/sessions/a", b"").unwrap().0, 200);
+    stored(&s, "b");
+    closed(&s, "a checkpoint of the copy, the original deleted");
+    s.crash();
+    s.restart();
+    whole(&s, "b", "the copy after a crash");
+}
+
+/// A copy that nobody uses keeps at most one file without a name open, however often its original is stored: the one that has all the
+/// pages they shared at the start. A checkpoint takes over all pages of a file or none. With the copy gone, the last one is closed too.
+#[test]
+fn an_idle_copy_keeps_one_replaced_file_open() {
+    if really("delta") == "tree" {
+        return does_not_apply("the store has no such files");
+    }
+    let mut s = Server::new("idle-copy", "kept-delta");
+    const ROUNDS: usize = 30;
+    exec(&mut s.client(), "a", "echo made").unwrap();
+    // Not a whole page, so that what is added to it changes it.
+    for i in 0..ROUNDS + 5 {
+        let (st, _) = s.client().call("PUT", &format!("/v1/sessions/a/files?path=/work/{i}/unread"), &[i as u8 + 1; 4000]).unwrap();
+        assert!(st < 300);
+    }
+    // A command, and the checkpoints that come of it and of those after it.
+    let stored = |s: &Server, command: &str| {
+        let before = session_files(s);
+        exec(&mut s.client(), "a", command).unwrap();
+        let t = Instant::now();
+        while session_files(s).iter().all(|f| before.contains(f)) {
+            assert!(t.elapsed() < Duration::from_secs(20), "no checkpoint");
+            exec(&mut s.client(), "a", "append /work/f x").unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    stored(&s, "append /work/f x");
+    s.crash();
+    s.restart();
+    assert!(session_files_open(&s).0 > 0, "the control: nothing is left in the file");
+    assert_eq!(fork(&mut s.client(), "a", "{\"session_id\":\"b\"}").0, 200);
+    let mut most = 0;
+    for i in 0..ROUNDS {
+        // Another page each time, which the copy still has as it was.
+        stored(&s, &format!("append /work/{i}/unread y"));
+        std::thread::sleep(Duration::from_millis(20));
+        most = most.max(session_files_open(&s).1);
+    }
+    assert_eq!(most, 1, "files without a name that were open at once, after {ROUNDS} checkpoints beside an idle copy");
+    for i in [0, ROUNDS - 1, ROUNDS + 4] {
+        let (_, got) = s.client().call("GET", &format!("/v1/sessions/b/files?path=/work/{i}/unread"), b"").unwrap();
+        assert!(got == [i as u8 + 1; 4000], "the copy has another page {i}");
+    }
+    assert_eq!(s.client().call("DELETE", "/v1/sessions/b", b"").unwrap().0, 200);
+    let t = Instant::now();
+    while session_files_open(&s).1 > 0 {
+        assert!(t.elapsed() < Duration::from_secs(20), "open without a name, and the copy is gone");
+        stored(&s, "append /work/f x");
+    }
+    s.crash();
+    s.restart();
+    for i in 0..ROUNDS + 5 {
+        let (_, got) = s.client().call("GET", &format!("/v1/sessions/a/files?path=/work/{i}/unread"), b"").unwrap();
+        assert!(got[..4000] == [i as u8 + 1; 4000] && got.len() == 4000 + (i < ROUNDS) as usize, "page {i} after a crash");
+    }
+}

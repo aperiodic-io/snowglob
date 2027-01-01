@@ -204,8 +204,12 @@ Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` 
 * **A restart loses the sharing of copies.** Every fork call is read back whole: its file is a template, and only a template file larger than
   `--image-in-memory-mib` keeps its pages on the disk. Since 31 December 2026 a session of the default store keeps its pages on the disk
   until they are looked at (`ImageFile::read_cold`); with the program above that was not measured again, so the figures are from before.
-  Such a session keeps its file open after the next checkpoint has replaced it, until each of those pages was read or is needed by nobody:
-  up to its size once more on the disk, which no share counts.
+  The next checkpoint takes those pages over into its file and closes the one before, all of them or none. None, where a copy has one
+  that is in no newer file (the original changed it since or was deleted, and it belongs to the copy point, which no session stores
+  again): then the old file stays open without a name until such pages were read or nobody needs them, and a later checkpoint takes the
+  rest. However many checkpoints follow, that is at most one such file for each session that was read back at the last start: one
+  descriptor, and its size on the disk, which counts on the key's share (`--key-stored-mib`), not on the session's own
+  (`--session-stored-mib`).
   Eight calls with one copy each: 1.9 GiB while running, 9.6 GiB and 16 s at the next start. With 350 to 400 copies Linux killed the server
   at every start that was tried: the data is intact, but can't be opened on that host, only on one with more memory. Until the repair: make
   copies with few calls (`count`) and delete what isn't needed.

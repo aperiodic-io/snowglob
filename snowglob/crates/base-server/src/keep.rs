@@ -229,8 +229,16 @@ impl Keep for Files {
         drop(ck);
         // Whether they are gone is for `finish_deletions` to see, on the thread for checkpoints, also if this takes too long.
         lock(&self.gone).iter_mut().filter(|g| g.sid == cell.sid).for_each(|g| g.ended = true);
-        if let Some(f) = file.filter(|_| self.wal.commit(lsn)) {
-            let _ = std::fs::remove_file(&f.path);
+        if let Some(f) = file {
+            if self.wal.commit(lsn) {
+                let _ = std::fs::remove_file(&f.path);
+            }
+            f.leave();
+            // Instead of what the session held, not beside it: this one may live on for a moment.
+            f.until_closed(|| {
+                cell.share.set(0);
+                cell.share.beside(f.len())
+            });
         }
     }
     unsafe fn fork_point(&self, t: &Template, _: &Cell, lsn: u64) -> bool {
@@ -520,7 +528,7 @@ impl Files {
             files::store_in_order(
                 || {
                     let mut f = ImageFile::create(&tmp)?;
-                    f.append(recs)?;
+                    f.store(recs)?;
                     Ok(f)
                 },
                 // Pages that were replaced since `lsn` have new numbers in it, and a state in the log may still name the old ones. So the
@@ -543,10 +551,22 @@ impl Files {
         match r {
             Ok(f) => {
                 (ck.gen, ck.spoilt) = (gen, false);
-                if let Some(old) = ck.file.replace(f) {
-                    let _ = std::fs::remove_file(old.path);
+                let old = ck.file.replace(f);
+                if let Some(old) = &old {
+                    let _ = std::fs::remove_file(&old.path);
+                    old.leave();
                 }
                 cell.ck_lsn.store(lsn, Relaxed);
+                // The new one is durable: pages that nobody looked at since a start are read from it now, or the old file would stay
+                // open, and on the disk without a name, until each of them was.
+                if let Some(f) = ck.file.as_mut() {
+                    f.take_over(cell.number);
+                }
+                // Except with a copy's page that the session has changed since, which is in no other file: then the old one keeps all its
+                // pages, so that it is the only one that stays, and counts on the key. Each checkpoint tries again.
+                if let Some(old) = &old {
+                    old.until_closed(|| cell.share.beside(old.len()));
+                }
                 Ok(())
             }
             // The file keeps its last good commit; the next checkpoint starts a new one. Never this one again: what a flush could not
@@ -1369,6 +1389,111 @@ mod tests {
         let (read, pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id).unwrap();
         assert!(!pages.0.is_empty(), "the control: there are pages");
         assert_eq!(lock(&read.core).s.vm.read_file("/f", 1 << 20).unwrap(), [[7u8; 4096], [8u8; 4096]].concat());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// What a checkpoint does to the pages that a session left in its file at the last start: one that fails leaves them where they are,
+    /// with the file; one that is stored takes them over, and the old file is closed. Pages that only a copy still has are in no other
+    /// file: it stays open for them, counted on the key, also when the session is deleted, until the copy gives them up.
+    #[test]
+    #[cfg(feature = "native")]
+    fn a_replaced_file_is_closed_or_counted() {
+        use crate::vm::{fake::Fake, Slot};
+        use snowglob_flake::Frame;
+        let dir = std::env::temp_dir().join(format!("snowglob-replaced-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let mut cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "replaced").map_err(|e| e.1).unwrap().0;
+        // Stored with its key, as a durable session of a server with a data directory is.
+        hub.cells.write().unwrap().clear();
+        Arc::get_mut(&mut cell).unwrap().share = Arc::new(hub.share_of("replaced", Some(&t), 0));
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: dir.clone(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        };
+        let place = |cell: &Cell, first: u8| {
+            let mut core = lock(&cell.core);
+            let data: Vec<u8> = (0..64).flat_map(|i| [if i == 0 { first } else { i + 1 }; 4096]).collect();
+            core.s.vm.place("/unread", &data).unwrap();
+            unsafe { files.mark(cell, &core, 0) };
+        };
+        let store = |cell: &Cell| {
+            let frozen = unsafe { lock(&cell.core).freeze() };
+            files.write_checkpoint(cell, &frozen, wal.end(), false)
+        };
+        place(&cell, 1);
+        store(&cell).unwrap();
+        let by_id = [(t.id, t.clone())].into_iter().collect();
+        let (read, pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id).unwrap();
+        drop(cell);
+        // Open files without a name, and with one.
+        let open = || {
+            let links = std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter_map(|f| std::fs::read_link(f.path()).ok());
+            let ours: Vec<PathBuf> = links.filter(|l| l.starts_with(&dir)).collect();
+            let gone = ours.iter().filter(|l| l.to_string_lossy().ends_with(" (deleted)")).count();
+            (gone, ours.len() - gone)
+        };
+        let byte = |f: &Frame| {
+            let mut b = [0; 4096];
+            assert!(f.peek(&mut b), "a page cannot be read");
+            b[0]
+        };
+        // What a copy shares with it: all pages as they are now.
+        let mut copy: Vec<Frame> = pages.0.into_values().collect();
+        copy.sort_by_key(&byte);
+        let right = |copy: &[Frame]| copy.iter().zip(1..).all(|(f, i)| byte(f) == i);
+        assert!(copy.len() == 64 && copy.iter().all(Frame::seems_cold) && right(&copy), "the control: pages on the disk");
+        assert_eq!(open(), (0, 1));
+        let key = hub.account("replaced").unwrap();
+        // Something new to store, and the planted fault: the disk refuses the file once.
+        unsafe { files.mark(&read, &lock(&read.core), 0) };
+        let tmp = dir.join(files::unfinished(read.sid));
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(store(&read).is_err(), "the control: the checkpoint failed");
+        std::fs::remove_dir(&tmp).unwrap();
+        assert!(open() == (0, 1) && session_file(&dir, read.sid, 1).exists() && right(&copy), "a checkpoint that failed");
+        unsafe { files.mark(&read, &lock(&read.core), 0) };
+        store(&read).unwrap();
+        assert_eq!(open(), (0, 1), "the replaced file is open");
+        assert!(copy.iter().all(Frame::seems_cold) && right(&copy), "the pages are in the new file");
+        // The session changes the first page; the copy has the one from before, which no newer file has.
+        let old = std::fs::metadata(session_file(&dir, read.sid, 2)).unwrap().len();
+        place(&read, 99);
+        store(&read).unwrap();
+        assert_eq!(open(), (1, 0), "a page of the copy is only in the old file: that one keeps all, and the new one none");
+        assert_eq!(key.used(), read.share.own() + old, "a file without a name that is still on the disk counts on the key");
+        assert!(right(&copy), "the copy's pages");
+        for more in 0..5 {
+            place(&read, 100 + more);
+            store(&read).unwrap();
+            assert_eq!((open(), key.used()), ((1, 0), read.share.own() + old), "another file stays for the same copy");
+        }
+        let first = copy.remove(0);
+        drop(first);
+        place(&read, 98);
+        store(&read).unwrap();
+        assert_eq!((open(), key.used()), ((0, 1), read.share.own()), "without that page the next checkpoint takes the others over");
+        // Deleted: the copy has the only references to its file.
+        let old = std::fs::metadata(session_file(&dir, read.sid, 9)).unwrap().len();
+        files.erase(&read);
+        assert_eq!((open(), key.used()), ((1, 0), old), "the file of a deleted session");
+        drop(read);
+        assert!(copy.iter().zip(2..).all(|(f, i)| byte(f) == i), "the copy's pages after the original is deleted");
+        assert_eq!(key.used(), old);
+        drop(copy);
+        assert_eq!((open(), key.used()), ((0, 0), 0));
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// The pages of a session read back at a start are its key's, as they were before the restart, also when they stay on the disk
