@@ -212,7 +212,7 @@ fn rules_of_another_user_stop_the_start_and_say_how_to_give_them_to_root() {
         let o = c.args(["--network-user", "54321", "--allow-no-landlock"]).output().unwrap();
         let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         assert_eq!(text.contains("outbound network by"), taken, "user {owner}: {text}");
-        let said = text.contains("rules.json: belongs to user 1000, not to root or to user 0") && text.contains("sudo chown root:");
+        let said = text.contains("rules.json: belongs to user 1000, not to root or to user 0") && text.contains("chmod go-w FILE && sudo chown root: FILE");
         assert_eq!(said, !taken, "user {owner}: {text}");
     }
     let _ = std::fs::remove_dir_all(&dir);
