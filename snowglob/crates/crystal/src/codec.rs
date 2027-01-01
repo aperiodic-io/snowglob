@@ -81,13 +81,14 @@ macro_rules! fields {
             fscs,
             fdts,
             nr_open,
-            ns_serial
+            ns_serial,
+            ep_serial
         )
     };
 }
 
 /// Raise the last number when a type below `Machine` is stored in another way; the machine's own fields count by themselves.
-const MAGIC: u64 = 0x6d6f_7465_002f | layout(NAMES) << 48;
+const MAGIC: u64 = 0x6d6f_7465_0030 | layout(NAMES) << 48;
 const NAMES: &str = {
     macro_rules! names { ($($f:ident),*) => { concat!($(stringify!($f), ","),*) }; }
     fields!(names)
@@ -981,6 +982,7 @@ mod tests {
                 unlinked: false,
                 refs: 1,
                 payer: 0,
+                gens: (0, 0),
             }
         }
         let made = |f: fn(&mut crate::state::PosixMsgQ)| {
@@ -1066,7 +1068,7 @@ mod tests {
             m.new_file(kind, 0, 0).unwrap()
         }
         fn epoll(m: &mut Machine, files: &[u32]) -> u32 {
-            let v = files.iter().map(|&file| EpItem { fd: 5, file, events: 1, data: 0, seen: (0, 0) }).collect();
+            let v = files.iter().map(|&file| EpItem { fd: 5, file, events: 1, data: 0, seen: (0, 0), salt: 0, base: 0 }).collect();
             let e = m.epolls.insert(v);
             open(m, FileKind::Epoll(e))
         }
@@ -1303,7 +1305,7 @@ mod tests {
     #[test]
     fn another_layout_is_refused() {
         assert_ne!(super::layout("tasks,procs,"), super::layout("tasks,cookie,procs,"));
-        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_002f);
-        assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ns_serial,"));
+        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_0030);
+        assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ep_serial,"));
     }
 }

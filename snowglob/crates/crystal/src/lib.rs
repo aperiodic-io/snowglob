@@ -249,6 +249,7 @@ impl Machine {
             fscs: Default::default(),
             fdts: Default::default(),
             ns_serial: 0,
+            ep_serial: 0,
             seed: cfg.seed,
             fork_salt: 0,
             generator: Default::default(),

@@ -499,6 +499,8 @@ impl K<'_> {
                 self.m.cur = pid;
                 #[cfg(feature = "native")]
                 self.m.clocks.renamed(tid, pid);
+                // SIGCONT may have queued it while it ran here. The leader's own place went when it was reaped above.
+                self.m.runq.iter_mut().filter(|q| **q == tid).for_each(|q| *q = pid);
                 self.proc_mut().threads = vec![pid];
                 // Whom it traces knows it by its new number, and so do the children it made.
                 self.m.trace_renumber(tid, pid);

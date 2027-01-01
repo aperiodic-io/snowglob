@@ -190,6 +190,8 @@ pub struct Machine {
     pub(crate) fdts: Weighed<FdTable>,
     /// Counts all namespaces and mounts ever made; 0: there was never any but the first.
     pub(crate) ns_serial: u32,
+    /// Counts the epoll items ever added or changed: each item's `salt`.
+    pub(crate) ep_serial: u64,
     pub(crate) hostname: Arc<[u8]>,
     pub(crate) mem_limit: usize,
     pub(crate) max_procs: usize,

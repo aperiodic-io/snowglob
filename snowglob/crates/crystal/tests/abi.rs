@@ -1519,6 +1519,44 @@ fn with_the_reason_of_a_wake_forgotten_it_is_noticed() {
     assert_eq!(run(false), (true, false), "without the fault");
     assert_eq!(run(true), (false, true), "with it");
 }
+
+/// Stopped and continued while its threads compute, call the kernel (`stopstorm`) or wait for each other, for time and for signals
+/// (`stopwake`), or one that is not the leader calls execve (`stopexec`): each stored machine is read back, and debug builds look at
+/// the run queue after every call.
+#[test]
+fn save_and_restore_during_quick_stops() {
+    let mut rnd = Rnd(seed());
+    for name in ["stopstorm", "stopwake", "stopexec"] {
+        let Some(bin) = build(name) else { return };
+        // The guests go on until /stop is there: here from the start, below once saved often enough, whatever the speed of the host.
+        let mut plain = machine(&bin);
+        put_file(plain.fs_mut(), "/stop", b"", 0o644);
+        let mut plain = Vm::new(plain);
+        assert_eq!(plain.exec(spawn(&["/t"])), 0, "{name}");
+        let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), vec![], 0);
+        m.spawn(spawn(&["/t"])).unwrap();
+        let begun = std::time::Instant::now();
+        while !m.processes().is_empty() {
+            assert!(begun.elapsed() < 2 * PATIENCE, "{name} hangs after {saved} saves");
+            let ns = if saved < 3000 { 20_000 + rnd.next() % 1_500_000 } else { 50_000_000 };
+            out.extend(run_for(&mut cpu, &mut m, ns));
+            if saved < 3000 {
+                let n = reload(&m);
+                assert!(image(&n) == image(&m), "{name}: re-encoding differs after {saved} saves");
+                m = n;
+                saved += 1;
+                if saved == 3000 {
+                    put_file(m.fs_mut(), "/stop", b"", 0o644);
+                }
+            }
+        }
+        out.extend(text(m.events()));
+        println!("{name}: saved {saved} times");
+        assert_eq!(saved, 3000, "{name}");
+        assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "{name}");
+    }
+}
+
 #[test]
 fn delta_encoding_and_forks() {
     let Some(bin) = build("procs") else { return };
@@ -2357,6 +2395,40 @@ fn issue168_chdir_survives_a_store() {
 #[test]
 fn epoll_nested() {
     against_linux("epoll_nested")
+}
+/// Issue #218: an outer set watching an inner one with EPOLLET is told of each new event on the inner set, as on Linux,
+/// for pipes, UNIX sockets and eventfd, also in a set restored from a stored machine.
+#[test]
+fn epoll_et_nested() {
+    against_linux("epoll_et_nested")
+}
+/// Issue #218: what is news to the outer set, as on Linux, also through one and two sets between: an event on an item of the
+/// inner set that its interest takes, not a read, nor another ready item in place of the first.
+#[test]
+fn epoll_et_nested_news() {
+    against_linux("epoll_et_nested_news")
+}
+/// Issue #218, in a machine stored and read back between the writes: the outer set still reports each new event.
+#[test]
+fn epoll_et_nested_restored() {
+    let Some(bin) = build("epoll_et_nested_stored") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let mut out = run_for(&mut cpu, &mut m, 10_000_000_000);
+    for _ in 0..3 {
+        m = reload(&m);
+        m.write_stdin(pid, b"x");
+        out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    }
+    // The same program on the host's Linux, with the three bytes at once.
+    let mut linux = Command::new(&bin).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut linux.stdin.take().unwrap(), b"xxx").unwrap();
+    let want = linux.wait_with_output().unwrap();
+    assert!(want.status.success());
+    let (want, got) = (String::from_utf8_lossy(&want.stdout), String::from_utf8_lossy(&out));
+    assert_eq!(want.lines().count(), 4, "{want}");
+    assert_eq!(got, want, "epoll_et_nested restored");
 }
 /// A guest builds K^4 ways through five sets. No call may walk them one by one, nor may reading the machine back: it would take
 /// the host's time and memory for minutes. In a process of its own, so that the peak of its memory is its own.
