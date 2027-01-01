@@ -465,7 +465,6 @@ fn the_host_is_checked() {
     // Setting a filter at all.
     let (code, text) = check(seccomp, 0, libc::EPERM, &[]);
     assert!(code == Some(1) && text.contains("snowglob cannot run here"), "{text}");
-    #[cfg(feature = "native")]
     {
         let dir = std::env::temp_dir().join(format!("snowglob-e2e-check-{}", std::process::id()));
         let port = format!("127.0.0.1:{}", free_port());
@@ -523,7 +522,6 @@ fn lines_of(text: &str) -> Vec<&str> {
 /// says "not tried" and no more.
 /// Not planted, since no call stands behind them: the processor's fsgsbase, and the clocks' file in /sys.
 #[test]
-#[cfg(feature = "native")]
 fn each_line_of_the_check_reports_its_own_failure_and_no_other() {
     use libc::*;
     let check = |nr, when: &[(u32, u32, u32)], err| {

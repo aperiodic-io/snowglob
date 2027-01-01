@@ -1,9 +1,6 @@
 //! The program of the confined processes, stub/: the one that runs, and builds only for tests. Needs gcc for amd64.
 fn main() {
     println!("cargo:rerun-if-changed=stub");
-    if std::env::var_os("CARGO_FEATURE_NATIVE").is_none() {
-        return;
-    }
     let out = std::env::var("OUT_DIR").unwrap();
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/stub";
     let build = |name: &str, flags: &str| {

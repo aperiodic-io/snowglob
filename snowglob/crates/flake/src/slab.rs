@@ -8,7 +8,6 @@ use std::thread::LocalKey;
 
 const CACHE_MAX: usize = 1024;
 
-#[cfg(feature = "native")]
 #[path = "bits.rs"]
 pub(crate) mod bits;
 
@@ -23,22 +22,17 @@ pub(crate) struct Slab {
     base: *mut u8,
     refs: *const AtomicU32,
     /// On whose number each cell is counted. Written by whoever takes it, with the lock of `bits` held.
-    #[cfg(feature = "native")]
     whose: *mut u16,
     cell: usize,
     cells: usize,
     first: usize,
-    #[cfg(feature = "native")]
     bits: Mutex<bits::Bits>,
     /// Cells can be mapped by confined processes.
-    #[cfg(feature = "native")]
     pub fd: i32,
     next: AtomicUsize,
     /// Cells in use that have no memory, as their contents are elsewhere.
-    #[cfg(feature = "native")]
     pub away: AtomicUsize,
     /// Called, with no lock of ours held, when much memory is free, until the next `trim` once.
-    #[cfg(feature = "native")]
     pub excess: std::sync::OnceLock<fn()>,
     free: Mutex<Vec<u32>>,
     /// Per-thread live counts, plus the total left behind by finished threads. A single thread's
@@ -135,32 +129,21 @@ impl Slab {
             for g in [raw, raw.add(guard + bytes)].into_iter().filter(|_| !cfg!(miri)) {
                 assert_eq!(libc::mprotect(g.cast(), guard, libc::PROT_NONE), 0, "cannot protect a guard page");
             }
-            #[cfg(not(feature = "native"))]
-            if huge && !cfg!(miri) {
-                // Only a hint: fails harmlessly on kernels without transparent huge pages.
-                libc::madvise(raw.add(guard).cast(), bytes, libc::MADV_HUGEPAGE);
-            }
         }
         // Shared memory instead, for those that something else is to map: here, frames.
-        #[cfg(feature = "native")]
         let fd = if huge && !cfg!(miri) { bits::back(unsafe { raw.add(guard) }, bytes) } else { -1 };
         Slab {
             // SAFETY: inside the mapping.
             base: unsafe { raw.add(guard) },
             refs: reserve(cells * 4).cast(),
-            #[cfg(feature = "native")]
             whose: reserve(cells * 2).cast(),
             cell,
             cells,
             first,
-            #[cfg(feature = "native")]
             bits: Mutex::default(),
-            #[cfg(feature = "native")]
             fd,
             next: AtomicUsize::new(first),
-            #[cfg(feature = "native")]
             away: Default::default(),
-            #[cfg(feature = "native")]
             excess: Default::default(),
             free: Mutex::default(),
             threads: Mutex::default(),
@@ -224,7 +207,6 @@ impl Slab {
     pub fn unique(&self, i: u32) -> bool {
         self.rc(i).load(Acquire) == 1
     }
-    #[cfg(feature = "native")]
     pub fn count(&self, i: u32) -> u32 {
         self.rc(i).load(Acquire)
     }
@@ -280,7 +262,6 @@ impl Slab {
     }
     /// `(live, ever touched)`.
     pub fn stats(&self) -> (usize, usize) {
-        #[cfg(feature = "native")]
         if self.fd >= 0 {
             let b = self.bits();
             return (b.in_use(), self.next.load(Relaxed) - self.first);

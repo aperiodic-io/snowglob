@@ -484,7 +484,6 @@ mod engine {
 }
 
 /// How far a limit can be raised by us, and the one for address space as it is.
-#[cfg(feature = "native")]
 fn limit(r: i32) -> u64 {
     let mut l = rlimit { rlim_cur: 0, rlim_max: 0 };
     // SAFETY: fills a local structure.
@@ -495,11 +494,6 @@ fn limit(r: i32) -> u64 {
         l.rlim_max
     }
 }
-#[cfg(not(feature = "native"))]
-fn limits() -> Vec<Finding> {
-    vec![]
-}
-#[cfg(feature = "native")]
 fn limits() -> Vec<Finding> {
     #[allow(unused_mut)]
     let mut v = vec![];

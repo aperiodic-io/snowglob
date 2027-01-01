@@ -1,5 +1,4 @@
 //! At the memory limit no more pages of images are read from the disk. Whoever wants one is told so, and sees nothing; the page is still there once there is room. In a file of its own, as the limit holds for the whole process.
-#![cfg(feature = "native")]
 use snowglob_flake::{cold, Frame, PAGE_SIZE};
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::Arc;

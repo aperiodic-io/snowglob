@@ -233,7 +233,7 @@ def run(root, name):
         abi = "".join(f"pub const {m[1]}: u64 = {m[2]};\n" for m in re.finditer(r"^#define (\w+) (\d\S*)$", (root / "crates/dome/stub/abi.h").read_text(), re.M))
         (Path(d) / "abi.rs").write_text("use vstd::prelude::*;\nverus! {\n" + abi + "}\n")
         env = os.environ | {"OUT_DIR": d, "VERUS_Z3_PATH": str(SRC / "z3")}
-        cmd = [SRC / "target-verus/release/verus", "--edition", "2021", "--extern", f"libc={VERUS}/liblibc.rlib", "--cfg", 'feature="native"', "root.rs"]
+        cmd = [SRC / "target-verus/release/verus", "--edition", "2021", "--extern", f"libc={VERUS}/liblibc.rlib", "root.rs"]
         r = subprocess.run(cmd, cwd=root / "verify" / name, env=env, capture_output=True, text=True)
     # Verus counts the numbers of abi.h as functions, where the file takes them in: a new one there is no news here.
     out = r.stdout + r.stderr

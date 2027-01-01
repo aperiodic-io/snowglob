@@ -7,9 +7,6 @@ publish.workspace = true
 description = "Everything that confines a process of snowglob: system call filters, Landlock, the rights given up, and the confined processes' program"
 
 [features]
-default = ["native"]
-# Always on, as in the server: guest threads may read pages of large images from files open already (`sandbox::COLD`).
-native = []
 # For tests only: the switches of `snowglob_flake::switch` that take a wall away, for controls. Never in a program that is given to anybody.
 hostile = ["snowglob-flake/hostile"]
 

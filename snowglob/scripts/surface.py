@@ -7,7 +7,7 @@ usage: surface.py [--plant]
 * crates/crystal forbids unsafe code, has no build script, depends on two crates and no others (DEPENDS), and is built from those in BUILT;
 * no macro that another crate exports to it has `unsafe` in it: the compiler takes that for the other crate's and lets it pass. In all crates
   that it depends on, however far away, and no such crate runs code in the compiler that could write one (EXPAND: those we looked at);
-* nor is any in snowglob-crystal when the compiler has replaced all macros by what they write (`expanded`, with the features `native` and `hostile`; code
+* nor is any in snowglob-crystal when the compiler has replaced all macros by what they write (`expanded`, without features and with `hostile`; code
   under another `cfg` is seen by the rule above only);
 * of the standard library it uses what STD and ITEMS list, by the paths that the compiler has resolved (`resolved`, with the same features): no file,
   process, thread or socket of the host, whatever name it was imported under, called or only pointed at;
@@ -291,15 +291,20 @@ def reach(name, text, refused):
     return bad
 
 
+def feature_args(feature):
+    """The arguments of cargo for a build with `feature`, or with none for ""."""
+    return f" --features {feature}" if feature else ""
+
+
 def expanded(root, target, features, refused):
     """The same of snowglob-crystal as the compiler has it when all macros are gone, wherever they came from and however they were exported."""
     bad = []
     env = {**os.environ, "RUSTC_BOOTSTRAP": "1", "CARGO_TARGET_DIR": target}
     for feature in features:
-        cmd = f"cargo rustc -q --offline --locked -p snowglob-crystal --lib --no-default-features --features {feature} -- -Zunpretty=expanded --cap-lints allow"
+        cmd = f"cargo rustc -q --offline --locked -p snowglob-crystal --lib{feature_args(feature)} -- -Zunpretty=expanded --cap-lints allow"
         text = subprocess.run(cmd.split(), cwd=root, env=env, check=True, stdout=subprocess.PIPE).stdout.decode()
         text = DERIVED.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), bare(text))
-        name = f"snowglob-crystal, expanded, {feature}"
+        name = f"snowglob-crystal, expanded, {feature or 'default'}"
         if len(re.findall(r"\bfn\b", text)) < 1000:
             bad.append(f"{name}: hardly any code: the check is broken")
         for m in re.finditer(r"\b(?:unsafe|no_mangle|export_name|link_section|global_asm)\b", text):
@@ -314,11 +319,11 @@ def resolved(root, target, features):
     bad = []
     env = {**os.environ, "RUSTC_BOOTSTRAP": "1", "CARGO_TARGET_DIR": target}
     for feature in features:
-        cmd = (f"cargo rustc -q --offline --locked -p snowglob-crystal --lib --no-default-features --features {feature} -- "
+        cmd = (f"cargo rustc -q --offline --locked -p snowglob-crystal --lib{feature_args(feature)} -- "
                "-Zunpretty=mir -Ztrim-diagnostic-paths=no -Zmir-opt-level=0 --cap-lints allow")
         text = subprocess.run(cmd.split(), cwd=root, env=env, check=True, stdout=subprocess.PIPE).stdout.decode()
         text = re.sub(r''''(?:\\.|[^'\\])'|"(?:\\.|[^"\\\n])*"''', '""', text)
-        name, last, seen = f"snowglob-crystal, resolved, {feature}", "?", {}
+        name, last, seen = f"snowglob-crystal, resolved, {feature or 'default'}", "?", {}
         for m in re.finditer(r"^(?:fn|const|static(?: mut)?) ([^\n]*?)(?:\(|: |\s*=)|(?<![\w:])(?:std|core|alloc)::(\w+)(?:::(\w+))?", text, re.M):
             if m[1]:
                 last = m[1]
@@ -480,7 +485,7 @@ def listed(root):
     return got, bad
 
 
-def check(root, target, features=("native", "hostile")):
+def check(root, target, features=("", "hostile")):
     """One finding after the other, the quick rules first."""
     try:
         refused = quiet(root, target)
@@ -575,7 +580,7 @@ def plant():
         for n in re.findall(r'"([\w/-]+)"', re.search(r"members\s*=\s*\[(.*?)\]", open(f"{ROOT}/Cargo.toml").read(), re.S)[1]):
             if not os.path.exists(f"{copy}/{n}"):
                 shutil.copytree(f"{ROOT}/{n}", f"{copy}/{n}", ignore=keep)
-        run = lambda: check(copy, f"{t}/target", ("native",))
+        run = lambda: check(copy, f"{t}/target", ("",))
         if left := list(run()):
             print("error: the copy without a fault:", *left[:5], sep="\n  ")
             return 1

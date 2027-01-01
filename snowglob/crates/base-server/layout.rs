@@ -120,7 +120,6 @@ fn fields<'a>(all: &'a [String], name: &str) -> BTreeMap<&'a str, &'a str> {
                 }
                 f = f.strip_prefix("pub(crate)").or(f.strip_prefix("pub ")).unwrap_or(f);
                 if let Some((n, t)) = f.split_once(':') {
-                    // With and without the feature `native` a field may have two types.
                     out.entry(n).and_modify(|_| panic!("{name}.{n} twice")).or_insert(t);
                 }
             }
@@ -261,6 +260,9 @@ const SAME: &[(u64, u64)] = &[
     (0x5ece_7fe5_86d8_f5cb, 0xb008_aa86_7d3b_c1d1),
     // The rename for the publication: the crates' names stand in what is hashed.
     (0xd47a_906a_abff_9b2b, 0xb008_aa86_7d3b_c1d1),
+    // 1 January 2027: the switch `native` went. A second list of `SigAction`, for builds without it, and the switch on a line of
+    // `Mm::enc` were hashed; neither was ever in a program, so the bytes are the same.
+    (0xb2fb_91a6_cd9c_89eb, 0x676d_7314_6119_6bc8),
 ];
 /// The name of a layout.
 #[allow(dead_code)]

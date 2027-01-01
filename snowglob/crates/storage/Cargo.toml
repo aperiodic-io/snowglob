@@ -12,10 +12,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 [features]
 # Record what is written by `tree`, to cut the power at every point of it. For tests only.
 tape = []
-# Pages of a large image read from its file when they are used (image::disk), as the server has it.
-native = ["snowglob-flake/native"]
 # For tests only: the switches of `snowglob_flake::switch`, such as PK_PAGENOSUM=1.
-hostile = ["native", "snowglob-flake/hostile"]
+hostile = ["snowglob-flake/hostile"]
 # The model of a disk that loses power, with the recorder of calls tests/fail/disk.c: for tests and arch/storage/search.
 model = []
 # A log in memory, for the tests of those who use one.

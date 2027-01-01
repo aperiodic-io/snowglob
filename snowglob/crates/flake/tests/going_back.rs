@@ -1,6 +1,5 @@
 //! What is on its way back to the host is not in use. Counted as such, some 16 MiB for a moment, it could push a server that is near its
 //! limit over it, and a machine that wants a page of its image just then would be lost. In a file of its own: it counts the whole process' frames.
-#![cfg(feature = "native")]
 use snowglob_flake::{held, resident, trim_all, Frame};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 

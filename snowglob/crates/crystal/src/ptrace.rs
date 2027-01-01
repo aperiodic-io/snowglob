@@ -12,9 +12,6 @@ use crate::{codec, Pid};
 use snowglob_flurry::RET;
 use snowglob_fs::{cap, Errno};
 
-/// Only amd64 programs may trace. The state is there for both engines, so that a machine's bytes have one form.
-const NATIVE: bool = cfg!(feature = "native");
-
 const PTRACE_TRACEME: u64 = 0;
 const PTRACE_PEEKTEXT: u64 = 1;
 const PTRACE_PEEKDATA: u64 = 2;
@@ -448,9 +445,6 @@ impl K<'_> {
     }
     /// Read another process's memory. Asks for the right each time; writes only into the caller's own.
     pub fn sys_process_vm_readv(&mut self, a: [u64; 6]) -> Res {
-        if !NATIVE {
-            return Err(Errno::ENOSYS);
-        }
         let [pid, lv, ln, rv, rn, flags] = a;
         if flags != 0 {
             return Err(Errno::EINVAL);
@@ -486,9 +480,6 @@ impl K<'_> {
         self.copied((at - done) as u64, len as u64)
     }
     pub fn sys_ptrace(&mut self, op: u64, tid: u64, addr: u64, data: u64) -> Res {
-        if !NATIVE {
-            return Err(Errno::EPERM);
-        }
         let me = self.m.cur;
         if op == PTRACE_TRACEME {
             return self.trace_me();

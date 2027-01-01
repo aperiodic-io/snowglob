@@ -152,8 +152,7 @@ fn the_start_says_what_runs_and_how_the_template_ended() {
     std::fs::write(dir.join("initial-keys"), "old\n").unwrap();
     std::fs::set_permissions(dir.join("initial-keys"), std::fs::Permissions::from_mode(0o644)).unwrap();
     let mut s = Server::start(&dir, "127.0.0.1:0");
-    let arch = if cfg!(feature = "native") { ["native", "amd64"] } else { ["engine", "riscv64"] };
-    s.says(&arch, 10);
+    s.says(&["native", "amd64"], 10);
     // It goes on, since other templates may work. But whoever waits for this one has to hear of it.
     let l = s.says(&["template default", "failed"], 10);
     assert!(l.contains("127.0.0.1:1"), "{l}");

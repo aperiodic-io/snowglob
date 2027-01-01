@@ -51,7 +51,7 @@ def build(rev):
         sh("git", "-C", wt, "checkout", "-q", "--force", "--detach", commit)
         tree = wt / "snowglob"
     env = {**os.environ, "CARGO_TARGET_DIR": str(target)}
-    for p in (["-p", "pk", "--features", "native"], ["-p", "snowglob-base-server", "--no-default-features", "--features", "native", "--bins"]):
+    for p in (["-p", "pk"], ["-p", "snowglob-base-server", "--bins"]):
         if subprocess.run(["cargo", "build", "--locked", "--release", "-q", *p], cwd=tree, env=env).returncode:
             sys.exit(f"cannot build {side}")
     out.mkdir(parents=True, exist_ok=True)
