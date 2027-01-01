@@ -1,4 +1,4 @@
-"""Run code that nobody has read, each piece on a fresh machine, with limits on time, output and memory.
+"""Run snippets of code, such as what a model wrote for you, each on a fresh machine, with limits on time, output and memory.
 
 The machine is the boundary. The limits below keep one snippet from wasting what others need: time per
 command, output per command, and memory, which the server sets for every machine (`snowglob serve --memory-mib`).
