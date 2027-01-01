@@ -733,10 +733,32 @@ fn who_is_on_the_disk_is_not_ended_for_others() {
 #[test]
 #[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
 fn a_large_state_is_refused_and_the_other_session_survives() {
-    let Some(dir) = data("record-limit") else { return };
+    large_state("record-limit", false);
+}
+/// The control of the test above: without the check (PK_NORECORDLIMIT=1), as release builds were before, the large state is
+/// acknowledged and the next start refuses the log.
+#[test]
+#[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA=DIR: check.sh, step controls"]
+fn a_large_state_without_the_check_is_noticed() {
+    if !switches() {
+        return;
+    }
+    let e = std::panic::catch_unwind(|| large_state("record-limit-control", true)).expect_err("the control: nothing was lost");
+    let e = e.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(e.contains("the next start failed"), "{e}");
+}
+fn large_state(name: &str, unchecked: bool) {
+    let Some(dir) = data(name) else { return };
     let (key, port) = (key(&dir), port());
     let args =
         ["--memory-mib", "2048", "--memory-reserve-mib", "0", "--pause-mib", "0", "--session-stored-mib", "0", "--key-stored-mib", "0"];
+    let serve_with = |dir: &PathBuf, port: u16, key: &str, args: &[&str]| {
+        let mut c = Command::new(SNOWGLOB);
+        if unchecked {
+            c.env("PK_NORECORDLIMIT", "1");
+        }
+        serve_by(c, dir, port, key, args)
+    };
     let mut s = serve_with(&dir, port, &key, &args);
     s.sh("other", "echo before > /work/f");
     let code = r#"
@@ -796,7 +818,6 @@ print(sys.filled)
     assert!(large.to_string().contains("record") && large.to_string().contains("256 MiB"), "unclear refusal: {large}");
     assert_eq!(s.sh("other", "cat /work/f"), "before\nafter\n");
 }
-
 /// The everyday case of a server for jobs and agents: each machine has its own `node_modules`. What describes the files must not fill a
 /// part of the store that is made for less, and one appended line must not write all of it again.
 #[test]
