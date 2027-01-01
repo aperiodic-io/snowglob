@@ -204,6 +204,45 @@ fn a_refused_scope_policy_stops_multi_start() {
     assert!(!text.contains("listening on"), "a refused scope policy started: {text}");
 }
 
+/// A descriptor inherited across the start is shut before the walls go up, as far as the list of descriptors says. A list that could
+/// not be read to its end says nothing: the start stops, and nothing listens with a file of the operator's open for writing.
+#[test]
+fn an_unread_descriptor_list_stops_the_start() {
+    use std::os::unix::process::CommandExt;
+    let dir = std::env::temp_dir().join(format!("snowglob-e2e-fd-list-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = dir.join("data").to_str().unwrap().to_string();
+    let stray = std::ffi::CString::new(dir.join("stray").to_str().unwrap()).unwrap();
+    let args = ["serve", "--multi", "--listen", "127.0.0.1:0", "--data", &data];
+    let mut c = snowglob_cmd(false, libc::SYS_getdents64, 0, libc::EPERM, &args);
+    // SAFETY: plain calls between fork and exec; `stray` lives until the child has started.
+    unsafe {
+        c.pre_exec(move || {
+            let fd = libc::open(stray.as_ptr(), libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT, 0o600);
+            if fd < 0 || libc::dup2(fd, 9) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(fd);
+            Ok(())
+        });
+    }
+    c.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut child = c.spawn().unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: the group of the child, which it leads.
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+    let o = child.wait_with_output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!text.contains("listening on"), "it listens with an inherited descriptor it could not list: {text}");
+    assert_eq!(o.status.code(), Some(2), "{text}");
+    assert!(!text.contains("panicked"), "{text}");
+}
+
 /// The operator hears at the start how far Landlock guards the files: the host's version decides what it sees (emptying a file from 3 on,
 /// ports from 4, signals and sockets of others from 6), and a server without any says so in other words.
 /// The control is a host whose Landlock is hidden: there the version may not be named, or the line would be said whatever was reached.

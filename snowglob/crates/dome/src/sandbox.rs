@@ -293,10 +293,13 @@ pub fn route_thread() -> Strict {
 fn alone() -> io::Result<()> {
     let t = std::time::Instant::now();
     loop {
+        // A list read only in part would say "alone" of threads it never saw.
         let names: Vec<String> = std::fs::read_dir("/proc/self/task")
-            .map_err(|e| io::Error::other(format!("/proc is needed to see that no thread stays unconfined: {e}")))?
-            .flatten()
-            .map(|t| std::fs::read_to_string(t.path().join("comm")).unwrap_or_default().trim().to_string())
+            .and_then(|d| d.map(|t| t.map(|t| t.path())).collect::<io::Result<Vec<_>>>())
+            .map_err(|e| io::Error::new(e.kind(), format!("/proc is needed to see that no thread stays unconfined: {e}")))?
+            .into_iter()
+            // A thread that ended after the list has no name any more.
+            .map(|t| std::fs::read_to_string(t.join("comm")).unwrap_or_default().trim().to_string())
             .collect();
         if names.len() <= 1 {
             return Ok(());
@@ -405,8 +408,7 @@ pub fn shut_strays(keep: &[&Path], started: &Started) -> io::Result<Strays> {
         .unwrap_or(0);
     let mut out = Strays::default();
     // The directory handle we read must not be closed under us, so gather first, act after.
-    let dir = std::fs::read_dir("/proc/self/fd")?;
-    let mut fds: Vec<i32> = dir.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.parse().ok())).collect();
+    let mut fds = own_descriptors()?;
     fds.sort_unstable();
     for fd in fds {
         if (3..3 + listen).contains(&fd) {
@@ -456,6 +458,17 @@ pub fn shut_strays(keep: &[&Path], started: &Started) -> io::Result<Strays> {
     }
     Ok(out)
 }
+/// The numbers in /proc/self/fd, the directory's own among them. An error of any read is an error: a list read in part would leave
+/// what it didn't see open behind the walls.
+fn own_descriptors() -> io::Result<Vec<i32>> {
+    let mut fds = vec![];
+    for e in std::fs::read_dir("/proc/self/fd")? {
+        if let Some(fd) = e?.file_name().to_str().and_then(|n| n.parse().ok()) {
+            fds.push(fd);
+        }
+    }
+    Ok(fds)
+}
 /// The regular files that a process had open at one moment: each by its number and by the file it was then, so that a number that
 /// was closed and taken again by another file doesn't count.
 #[derive(Debug, Default)]
@@ -464,7 +477,7 @@ impl Started {
     /// What is open now.
     pub fn now() -> io::Result<Started> {
         let mut out = vec![];
-        for fd in std::fs::read_dir("/proc/self/fd")?.flatten().filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok()) {
+        for fd in own_descriptors()? {
             // SAFETY: fstat of a number into a buffer of ours; one that is gone (the directory just read) fails.
             let mut st: libc::stat = unsafe { std::mem::zeroed() };
             if unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_mode & S_IFMT == S_IFREG {
@@ -1753,6 +1766,35 @@ mod tests {
             0,
             "the readable control"
         );
+    }
+
+    /// A list of descriptors or threads that could not be read to its end is no list: what was not seen would stay open, or
+    /// unconfined. Planted: `getdents64` refused, which `read_dir` meets at its first entry, after the directory opened.
+    #[test]
+    fn unread_descriptor_and_thread_lists_stop_the_start() {
+        if !alone_here("unread_descriptor_and_thread_lists_stop_the_start") {
+            return;
+        }
+        let code = |r: io::Result<()>| r.is_err() as i32;
+        let tries: [(&str, fn() -> io::Result<()>); 3] = [
+            ("Started::now", || Started::now().map(drop)),
+            ("shut_strays", || shut_strays(&[], &Started::default()).map(drop)),
+            ("alone", alone),
+        ];
+        let mut wrong = vec![];
+        for (name, f) in tries {
+            let refused = child(|| {
+                fault_every(SYS_getdents64, EPERM);
+                code(f())
+            });
+            if refused != -1 {
+                wrong.push(format!("{name} took an unread list for a whole one"));
+            }
+            if child(|| code(f())) != 0 {
+                wrong.push(format!("{name} failed where the list could be read (the control)"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[test]
