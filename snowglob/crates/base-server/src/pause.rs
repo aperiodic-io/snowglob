@@ -34,6 +34,20 @@ const FEW: u64 = 16 << 10;
 const SLOW: Duration = Duration::from_millis(100);
 /// So long what others did to us may last before somebody is ended for it.
 const OTHERS: Duration = Duration::from_secs(60);
+/// So long one that stood still for memory waits for one that keeps working, and so long one that came back may go on, before the two
+/// change places: one large session that never stands still would else keep the others of its key on the disk until its time limit.
+/// Each change writes what the one that goes has in memory to the disk, so not more often than this.
+pub const TURN_MS: u64 = 5_000;
+
+/// Milliseconds on a clock that only goes forward, since the first time somebody asked. For `Seen::since`.
+pub fn now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+/// Whether a machine with this order stands still: held, or waiting for memory.
+pub fn stands(o: u8) -> bool {
+    matches!(o, HOLD | WAIT)
+}
 
 #[derive(Default)]
 pub struct Pause {
@@ -71,8 +85,10 @@ pub struct Seen {
     pub stays: bool,
     /// A copy of it is being stored. Until that is over nothing of it can go.
     pub copied: bool,
-    /// When it was last woken from `WAIT`, for a fair order among those that wait. 0: never.
-    pub woken: u64,
+    /// It stands still and there is something to do.
+    pub wanted: bool,
+    /// Since when (`now_ms`) it goes on, or stands still with something to do: when it last changed between the two, or began to want.
+    pub since: u64,
 }
 /// One that does nothing, the one unused for longest first.
 pub fn idle(all: &[Seen]) -> Option<usize> {
@@ -108,13 +124,23 @@ pub fn last(all: &[Seen]) -> Option<usize> {
     let waits = || here().filter(|(_, s)| s.waits);
     waits().filter(|(_, s)| s.kib >= FEW).max_by_key(|(_, s)| s.born).or_else(|| waits().max_by_key(|(_, s)| s.kib)).map(|v| v.0)
 }
-/// Those that wait for memory, in the order they may go on: the one woken least recently first, then the oldest.
-/// A session that was woken and took memory again goes to the back, so that one large session does not starve the
-/// others of its key: under the old rule, the oldest, others waited as long as its command may run.
-pub fn wait_order(all: &[Seen]) -> Vec<usize> {
-    let mut waits: Vec<usize> = (0..all.len()).filter(|&i| all[i].waits).collect();
-    waits.sort_unstable_by_key(|&i| (all[i].woken, all[i].born));
-    waits
+/// Of those that are held and have something to do, the one that may come back first: the one that stood still longest. Not the oldest,
+/// or the one that was sent away to give another a turn would come back at once.
+/// `ok` passes over some for the moment.
+pub fn next(all: &[Seen], ok: impl Fn(usize) -> bool) -> Option<usize> {
+    let v = all.iter().enumerate().filter(|&(i, s)| s.held && s.wanted && ok(i));
+    v.min_by_key(|(_, s)| (s.since, s.born)).map(|v| v.0)
+}
+/// A turn: (who gets it, who goes to the disk for it). The one that stood still longest, held with something to do, for `TURN_MS` at
+/// least, and the one that has gone on longest since it last stood still, also for `TURN_MS` at least, that works and has much in memory
+/// that can go. None while one of them is not that far. So two that both never end change places once in a turn, and each goes on half
+/// of the time; one that only needs a moment goes on, is done, and the other comes back.
+pub fn turn(all: &[Seen], now: u64) -> Option<(usize, usize)> {
+    let long = |s: &Seen| now.saturating_sub(s.since) >= TURN_MS;
+    let starved = next(all, |_| true).filter(|&i| long(&all[i]))?;
+    let gives = |s: &Seen| s.busy && !s.held && !s.waits && !s.stays && !s.copied && s.kib >= FEW && long(s);
+    let goes = all.iter().enumerate().filter(|&(i, s)| i != starved && gives(s));
+    goes.min_by_key(|(_, s)| (s.since, s.born)).map(|(i, _)| (starved, i))
 }
 
 /// How many sessions of a template are remembered.
@@ -215,6 +241,8 @@ fn seen(hub: &Hub) -> (Vec<Arc<Machine>>, Vec<Seen>) {
 pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
     // SNOWGLOB_NO_PAUSE=1, the control: machines are ended at once.
     let dir = hub.cfg.data.clone().filter(|_| snowglob_flake::switch("SNOWGLOB_NO_PAUSE").is_err());
+    // The control of the turns: without them one that never stands still keeps the others on the disk.
+    let no_turn = snowglob_flake::switch("PK_NOTURN").is_ok();
     let p = &hub.pause;
     // After a disk that took nothing: not before.
     let again = Cell::new(Instant::now());
@@ -245,6 +273,17 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
         (Some(i), Some(d)) if Instant::now() >= again.get() => away(&cells[i], d),
         _ => p.nap(Duration::from_millis(10)),
     };
+    // One that stood still for a turn gets it, if it doesn't fit as it is: the one that went on longest goes to the disk.
+    let give_turn = |cells: &[Arc<Machine>], all: &[Seen], level: &crate::room::Level| -> bool {
+        let Some(((i, j), d)) = turn(all, now_ms()).zip(dir.as_ref()).filter(|_| !no_turn && Instant::now() >= again.get()) else {
+            return false;
+        };
+        if level.fits(cells[i].away_kib.load(Relaxed), false) {
+            return false;
+        }
+        away(&cells[j], d);
+        true
+    };
     let mut looked = None::<Instant>;
     while !quit.load(Relaxed) {
         if looked.is_none_or(|t| t.elapsed() > Duration::from_millis(200)) {
@@ -257,9 +296,9 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
         p.lined.store(cells.iter().filter(|c| c.lined()).count(), Relaxed);
         let mut none = level.none();
         if !none {
-            // Who was going on already comes first: the one woken least recently before the others, then the oldest.
-            // One at a time: it may take all there is.
-            let waits: Vec<usize> = wait_order(&all).into_iter().filter(|&i| !slow(&cells[i])).collect();
+            // Who was going on already comes first, the oldest before the others. One at a time: it may take all there is.
+            let mut waits: Vec<usize> = (0..all.len()).filter(|&i| all[i].waits && !slow(&cells[i])).collect();
+            waits.sort_unstable_by_key(|&i| all[i].born);
             if let Some(&i) = waits.iter().find(|&&i| hub.blamed(cells[i].number).is_none()) {
                 stuck = None;
                 fetch(hub, &cells[i], GO);
@@ -305,6 +344,9 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
                 away(&cells[i], d);
                 continue;
             }
+            if give_turn(&cells, &all, &level) {
+                continue;
+            }
             // Nobody can make room but by ending. One at a time, and only if somebody needs it. A disk may have room again soon, and others on
             // the host may give back what they took.
             let Some(i) = last(&all) else {
@@ -344,8 +386,8 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
             p.nap(Duration::from_millis(5));
             continue;
         }
-        // The oldest that has something to do.
-        let next = held.into_iter().filter(|&i| cells[i].wanted()).filter(|i| !slow(i)).min_by_key(|&i| all[i].born);
+        // The one that stood still longest and has something to do.
+        let next = next(&all, |i| !slow(&i));
         let alone = !all.iter().any(Seen::counts);
         match next {
             Some(i)
@@ -367,7 +409,9 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
                 continue;
             }
             _ => {
-                make(&cells, &all);
+                if !give_turn(&cells, &all, &level) {
+                    make(&cells, &all);
+                }
                 continue;
             }
         }
@@ -478,7 +522,7 @@ fn disk_room(hub: &Hub, dir: &Path) -> std::io::Result<u64> {
 mod tests {
     use super::*;
     fn m(born: u64, kib: u64, busy: bool, held: bool) -> Seen {
-        Seen { born: (born, 0), used: born, kib, busy, held, waits: false, stays: false, copied: false, woken: 0 }
+        Seen { born: (born, 0), used: born, kib, busy, held, waits: false, stays: false, copied: false, wanted: false, since: 0 }
     }
     const BIG: u64 = 1 << 20;
     #[test]
@@ -516,24 +560,38 @@ mod tests {
         assert_eq!(last(&[m(3, BIG, false, true)]), None);
         assert_eq!(last(&[]), None);
     }
-    /// Those that wait go on in the order they were woken last, not in the order they were born: one that was woken
-    /// and took memory again goes to the back, and a young one is not starved by an old one that never ends.
+    /// One that stood still for memory for a turn gets it from the one that went on longest, if that went on for a turn too; one that
+    /// came back a moment ago, or one that can give nothing, is left alone. The held ones come back in the order they stood still.
     #[test]
-    fn those_that_wait_take_turns() {
-        let w = |born, woken| Seen { waits: true, woken, ..m(born, BIG, true, false) };
-        // Never woken goes first, however young; among those, the oldest.
-        assert_eq!(wait_order(&[w(1, 0), w(2, 0), w(3, 0)]), vec![0, 1, 2]);
-        // One that was woken longest ago goes before one woken just now, though it is younger.
-        assert_eq!(wait_order(&[w(1, 100), w(2, 50), w(3, 0)]), vec![2, 1, 0]);
-        // The old rule, born alone, would always take the first: the young one would starve.
-        let all = [w(1, 100), w(2, 50), w(3, 0)];
-        let mut born_only: Vec<usize> = (0..3).collect();
-        born_only.sort_unstable_by_key(|&i| all[i].born);
-        assert_eq!(born_only, vec![0, 1, 2], "the control: by birth alone, the oldest always wins");
-        assert_eq!(wait_order(&all), vec![2, 1, 0], "by last woken, the never-woken young one goes first");
-        // One that is not waiting is not in the list.
-        assert_eq!(wait_order(&[w(1, 0), m(2, BIG, true, false), w(3, 0)]), vec![0, 2]);
-        assert_eq!(wait_order(&[]), Vec::<usize>::new());
-        assert_eq!(wait_order(&[m(1, BIG, true, false)]), Vec::<usize>::new());
+    fn one_that_stood_still_for_a_turn_gets_it() {
+        const T: u64 = TURN_MS;
+        let runs = |born, since| Seen { since, ..m(born, BIG, true, false) };
+        let held = |born, since| Seen { wanted: true, since, ..m(born, 9, true, true) };
+        // The large one works since 0, the neighbour stood still since 1000.
+        let all = [runs(1, 0), held(2, 1000)];
+        assert_eq!(turn(&all, 1000 + T - 1), None, "not before it stood still for a turn");
+        assert_eq!(turn(&all, 1000 + T), Some((1, 0)));
+        // The one that came back a moment ago goes on for its turn.
+        assert_eq!(turn(&[runs(1, 1000), held(2, 0)], 1000 + T - 1), None);
+        // Of two that work, the one that went on longest goes; a small one, one that waits, is held, is stored or was just tried stays.
+        let all = [runs(1, 500), runs(2, 100), held(3, 0)];
+        assert_eq!(turn(&all, 2 * T), Some((2, 1)));
+        for other in [
+            Seen { kib: 9, ..runs(2, 100) },
+            Seen { waits: true, ..runs(2, 100) },
+            Seen { copied: true, ..runs(2, 100) },
+            Seen { stays: true, ..runs(2, 100) },
+            Seen { busy: false, ..runs(2, 100) },
+        ] {
+            assert_eq!(turn(&[other.clone(), held(3, 0)], 2 * T), None, "{other:?}");
+        }
+        // Nobody held with something to do: no turn.
+        assert_eq!(turn(&[runs(1, 0), Seen { wanted: false, ..held(2, 0) }], 2 * T), None);
+        assert_eq!(turn(&[], 2 * T), None);
+        // Held ones come back in the order they stood still, not by age: else the one sent away for a turn would come back at once.
+        let all = [held(1, 900), held(2, 100), Seen { wanted: false, ..held(3, 0) }];
+        assert_eq!(next(&all, |_| true), Some(1));
+        assert_eq!(next(&all, |i| i != 1), Some(0));
+        assert_eq!(next(&[held(1, 100), held(2, 100)], |_| true), Some(0), "the same moment: the oldest");
     }
 }

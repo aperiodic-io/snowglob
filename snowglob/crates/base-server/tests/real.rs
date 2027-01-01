@@ -1724,17 +1724,40 @@ fn one_that_cannot_come_back_holds_up_nobody() {
     });
 }
 
-/// One large session that never ends must not starve the others of its key. Under `--tenant-mib`, those that wait
-/// for memory take turns: the one woken least recently goes on, not the oldest. Before, the oldest went on always,
-/// and the others waited as long as its command may run (issue #177): measured with `--tenant-mib 700`, one session
-/// writing to 512 MiB, the others writing 90 MB each, the first was ready after 16 s with a limit of 15 s, after 41 s
-/// with 40 s. Now the neighbours finish while the large one holds its memory.
+/// One large session that keeps working in the memory it holds must not make the others of its key wait as long as its command may
+/// run (issue #177). Measured on 27 December 2026 with `--tenant-mib 700`: one session keeps writing to 512 MiB, another writes a
+/// file of 90 MB, and that one was ready only when the large one's time limit ended. It stood on the disk all along: it was sent
+/// there to make room, and the large one never stood still. Now one that stood still for memory for a turn gets its own, and the
+/// one that went on longest is sent to the disk. What the large one wrote is still right after it comes back, and it goes on. The large
+/// one may run for 60 s. tests/turns.py, 5 rounds in turn on 16 CPUs that others used too (1 January 2027): the neighbour took 62 s
+/// (p50; 70 s the most) before, 12 s (29 s) with the turns, and the large one made as many passes in its time (its clock stands still
+/// while it is on the disk).
 #[test]
 #[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
 fn a_large_session_does_not_starve_its_neighbours() {
-    let Some(dir) = data("starve") else { return };
+    let (took, passes) = starving(false);
+    assert!(took < Duration::from_secs(35), "the neighbour waited for the large session's time limit: {took:?}");
+    assert!(passes >= 10, "the large session hardly went on: {passes} passes over its memory");
+}
+/// The control of the test above: PK_NOTURN=1 takes the turns away, and the neighbour waits for the large one's time limit again.
+#[test]
+#[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA: check.sh, step controls"]
+fn a_neighbour_starved_by_a_large_session_is_noticed() {
+    if !switches() {
+        return;
+    }
+    let (took, _) = starving(true);
+    assert!(took >= Duration::from_secs(45), "the control: the neighbour was ready after {took:?} without turns");
+}
+/// How long the neighbour took, and how many passes over its 512 MiB the large one made in its 60 s.
+fn starving(planted: bool) -> (Duration, u64) {
+    let Some(dir) = data(if planted { "starve-planted" } else { "starve" }) else { return (Duration::ZERO, 0) };
     let (key, port) = (key(&dir), port());
-    let s = serve_with(&dir, port, &key, &["--tenant-mib", "700", "--memory-mib", "1024", "--durability", "off"]);
+    let mut c = Command::new(SNOWGLOB);
+    if planted {
+        c.env("PK_NOTURN", "1");
+    }
+    let s = serve_by(c, &dir, port, &key, &["--tenant-mib", "700", "--memory-mib", "1024", "--durability", "off"]);
     let run = |n: &str, cmd: &str, timeout_ms: u64| {
         s.call(
             "POST",
@@ -1743,26 +1766,34 @@ fn a_large_session_does_not_starve_its_neighbours() {
         )
         .1
     };
-    // The large one: holds 512 MiB and keeps asking for more, so that it waits for memory again and again.
-    // Its command may run for 90 s; the neighbours must not wait that long.
-    let greedy = "python3 -c \"import os,time\nb=[os.urandom(1<<20) for _ in range(512)]\nprint('full',flush=True)\nwhile True: b.append(os.urandom(1<<20))\"";
+    // It holds 512 MiB and writes to each page of it, pass after pass; after each pass every page holds the number of passes.
+    let large = "python3 -c \"
+b=bytearray(512<<20)
+n=len(b)//4096
+k=0
+print('full',flush=True)
+while True:
+  for i in range(0,len(b),4096): b[i]=(b[i]+1)&255
+  k+=1
+  if b[::4096]!=bytes([k&255])*n: print('BAD',k,flush=True); raise SystemExit(1)
+  print('pass',k,flush=True)
+\"";
     std::thread::scope(|th| {
-        let large = th.spawn(|| run("large", greedy, 90_000));
-        // Wait until it holds its memory and is asking for more.
+        let big = th.spawn(|| run("large", large, 60_000));
+        // Until it holds its memory and works in it.
         std::thread::sleep(Duration::from_secs(5));
-        // The neighbours: each writes 90 MB and is done.
         let t = Instant::now();
-        let write = "head -c 90000000 /dev/zero > /work/f; wc -c < /work/f";
-        for i in 0..3 {
-            let j = run(&format!("n{i}"), write, 60_000);
-            assert_eq!(j.get("result").get("output").str(), Some("90000000\n"), "neighbour {i}: {j}");
-        }
+        let j = run("n0", "head -c 90000000 /dev/zero > /work/f; wc -c < /work/f", 120_000);
         let took = t.elapsed();
-        eprintln!("the neighbours took {took:?}");
-        s.call("DELETE", "/large", J::Null);
-        let _ = large.join();
-        assert!(took < Duration::from_secs(45), "the neighbours waited for the large session's time limit: {took:?}");
-    });
+        assert_eq!(j.get("result").get("output").str(), Some("90000000\n"), "the neighbour: {j}");
+        let l = big.join().unwrap();
+        let out = l.get("result").get("output").str().unwrap_or("").to_string();
+        assert!(!out.contains("BAD"), "what the large session wrote changed: {out}");
+        assert_eq!(l.get("result").get("exit_code").u64(), Some(124), "the large session ends at its time limit: {l}");
+        let passes = out.lines().filter_map(|l| l.strip_prefix("pass ")?.parse::<u64>().ok()).max().unwrap_or(0);
+        eprintln!("STARVE planted={planted} neighbour_ms={} large_passes={passes}", took.as_millis());
+        (took, passes)
+    })
 }
 
 /// Copies are made of machines whose pages are on the disk, go their own way, are asked and deleted in any order, their parents too: each has what it
