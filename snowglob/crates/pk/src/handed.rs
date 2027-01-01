@@ -8,7 +8,7 @@ use crate::*;
 const PAGES: u64 = 16;
 struct One(Arc<Smp>, Vec<std::thread::JoinHandle<()>>, snowglob_crystal::Pid);
 impl One {
-    /// One line for the guest, and how many pages it found wrong.
+    /// One line for the guest, and how many pages it found wrong. One that doesn't answer has found none of them right.
     fn tell(&self, line: String) -> u32 {
         self.0.with(|m, _| m.write_stdin(self.2, format!("{line}\n").as_bytes()));
         let mut got = vec![];
@@ -19,7 +19,10 @@ impl One {
             got.ends_with(b"\n")
         });
         let said = String::from_utf8_lossy(&got);
-        said.trim().parse().unwrap_or_else(|_| panic!("no answer to {line}: {said:?}"))
+        said.trim().parse().unwrap_or_else(|_| {
+            println!("  no answer to {line}: {said:?}");
+            PAGES as u32
+        })
     }
     /// The frames of its file.
     fn frames(&self) -> Vec<Option<u32>> {
@@ -29,17 +32,60 @@ impl One {
         })
     }
 }
+/// A machine in which the guest waits for its first line.
+fn one(m: Machine, n: usize) -> One {
+    let (s, t) = smp(m, n);
+    watch(&s, 60);
+    let pid = s.with(|m, _| m.spawn(Spawn { stdin: Io::Pipe, ..spec(&["handed".into()], 0) })).unwrap();
+    One(s, t, pid)
+}
+/// copied ROOT CPUS ROUNDS: machine A rests and has given its confined processes back; B starts, and a process of it may write 16 pages. Then A
+/// is copied: nothing of B changes, and the book must not count that as a copy of B, which may have the place in memory that A's processes had.
+/// Then B is copied and writes on: the copy must not see it. Control: PK_NOSHARE=1, a copy leaves the original its right to write.
+pub fn copied(a: &[String]) {
+    let (n, rounds): (usize, u32) = (a[1].parse().unwrap(), a[2].parse().unwrap());
+    native::NCPU.store(n as u64, Relaxed);
+    let root = image(&a[0]);
+    let x = one(twin(&root), n);
+    let (mut bad, mut seen) = (0, 0);
+    for i in 0..rounds {
+        let v = i * 8 + 1;
+        x.tell(format!("w {v}"));
+        bad += x.tell(format!("s {v} 0"));
+        while !x.0.rest() {
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        let y = one(twin(&root), n);
+        y.tell(format!("w {}", v + 1));
+        bad += y.tell(format!("s {} {}", v + 1, v + 2));
+        let copy = |s: &Smp| {
+            s.freeze();
+            let m = s.with(|m, _| m.clone());
+            s.thaw();
+            m
+        };
+        drop(copy(&x.0));
+        bad += y.tell(format!("s {} {}", v + 2, v + 3));
+        let (s, t) = smp(copy(&y.0), n);
+        watch(&s, 60);
+        let z = One(s, t, y.2);
+        bad += y.tell(format!("s {} {}", v + 3, v + 4));
+        seen += z.tell(format!("s {} 0", v + 3));
+        for One(s, t, _) in [y, z] {
+            s.finish(t);
+        }
+    }
+    x.0.finish(x.1);
+    crate::book();
+    let what = if bad + seen > 0 { "WRONG" } else { "ok" };
+    println!("{what} copied: {rounds} rounds, {bad} pages not right, {seen} pages of a copy written by its original");
+    std::process::exit((what != "ok") as i32);
+}
 pub fn main(a: &[String]) {
     let (n, rounds): (usize, u32) = (a[1].parse().unwrap(), a[2].parse().unwrap());
     native::NCPU.store(n as u64, Relaxed);
     let root = image(&a[0]);
-    let one = |m| {
-        let (s, t) = smp(m, n);
-        watch(&s, 60);
-        let pid = s.with(|m, _| m.spawn(Spawn { stdin: Io::Pipe, ..spec(&["handed".into()], 0) })).unwrap();
-        One(s, t, pid)
-    };
-    let (x, y) = (one(twin(&root)), one(root));
+    let (x, y) = (one(twin(&root), n), one(root, n));
     // Pages that had the same frame in A, then in B, then in A again; those that a sleeper found wrong; those of A that B has written.
     let (mut came, mut bad, mut theirs) = (0, 0, 0);
     for i in 0..rounds {

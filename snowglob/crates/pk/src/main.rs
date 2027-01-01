@@ -1402,6 +1402,9 @@ fn main() {
     if a[0] == "pause" {
         return pause::main(&a[1..]);
     }
+    if a[0] == "copied" {
+        return handed::copied(&a[1..]);
+    }
     if a[0] == "handed" {
         return handed::main(&a[1..]);
     }
