@@ -723,6 +723,103 @@ fn a_guest_that_does_not_read_stops_the_server() {
     assert_eq!(w.drain(c).0.len(), ALL);
 }
 
+/// The worker must wait for `Sent` before more than `UNSENT_MAX` of a connection wait. One that sends far more breaks the
+/// protocol: here over 4 GiB of it before the connection is made, more than a count of 32 bits holds. As for one that lets too much
+/// pile up, the connection ends at once, before it is made and before any count went round; the broker goes on with the others.
+#[test]
+fn a_worker_that_sends_past_its_room_loses_the_connection() {
+    let (port, _) = serve(echo);
+    let mut w = World::new(&op("").replace("PORT", &port.to_string()));
+    w.dns.set("slow.example.com", &[&["127.0.0.1"]]);
+    w.dns.set("a.example.com", &[&["127.0.0.1"]]);
+    w.session(1, &all(port));
+    w.dns.slow.store(true, SeqCst);
+    let conn = (w.next, w.next += 1).0;
+    w.send(ToBroker::Open { conn, session: 1, host: "slow.example.com".into(), port });
+    let mut frame = Vec::new();
+    ToBroker::Data { conn, data: vec![7; snowglob_net::proto::BODY_MAX] }.encode(&mut frame);
+    let n = (4usize << 30) / snowglob_net::proto::BODY_MAX + 2;
+    (0..n).for_each(|_| w.link.write_all(&frame).unwrap());
+    w.dns.slow.store(false, SeqCst);
+    let mut told = vec![];
+    let mut b = vec![0; 1 << 16];
+    while let Some(k) = w.unless_quiet(&mut b) {
+        assert!(k > 0, "the broker hung up");
+        w.frames.push(&b[..k]);
+        while let Some(m) = w.frames.take::<ToWorker>().unwrap() {
+            told.push(m);
+        }
+    }
+    assert!(
+        matches!(&told[..], [ToWorker::Reset { conn: c, why }] if *c == conn && why.contains("flow control")),
+        "after {n} messages of data, the broker went on with the connection: {told:?}"
+    );
+    let d = w.open("a.example.com", port).unwrap();
+    w.data(d, b"still here");
+    while !matches!(w.about(d), ToWorker::Data { data, .. } if data == b"still here") {}
+    w.end();
+}
+/// A message of data with nothing in it: our worker never sends one, as it carries no bytes, and each would still be kept as a portion
+/// that waits for `Sent`. Over 2 million of them for a connection that is still being made: the connection ends at the first, and the
+/// broker goes on with the others.
+#[test]
+fn a_worker_that_sends_empty_data_loses_the_connection() {
+    let (port, _) = serve(echo);
+    let mut w = World::new(&op("").replace("PORT", &port.to_string()));
+    w.dns.set("slow.example.com", &[&["127.0.0.1"]]);
+    w.dns.set("a.example.com", &[&["127.0.0.1"]]);
+    w.session(1, &all(port));
+    w.dns.slow.store(true, SeqCst);
+    let conn = (w.next, w.next += 1).0;
+    w.send(ToBroker::Open { conn, session: 1, host: "slow.example.com".into(), port });
+    // By hand: the encoder makes no frame of an empty message. The length counts the kind (4, data) and the number.
+    let mut empty = 9u32.to_le_bytes().to_vec();
+    empty.push(4);
+    empty.extend(conn.to_le_bytes());
+    let many = empty.repeat(1 << 16);
+    let n = 2_100_000usize.div_ceil(1 << 16);
+    (0..n).for_each(|_| w.link.write_all(&many).unwrap());
+    w.dns.slow.store(false, SeqCst);
+    let mut told = vec![];
+    let mut b = vec![0; 1 << 16];
+    while let Some(k) = w.unless_quiet(&mut b) {
+        assert!(k > 0, "the broker hung up");
+        w.frames.push(&b[..k]);
+        while let Some(m) = w.frames.take::<ToWorker>().unwrap() {
+            told.push(m);
+        }
+    }
+    assert!(
+        matches!(&told[..], [ToWorker::Reset { conn: c, .. }] if *c == conn),
+        "after {} empty messages of data, the broker went on with the connection: {told:?}",
+        n << 16
+    );
+    let d = w.open("a.example.com", port).unwrap();
+    w.data(d, b"still here");
+    while !matches!(w.about(d), ToWorker::Data { data, .. } if data == b"still here") {}
+    w.end();
+}
+/// The control of the two tests above: with what the worker has under way not counted (PK_UNSENT_UNCOUNTED=1), the broker makes the
+/// connection and goes on with it, and each test fails.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_the_room_uncounted_a_worker_past_it_is_noticed() {
+    let run = |test: &str, fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_UNSENT_UNCOUNTED", "1");
+        }
+        let out = c.args(["--exact", test]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{test} {fault}: {}", text.lines().find(|l| l.contains("panicked at") || l.contains("test result")).unwrap_or(""));
+        (out.status.success() && text.contains("1 passed"), text.contains("went on with the connection"))
+    };
+    for test in ["a_worker_that_sends_past_its_room_loses_the_connection", "a_worker_that_sends_empty_data_loses_the_connection"] {
+        assert_eq!(run(test, false), (true, false), "{test} without the fault");
+        assert_eq!(run(test, true), (false, true), "{test} with it");
+    }
+}
+
 // ---- lines of history ----
 
 #[test]

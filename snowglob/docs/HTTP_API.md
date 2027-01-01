@@ -57,7 +57,7 @@ A 429 can mean too many requests of a key, or a session that crashed more than t
 
 Authenticate with `Authorization: Bearer <api key>`. Console pages may instead use the `snowglob_session`
 cookie set by `POST /api/console/login`; requests that use it to change something must carry an `Origin`
-header of this server (403 otherwise; with `--public-url` exactly that address, without it one with the host that `Host` names). `login` and `logout` refuse an `Origin` of another page the same way; programs, which send none, may sign in. `Authorization`, `Cookie`, `Host` and `Origin` may each come once (400 otherwise).
+header of this server (403 otherwise; with `--public-url` exactly that address, without it exactly `http://` and the host and port that `Host` names). `login` and `logout` refuse an `Origin` of another page the same way; programs, which send none, may sign in. `Authorization`, `Cookie`, `Host` and `Origin` may each come once (400 otherwise).
 **Within one tenant every key has all rights over all sessions**, whichever key made them, those of `--demo` visitors included. Customers who
 must not see each other are separated by `--multi`, not by keys.
 Unknown paths under `/api` and `/v1` give a JSON 404. Times end in `_us` or `_ns` and are measured, never estimated.
@@ -241,7 +241,7 @@ session that exists keeps its own, and a fork has those of its parent, except fo
 limits of the server and of a key, 503 if the host is short, which passes by itself. If a session still grows, it depends on the limit:
 
 * That of the **key**: the session of the key that holds the most gives something back, first its undo history, then its processes (exit code 137, the reason in `error`).
-* That of **all**, or the host is short: whoever wants more stands still until there is some. Sessions that do nothing go to the disk, then the youngest that works; the oldest goes on. Its programs don't notice, and its time limit stands still too, but
+* That of **all**, or the host is short: whoever wants more stands still until there is some. Sessions that do nothing go to the disk, then the youngest that works; the oldest goes on. One that stood still for 5 s gets a turn if it has at most a quarter of what the one that went on longest holds: that one, gone on for 5 s at least, goes to the disk for it, so one large session that never ends doesn't keep a small one waiting until its time limit. Two large ones don't change places: each change would write one to the disk and read it back, and the second waits for the first as before. One on the disk comes back only if it can go on then, the limits of its key counted too: of those on the disk, the first in the order they stood still that can. Its programs don't notice, and its time limit stands still too, but
   the time of day jumps. One is ended, as above, only if nobody can make room (after a minute if small ones still work), if the disk takes nothing for a minute, or if half of what the host keeps free is gone. `--pause-mib` limits what they take on the disk, and 1 GiB always stays free there.
   Programs that measure with the time of day can fail because of it. Without `--data` there is no disk to wait on, and the largest is ended.
 * The first command of a new session can wait before it begins: until there is as much as the last sessions of its template needed, or `--job-mib`; for a copy, less what it shares with its parent from the start, as the parent held it then. `GET /v1/stats` (admin) shows `pause`: how many went to the disk, came back, were ended, and wait in line.

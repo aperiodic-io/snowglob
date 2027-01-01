@@ -199,7 +199,7 @@ controls() {
         walls::tests::a_lock_that_stops_at_version_3_is_noticed walls::tests::a_line_that_claims_walls_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --test limit "${r[@]}" --exact writing_what_was_not_read_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --lib "${r[@]}" --exact \
-        slab::bits::tests::with_the_low_cells_given_out_it_is_noticed || rc=1
+        slab::bits::tests::with_the_low_cells_given_out_it_is_noticed arena::cold::tests::a_page_in_no_place_while_it_moves_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --test patience "${r[@]}" --exact giving_up_at_once_is_noticed || rc=1
     ! has crystal || cargo test "${how[@]}" -p snowglob-crystal --features hostile --test hostile a_look_at_all_epoll_sets_for_each_file_is_noticed "${r[@]}" || rc=1
     ! has crystal || cargo test "${how[@]}" -p snowglob-crystal --features hostile --test abi "${r[@]}" --exact \
@@ -209,7 +209,8 @@ controls() {
         a_move_without_room_is_noticed ending_the_one_that_needs_the_page_is_noticed \
         a_hole_left_mapped_is_noticed the_edges_that_linux_answers_are_noticed \
         an_answer_without_its_effect_is_noticed a_memfd_that_cannot_run_is_noticed a_wrong_word_on_hardlinks_is_noticed an_ignored_nice_limit_is_noticed capabilities_kept_after_a_drop_are_noticed \
-        with_anyone_told_by_sigio_it_is_noticed with_the_clock_page_shared_a_changed_copy_is_noticed with_queues_uncounted_large_socket_buffers_are_noticed || rc=1
+        with_anyone_told_by_sigio_it_is_noticed with_the_clock_page_shared_a_changed_copy_is_noticed with_queues_uncounted_large_socket_buffers_are_noticed \
+        with_the_reason_of_a_wake_forgotten_it_is_noticed || rc=1
     ! has storage || cargo test "${how[@]}" -p snowglob-storage --features hostile --lib "${r[@]}" --exact \
         image::tests::without_the_sum_changed_files_are_read staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed wal::tests::a_reserve_that_is_not_given_back_is_noticed \
         wal::tests::a_flood_that_holds_up_others_is_noticed wal::tests::more_in_memory_than_was_given_is_noticed \
@@ -218,6 +219,10 @@ controls() {
         front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --lib "${r[@]}" --exact \
         config::tests::without_merging_the_ranges_it_is_noticed || rc=1
+    ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test broker "${r[@]}" --exact \
+        with_the_room_uncounted_a_worker_past_it_is_noticed || rc=1
+    ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test ca "${r[@]}" --exact \
+        with_the_pair_written_in_place_a_stop_between_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --test registry "${r[@]}" --exact \
         answering_any_challenge_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --lib "${r[@]}" --exact \

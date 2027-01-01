@@ -306,7 +306,7 @@ log: `open` has the secret's name as its rule, `request` the method and the path
 
 Not covered: request signing (AWS SigV4), client certificates, SSH keys, keys in the query string. Each needs its own mechanism on the broker's side.
 
-Keep the state directory: with `ca.key` and `ca.crt` gone, the next broker makes new ones, new machines trust those, and older machines no longer reach hosts with a secret by TLS. The log says so.
+Keep the state directory: with `ca.key` and `ca.crt` gone, the next broker makes new ones, new machines trust those, and older machines no longer reach hosts with a secret by TLS. The log says so. The two are replaced together or not at all: a broker refuses to start with a `ca.key` and a `ca.crt` that don't belong together, or with either file as a link.
 
 ## Known limits
 

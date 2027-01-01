@@ -453,6 +453,12 @@ impl Hub {
         let (u, l) = self.memory(number);
         judge_running(&u, &l).err().map(|f| f.blame(&u, &l))
     }
+    /// Whether a machine of the key `number` with `kib` on the disk may come back (`room::comes_back`). `gone`: one of the key `n` with so
+    /// many KiB goes to the disk first.
+    pub fn comes_back(&self, number: u16, kib: u64, alone: bool, gone: Option<(u16, u64)>) -> bool {
+        let (u, l) = self.memory(number);
+        crate::room::comes_back(&u, &l, kib, alone, gone.map(|(n, g)| (n == number, g)))
+    }
     /// The session, other than this one, of which the most could be taken back: of its key, or of all.
     pub fn largest_other(&self, me: &Arc<Cell>, blame: Blame) -> Option<Arc<Cell>> {
         let g = self.cells.read().unwrap_or_else(|e| e.into_inner());

@@ -167,6 +167,13 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
         return None;
     }
     recount(&mut m);
+    // PK_LOSTSIGNAL=1, a fault: who was woken by a signal in the middle of a call, and had no turn before the save, is not told why.
+    #[cfg(feature = "hostile")]
+    if crate::slots::fault("PK_LOSTSIGNAL") {
+        for id in m.tasks.keys() {
+            m.tasks.get_mut(id).filter(|t| t.in_sys).into_iter().for_each(|t| t.check = false);
+        }
+    }
     // A version before kept the number of a process that was reaped as it was.
     m.forget_reaped(|m, p| m.procs.get(p).is_none());
     m.watched = m
