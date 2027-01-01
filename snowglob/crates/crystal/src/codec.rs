@@ -1038,6 +1038,13 @@ mod tests {
             m.runq.retain(|x| *x != t);
             t
         }
+        /// The first thread waits in futex, as amd64 numbers it.
+        fn in_futex(m: &mut Machine) -> u32 {
+            let t = block(m);
+            let t = m.tasks.get_mut(t).unwrap();
+            (t.in_sys, t.regs.x[17]) = (true, 202);
+            t.tid
+        }
         fn open(m: &mut Machine, kind: FileKind) -> u32 {
             m.new_file(kind, 0, 0).unwrap()
         }
@@ -1141,9 +1148,17 @@ mod tests {
             (
                 "who waits",
                 harm(|m| {
-                    let t = block(m);
-                    m.tasks.get_mut(t).unwrap().in_sys = true;
+                    let t = in_futex(m);
                     m.futexes.extend([futex(t), futex(t)]);
+                }),
+            ),
+            // A thread in read, with the place of one that waits in futex.
+            (
+                "who waits",
+                harm(|m| {
+                    let t = in_futex(m);
+                    m.tasks.get_mut(t).unwrap().regs.x[17] = 0;
+                    m.futexes.push(futex(t));
                 }),
             ),
             ("shared segments", harm(|m| shared(m, 1))),
@@ -1225,6 +1240,8 @@ mod tests {
         // What looks like it and is right.
         assert!(with(|m| {
             traced(m, |_, _| 0, 0);
+            let t = in_futex(m);
+            m.futexes.push(futex(t));
             let one = epoll(m, &[0, 1]);
             epoll(m, &[one]);
             m.seals = vec![(4, 1), (9, 0)].into();
