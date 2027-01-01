@@ -329,6 +329,11 @@ fn a_netlink_request_of_a_header_alone_is_answered_as_in_linux() {
 fn a_netlink_message_that_is_no_request_does_nothing() {
     against_linux("nl_no_request")
 }
+/// Types above the last one that route netlink has are refused, also as a header alone: who waits for the answer gets one.
+#[test]
+fn a_netlink_type_beyond_the_last_is_refused() {
+    against_linux("nl_beyond")
+}
 /// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
 /// a group there comes from the first address that isn't loopback's.
 #[test]

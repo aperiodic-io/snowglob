@@ -19,6 +19,8 @@ const REQUEST: u16 = 1;
 const ACK: u16 = 4;
 const MULTI: u16 = 2;
 const DUMP: u16 = 0x300;
+/// The last type that route netlink has.
+const LAST: u16 = 123;
 /// Of a request; Linux takes about 200 KB.
 const MOST: usize = 65536;
 
@@ -146,7 +148,7 @@ fn answer(links: &[Link], addrs: &[IfAddr], ty: u16, flags: u16, p: &[u8]) -> Re
         }
         // Routes, neighbours, rules, queueing: none.
         26 | 30 | 34 | 38 | 42 | 46 if dump => Ok(vec![]),
-        16..=127 if ty % 4 != 2 => Err(Errno::EPERM),
+        16..=LAST if ty % 4 != 2 => Err(Errno::EPERM),
         _ => Err(Errno::ENOTSUP),
     }
 }
@@ -339,7 +341,7 @@ impl K<'_> {
             // The third of each kind asks, the others change. Without even a family nothing is done, nor for what is no request.
             let done = if flags & REQUEST == 0 {
                 Ok(flags & ACK != 0)
-            } else if ty >= 128 {
+            } else if ty > LAST {
                 Err(EOPNOTSUPP)
             } else if n == 16 && ty >= 16 {
                 Ok(flags & ACK != 0)
