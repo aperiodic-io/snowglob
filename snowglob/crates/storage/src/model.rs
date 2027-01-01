@@ -389,6 +389,9 @@ impl Disk {
                 3 if ok => {
                     let d = &if len > 0 { text(0, len) } else { dirs[&ino].clone() };
                     // A call still under way at the cut is covered by no flush: it may have come after the flush reached the disk.
+                    // A known limit: a flush covers what was noted before its own note. A call that ended, but whose end note comes after
+                    // this note, still counts as covered, though another thread's flush may have reached the disk before the call was
+                    // done. Writes are read the same way. It takes a flush inside the window of the call.
                     for (i, (n, there)) in m.later.iter_mut().enumerate() {
                         let (Name::New(p, _) | Name::Moved(p, _) | Name::Gone(p)) = &*n;
                         *there |= dir_of(p) == d && !under_way.contains(&i);
