@@ -1,6 +1,6 @@
 # Known limits
 
-What snowglob cannot do yet, or does worse than what you use now. State of 25 December 2026, for the first private beta. If you meet one
+What snowglob cannot do yet, or does worse than what you use now. State of 25 December 2026. If you meet one
 that is not here, please tell us: that is what the beta is for.
 
 ## Whose code
