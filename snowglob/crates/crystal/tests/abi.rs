@@ -2143,6 +2143,36 @@ fn issue168_nr_open_is_writable() {
          nr_open reads: 4096\nsetrlimit 100 4097: EPERM\n"
     );
 }
+/// Issue #168: chdir through `..` from `/proc/self/fd/N` of a deleted directory whose parent was deleted too, across a
+/// store and read-back of the machine: the way up stays open while the descriptor holds the directory, and closing it
+/// lets the deleted folders go. Runs in the machine alone; the answers are those the same calls take on the host's Linux.
+#[test]
+fn issue168_chdir_survives_a_store() {
+    let Some(bin) = build("issue168_chdir_stored") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let mut out = run_for(&mut cpu, &mut m, 10_000_000_000);
+    assert_eq!(String::from_utf8_lossy(&out), "start\n");
+    let before: std::collections::BTreeSet<_> = m.fs().all_inodes().into_iter().collect();
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    assert_eq!(String::from_utf8_lossy(&out), "start\nheld\n");
+    let folders: Vec<_> = m.fs().all_inodes().into_iter().filter(|i| !before.contains(i)).collect();
+    assert_eq!(folders.len(), 2, "the two deleted folders are held: {folders:?}");
+    let held = m.fs().usage().inodes;
+    let mut m = reload(&m);
+    assert_eq!(m.fs().usage().inodes, held, "the store keeps them");
+    assert_eq!(m.fs().all_inodes().into_iter().filter(|i| !before.contains(i)).count(), 2, "the store keeps them");
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "start\nheld\nchdir fd/.. after store: ok 0\ngetcwd: ENOENT\nchdir .. after store: ok 0\ngetcwd again: /tmp\nclosed\n"
+    );
+    let after: std::collections::BTreeSet<_> = m.fs().all_inodes().into_iter().collect();
+    assert!(folders.iter().all(|i| !after.contains(i)), "closing the descriptor lets the deleted folders go: {folders:?}");
+}
 /// Sets in sets as Linux has them: ready through the full depth, and the ways from a file to the outermost sets limited.
 #[test]
 fn epoll_nested() {
