@@ -32,7 +32,8 @@ pub const MSG_COST: usize = 640;
 const NOBUFS: Errno = Errno(105);
 /// Messages that wait in an AF_UNIX datagram socket before senders have to wait: net.unix.max_dgram_qlen, and one.
 const QLEN: usize = 11;
-/// What a socket may have under way by default.
+/// What a socket may have under way by default, and the most that `SO_SNDBUF` and `SO_RCVBUF` take before they double it: Linux's
+/// net.core.wmem_max and rmem_max as they are by default.
 pub const SNDBUF: usize = 212_992;
 pub struct Recv {
     pub n: usize,
@@ -342,7 +343,8 @@ impl Machine {
     fn queue_full(&self, id: u32, to: u32) -> bool {
         self.socks.get(to).is_some_and(|q| id != to && q.peer != Peer::Sock(id) && q.rq.len() >= QLEN)
     }
-    /// What fits in the stream from `s` to `q`. Smaller buffers than ours are respected, larger ones not given.
+    /// What fits in the stream from `s` to `q`. A size that was set is given, up to twice `SNDBUF` as on Linux; without one, ours
+    /// (`buf_cap`). Either way no more than the machine's share for queues allows (`queue_room`), whose bytes count as its memory.
     fn capacity(&self, s: &Sock, q: &Sock) -> usize {
         let cap = self.buf_cap();
         let room = match (s.opt(1, 7), q.opt(1, 8)) {
@@ -352,7 +354,8 @@ impl Machine {
             (Some(_), _) if s.family == UNIX => s.sndbuf(),
             (a, b) => a.map_or(16384, |_| s.sndbuf()) + b.map_or(cap, |_| q.rcvbuf()),
         };
-        let (room, held) = (cap.min(room), q.held());
+        let held = q.held();
+        let room = if s.opt(1, 7).is_some() || q.opt(1, 8).is_some() { room } else { cap.min(room) };
         held + self.queue_room(room.saturating_sub(held), held)
     }
     /// The send buffer of an AF_UNIX message socket. With very many sockets it shrinks, except for a single message.
