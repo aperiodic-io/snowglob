@@ -351,13 +351,15 @@ fn counts_ok(m: &Machine) -> bool {
     let short = |v: &[u32]| v.iter().all(|&n| n < 1 << 30);
     let sem = |v: i32, least: i32| (least..=crate::sysv::SEM_MAX).contains(&v);
     let runs = |v: &[(u32, u32, u32)]| v.iter().all(|r| r.0.checked_add(r.2).is_some() && r.1.checked_add(r.2).is_some());
+    // The most pages an address space held: no more than it can map. `getrusage` tells it in KiB.
+    let peak = |c: &Count| c.peak <= snowglob_flurry::VA_LIMIT >> 12;
     long(&[m.icount, m.time_base, m.slice_start, m.next_conn, m.next_query, m.syscalls])
         // They are counted in pages and in bytes.
         && m.mem_limit < 1 << 50
         && m.out_bytes < 1 << 50
         && m.eventfds.iter().all(|(_, e)| e.notes.as_ref().is_none_or(|n| n.last <= i32::MAX as u32))
-        && m.tasks.iter().all(|(_, t)| long(&[t.cpu, t.done & !crate::kern::BUSY]))
-        && m.procs.iter().all(|(_, p)| long(&[p.cpu, p.child_cpu, p.started]) && (-20..=19).contains(&p.nice) && p.threads.iter().all(|&t| m.tasks.get(t).is_none_or(|t| (-20..=19).contains(&t.nice))) && p.sem_undo.iter().all(|u| sem(u.2, -crate::sysv::SEM_MAX)))
+        && m.tasks.iter().all(|(_, t)| long(&[t.cpu, t.done & !crate::kern::BUSY]) && peak(&t.count))
+        && m.procs.iter().all(|(_, p)| long(&[p.cpu, p.child_cpu, p.started]) && peak(&p.count) && peak(&p.child_count) && (-20..=19).contains(&p.nice) && p.threads.iter().all(|&t| m.tasks.get(t).is_none_or(|t| (-20..=19).contains(&t.nice))) && p.sem_undo.iter().all(|u| sem(u.2, -crate::sysv::SEM_MAX)))
         && m.sems.iter().all(|(_, s)| s.sems.iter().all(|v| sem(v.0, 0)))
         && m.locks.iter().all(|l| l.start < l.end)
         && m.users.iter().all(|(_, n)| short(&[n.level]) && runs(&n.uid) && runs(&n.gid))
@@ -618,6 +620,9 @@ mod tests {
         let mut c = full;
         c.add(&full);
         assert_eq!((c.waits, c.turns, c.faults, c.peak, c.io), (u64::MAX, u64::MAX, u64::MAX, 1, [u64::MAX; 4]));
+        // A fault of a process loaded with its count at the end stopped the machine (issue 252).
+        c.fault();
+        assert_eq!(c.faults, u64::MAX);
     }
     #[test]
     fn a_waiting_call_keeps_its_files_after_a_load() {
@@ -734,6 +739,25 @@ mod tests {
         m.tracing = true;
         let t = &mut m.tasks.get_mut(a).unwrap().trace;
         (t.by, t.halt.sig) = (by(a, b), sig);
+    }
+    /// A System V message queue with one message of 8 bytes, to which `f` does something.
+    fn msgq(m: &mut Machine, f: fn(&mut crate::sysv::MsgQ)) {
+        let mut q = crate::sysv::MsgQ {
+            perm: Default::default(),
+            msgs: [(1, vec![0; 8])].into(),
+            bytes: 8,
+            max: crate::sysv::MSG_BYTES,
+            times: (0, 0, 0),
+            pids: (0, 0),
+        };
+        f(&mut q);
+        m.msgqs.insert(q);
+    }
+    /// A process whose count of pages at most is one more than it can map.
+    fn most(m: &mut Machine, count: fn(&mut Proc) -> &mut crate::state::Count) {
+        traced(m, |_, _| 0, 0);
+        let p = m.procs.iter().next().unwrap().0;
+        count(m.procs.get_mut(p).unwrap()).peak = (VA_LIMIT >> 12) + 1;
     }
     /// The same, and the tracer gave it `sig` to go on with.
     fn given(m: &mut Machine, sig: i32) {
@@ -886,6 +910,21 @@ mod tests {
             ("process 1 of a namespace is one that may come", with(|m| _ = m.pidns.insert(ns(2, 300)))),
             ("more memory than there can be", with(|m| m.mem_limit = 1 << 52)),
             ("a count at its end", with(|m| m.pipes.get_mut(0).unwrap().rgen = u64::MAX)),
+            // Its weight was added up while it was read, before anything looked at it, and stopped (issue 252).
+            ("a System V queue that holds fewer bytes than it says", with(|m| msgq(m, |q| q.bytes = usize::MAX))),
+            ("a System V queue with more room than msgctl gives", with(|m| msgq(m, |q| q.max = crate::sysv::MSG_BYTES + 1))),
+            ("a System V queue without room", with(|m| msgq(m, |q| q.max = 0))),
+            // `getrusage` multiplied it by 4 and stopped (issue 252).
+            ("more pages at most than a process can map", with(|m| most(m, |p| &mut p.count))),
+            ("more pages at most than a reaped child could map", with(|m| most(m, |p| &mut p.child_count))),
+            (
+                "more pages at most than a thread's process can map",
+                with(|m| {
+                    traced(m, |_, _| 0, 0);
+                    let t = m.tasks.iter().next().unwrap().0;
+                    m.tasks.get_mut(t).unwrap().count.peak = (VA_LIMIT >> 12) + 1;
+                }),
+            ),
             ("a mapping past the end of its file", mm(|m| m.vmas_mut()[0].off = i64::MAX as u64 & !4095)),
             ("a page above all mappings", mm(|m| m.add_page(VA_LIMIT >> 12, Frame::zeroed()))),
             ("a page far above", mm(|m| m.add_page(snowglob_flurry::mem::MAX_PAGES - 1, Frame::zeroed()))),
@@ -903,6 +942,12 @@ mod tests {
         // Not everything is refused.
         assert!(with(|m| traced(m, |_, b| b, 19)) && with(|m| traced(m, |_, _| 0, 0)));
         assert!(with(|m| _ = m.pidns.insert(ns(1, 0))) && with(|m| m.files.get_mut(0).unwrap().refs = 2));
+        assert!(with(|m| msgq(m, |_| ())) && with(|m| msgq(m, |q| q.max = 1)));
+        assert!(with(|m| {
+            traced(m, |_, _| 0, 0);
+            let p = m.procs.iter().next().unwrap().0;
+            m.procs.get_mut(p).unwrap().child_count.peak = VA_LIMIT >> 12;
+        }));
         assert!(with(|m| m.next_pid = 32767) && kind(FileKind::ProcFile(P::TaskFile(1, 1, PID_FILES.len() as u8 - 1))));
         assert!(with(|m| {
             let f = m.files.get_mut(0).unwrap();
@@ -1002,6 +1047,13 @@ mod tests {
             m.tasks.get_mut(t).unwrap().run = Run::Blocked;
             m.runq.retain(|x| *x != t);
             t
+        }
+        /// The first thread waits in futex, as amd64 numbers it.
+        fn in_futex(m: &mut Machine) -> u32 {
+            let t = block(m);
+            let t = m.tasks.get_mut(t).unwrap();
+            (t.in_sys, t.regs.x[17]) = (true, 202);
+            t.tid
         }
         fn open(m: &mut Machine, kind: FileKind) -> u32 {
             m.new_file(kind, 0, 0).unwrap()
@@ -1106,9 +1158,17 @@ mod tests {
             (
                 "who waits",
                 harm(|m| {
-                    let t = block(m);
-                    m.tasks.get_mut(t).unwrap().in_sys = true;
+                    let t = in_futex(m);
                     m.futexes.extend([futex(t), futex(t)]);
+                }),
+            ),
+            // A thread in read, with the place of one that waits in futex.
+            (
+                "who waits",
+                harm(|m| {
+                    let t = in_futex(m);
+                    m.tasks.get_mut(t).unwrap().regs.x[17] = 0;
+                    m.futexes.push(futex(t));
                 }),
             ),
             ("shared segments", harm(|m| shared(m, 1))),
@@ -1190,6 +1250,8 @@ mod tests {
         // What looks like it and is right.
         assert!(with(|m| {
             traced(m, |_, _| 0, 0);
+            let t = in_futex(m);
+            m.futexes.push(futex(t));
             let one = epoll(m, &[0, 1]);
             epoll(m, &[one]);
             m.seals = vec![(4, 1), (9, 0)].into();
