@@ -152,8 +152,8 @@ dome/sandbox.rs | 1 | a number in a list
     SYS_memfd_create,
 dome/sandbox.rs | 1 | made by us: the starter's link to one helper (`pull::spawn_one`). What a helper answers on it is read by the server, `pull::one` in server/pull.rs
     let (ours, theirs) = UnixStream::pair()?;
-base-server/pull.rs | 1 | made by us: the link to the starter of image helpers. What a helper answers on its own link is read by `snowglob_mold::remote::read_reply` within one deadline (`one`) and believed only through `remote::adopt`
-    let (ours, theirs) = UnixStream::pair()?;
+base-server/pull.rs | 1 | made by us: the starter's readiness link. The child writes one fixed byte only after confinement; the parent reads one byte within one deadline and refuses EOF, timeout, and every other answer
+    let (mut ours, theirs) = UnixStream::pair()?;
 base-server/pull.rs | 1 | from the starter of image helpers, which reads no image and no guest: a descriptor that becomes the link to a helper, or a text to print
     let (n, fd) = crate::front::recv(control, &mut b).ok_or_else(gone)?;
 base-server/util.rs | 1 | a queue between our own threads
