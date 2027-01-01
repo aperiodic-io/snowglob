@@ -2281,27 +2281,27 @@ fn epoll_ways_are_not_walked_one_by_one() {
     let peak: u64 = status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap().trim().trim_end_matches(" kB").parse().unwrap();
     assert!(peak < 512 << 10, "{peak} kB at the peak");
 }
-/// SO_SNDBUF says what is given, not what was asked: a stream takes at least half of it before EAGAIN (Linux doubles a size that is set,
-/// for its overhead), before and after a larger one is asked for. A larger one than the default gives more room, up to a stated limit
-/// charged to the machine's memory (tests/upstream: gVisor's IncreasedSocketSendBufUnblocksWrites).
+/// SO_SNDBUF and SO_RCVBUF as on Linux: what getsockopt says after a size is set, on an AF_UNIX stream and on TCP (Linux doubles it,
+/// up to twice net.core.wmem_max or rmem_max, 212992 here and on the hosts we compare on), and that a larger send buffer lets more
+/// through on a full stream (tests/upstream: gVisor's IncreasedSocketSendBufUnblocksWrites). A set size of the default and above was
+/// told and given as 65536 (issue #223). What is told is also given: a stream takes at least half of it before EAGAIN, as on Linux.
 #[test]
 fn a_send_buffer_is_told_as_it_is_given() {
     let Some(bin) = build("sndbuf") else { return };
+    let linux = String::from_utf8_lossy(&reference("sndbuf", &bin).stdout).into_owned();
     let mut vm = Vm::new(machine(&bin));
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
-    let mut grew = false;
-    for line in out.lines() {
-        if let Some(g) = line.strip_prefix("grew ") {
-            grew = g == "1";
-            continue;
-        }
+    let same = |t: &str| t.lines().filter(|l| l.starts_with("set ") || l.starts_with("room ")).map(String::from).collect::<Vec<_>>();
+    let (want, got) = (same(&linux), same(&out));
+    let wrong: Vec<_> = want.iter().zip(&got).filter(|(w, g)| w != g).collect();
+    assert!(wrong.is_empty() && want.len() == got.len() && want.len() == 66, "Linux, snowglob: {wrong:#?}\n{out}");
+    for line in out.lines().filter(|l| l.starts_with("took ")) {
         let n: Vec<u64> = line.split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect();
         let (told, took) = (n[n.len() - 2], n[n.len() - 1]);
         assert!(told <= 2 * took + 4096, "a buffer told larger than it is given: {line}");
     }
-    assert!(grew, "a larger SO_SNDBUF gave no more room:\n{out}");
 }
 
 /// The page that all processes of a machine share for their clock (vdso/amd64.c) is held by their mappings. A copy that was read back

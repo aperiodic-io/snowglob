@@ -271,13 +271,13 @@ impl Sock {
             None => self.opts.push((l, n, v)),
         }
     }
-    /// The limit of the receive queue. Unlike Linux's it does not grow by itself. A size set explicitly may reach
-    /// `SNDBUF_MAX`; what is actually given is charged to the machine's memory and `getsockopt` says what is given.
+    /// The limit of the receive queue. Unlike Linux's it does not grow by itself. A size that was set is doubled, up to twice
+    /// `SNDBUF`, as Linux does.
     pub fn rcvbuf(&self) -> usize {
-        self.opt(SOCKET, 8).map_or(SNDBUF, |v| (v as u32 as usize).min(SNDBUF_MAX).saturating_mul(2).max(2304))
+        self.opt(SOCKET, 8).map_or(SNDBUF, |v| (v as u32 as usize).min(SNDBUF).saturating_mul(2).max(2304))
     }
     pub fn sndbuf(&self) -> usize {
-        self.opt(SOCKET, 7).map_or(SNDBUF, |v| (v as u32 as usize).min(SNDBUF_MAX).saturating_mul(2).max(4608))
+        self.opt(SOCKET, 7).map_or(SNDBUF, |v| (v as u32 as usize).min(SNDBUF).saturating_mul(2).max(4608))
     }
     /// Does it want to hear by its error queue what became of a datagram to this address?
     pub fn wants_errors(&self, v4: bool) -> bool {
@@ -565,9 +565,8 @@ impl K<'_> {
                 let e = std::mem::take(&mut self.opt_mut(id)?.err);
                 int(e)
             }
-            // What is given, not what was asked. A stream whose buffer size was set explicitly holds up to that size,
-            // charged to the machine's memory; one at the default holds `buf_cap`. A message socket of AF_UNIX holds no
-            // more than its own limit. Linux too tells the size it set, not the one asked for.
+            // What is given, not what was asked: a stream holds the size that was set (`capacity`), else ours (`buf_cap`), a message
+            // socket of AF_UNIX no more than its own limit. Linux too tells the size it set, not the one asked for.
             (SOCKET, 7) => {
                 let set = if tcp && s.opt(l, n).is_none() { 16384 } else { s.sndbuf() };
                 let given = if s.ty == STREAM {

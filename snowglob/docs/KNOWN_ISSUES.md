@@ -39,6 +39,21 @@ a folder now stays while a live inode names it as its parent, as a dentry holds 
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
 
+## Socket buffers: what differs (1 January 2027, issue #223, open)
+
+A size set by `SO_SNDBUF` or `SO_RCVBUF` is told and given as on Linux with its default limits: doubled, at least 4608 or 2304, at most
+twice 212992 (`net.core.wmem_max`, `rmem_max`). Their bytes count as the machine's memory, and all queues share a quarter of it. What differs:
+
+* **A stream without a size set** holds 65536 bytes (4096 once a machine has 512 pipes and sockets), and `SO_SNDBUF` says so; Linux says
+  212992 for AF_UNIX and lets TCP's grow by itself up to `net.ipv4.tcp_wmem` (4 MiB).
+* **When the queues' quarter of the machine is used up**, a stream takes less than its size before `EAGAIN`, at least 4096 bytes when it is
+  empty; `getsockopt` still tells the size.
+* **`SO_SNDBUFFORCE` and `SO_RCVBUFFORCE`** keep to the same limit; Linux lets a holder of `CAP_NET_ADMIN` go beyond it (by reading
+  `sock_setsockopt`, not run).
+* The limits can't be changed: there is no `/proc/sys/net/core/wmem_max`.
+
+Reproduce: `crates/crystal/tests/guest/sndbuf.c` compares the sizes with Linux (`a_send_buffer_is_told_as_it_is_given`).
+
 ## A thread can't leave a namespace alone (31 December 2026, open)
 
 A thread of several can unshare `CLONE_FS` and `CLONE_FILES`. `unshare` of a namespace or of `CLONE_SYSVSEM` in a process with several
