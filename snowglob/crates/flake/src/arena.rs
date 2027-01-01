@@ -122,21 +122,17 @@ impl Frame {
         unsafe { std::ptr::write_bytes(f.ptr(), 0, PAGE_SIZE) };
         f
     }
-    /// `n` zeroed pages with ascending numbers, consecutive where possible. Neighbours in a
-    /// host mapping are worth more than the frame used last.
+    /// `n` pages with ascending numbers, consecutive where possible, with unspecified contents: what another machine left there.
+    /// Neighbours in a host mapping are worth more than the frame used last. Not wiped here: the engine, its one caller, fills every
+    /// page anyway, with a copy or with zeroes (`Pages::renew` in flurry, proven in verify/pagestate), and a second pass over each page
+    /// would only cost.
+    ///
+    /// # Safety
+    /// Overwrite every returned page before sharing it, reading it or mapping it for a guest.
     #[cfg(feature = "native")]
-    pub fn run(n: usize) -> Vec<Frame> {
+    pub unsafe fn run(n: usize) -> Vec<Frame> {
         crate::held::note(n * PAGE_SIZE);
-        let v: Vec<Frame> = frames().alloc_run(n).into_iter().map(Frame).collect();
-        #[cfg(feature = "hostile")]
-        if crate::switch("PK_NOWIPE").is_ok_and(|v| v == "1") {
-            return v;
-        }
-        for f in &v {
-            // SAFETY: a newly allocated frame, unique to this call.
-            unsafe { std::ptr::write_bytes(frames().ptr(f.0), 0, PAGE_SIZE) };
-        }
-        v
+        frames().alloc_run(n).into_iter().map(Frame).collect()
     }
     /// `n` consecutive pages with unspecified contents.
     ///
@@ -307,36 +303,3 @@ fn free(i: u32) {
 #[cfg(feature = "native")]
 #[path = "cold.rs"]
 pub mod cold;
-
-#[cfg(all(test, feature = "native"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recycled_frames_are_wiped() {
-        let old = Frame::run(64);
-        for f in &old {
-            unsafe { std::ptr::write_bytes(f.ptr(), 0x5a, PAGE_SIZE) };
-        }
-        drop(old);
-        for f in Frame::run(64) {
-            assert_eq!(unsafe { f.bytes() }, &[0; PAGE_SIZE], "frame {} was not wiped", f.index());
-        }
-    }
-
-    #[test]
-    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
-    fn recycled_frames_are_wiped_control() {
-        let run = |fault: bool| {
-            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
-            if fault {
-                c.env("PK_NOWIPE", "1");
-            }
-            let out = c.args(["--exact", "arena::tests::recycled_frames_are_wiped"]).output().unwrap();
-            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-            (out.status.success() && text.contains("1 passed"), text.contains("was not wiped"))
-        };
-        assert_eq!(run(false), (true, false), "without the fault");
-        assert_eq!(run(true), (false, true), "with it");
-    }
-}

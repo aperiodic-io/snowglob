@@ -724,10 +724,10 @@ mod tests {
         let touched = || crate::arena_stats().1;
         // Nothing is written, so this takes no memory.
         let _full: Vec<crate::Frame> = unsafe { crate::Frame::extent(64 * 4300) }.collect();
-        drop(crate::Frame::run(64 * 600));
+        drop(unsafe { crate::Frame::run(64 * 600) });
         let before = touched();
         for _ in 0..40 {
-            drop(crate::Frame::run(64 * 600));
+            drop(unsafe { crate::Frame::run(64 * 600) });
         }
         let more = touched() - before;
         assert!(more < 64 * 6000, "{more} new cells for 40 times 38400");

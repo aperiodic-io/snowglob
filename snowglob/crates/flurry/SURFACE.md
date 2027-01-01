@@ -86,11 +86,11 @@ engine implements for it is a door.
 | `Access`, `Access: Clone`, `Exit`, `Exit: Clone` | values |
 | `guess::Hints`, `guess::Hints::{begin, end}`, `guess::Hints: Clone`, `guess::Hints: Default`, `guess::Guess`, `guess::Guess: Clone`, `guess::Guess: Default` | lists of page numbers, looked up before use |
 | `mem::{Frame, PageMap, MAX_PAGES}` | `snowglob-flake` counts who has a frame, and nothing safe makes one from a number. One that is written to belongs to its only owner |
-| `mem::Frame: Clone`, `mem::Frame: Drop`, `mem::Frame::{index, is_unique, zeroed, from_slice, run}` | reference counts and limbo keep a mapped page live; `zeroed`, `from_slice` and `run` fill or wipe every byte; the others are numbers |
+| `mem::Frame: Clone`, `mem::Frame: Drop`, `mem::Frame::{index, is_unique, zeroed, from_slice}` | reference counts and limbo keep a mapped page live; `zeroed` and `from_slice` fill every byte; the others are numbers |
 | `mem::Frame::{assign, ready, ptr, own_ptr, copy, peek, seems_cold, is_cold, cold}` | `ready`, `ptr` and `own_ptr` return a raw pointer, whose dereference is unsafe; `copy` and `peek` read each byte once; cold pages come from a checked `Source`; the others are accounting or hints |
 | `mem::Frame::{bytes, read}` | unsafe: the caller keeps the page in memory and nobody writes it while the returned slice is in use; `read` first brings a cold page in |
 | `mem::Frame::make_mut` | unsafe: the page is in memory and the caller keeps every other reader and writer away while the returned slice is in use |
-| `mem::Frame::extent` | unsafe: the caller overwrites every returned page before sharing it or mapping it for a guest |
+| `mem::Frame::{extent, run}` | unsafe: the caller overwrites every returned page before sharing it, reading it or mapping it for a guest |
 | `mem::Frame::from_raw` | unsafe: the source is readable for `len` bytes and `len <= PAGE_SIZE` |
 | `mem::PageMap: Clone`, `mem::PageMap: Default`, `mem::PageMap::{new, get, own_frames, for_each, diff, freeze, insert, remove, remove_range}` | persistent nodes and frame references are counted; a map obtained from `Mm::pages` or `Fs::pages` is already shared with the engine; replacements and removals go through limbo |
 | `mem::PageMap::{own_ptr, is_owned}` | `own_ptr` copies a shared page before returning a raw pointer, whose dereference and cached translations obey the crate contract; `is_owned` is a number |
