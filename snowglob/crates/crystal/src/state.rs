@@ -716,6 +716,16 @@ pub struct Shm {
 }
 codec!(struct Shm { key, ns, ino, size, mode, uid, gid, cuid, cgid, cpid, lpid, atime, dtime, ctime, dead, seq });
 
+/// How a message queue tells of a message: a signal, nothing, or a cookie sent to a netlink socket (SIGEV_THREAD,
+/// which glibc builds on one). `Thread` holds the socket's number and serial, and the 32-byte cookie.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MqNotify {
+    Signal(i32, u64),
+    NoNotify,
+    Thread(u32, u64, [u8; 32]),
+}
+codec!(enum MqNotify { 0 => Signal(a, b), 1 => NoNotify, 2 => Thread(a, b, c) });
+
 /// A POSIX message queue: named, with priorities, and descriptors that send and receive through their own calls.
 #[derive(Clone)]
 pub struct PosixMsgQ {
@@ -734,8 +744,8 @@ pub struct PosixMsgQ {
     pub max_msgs: i64,
     /// mq_msgsize: how large one may be.
     pub max_msgsize: i64,
-    /// Notification registered with mq_notify: (signal, value, sigev_notify).
-    pub notify: Option<(i32, u64, u32)>,
+    /// Notification registered with mq_notify.
+    pub notify: Option<MqNotify>,
     /// pid of the process registered for notification.
     pub notify_pid: u32,
     /// Times of the last send, receive and change, in seconds.

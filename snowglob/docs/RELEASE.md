@@ -55,6 +55,8 @@ and left alone, by the new server as by older ones the other way round. The way 
 
 **From before signal-driven I/O** (31 December 2026, issue #221): which files have it on, and who set the owner of a file, are stored with the machine; the layout has another name again. The same way out.
 
+**From before mq_notify with SIGEV_THREAD** (January 2027, issue #224): the notification of a POSIX message queue is stored in another way (a signal, nothing, or a cookie for a netlink socket), so the layout has another name again. The same way out.
+
 ## Making a release
 ```
 scripts/check.sh full

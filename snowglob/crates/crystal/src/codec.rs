@@ -87,7 +87,7 @@ macro_rules! fields {
 }
 
 /// Raise the last number when a type below `Machine` is stored in another way; the machine's own fields count by themselves.
-const MAGIC: u64 = 0x6d6f_7465_002d | layout(NAMES) << 48;
+const MAGIC: u64 = 0x6d6f_7465_002e | layout(NAMES) << 48;
 const NAMES: &str = {
     macro_rules! names { ($($f:ident),*) => { concat!($(stringify!($f), ","),*) }; }
     fields!(names)
@@ -953,9 +953,9 @@ mod tests {
                 }),
             ),
             ("a priority that there is not", made(|q| q.msgs.push_back((32768, vec![])))),
-            ("a notification for nobody", made(|q| q.notify = Some((10, 0, 0)))),
-            ("a notification for one that is not there", made(|q| (q.notify, q.notify_pid) = (Some((10, 0, 0)), 999))),
-            ("a signal that there is not", made(|q| (q.notify, q.notify_pid) = (Some((65, 0, 0)), 1))),
+            ("a notification for nobody", made(|q| q.notify = Some(MqNotify::Signal(10, 0)))),
+            ("a notification for one that is not there", made(|q| (q.notify, q.notify_pid) = (Some(MqNotify::Signal(10, 0)), 999))),
+            ("a signal that there is not", made(|q| (q.notify, q.notify_pid) = (Some(MqNotify::Signal(65, 0)), 1))),
             (
                 "an unlinked queue that nobody holds",
                 with(|m| {
@@ -1224,7 +1224,7 @@ mod tests {
     #[test]
     fn another_layout_is_refused() {
         assert_ne!(super::layout("tasks,procs,"), super::layout("tasks,cookie,procs,"));
-        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_002d);
+        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_002e);
         assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ns_serial,"));
     }
 }

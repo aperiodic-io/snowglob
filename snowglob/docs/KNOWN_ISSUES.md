@@ -49,12 +49,14 @@ threads is refused with `EINVAL`: they belong to a process here.
 
 ## POSIX message queues: what is left out (31 December 2026, open)
 
-* `mq_notify` with `SIGEV_THREAD`, which glibc builds on a netlink socket, gets `EINVAL`. `SIGEV_SIGNAL` and `SIGEV_NONE` work.
-* There is no `mqueue` file system to mount (`/dev/mqueue`) and no `/proc/sys/fs/mqueue`: the limits are Linux's defaults.
+* There is no `mqueue` file system to mount (`/dev/mqueue`): the queues are reachable only through their calls. `/proc/sys/fs/mqueue` shows Linux's default limits, read-only.
 * A namespace has at most 256 queues also for a process with `CAP_SYS_RESOURCE`, which Linux lets have more.
 * `RLIMIT_MSGQUEUE` is counted for each real user, not also for the users that made its user namespace.
 * Messages take of the quarter of the machine that all queues share, 640 bytes each and their data: `mq_send` gets `ENOMEM` there, also
   where the queue has room.
+* The cookie of `SIGEV_THREAD` takes room in the netlink socket when it is sent, not when `mq_notify` registers it as on Linux: when that
+  quarter is used up and the socket already holds a message, the cookie is dropped and the thread is not started. Linux makes
+  `mq_notify` wait instead while the socket's receive buffer is full.
 
 ## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
 

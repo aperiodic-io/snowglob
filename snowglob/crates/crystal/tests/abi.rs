@@ -2252,6 +2252,11 @@ fn mqkill() {
 fn mqmore() {
     against_linux("mqmore")
 }
+/// mq_notify with SIGEV_THREAD, which glibc builds on a netlink socket, and /proc/sys/fs/mqueue.
+#[test]
+fn mqnotify() {
+    against_linux("mqnotify")
+}
 /// A namespace of one's own gives no right over another's queue: not by opening it again through /proc, not by changing its
 /// mode or owner. The two descriptors of a queue are one inode.
 #[test]
