@@ -702,12 +702,18 @@ fn stat_says_which_signals_are_blocked() {
 fn a_read_moves_atime_under_relatime() {
     against_linux("atime")
 }
-/// The speed cost of the atime check: times 100,000 reads or sendfiles of one byte and prints p50 and p99.
+/// The speed cost of the atime check: times 100,000 reads or sendfiles of one byte and prints p50 and p99: reads of a file
+/// and of a memfd (strict atime), sendfiles into a file and into a pipe. `ATIME_MODES=memfd,pipe` runs only those, for
+/// `perf stat` (instructions don't depend on what else runs).
 /// Not a gate; run with `--nocapture` to see the numbers.
 #[test]
 fn atime_check_cost() {
     let Some(bin) = build("atime_bench") else { return };
-    for mode in ["read", "sendfile"] {
+    let only = std::env::var("ATIME_MODES").ok();
+    for mode in ["read", "sendfile", "pipe", "memfd"] {
+        if only.as_ref().is_some_and(|o| !o.split(',').any(|m| m == mode)) {
+            continue;
+        }
         let mut times = Vec::new();
         for _ in 0..5 {
             let mut vm = Vm::new(machine(&bin));
