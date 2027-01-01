@@ -109,7 +109,8 @@ and nothing has happened. Other servers ignore them, `label=` for example. The S
 
 **Time.** The client's `timeout` (60 s) bounds each request with its retries. For `exec` and `rpc` the
 command's own limit (30 s, at most an hour) is added. For a stream it bounds silence, not length: the server
-gives a sign of life every 15 s. A command waiting behind another on the same machine uses up this time.
+gives a sign of life every 15 s. A program that reads a stream too slowly loses it
+([the limit](HTTP_API.md#connections)): take the output first if working on it takes long. A command waiting behind another on the same machine uses up this time.
 
 **Cancelling.** Cancelling the task, aborting the signal, Ctrl-C, a client-side timeout and leaving a stream
 early all drop the connection and then stop the command with `interrupt`. Since that hits whatever is

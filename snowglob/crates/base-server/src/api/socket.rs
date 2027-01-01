@@ -1,5 +1,8 @@
 //! The Unix socket: one JSON object per line, each an operation on the connection's own session.
 use super::*;
+use snowglob_base_edge::pace::Pace;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 
 /// So many requests of one client of the socket are worked on at a time, so many of all, and each client may always have a few.
 const OPS: [usize; 3] = [64, 1024, 4];
@@ -63,20 +66,43 @@ pub fn serve_socket(api: Arc<Api>, l: std::os::unix::net::UnixListener, max: usi
         });
     }
 }
+/// Write all of it. A client that reads too slowly loses its connection, and with it the session.
+fn write(s: &UnixStream, b: &[u8]) -> std::io::Result<()> {
+    let (mut pace, mut at) = (Pace::default(), 0);
+    while at < b.len() {
+        let (t, rest) = (Instant::now(), &b[at..]);
+        // SAFETY: the bytes are there.
+        let n = unsafe { libc::send(s.as_raw_fd(), rest.as_ptr().cast(), rest.len(), libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+        if n >= 0 {
+            at += n as usize;
+        } else {
+            let e = std::io::Error::last_os_error();
+            match e.kind() {
+                std::io::ErrorKind::Interrupted => continue,
+                std::io::ErrorKind::WouldBlock => {}
+                _ => return Err(e),
+            }
+            let mut p = libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+            // SAFETY: one entry, ours. Not for longer than a second: there may be room before the host says so.
+            unsafe { libc::poll(&mut p, 1, 1000) };
+        }
+        pace.waited(t.elapsed(), n.max(0) as usize);
+        if pace.late() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "it reads too slowly"));
+        }
+    }
+    Ok(())
+}
 /// Does what a client asked for and answers; with `false` it only says that there is no thread for it.
 type Job = Box<dyn FnOnce(bool) + Send>;
-fn socket_session(
-    api: &Arc<Api>,
-    s: std::os::unix::net::UnixStream,
-    jobs: mpsc::Sender<Job>,
-    all: &Arc<AtomicUsize>,
-) -> std::io::Result<()> {
+fn socket_session(api: &Arc<Api>, s: UnixStream, jobs: mpsc::Sender<Job>, all: &Arc<AtomicUsize>) -> std::io::Result<()> {
     use std::io::{BufRead, BufReader};
     // One descriptor: this thread may not make another. The lock is for whole lines.
     let out = Arc::new((s, Mutex::new(())));
-    let say = |out: &(std::os::unix::net::UnixStream, Mutex<()>), j: &J| {
+    let say = |out: &(UnixStream, Mutex<()>), j: &J| {
         let _one = lock(&out.1);
-        (&out.0).write_all(format!("{j}\n").as_bytes())
+        write(&out.0, format!("{j}\n").as_bytes())
     };
     let cell = match api.create(Create::plain(), None) {
         Ok((c, _)) => c,
