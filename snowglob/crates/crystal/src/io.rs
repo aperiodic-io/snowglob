@@ -337,10 +337,7 @@ impl K<'_> {
                 }
             }
             FileKind::Timer(t) => {
-                // Linux reads it one place after the other: the count goes into the first, which must have room for it. The next
-                // place would get a count only from a later expiry, which a read that has one doesn't wait for here.
-                let (va, room) = iov.apart().first().copied().unwrap_or((0, 0));
-                if room < 8 {
+                if len < 8 {
                     return Err(Errno::EINVAL);
                 }
                 let tm = self.m.timerfds.get_mut(t).ok_or(Errno::EBADF)?;
@@ -348,7 +345,7 @@ impl K<'_> {
                     return Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::Timer(t)) });
                 }
                 let v = std::mem::take(&mut tm.fired);
-                self.put(va, &v.to_le_bytes())?;
+                self.scatter(iov, 0, &v.to_le_bytes())?;
                 Ok(8)
             }
             FileKind::Signal(mask) => {

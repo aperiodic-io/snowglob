@@ -86,11 +86,11 @@ impl K<'_> {
         62 lseek => k.sys_lseek(a[0], a[1], a[2]),
         63 read => { let f = k.fd(a[0])?; k.read_file(f, &user(a[1], a[2])?, None) },
         64 write => { let f = k.fd(a[0])?; k.write_file(f, &user(a[1], a[2])?, None, false) },
-        65 readv => { let f = k.fd(a[0])?; k.may_read(f, None)?; let v = k.iov(a[1], a[2])?; k.read_file(f, &v, None) },
+        65 readv => { let f = k.fd(a[0])?; k.may_read(f, None)?; let v = k.iov(a[1], a[2])?; if v.len() == 0 { Ok(0) } else { k.read_file(f, &v, None) } },
         66 writev => { let f = k.fd(a[0])?; let v = k.iov(a[1], a[2])?; if v.len() == 0 && k.is_sock(f) { Ok(0) } else { k.write_file(f, &v, None, false) } },
         67 pread64 => { offset(a[3])?; let f = k.fd(a[0])?; k.read_file(f, &user(a[1], a[2])?, Some(a[3])) },
         68 pwrite64 => { offset(a[3])?; let f = k.fd(a[0])?; k.write_file(f, &user(a[1], a[2])?, Some(a[3]), false) },
-        69 preadv => { offset(a[3])?; let f = k.fd(a[0])?; k.may_read(f, Some(a[3]))?; let v = k.iov(a[1], a[2])?; k.read_file(f, &v, Some(a[3])) },
+        69 preadv => { offset(a[3])?; let f = k.fd(a[0])?; k.may_read(f, Some(a[3]))?; let v = k.iov(a[1], a[2])?; if v.len() == 0 { Ok(0) } else { k.read_file(f, &v, Some(a[3])) } },
         70 pwritev => { offset(a[3])?; let f = k.fd(a[0])?; let v = k.iov(a[1], a[2])?; k.write_file(f, &v, Some(a[3]), false) },
         71 sendfile => k.sys_sendfile(a[0], a[1], a[2], 0, a[3], None),
         72 pselect6 => k.sys_pselect(a[0], [a[1], a[2], a[3]], Limit::Timespec(a[4]), a[5]),
@@ -124,7 +124,10 @@ impl K<'_> {
         279 memfd_create => k.sys_memfd(a[0], a[1]),
         285 copy_file_range => k.sys_sendfile(a[2], a[0], a[1], a[3], a[4], Some(a[5])),
         286 preadv2 => {
-            let f = k.fd(a[0])?; if a[3] as i64 >= -1 { k.may_read(f, (a[3] as i64 != -1).then_some(a[3]))? } let v = k.iov(a[1], a[2])?;
+            // As Linux's readv: an offset below -1 first, then the descriptor, then its places; none of them read nothing, before the flags.
+            if (a[3] as i64) < -1 { return Err(Errno::EINVAL) }
+            let f = k.fd(a[0])?; k.may_read(f, (a[3] as i64 != -1).then_some(a[3]))?; let v = k.iov(a[1], a[2])?;
+            if v.len() == 0 { return Ok(0) }
             let reg = k.seekable(f, a[3])?;
             // HIPRI, DSYNC and SYNC change nothing for reading; nor does NOWAIT for a file, which is in memory.
             if a[5] & !(7 | if reg { 8 } else { 0 }) != 0 { return Err(Errno::ENOTSUP) }

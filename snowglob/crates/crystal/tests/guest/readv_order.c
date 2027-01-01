@@ -1,5 +1,5 @@
 // readv and preadv: what a descriptor can't do is said before the list of places is read, as Linux's `vfs_readv` and `do_preadv`
-// do it; and a timerfd, which Linux reads one place after the other, needs room for its count in the first place.
+// do it. A timerfd's count goes across places: since 6.10 Linux checks the whole length (`timerfd_read_iter`).
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -32,10 +32,21 @@ int main(void) {
     R(preadv2(p[1], v, 2000, -1, 0));
     R(preadv2(wo, v, 2000, -1, 0));
     R(preadv2(p[1], v, 2000, -2, 0));
+    // An offset below -1 is refused before the descriptor is looked at.
+    R(preadv2(99, v, 1, -2, 0));
+    R(preadv2(path, v, 1, -2, 0));
+    R(preadv2(wo, v, 1, -2, 0));
     // A directory can be read: the list is looked at first.
     int d = open("/", O_RDONLY | O_DIRECTORY);
     R(readv(d, v, 2000));
     R(readv(d, v, 2));
+    // No places, or places of no bytes: nothing is read, whatever the file, and before flags are looked at.
+    struct iovec none[1] = {{a, 0}};
+    R(readv(d, v, 0));
+    R(readv(d, none, 1));
+    R(preadv(d, none, 1, 0));
+    R(preadv2(d, none, 1, -1, 0));
+    R(preadv2(d, none, 1, 0, 0x100));
     // A timerfd's count in two places of four bytes, or in the first of two of eight.
     int t = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     struct itimerspec soon = {.it_value = {0, 1000}};
