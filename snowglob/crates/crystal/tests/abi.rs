@@ -385,6 +385,33 @@ fn fd_signal_ends_or_restarts_the_old_call() {
 fn fd_recvmmsg_keeps_linux_message_boundaries() {
     against_linux("fdmmsg")
 }
+/// sendmmsg and recvmmsg where a message waits: on a full stream and a full datagram socket with a reader that comes late, each
+/// message of the call waits as a call of its own and arrives whole, the file passed in the second one included. A time limit,
+/// a signal or a fault after a part reports what went and sends nothing more; recvmmsg's second message begins afresh.
+#[test]
+fn every_message_of_sendmmsg_that_waits_arrives_as_in_linux() {
+    against_linux("mmsgwait")
+}
+/// The same, saved and read back after every slice and whenever all of it waits: also while a later message of the call waits.
+#[test]
+fn every_message_of_sendmmsg_that_waits_arrives_after_a_restore() {
+    let Some(bin) = build("mmsgwait") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    while !m.processes().is_empty() && saved < 20_000 {
+        let r = cpu.run(&mut m, 2_000_000, &AtomicBool::new(false));
+        out.extend(text(m.events()));
+        if let Run::Idle { wake_at: Some(t) } = r {
+            m.advance_to(t);
+        }
+        (m, saved) = (reload(&m), saved + 1);
+    }
+    out.extend(text(m.events()));
+    assert!(saved > 20 && m.processes().is_empty(), "saved {saved} times\n{}", String::from_utf8_lossy(&out));
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "after {saved} saves");
+}
 /// Pages punched out of a shared file read as zeroes through every mapping of it, also in a child, while the rest of the file stays
 /// mapped. Our kernel names the pages of such a hole, as runs, since a hole that took the whole file from everybody who mapped it made
 /// a slab that gives cells back by MADV_REMOVE 88 times slower than on Linux.
