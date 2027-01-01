@@ -4,8 +4,7 @@ snowglob runs `linux/amd64` images only. The engines for RISC-V programs (JIT an
 
 ## Choosing a base image
 
-* **Debian 13** (`debian:latest`) and **Alpine** (`alpine:latest`) are the best-supported bases. Both are small and have the packages developers and agents ask for.
-* **Ubuntu**: pin `24.04` (`ubuntu:24.04`). `ubuntu:latest` moves to newer releases that may need CPU features snowglob does not provide.
+* **Debian** (`debian:latest`) and **Alpine** (`alpine:latest`) are small and have the packages developers and agents ask for.
 * Images for `arm64` only do not work; snowglob runs on amd64 Linux only.
 
 ## Pulling images
@@ -20,4 +19,4 @@ snowglob runs `linux/amd64` images only. The engines for RISC-V programs (JIT an
 * **Packages**: `apt-get install` and `apk add` work inside a machine if the network policy allows it; see [NETWORK.md](NETWORK.md).
 * **Python wheels**: `pip install` works for amd64 wheels from PyPI; see [NETWORK.md](NETWORK.md) for the network policy.
 
-How images do on snowglob is in `snowglob/runtimes/README.md`; networking for `pip install` and friends in [NETWORK.md](NETWORK.md).
+`snowglob/runtimes/README.md` is a report from the engines for RISC-V, before December 2026; its survey of riscv64 images was this file up to commit 0c2a84c. Networking for `pip install` and friends is in [NETWORK.md](NETWORK.md).
