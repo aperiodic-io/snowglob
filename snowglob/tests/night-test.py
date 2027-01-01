@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github" / "workflows" / "night.yml"
+CHOWN = 'sudo chown -R "$(id -u):$(id -g)" target'
+SCORE = "echo 0 > /proc/self/oom_score_adj"
+REAL_DATA = "${{ runner.temp }}/real-data"
+
+
+def job(text, name):
+    m = re.search(rf"(?ms)^  {re.escape(name)}:\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", text)
+    if not m:
+        raise ValueError(f"no job {name}")
+    return m.group(1)
+
+
+def step(text, name):
+    m = re.search(rf"(?ms)^      - name: {re.escape(name)}\n(.*?)(?=^      - |^  [a-z][a-z0-9-]*:\n|\Z)", text)
+    if not m:
+        raise ValueError(f"no step {name}")
+    return m.group(1)
+
+
+def problems(text):
+    out = []
+    perf = step(job(text, "perf-gate"), "Keep this night's commit for the next")
+    if CHOWN not in perf or perf.index(CHOWN) > perf.index("mkdir -p target/last-night-sha"):
+        out.append("perf-gate: target is not handed back before the cache directory is written")
+    memory = step(job(text, "memory"), "The memory tests")
+    if SCORE not in memory or memory.index(SCORE) > memory.index("packaging/memory.py"):
+        out.append("memory: the server does not inherit oom_score_adj 0")
+    if f"{SCORE} || exit 1" not in memory:
+        out.append("memory: a failed score write does not stop the job")
+    if not re.search(r"(?m)^\s*sudo env .* sh -c '\n", memory):
+        out.append("memory: the score is not set in the shell that starts every server")
+    real = job(text, "real-images")
+    if "target/real-data" in real:
+        out.append("real-images: the data directory is still below the runner home")
+    if real.count(REAL_DATA) != 2:
+        out.append("real-images: both cache steps do not use the temporary directory")
+    if 'SNOWGLOB_REAL_DATA="$RUNNER_TEMP/real-data"' not in real:
+        out.append("real-images: the tests do not use the temporary data directory")
+    if f'{CHOWN} "$RUNNER_TEMP/real-data"' not in real:
+        out.append("real-images: the temporary data directory is not handed back before the cache save")
+    native = step(job(text, "native-full"), "The full set")
+    if "tests/native/runner.sh native.log" not in native:
+        out.append("native-full: the host's results are not judged by runner.sh")
+    if 'grep -q "ALL AS EXPECTED" native.log' in native:
+        out.append("native-full: the host-independent summary is still required")
+    return out
+
+
+def remove_last(text, needle):
+    head, found, tail = text.rpartition(needle)
+    return head + tail if found else text
+
+
+def controls(text):
+    return [
+        ("perf-gate", remove_last(text, f"          {CHOWN} 2> /dev/null || true\n")),
+        ("memory", remove_last(text, f"          {SCORE} || exit 1\n")),
+        ("memory fail-closed", text.replace(f"{SCORE} || exit 1", SCORE, 1)),
+        ("real-images", text.replace(REAL_DATA, "snowglob/target/real-data")),
+        ("real-images ownership", text.replace(f'{CHOWN} "$RUNNER_TEMP/real-data"', CHOWN, 1)),
+        ("native-full", text.replace("tests/native/runner.sh native.log", 'grep -q "ALL AS EXPECTED" native.log')),
+    ]
+
+
+def main(argv):
+    text = WORKFLOW.read_text()
+    if not argv:
+        bad = problems(text)
+        for p in bad:
+            print(f"FAIL  {p}")
+        print("ALL AS EXPECTED" if not bad else f"{len(bad)} FAILED")
+        return bool(bad)
+    if argv != ["--plant"]:
+        sys.exit("usage: night-test.py [--plant]")
+    bad = problems(text)
+    if bad:
+        print("NOT RUN: the tree itself has problems")
+        return 1
+    wrong = 0
+    for name, planted in controls(text):
+        found = problems(planted)
+        print(f"{'ok   ' if found else 'WRONG'} {name}: {found[0] if found else 'not found'}")
+        wrong += not found
+    print("ALL FOUND" if not wrong else f"{wrong} NOT FOUND")
+    return bool(wrong)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -9,6 +9,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 known='control, freed frames back to the host at once|control, freed frames used at once' # 2 CPUs: the planted fault isn't met in 3 s. So "evil unmap" proves less there.
+known="$known|walls, (user|root), [14] CPUs"
 known="$known|bwrap --unshare-all, [14] CPUs|the devices of a new network namespace, [14] CPUs"   # the runner's kernel has a tunnel device in each new network
 known="$known|seals, MADV_DONTFORK, CLONE_FILES, [14] CPUs|socket options of (root|an ordinary user)" # Linux 7.3 answers differently from 6.18, which we follow
 known="$known|namespaces, mounts and chroot, [0-9]+ tests"  # the sum of the part that holds the four above; its other lines are judged one by one

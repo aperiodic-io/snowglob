@@ -102,6 +102,8 @@ surface() { python3 -I scripts/surface.py; }
 surface_planted() { python3 -I scripts/surface.py --plant; }
 switches() { python3 -I scripts/switches.py && python3 -I scripts/switches.py --plant; }
 controls_named() { python3 -I scripts/controls.py && python3 -I scripts/controls.py --plant; }
+native_runner() { python3 -I tests/native/runner-test.py && python3 -I tests/native/runner-test.py --plant; }
+night() { python3 -I tests/night-test.py && python3 -I tests/night-test.py --plant; }
 noise_planted() { scripts/noise.py --plant; }
 places() { python3 -I verify/edges/places.py && python3 -I verify/edges/places.py --plant; }
 proofs() { python3 -I verify/edges/kani.py --jobs "$J"; }
@@ -311,6 +313,8 @@ step proofs 2 '' proofs
 step sums 1 '' sums
 step switches 1 '' switches
 step controls-named 1 '' controls_named
+step native-runner 1 '' native_runner
+step night 1 '' night
 step tools 1 '' tools
 step licences 1 '' licences
 step cheats 1 '' cheats
