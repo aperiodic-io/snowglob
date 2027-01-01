@@ -293,6 +293,12 @@ fn an_address_of_its_own_on_lo() {
 fn the_addresses_of_lo_are_as_in_linux() {
     against_linux("ifaddrs")
 }
+/// Descriptors received into a control buffer that can't be written, or only in part, are the receiver's only where their number
+/// was written; the message is received all the same, as on Linux.
+#[test]
+fn descriptors_without_room_for_their_numbers_are_not_given() {
+    against_linux("rights_no_room")
+}
 /// A filter given to all threads by one with no_new_privs gives them no_new_privs too.
 #[test]
 fn a_filter_for_all_threads_gives_them_no_new_privs() {

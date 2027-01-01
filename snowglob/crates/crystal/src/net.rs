@@ -1819,14 +1819,12 @@ impl K<'_> {
             let b: Vec<u8> = self.cred_seen((p, u, g)).iter().flat_map(|v| v.to_le_bytes()).collect();
             c.put(1, 2, &b);
         }
-        self.take_files(r.files, flags, &mut c);
+        let given = self.take_files(r.files, flags, &mut c);
+        let used = self.put_cmsgs(h[4], &mut c, &given)?;
         if c.cut {
             mflags |= MSG_CTRUNC;
         }
-        if !c.b.is_empty() {
-            self.put(h[4], &c.b[..c.end])?;
-        }
-        self.put_u64(msg.wrapping_add(40), c.b.len() as u64)?;
+        self.put_u64(msg.wrapping_add(40), used as u64)?;
         self.put_u32(msg.wrapping_add(48), mflags)?;
         Ok(r.n as u64)
     }
