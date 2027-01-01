@@ -253,6 +253,8 @@ environment, snapshots, forks or logs, and not in the worker.
 }]
 ```
 
+The broker takes a key file only as a plain file (not a link, a FIFO or a directory) that others, neither its owner nor its group, may not read, write or run (`chmod 600`, or `640` for a group of readers); its owner is not asked about. Anything else stops the start with the reason. It opens the file once, looks at it, and reads what it looked at. The directories above it are not looked at: keep them where only you may write.
+
 A session opts in by name: `"secrets": ["openai"]`. That also allows the host, on port 443 and, for the variant below, port 80. For such a session *every* connection to the host goes this way, so a rule for the same host cannot be used to get
 around `methods` and `paths`.
 
