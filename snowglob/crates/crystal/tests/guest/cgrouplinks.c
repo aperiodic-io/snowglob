@@ -1,6 +1,7 @@
 // Files with a link inside /sys/fs/cgroup and one outside it, as an image may bring them (see
 // `a_linked_file_is_read_only_by_the_path_taken` in abi.rs): whether one can be written goes by the path that was taken, on the
-// read-only cgroup mount or not, as on Linux. The same in the machine's first namespace and in a mount namespace of its own.
+// read-only cgroup mount or not, as on Linux, also once the outside name is gone. The same in the machine's first namespace and
+// in a mount namespace of its own.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -20,7 +21,7 @@ static void all(void) {
     look("/etc/x");
     look("/sys/fs/cgroup/y");
     look("/sys/fs/cgroup/z");
-    look("/etc/z");
+    if (!access("/etc/z", F_OK)) look("/etc/z");
     look("/etc/sz");
     look("/sys/fs/cgroup/sx");
 }
@@ -28,6 +29,9 @@ int main(void) {
     setvbuf(stdout, 0, _IONBF, 0);
     puts("first namespace");
     all();
+    // The outside name goes: the file keeps the folder of that name as its parent, but its path is on the mount.
+    printf("unlink /etc/z: %d\n", unlink("/etc/z"));
+    look("/sys/fs/cgroup/z");
     if (unshare(CLONE_NEWNS)) return puts("no mount namespace"), 1;
     puts("its own");
     all();

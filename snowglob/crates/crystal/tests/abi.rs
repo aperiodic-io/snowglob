@@ -850,7 +850,7 @@ fn the_cgroup_mount_is_read_only_as_in_linux() {
 /// An image with `/etc/x` linked in as `/sys/fs/cgroup/y`, and `/sys/fs/cgroup/z` linked out as `/etc/z` (the newest link of
 /// each is the other one), and symlinks to both across the line: a file is read-only by the path that reaches it, on the
 /// cgroup mount or not, as on Linux. Where only the initial mounts are, paths are followed without the mounts, and the folder a
-/// file was last linked into must not decide.
+/// file was last linked into must not decide, also once that name is gone.
 #[test]
 fn a_linked_file_is_read_only_by_the_path_taken() {
     let Some(bin) = build("cgrouplinks") else { return };
@@ -868,14 +868,19 @@ fn a_linked_file_is_read_only_by_the_path_taken() {
     fs.symlink(cg, b"sx", b"/etc/x", &c).unwrap();
     let mut vm = Vm::new(Machine::new(fs, config()));
     assert_eq!(vm.exec(spawn(&["/t"])), 0, "{}", String::from_utf8_lossy(&vm.out));
-    let each = "/etc/x: open for writing 0, read-only 0
+    let each = |outside: &str| {
+        format!(
+            "/etc/x: open for writing 0, read-only 0
 /sys/fs/cgroup/y: open for writing EROFS, read-only 1
 /sys/fs/cgroup/z: open for writing EROFS, read-only 1
-/etc/z: open for writing 0, read-only 0
-/etc/sz: open for writing EROFS, read-only 1
+{outside}/etc/sz: open for writing EROFS, read-only 1
 /sys/fs/cgroup/sx: open for writing 0, read-only 0
-";
-    assert_eq!(String::from_utf8_lossy(&vm.out), format!("first namespace\n{each}its own\n{each}"));
+"
+        )
+    };
+    let (with, gone) = (each("/etc/z: open for writing 0, read-only 0\n"), each(""));
+    let unlinked = "unlink /etc/z: 0\n/sys/fs/cgroup/z: open for writing EROFS, read-only 1\n";
+    assert_eq!(String::from_utf8_lossy(&vm.out), format!("first namespace\n{with}{unlinked}its own\n{gone}"));
 }
 /// Issue #280: `fcntl(F_SETFL, O_NOATIME)` is for the owner alone, as `open` with it is, and a refused call changes nothing.
 #[test]

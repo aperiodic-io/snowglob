@@ -391,8 +391,8 @@ impl Machine {
     }
     /// The place of a file that was reached with only the initial mounts there: what is in memory is in /dev/shm, and what lies
     /// below /sys/fs/cgroup is in the read-only cgroup mount there. Unlike the real /proc, the folder it covers is not empty, so a
-    /// path into it doesn't fail on the way and find the mount that way. `None`: only the path can tell, as for a file with more
-    /// than one link, whose parent is the folder of its newest link, which may lie on the other side.
+    /// path into it doesn't fail on the way and find the mount that way. `None`: only the path can tell, as for every file that is
+    /// not a folder. Its parent is the folder of its newest link, which may lie on the other side, also once that name is gone.
     pub fn first(&self, i: Ino) -> Option<Loc> {
         if snowglob_fs::in_memory(i) {
             let shm = self.mounts.iter().find(|m| m.1.dev == SHM_DEV).map(|m| m.0);
@@ -402,12 +402,12 @@ impl Machine {
         let cgroup = (0..4)
             .find_map(|id| self.mounts.get(id).filter(|m| m.ns == 0 && m.kind == CGROUP && m.dev == CGROUP_DEV).map(|m| (id, m.root)));
         match cgroup {
-            Some(_) if self.fs.stat(i).is_ok_and(|s| s.kind != Kind::Dir && s.nlink > 1) => None,
+            Some(_) if self.fs.stat(i).is_ok_and(|s| s.kind != Kind::Dir) => None,
             Some((id, At::Fs(top))) if self.fs.is_above(top, i) => Some(Loc::fs(id, i)),
             _ => Some(Loc::fs(M_ROOT, i)),
         }
     }
-    /// As `first`, for a file with more than one link that `path` reached from `b`: by the folder the path names it in, which has
+    /// As `first`, for a file that is not a folder that `path` reached from `b`: by the folder the path names it in, which has
     /// one parent. `None` where the last step is no plain name in a folder, such as a symlink that was followed.
     fn first_by_folder(&self, b: Ino, path: &[u8], i: Ino, cred: &snowglob_fs::Cred) -> Option<Loc> {
         let (d, name) = self.fs.resolve_parent(b, path, cred).ok()?;
