@@ -52,6 +52,7 @@ mod time;
 mod tty;
 mod turn;
 mod vfs;
+mod waits;
 
 pub use snowglob_flurry::guest::Memory;
 use snowglob_flurry::{codec, guess, guest, mm, slots, util};

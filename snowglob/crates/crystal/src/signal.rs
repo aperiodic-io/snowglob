@@ -235,7 +235,7 @@ impl Machine {
                     p.report = -1;
                 }
             }
-            let mut again = vec![];
+            let (mut again, mut ended) = (vec![], vec![]);
             for &t in &threads {
                 if let Some(t) = self.tasks.get_mut(t) {
                     t.pending.discard(STOPS);
@@ -244,6 +244,7 @@ impl Machine {
                         (t.trace.halt, t.trace.give, t.trace.listen) = Default::default();
                         // Before anything else: a call that was told must not happen any more.
                         (t.check, t.tried) = (true, true);
+                        ended.extend(t.trace.woken.take().map(|ret| (t.tid, ret)));
                     }
                     // One that its tracer let go was never taken off the queue.
                     let queued = std::mem::take(&mut t.trace.ran);
@@ -253,6 +254,8 @@ impl Machine {
                 }
             }
             again.into_iter().for_each(|t| self.line_up(t, crate::queue::Why::Again));
+            // Their waits for a futex ended while they stood still: nothing else would wake them.
+            ended.into_iter().for_each(|(t, ret)| self.futex_done(t, ret));
             if stopped && s.sig == SIGCONT {
                 self.heard(pid);
                 self.notify_stop(pid, CLD_CONTINUED, SIGCONT);

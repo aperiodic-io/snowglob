@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 const OBJECTS: usize = 4096;
 const SEMS: usize = 65536;
 pub(crate) const MSG_BYTES: usize = 16384;
-const MSG_MAX: u64 = 8192;
+pub(crate) const MSG_MAX: u64 = 8192;
 const MESSAGES: usize = 1 << 16;
 pub(crate) const SEM_MAX: i32 = 32767;
 
@@ -64,11 +64,16 @@ pub struct MsgQ {
 }
 codec!(struct MsgQ { perm, msgs, bytes, max, times, pids } if msgq_ok);
 /// What it holds is what its messages hold, for its weight is added up as soon as it is read; and its room is what msgctl can give.
+/// It can be less than what the queue holds, for msgctl may lower it later, but what it holds had room once. Each message is one
+/// that msgsnd takes.
 fn msgq_ok(q: &MsgQ) -> bool {
-    q.bytes == q.msgs.iter().map(|m| m.1.len()).sum::<usize>() && (1..=MSG_BYTES).contains(&q.max)
+    q.bytes == q.msgs.iter().map(|m| m.1.len()).sum::<usize>()
+        && q.bytes <= MSG_BYTES
+        && (1..=MSG_BYTES).contains(&q.max)
+        && q.msgs.iter().all(|m| m.0 >= 1 && m.1.len() as u64 <= MSG_MAX)
 }
 
-trait Obj: 'static {
+pub(crate) trait Obj: 'static {
     fn perm(&self) -> &Perm;
 }
 impl Obj for SemSet {
@@ -137,6 +142,10 @@ fn find_any<T: Obj + Clone>(t: &Table<T>, id: u64) -> Result<(u32, &T), Errno> {
     let i = id as u32 & 0xffff;
     let o = t.get(i).filter(|o| o.perm().id(i) == id as u32 as u64).ok_or(Errno::EINVAL)?;
     Ok((i, o))
+}
+/// Whether `id` names the object in place `i`.
+pub(crate) fn names<T: Obj + Clone>(t: &Table<T>, id: u64, i: u32) -> bool {
+    find_any(t, id).is_ok_and(|o| o.0 == i)
 }
 /// `Ok(Some)` for an existing object, `Ok(None)` when one should be made.
 fn lookup<'a, T: Obj + Clone>(t: &'a Table<T>, key: i32, fl: u32, c: &Who) -> Result<Option<(u64, &'a T)>, Errno> {
