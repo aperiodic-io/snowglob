@@ -251,10 +251,7 @@ impl Fs {
             if let Some(i) = self.inode_mut(ino) {
                 (i.parent, i.key) = (dir, dir::key(name));
             }
-            if old != dir {
-                self.unpin_parent(ino, old);
-                self.pin_parent(ino, dir);
-            }
+            self.repin_parent(ino, old, dir);
         }
     }
 
@@ -314,10 +311,7 @@ impl Fs {
             (i.parent, i.key) = (dir, dir::key(name));
         }
         if let Some(old) = old {
-            if old != dir {
-                self.unpin_parent(ino, old);
-                self.pin_parent(ino, dir);
-            }
+            self.repin_parent(ino, old, dir);
         }
     }
     fn unbind(&mut self, dir: Ino, name: &[u8]) {

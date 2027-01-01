@@ -371,6 +371,16 @@ impl Fs {
             }
         }
     }
+    /// `child` names `new` as its parent from now on, no longer `old`, which goes if nothing else keeps it.
+    fn repin_parent(&mut self, child: Ino, old: Ino, new: Ino) {
+        if old == new {
+            return;
+        }
+        self.pin_parent(child, new);
+        if self.unpin_parent(child, old) {
+            self.reap(old);
+        }
+    }
     /// One fewer live inode names `parent`; true when none does any more, so it may be free too.
     fn unpin_parent(&mut self, child: Ino, parent: Ino) -> bool {
         if parent == 0 || parent == child {
@@ -894,9 +904,7 @@ impl Fs {
         if let Some(i) = self.inode_mut(ino) {
             i.parent = ino;
         }
-        if old != ino {
-            self.unpin_parent(ino, old);
-        }
+        self.repin_parent(ino, old, ino);
     }
     /// Every open file, mapping, cwd and root directory should hold a reference.
     /// An empty directory with no name anywhere, the root of a tree of its own. It has one reference, and ".." leads to itself.
@@ -1338,5 +1346,24 @@ mod tests {
         let left = inos[1..].iter().filter(|&&i| fs.stat(i).is_ok()).count();
         assert_eq!(left, 0, "the whole chain goes with the last reference");
         assert_eq!(fs.usage().inodes, 1, "only the root is left");
+    }
+    /// A file of two names keeps, as parent, the folder of its latest name. When that name and its folder are deleted
+    /// and the file then moves on to another name, nothing holds the folder any more: it goes then, not never. Else each
+    /// such move would keep one inode counted for good, until the limit refuses new files.
+    #[test]
+    fn a_folder_no_inode_names_any_more_goes() {
+        let mut fs = Fs::new();
+        let c = Cred::root();
+        let a = fs.mkdir(ROOT, b"a", 0o700, &c).unwrap();
+        let before = fs.usage().inodes;
+        let f = fs.create(a, b"f", 0o600, &c).unwrap();
+        let b = fs.mkdir(ROOT, b"b", 0o700, &c).unwrap();
+        fs.link(f, b, b"g", &c).unwrap();
+        fs.unlink(b, b"g", &c).unwrap();
+        fs.rmdir(ROOT, b"b", &c).unwrap();
+        fs.rename(a, b"f", a, b"h", 0, &c).unwrap();
+        assert!(fs.stat(b).is_err(), "the deleted folder goes when no inode names it any more");
+        fs.unlink(a, b"h", &c).unwrap();
+        assert_eq!(fs.usage().inodes, before, "nothing is left counted");
     }
 }
