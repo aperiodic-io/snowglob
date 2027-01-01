@@ -1887,7 +1887,7 @@ fn copies_out(durability: &str, fault: bool) -> (Vec<String>, usize, usize) {
         for f in 0..4u64 {
             let (post, wrong, found, steps, away, s, ends) = (&post, &wrong, &found, &steps, &away, &s, &ends);
             th.spawn(move || {
-                let mut x = 0x9e37_79b9_7f4a_7c15u64 * (f + 1);
+                let mut x = 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(f + 1);
                 let mut rnd = |n: usize| {
                     x ^= x << 13;
                     x ^= x >> 7;
