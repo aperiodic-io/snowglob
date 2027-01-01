@@ -38,7 +38,6 @@ a folder now stays while a live inode names it as its parent, as a dentry holds 
     moves it): open-posix `mmap_13-1`.
   * **A send buffer larger than snowglob's own** isn't given (and `getsockopt` says so), so writes that it would let through still wait:
     the 12 `StreamUnixSocketPairTest.IncreasedSocketSendBufUnblocksWrites` cases of `socket_unix_stream`.
-  * **A private page copied before its file was cut** stays readable, where Linux sends `SIGBUS`: `MMapDeathTest.TruncateAfterCOWBreak`.
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
 
