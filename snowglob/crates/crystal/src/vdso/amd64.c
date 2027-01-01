@@ -21,19 +21,23 @@ static inline long fall(long nr,long a,long b){long r;asm volatile("syscall":"=a
 // was not ahead of the clock by more than the CPUs' counters differ, so one that is more than AHEAD ahead was written by somebody else
 // and counts for nothing. A word read after the clock may be ahead by as long as this thread was stopped in between, and be right: so
 // when the word has changed under us, all is read again, in the same order.
+// The CPU's bit and offset are read inside the loop, after the mode and before the mode is read again. The kernel writes the mode and
+// the offset before the bit (native.rs `Go::load`): a new bit seen with a mode that has changed since is read again, never taken with the
+// old mode, which would take the counter as it is and the clock would go back once the new mode is seen. amd64 keeps these loads in order.
 static inline unsigned long once(unsigned long*l,unsigned long*m){
-  unsigned lo,hi,aux=0;unsigned long b,z,r;*l=VVAR[1]?__atomic_load_n(LAST,__ATOMIC_ACQUIRE):0;
+  unsigned lo,hi,aux=0,c,bit;unsigned long b,z,r,o;*l=VVAR[1]?__atomic_load_n(LAST,__ATOMIC_ACQUIRE):0;
   do{b=CTL[0];z=CTL[1];r=CTL[2];*m=CTL[3];
     if(*m)asm volatile("rdtscp":"=a"(lo),"=d"(hi),"=c"(aux)::"memory");else asm volatile("lfence\n rdtsc":"=a"(lo),"=d"(hi)::"memory");
+    c=aux&0xfff;bit=*m&&c<CPUS?CTL[32+c/64]>>(c%64)&1:0;o=bit?CTL[96+c]:0;
   }while(z!=CTL[1]||b!=CTL[0]||r!=CTL[2]||*m!=CTL[3]);
-  unsigned c=aux&0xfff;unsigned long t=((unsigned long)hi<<32|lo)-(*m&&c<56?CTL[40+c]:0);   // less what tests say (PK_SKEW), else 0
+  unsigned long t=((unsigned long)hi<<32|lo)-(*m&&c<56?CTL[40+c]:0);   // less what tests say (PK_SKEW), else 0
   // Once a thread of the machine ran on a CPU that was not measured, its kernel's clock (which counts the work of calls too) and the
   // counters of the others all go through the most, in all its processes at once.
   if(*m==1&&VVAR[1]&&*SEEN)*m=2;
-  if(*m>=3||(*m&&(c>=CPUS||!(CTL[32+c/64]>>(c%64)&1)))){
+  if(*m>=3||(*m&&!bit)){
     if(*m<3&&VVAR[1]){*SEEN=1;*m=2;}
     struct ts k;fall(228,1,(long)&k);return k.s*1000000000ul+k.n;}
-  if(*m==2)t-=CTL[96+c];
+  if(*m==2)t-=o;
   return z+(unsigned long)((unsigned __int128)(t-b)*r>>32);
 }
 static inline unsigned long mono(void){

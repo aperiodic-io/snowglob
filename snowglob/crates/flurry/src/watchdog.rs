@@ -50,10 +50,12 @@ pub(crate) fn relook() {
     }
 }
 fn known(c: usize) -> bool {
-    c < CPUS && KNOWN[c / 64].load(Relaxed) & 1 << (c % 64) != 0
+    // Acquire: whoever finds the bit reads `OFF[c]` next. Pairs with the Release in `measure`.
+    c < CPUS && KNOWN[c / 64].load(Acquire) & 1 << (c % 64) != 0
 }
 /// Measure `cpus` against the first CPU, and at start each pair of them too. What is found holds from then on: the table, and whether
-/// the host is skewed, change together, before the next `TABLE`.
+/// the host is skewed, change together, before the next `TABLE`. A bit is set after its offset and after `SKEWED`, if that is to be set:
+/// read the bits first (`table`, `known`) and `skewed` after them.
 fn measure(cpus: &[usize], all_pairs: bool) {
     let (k, _) = knobs();
     let first = match FIRST.load(Relaxed) {
@@ -81,7 +83,12 @@ fn measure(cpus: &[usize], all_pairs: bool) {
         let off = off.wrapping_add(fake(c));
         skew |= off != 0;
         OFF[c].store(off, Relaxed);
-        KNOWN[c / 64].fetch_or(1 << (c % 64), Relaxed);
+        // Skewed before the bit that brings an offset: whoever finds the bit and then asks `skewed` must not take the counter as it is.
+        if skew {
+            SKEWED.store(true, Relaxed);
+        }
+        // Release: the offset, and that the host is skewed, before the bit. Pairs with the Acquire in `known` and `table`.
+        KNOWN[c / 64].fetch_or(1 << (c % 64), Release);
     }
     if skew {
         SKEWED.store(true, Relaxed);
@@ -225,9 +232,12 @@ pub(crate) fn mode() -> u64 {
 }
 /// The table as it is now, and its number: which CPUs were measured, and their offsets (0 where the host is not skewed).
 pub(crate) fn table() -> (u64, [u64; CPUS / 64], &'static [std::sync::atomic::AtomicI64; CPUS]) {
+    // The first look before the table, as `skewed` does it: else a table read before `mode` would be the empty one of the start.
+    looked();
     let n = TABLE.load(Acquire);
     let (k, _) = knobs();
-    let mut known: [u64; CPUS / 64] = std::array::from_fn(|i| KNOWN[i].load(Relaxed));
+    // Acquire: a bit may be newer than `n`, and its offset is read after it. Pairs with the Release in `measure`.
+    let mut known: [u64; CPUS / 64] = std::array::from_fn(|i| KNOWN[i].load(Acquire));
     // PK_UNGATED=1, the control of PK_GROW: CPUs that were not measured read as if they were.
     if k.ungated {
         known = [u64::MAX; CPUS / 64];
