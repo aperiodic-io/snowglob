@@ -9,6 +9,7 @@ CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 CHOWN = 'sudo chown -R "$(id -u):$(id -g)" target'
 SCORE = "echo 0 > /proc/self/oom_score_adj"
 SETUP = "sh packaging/public-ci/setup.sh"
+TO_ROOT = "sudo chown -R 0:0 target/real-data"
 
 
 def job(text, name):
@@ -39,10 +40,13 @@ def problems(text):
         out.append("memory: the score is not set in the shell that starts every server")
     # The server gives up root's capabilities and can't go through the runner's home (mode 750) to the data directory;
     # setup.sh opens it. It also makes the host Linux as the reference, which "walls" in native-full compares with.
-    for name in ("real-images", "native-full"):
-        machine = step(job(text, name), "The machine")
-        if SETUP not in machine:
+    for name, where in (("real-images", "The machine"), ("native-full", "The machine"), ("perf-gate", "The containers")):
+        if SETUP not in step(job(text, name), where):
             out.append(f"{name}: the runner is not set up as the reference (packaging/public-ci/setup.sh)")
+    # The data directories that a cache brought back are the runner user's; the server, root without capabilities, refuses them.
+    tests = step(job(text, "real-images"), "The tests")
+    if TO_ROOT not in tests or tests.index(TO_ROOT) > tests.index("cargo test"):
+        out.append("real-images: the data directory is not root's before the tests")
     native = step(job(text, "native-full"), "The full set")
     if "tests/native/runner.sh native.log" not in native:
         out.append("native-full: the host's results are not judged by runner.sh")
@@ -77,6 +81,8 @@ def controls(text):
         ("memory fail-closed", text.replace(f"{SCORE} || exit 1", SCORE, 1)),
         ("real-images", remove_setup(text, "real-images")),
         ("native-full setup", remove_setup(text, "native-full")),
+        ("perf-gate setup", remove_setup(text, "perf-gate")),
+        ("real-images owner", text.replace(f"          {TO_ROOT}\n", "", 1)),
         ("native-full", text.replace("tests/native/runner.sh native.log", 'grep -q "ALL AS EXPECTED" native.log')),
     ]
 

@@ -103,6 +103,9 @@ jobs:
       - name: The tests
         run: |
           mkdir -p target/real-data
+          # What the caches brought back belongs to the runner's user. The server runs as root without its capabilities, may
+          # write only in directories of its own user, and refused every test's directory on 1 January 2027: root's, for the run.
+          sudo chown -R 0:0 target/real-data
           rc=0
           sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never \
               SNOWGLOB_REAL_DATA="$GITHUB_WORKSPACE/snowglob/target/real-data" \
@@ -317,6 +320,9 @@ jobs:
       - name: The containers
         run: |
           sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
+          # The case "server" starts snowglob from the checkout, below the runner's home (mode 750), which the server can't go
+          # through without root's capabilities: "Permission denied" in every round (1 January 2027). setup.sh opens it.
+          sh packaging/public-ci/setup.sh
           for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
           sudo sh tests/native/guest/setup.sh
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
