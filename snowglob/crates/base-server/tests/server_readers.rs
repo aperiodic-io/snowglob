@@ -16,7 +16,7 @@ const STEADY: usize = 64 << 10;
 const JUST: usize = 20 << 10;
 
 /// Takes `rate` bytes a second while the others are slow, and then the rest at once. All that came.
-fn read_at(mut s: impl Read, rate: usize) -> Vec<u8> {
+fn read_at(mut s: impl Read + AsRawFd, rate: usize) -> Vec<u8> {
     let (t, mut all, mut b) = (Instant::now(), vec![], [0; 4096]);
     while t.elapsed() < SLOW_FOR {
         if all.len() as f64 >= rate as f64 * t.elapsed().as_secs_f64() {
@@ -28,6 +28,8 @@ fn read_at(mut s: impl Read, rate: usize) -> Vec<u8> {
             _ => return all,
         }
     }
+    // A small window makes the rest take minutes on some kernels.
+    window(&s, 1 << 20);
     // The end, or an error: the server has closed it, or has nothing more.
     let mut b = vec![0; 1 << 20];
     while let Ok(n @ 1..) = s.read(&mut b) {
@@ -35,17 +37,18 @@ fn read_at(mut s: impl Read, rate: usize) -> Vec<u8> {
     }
     all
 }
-/// With a small window, so that what is not read stays with the server.
-fn narrow(s: &TcpStream) {
-    let n: libc::c_int = 16 << 10;
+fn window(s: &impl AsRawFd, n: libc::c_int) {
     // SAFETY: an open socket, and an option of the size given.
     let r = unsafe { libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVBUF, (&raw const n).cast(), 4) };
     assert_eq!(r, 0);
-    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+}
+/// With a small window, so that what is not read stays with the server.
+fn narrow(s: &TcpStream) {
+    window(s, 16 << 10);
 }
 fn post(s: &Server, path: &str, body: &str) -> TcpStream {
     let mut t = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
-    narrow(&t);
+    t.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let (key, n) = (&s.key, body.len());
     let q =
         format!("POST {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer {key}\r\nContent-Length: {n}\r\n\r\n{body}");
@@ -75,18 +78,23 @@ fn who_reads_too_slowly_is_given_up_and_who_keeps_up_is_not() {
     type Case<'a> = Box<dyn Fn(usize, &str) -> (usize, bool) + Send + Sync + 'a>;
     let reply = |rate, name: &str| {
         let cmd = much(&s, name, 7);
-        let b = read_at(post(&s, &format!("/v1/sessions/{name}/exec"), &format!("{{\"command\":\"{cmd}\"}}")), rate);
+        let t = post(&s, &format!("/v1/sessions/{name}/exec"), &format!("{{\"command\":\"{cmd}\"}}"));
+        narrow(&t);
+        let b = read_at(t, rate);
         (b.len(), b.len() > 7 << 20 && b.ends_with(b"}"))
     };
     let stream = |rate, name: &str| {
         let cmd = much(&s, name, 24);
-        let b = read_at(post(&s, &format!("/v1/sessions/{name}/exec/stream"), &format!("{{\"command\":\"{cmd}\"}}")), rate);
+        let t = post(&s, &format!("/v1/sessions/{name}/exec/stream"), &format!("{{\"command\":\"{cmd}\"}}"));
+        narrow(&t);
+        let b = read_at(t, rate);
         (b.len(), b.len() > 24 << 20 && ends_with(&b, "\"type\":\"exit\"") && b.ends_with(b"0\r\n\r\n"))
     };
     let port = |rate, name: &str| {
         exec(&mut s.client(), name, "serve 80").unwrap();
         let at = services(&s, name).get("services").arr()[0].get("tap_port").u64().unwrap() as u16;
         let mut t = TcpStream::connect(("127.0.0.1", at)).unwrap();
+        t.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         narrow(&t);
         let mut m = vec![b'x'; 16 << 20];
         m[..8].copy_from_slice(b"unsynced");
