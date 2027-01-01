@@ -47,6 +47,7 @@ pub struct Pause {
     disk: AtomicU64,
     /// Two who come at once must not both see the same room.
     pub gate: Mutex<()>,
+    pub(crate) coming: Mutex<()>,
     /// Of each template: the last sessions, and the most memory each had.
     peaks: Mutex<HashMap<String, VecDeque<(u64, u64)>>>,
     /// Machines that are not in the list of the hub.
