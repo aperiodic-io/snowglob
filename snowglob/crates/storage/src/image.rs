@@ -96,6 +96,12 @@ impl Pager {
     pub fn restart(&mut self, enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink)) -> Records {
         self.records(true, true, enc)
     }
+    /// The same if its commit can be read back from a file, with the header that `meta` and `disk::read` count in. Otherwise nothing has
+    /// happened, and the pages keep their numbers: a checkpoint of a machine too large to store leaves the state stored before it as it
+    /// was, so that a later checkpoint can still write that one (`again`) and the log can be cut.
+    pub fn restart_if(&mut self, enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink)) -> Result<Records, String> {
+        self.records_if(true, true, true, enc)
+    }
     /// Its file could not be written: what is in it does not count. Numbers are never used twice.
     pub fn forget(&mut self) {
         self.ids.clear();
@@ -110,10 +116,26 @@ impl Pager {
         r
     }
     fn records(&mut self, all: bool, keep: bool, enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink)) -> Records {
+        self.records_if(all, keep, false, enc).unwrap_or_else(|why| unreachable!("{why}"))
+    }
+    fn records_if(
+        &mut self,
+        all: bool,
+        keep: bool,
+        in_file: bool,
+        enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink),
+    ) -> Result<Records, String> {
         let mut meta = vec![COMMIT];
         let mut s = Sink { old: &self.ids, new: HashMap::new(), next: &mut self.next, out: vec![], all };
         enc(&mut meta, &mut s);
         let (mut new, mut out) = (s.new, s.out);
+        if in_file && too_large(meta.len().saturating_add(HEADER)) {
+            return Err(format!(
+                "this session's state needs {} bytes in one record of its file; the limit is {} MiB, so it was not stored",
+                meta.len().saturating_add(HEADER),
+                MAX_RECORD >> 20
+            ));
+        }
         if keep {
             for (i, (id, f)) in self.ids.drain() {
                 new.entry(i).or_insert_with(|| {
@@ -123,7 +145,7 @@ impl Pager {
             }
         }
         self.ids = new;
-        bodies(out, meta)
+        Ok(bodies(out, meta))
     }
     pub fn from_pages(p: &Pages) -> Pager {
         let next = p.0.keys().copied().max().unwrap_or(0);

@@ -461,11 +461,18 @@ impl Files {
         // Under its final name a file is always complete.
         let tmp = dir.join(files::unfinished(cell.sid));
         let r = ck.pager.storing(|p| {
+            // The machine has more than it may keep: its last stored state takes the place of its records, so that the log can be cut.
+            // A state too large for a file is refused before anything changes, and the pages keep their numbers: the state stored before
+            // stays what a later checkpoint writes, once this one was refused in the log too. Otherwise the log would be held from here
+            // for as long as the machine stays that large (a_checkpoint_too_large_for_a_file_leaves_the_state_before).
+            let recs = match if over { Ok(p.again(&again)) } else { p.restart_if(enc) } {
+                Ok(recs) => recs,
+                Err(why) => return Ok(Err(why)),
+            };
             files::store_in_order(
                 || {
                     let mut f = ImageFile::create(&tmp)?;
-                    // The machine has more than it may keep: its last stored state takes the place of its records, so that the log can be cut.
-                    f.append(if over { p.again(&again) } else { p.restart(enc) })?;
+                    f.append(recs)?;
                     Ok(f)
                 },
                 // Pages that were replaced since `lsn` have new numbers in it, and a state in the log may still name the old ones. So the
@@ -474,7 +481,13 @@ impl Files {
                 |f| f.rename(session_file(dir, cell.sid, gen)),
                 || wal::sync_dir(dir),
             )
+            .map(Ok)
         });
+        let r = match r {
+            Ok(Err(why)) => return Err(io::Error::other(why)),
+            Ok(Ok(f)) => Ok(f),
+            Err(e) => Err(e),
+        };
         if r.is_err() {
             // A full disk needs the room.
             let _ = std::fs::remove_file(tmp);
@@ -1522,5 +1535,56 @@ mod tests {
             assert_eq!((is[0], is[4096]), (1, 2), "{fails} failed before");
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+    /// A machine whose state grew too large for a file without being marked: its checkpoint is refused before the pager changes, so the
+    /// state stored before keeps the numbers of its pages. Then the checkpoint after the refused marks writes that state again (`again`),
+    /// and the log can be cut. Had the pager forgotten them, every later checkpoint failed ("its last stored state is only in the log"),
+    /// and the log was held from there for as long as the machine stayed that large.
+    #[test]
+    fn a_checkpoint_too_large_for_a_file_leaves_the_state_before() {
+        use crate::vm::{fake::Fake, Slot};
+        let dir = std::env::temp_dir().join(format!("snowglob-large-checkpoint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: dir.clone(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 16,
+        };
+        let told = {
+            let mut core = lock(&cell.core);
+            core.s.vm.place("/f", &[1; 4096]).unwrap();
+            files.mark(&cell, &core, 0)
+        };
+        assert!(files.commit(told));
+        // It grows beyond what a record holds, and nobody has asked for its state yet.
+        lock(&cell.core).s.vm.place(&"x".repeat(wal::MAX_RECORD), b"").unwrap();
+        let (frozen, at) = (lock(&cell.core).freeze(), wal.end());
+        let refused = files.write_checkpoint(&cell, &frozen, at, false);
+        assert!(refused.is_err(), "a file that could not be read back was written");
+        drop(frozen);
+        // Its next state is refused in the log too; whoever asked hears so.
+        let lost = files.mark(&cell, &lock(&cell.core), 0);
+        assert!(files.lost(lost), "a state too large was given a position");
+        let (frozen, at) = (lock(&cell.core).freeze(), wal.end());
+        let again = files.write_checkpoint(&cell, &frozen, at, false).map_err(|e| e.to_string());
+        let stored = session_file(&dir, cell.sid, 1);
+        let meta = snowglob_storage::image::meta(&stored);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(again, Ok(()), "after {refused:?}, the state stored before can't be written");
+        assert!(meta.is_some(), "no file of the state stored before");
     }
 }
