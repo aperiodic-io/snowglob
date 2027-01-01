@@ -13,6 +13,7 @@ pub use crate::guest::{Memory, Reach};
 use crate::mm::{Mm, Note};
 use crate::mount::{FsCtx, MntNs, Mount};
 use crate::nspace::{NetNs, PidNs, PlainNs, Spaces, UserNs};
+use crate::pipe::Pipe;
 use crate::signal::*;
 use crate::state::*;
 use crate::util::{Map, Rng, Table, Weighed, WeighedMap};
@@ -734,7 +735,15 @@ impl Machine {
             self.mq_remove(id);
         }
     }
-    /// Buffer size for new pipes and sockets. Shrinks when a guest makes very many.
+    /// Pages for a new pipe: as Linux, 16, or 2 when there are very many.
+    pub fn pipe_pages(&self) -> usize {
+        if self.buf_cap() < 65536 {
+            crate::queues::LEAST_PAGES
+        } else {
+            16
+        }
+    }
+    /// Buffer size for new sockets. Shrinks when a guest makes very many.
     pub fn buf_cap(&self) -> usize {
         if self.pipes.len() + self.socks.len() < 512 {
             65536
@@ -2065,7 +2074,7 @@ mod plain_collections {
         ("Machine.queries", "at most 256 of 512 bytes"),
         ("Machine.drawn", "only while the host watches: a sixteenth of the machine's size at most"),
         ("Pipe.buf", "weighed with its queue (queues.rs)"),
-        ("Pipe.packets", "weighed with its queue (queues.rs)"),
+        ("Pipe.slots", "weighed with its queue (queues.rs)"),
         ("Sock.rx", "weighed with its queue (queues.rs)"),
         ("Sock.anc", "weighed with its queue (queues.rs)"),
         ("Sock.rq", "weighed with its queue (queues.rs)"),

@@ -38,6 +38,8 @@ abi tests/abi.rs a_memfd_made_before_a_store
 abi tests/abi.rs a_memfd_that_cannot_run_is_noticed
 abi tests/abi.rs a_move_near_the_limit_of_mappings
 abi tests/abi.rs a_move_without_room_is_noticed
+abi tests/abi.rs a_pipe_counts_its_room_in_pages
+abi tests/abi.rs a_pipe_of_another_size_sends_no_sigio
 abi tests/abi.rs a_private_page_copied_before_a_cut_is_bus
 abi tests/abi.rs a_private_page_copied_before_a_cut_is_bus_after_store
 abi tests/abi.rs a_read_moves_atime_under_relatime
@@ -47,7 +49,9 @@ abi tests/abi.rs a_refused_send_wakes_who_waited_before_the_socket_had_a_partner
 abi tests/abi.rs a_reservation_beyond_the_room_is_refused_at_once
 abi tests/abi.rs a_send_buffer_is_told_as_it_is_given
 abi tests/abi.rs a_signal_wakes_from_a_socket_call_after_a_restore
+abi tests/abi.rs a_small_pipe_never_fills_with_few_bytes
 abi tests/abi.rs a_stored_machine_resumes_a_vfork_wait
+abi tests/abi.rs a_stored_pipe_keeps_its_pages
 abi tests/abi.rs a_thread_opens_again_its_own_descriptor_through_proc
 abi tests/abi.rs a_thread_sees_what_is_its_own_in_proc
 abi tests/abi.rs a_thread_that_ends_closes_nothing_of_the_others
@@ -136,6 +140,7 @@ abi tests/abi.rs nice_limit
 abi tests/abi.rs no_number_in_a_snapshot_is_trusted
 abi tests/abi.rs noted_draws_are_bounded_by_the_machine
 abi tests/abi.rs odd_arguments
+abi tests/abi.rs only_the_owner_sets_noatime_later
 abi tests/abi.rs out_of_memory_choice_on_one_and_four_cpus
 abi tests/abi.rs out_of_memory_ends_the_one_linux_chooses
 abi tests/abi.rs pdeath_thread
@@ -143,6 +148,7 @@ abi tests/abi.rs pidfd_getfd_duplicates_a_descriptor
 abi tests/abi.rs pidfd_of_a_reaped_process
 abi tests/abi.rs pidfd_of_a_reaped_process_after_a_restore
 abi tests/abi.rs pidfd_of_a_reaped_process_with_a_pid_namespace
+abi tests/abi.rs pipe_cost
 abi tests/abi.rs pipe_partial
 abi tests/abi.rs pipes
 abi tests/abi.rs posix_message_queues
@@ -835,6 +841,7 @@ snowglob_crystal src/lib.rs openssl::tests::a_segment_that_wraps_around_does_no_
 snowglob_crystal src/lib.rs openssl::tests::functions_are_found_by_name_and_forged_files_do_no_harm
 snowglob_crystal src/lib.rs openssl::tests::fuzz_places_millions
 snowglob_crystal src/lib.rs openssl::tests::programs_that_take_turns_do_not_have_their_files_read_again
+snowglob_crystal src/lib.rs pipe::tests::a_stored_pipe_that_we_cannot_have_made_is_refused
 snowglob_crystal src/lib.rs state::memfd_own::a_mark_no_memfd_has_is_refused
 snowglob_crystal src/lib.rs state::memfd_own::the_mark_of_a_memfd_is_stored
 snowglob_dome src/lib.rs broker::tests::a_confined_broker_has_no_capability_and_no_raw_socket

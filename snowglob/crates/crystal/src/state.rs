@@ -506,28 +506,6 @@ fn held(f: &File) -> bool {
     f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && mark && f.owner_kind <= 2 && (f.sig == 0 || f.sig == crate::signal::SIGIO)
 }
 
-#[derive(Clone, Default)]
-pub struct Pipe {
-    pub buf: VecDeque<u8>,
-    pub cap: usize,
-    pub readers: u32,
-    pub writers: u32,
-    /// Bumped when the pipe becomes more readable / writable (edge-triggered epoll).
-    pub rgen: u64,
-    pub wgen: u64,
-    /// Inode of a named FIFO, or 0.
-    pub fifo: Ino,
-    /// Opens so far by readers and writers, for FIFO rendezvous.
-    pub ropens: u64,
-    pub wopens: u64,
-    /// Sizes of the queued O_DIRECT packets, oldest first; empty for a plain byte stream.
-    pub packets: VecDeque<u32>,
-}
-codec!(struct Pipe { buf, cap, readers, writers, rgen, wgen, fifo, ropens, wopens, packets } if pipe_ok);
-fn pipe_ok(p: &Pipe) -> bool {
-    p.cap <= 1 << 31 && p.readers.max(p.writers) < 1 << 31 && p.rgen.max(p.wgen).max(p.ropens).max(p.wopens) < FAR
-}
-
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Addr {
     None,
