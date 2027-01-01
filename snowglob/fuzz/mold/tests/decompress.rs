@@ -1,14 +1,26 @@
 //! `decompress.rs`: layer decompression chosen by magic bytes. Compressed samples from the crate's
 //! tests are mutated and read back up to a cap, as the caller in `lib.rs` does with its budget: no
-//! panic, no hang. `FUZZ_SECS` sets the
-//! running time (default 10).
+//! panic, no hang. One input takes no more than `input_max` bytes: the zstd window is capped at
+//! `MAX_ZSTD_WINDOW`, the `BufReader` holds 256 KiB, and the output goes to a stack buffer.
+//! `FUZZ_SECS` sets the running time (default 10).
 use snowglob_mold::decompress::open;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
+#[path = "../../alloc.rs"]
+mod alloc;
 #[path = "../../watch.rs"]
 mod watch;
 use watch::Watch;
+
+#[global_allocator]
+static ALLOC: alloc::Counting = alloc::Counting;
+
+/// The zstd window is capped at 128 MiB in `decompress.rs`; the `BufReader` holds 256 KiB and the
+/// gzip state is bounded. 136 MiB covers the window, the reader and the decoder state with room.
+fn input_max(_n: usize) -> usize {
+    (136 << 20) + (1 << 20)
+}
 
 struct Rng(u64);
 impl Rng {
@@ -93,7 +105,11 @@ impl Read for Bits<'_> {
 
 /// Open `b` and read at most `MAX_OUT` bytes; no panic, no hang.
 fn check(b: &[u8], most: usize) {
-    let Ok(mut r) = open(Bits(b, most)) else { return };
+    let m = alloc::mark();
+    let Ok(mut r) = open(Bits(b, most)) else {
+        assert!(alloc::grew(m) <= input_max(b.len()), "open took {} bytes for {} input", alloc::grew(m), b.len());
+        return;
+    };
     let mut total = 0u64;
     let mut buf = [0u8; 65536];
     loop {
@@ -108,6 +124,7 @@ fn check(b: &[u8], most: usize) {
             Err(_) => break,
         }
     }
+    assert!(alloc::grew(m) <= input_max(b.len()), "decompress of {} bytes took {} bytes", b.len(), alloc::grew(m));
 }
 
 #[test]
