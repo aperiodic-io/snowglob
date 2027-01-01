@@ -50,7 +50,13 @@ impl Api {
                     size: limits,
                 };
                 hub.build(ask).map_err(|e| (429, e.to_string()))?;
-                Ok((202, obj! {"template" => lock(&hub.templates)[name].json(name)}))
+                if snowglob_flake::switch("PK_TEMPLATE_GONE").is_ok() {
+                    lock(&hub.templates).remove(name);
+                }
+                match lock(&hub.templates).get(name) {
+                    Some(e) => Ok((202, obj! {"template" => e.json(name)})),
+                    None => fail(404, format!("no template named '{name}'")),
+                }
             }
             Templates::NotAllowed => fail(405, "method not allowed"),
         }

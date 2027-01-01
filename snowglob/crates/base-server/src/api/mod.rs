@@ -497,6 +497,25 @@ mod tests {
         assert_eq!(answer.unwrap().unwrap_err().0, 503);
     }
 
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_template_that_is_gone_after_a_build_is_not_indexed() {
+        if snowglob_flake::switch("PK_TEMPLATE_GONE").is_err() {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "api::tests::a_template_that_is_gone_after_a_build_is_not_indexed", "--nocapture", "--test-threads=1"]);
+            let o = c.env("PK_TEMPLATE_GONE", "1").output().unwrap();
+            let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success(), "{said}");
+            return;
+        }
+        let (a, _) = served();
+        let mut req = Request::default();
+        req.body = br#"{"name":"new","image":"local:x"}"#.to_vec();
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| a.templates(Templates::Build, &req)));
+        assert!(answer.is_ok(), "a missing template panicked the response");
+        assert_eq!(answer.unwrap().unwrap_err().0, 404);
+    }
+
     /// A server without files whose template is the scripted machine, and a key of it.
     fn served() -> (Arc<Api>, Arc<Key>) {
         use crate::vm::{fake::Fake, Slot, Vm};
