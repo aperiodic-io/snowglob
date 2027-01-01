@@ -1780,6 +1780,50 @@ fn a_machine_that_ran_is_never_refused() {
     println!("saved and read {saved} times");
     assert!(saved > 100, "{saved}");
 }
+/// A thread asleep in every kind of call that waits for something, and what each says when that has come.
+#[test]
+fn every_call_that_waits_ends() {
+    against_linux("asleep_in_all")
+}
+/// The same, saved and read at many moments, most of them with all of them asleep: each one's wait is taken for that of its call
+/// (issue 282), and is still there when what it waits for comes.
+#[test]
+fn a_thread_asleep_in_any_call_is_never_refused() {
+    let Some(bin) = build("asleep_in_all") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let want = String::from_utf8_lossy(&plain.out);
+    assert!(want.ends_with("end\n"), "{want}");
+    let (mut cpu, mut rnd, mut saved, mut asleep) = (cpus(), Rnd(seed()), 0, 0);
+    for run in 0..3 {
+        let (mut m, mut out, mut idle) = (machine(&bin), vec![], 0);
+        m.spawn(spawn(&["/t"])).unwrap();
+        let begun = std::time::Instant::now();
+        while !m.processes().is_empty() {
+            assert!(begun.elapsed() < PATIENCE, "run {run} hangs after {saved} saves:\n{}", String::from_utf8_lossy(&out));
+            // Longer each time, so that a slow host gets to the end.
+            let most = 300_000 << (begun.elapsed().as_secs() / 2).min(10);
+            let r = cpu.run(&mut m, 20_000 + rnd.next() % most, &AtomicBool::new(false));
+            out.extend(text(m.events()));
+            (m, saved) = (reload(&m), saved + 1);
+            match r {
+                Run::Idle { wake_at: Some(t) } => {
+                    idle += 1;
+                    m.advance_to(t);
+                }
+                Run::Idle { wake_at: None } => {
+                    assert!(m.processes().is_empty(), "all asleep for ever in run {run}:\n{}", String::from_utf8_lossy(&out));
+                }
+                _ => {}
+            }
+        }
+        out.extend(text(m.events()));
+        assert_eq!(want, String::from_utf8_lossy(&out), "run {run}, after {saved} saves");
+        asleep += idle;
+    }
+    println!("saved {saved} times, {asleep} of them with every thread asleep");
+    assert!(asleep >= 6, "{asleep} of {saved}");
+}
 /// One number of a snapshot replaced by one that is likely to hurt, of whatever length. The machine has one of everything that our kernel
 /// keeps in tables, and uses it all once it goes on. FUZZ=0: every number and every replacement, PART=k/n of them.
 #[test]

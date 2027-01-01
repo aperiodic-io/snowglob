@@ -23,7 +23,7 @@ fn once<T: Ord>(mut v: impl Iterator<Item = T>) -> bool {
 
 /// The first rule that is broken, by name.
 pub(crate) fn fault(m: &Machine) -> Option<&'static str> {
-    let rules: [(&str, fn(&Machine) -> bool); 16] = [
+    let rules: [(&str, fn(&Machine) -> bool); 18] = [
         // The mark lets a file open for writing run, so only a memfd may have it (`memfd_create`).
         ("seals are in order, and only a memfd has the mark of its own descriptor", |m| {
             rising(m.seals.iter().map(|s| s.0)) && m.files.iter().all(|(_, f)| f.flags & MEMFD_OWN == 0 || m.seals_of(f.ino).is_some())
@@ -46,12 +46,13 @@ pub(crate) fn fault(m: &Machine) -> Option<&'static str> {
         ("a semaphore is undone once", |m| m.procs.iter().all(|(_, p)| once(p.sem_undo.iter().map(|u| (u.0, u.1))))),
         // A thread that a signal woke keeps its place at the futex until it has looked at the signal. A place of a thread in another call
         // outlived that call: the thread that waited was never woken, and the machine could not be read again (issue 252).
-        ("who waits is a thread in a call, and at a futex in futex", |m| {
-            let blocked = |t: u32| m.tasks.get(t).is_some_and(|t| t.run == Run::Blocked);
+        ("who waits is a thread in the call that waits for it, and at a futex in futex", |m| {
             // futex, as `dispatch` numbers it.
             let inside = |t: u32| m.tasks.get(t).is_some_and(|t| t.in_sys && crate::arch::translate(t.regs.x[17], [0; 6]).0 == 98);
-            m.waiters.iter().all(|w| blocked(w.1)) && m.futexes.iter().all(|w| inside(w.tid)) && once(m.futexes.iter().map(|w| w.tid))
+            crate::waits::fit(m) && m.futexes.iter().all(|w| inside(w.tid)) && once(m.futexes.iter().map(|w| w.tid))
         }),
+        ("a thread that waits for a semaphore is once on the list of its set", crate::waits::sems),
+        ("only clone waits for a vfork child", crate::waits::vforks),
         ("shared segments and their mappings fit together", segments),
         ("a key of System V names one object", |m| m.keys_ok()),
         ("mounts and their namespaces fit together", |m| {
