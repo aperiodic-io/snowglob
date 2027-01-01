@@ -53,6 +53,8 @@ and left alone, by the new server as by older ones the other way round. The way 
 
 **From before the mark of a memfd was stored** (31 December 2026, issue #226): a memfd made before a store runs after it, as on Linux, because the mark of its own descriptor is stored with the machine; the layout has another name again. The same way out.
 
+**From before signal-driven I/O** (31 December 2026, issue #221): which files have it on, and who set the owner of a file, are stored with the machine; the layout has another name again. The same way out.
+
 **From before mq_notify with SIGEV_THREAD** (January 2027, issue #224): the notification of a POSIX message queue is stored in another way (a signal, nothing, or a cookie for a netlink socket), so the layout has another name again. The same way out.
 
 ## Making a release

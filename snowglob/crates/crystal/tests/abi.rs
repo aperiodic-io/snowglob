@@ -114,6 +114,95 @@ fn leftovers2() {
 fn the_owner_of_a_file_is_asked_and_set_with_ex() {
     against_linux("ownex")
 }
+/// Signal-driven I/O (issue #221): SIGIO to the owner when a pipe or a socket becomes readable or writable, plain or with the
+/// descriptor and the reason, to a process, a group or a thread; and the flag as Linux keeps it, also where nobody is told.
+#[test]
+fn signal_driven_io_is_as_in_linux() {
+    against_linux("sigio")
+}
+/// The same, saved and read back at many moments: who has signal-driven I/O on, through which descriptor, and who set the owner.
+#[test]
+fn signal_driven_io_is_stored() {
+    let Some(bin) = build("sigio") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    while !m.processes().is_empty() && saved < 3000 {
+        out.extend(run_for(&mut cpu, &mut m, 3_000_000));
+        if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+            m.advance_to(t);
+        }
+        (m, saved) = (reload(&m), saved + 1);
+    }
+    out.extend(text(m.events()));
+    assert!(saved > 10, "saved only {saved} times");
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "after {saved} saves");
+}
+/// Whom SIGIO may reach: who set the owner must be root, or share a user with the process, as Linux's sigio_perm says. Else a
+/// user's process could have another user's process killed by SIGIO. Run as root, compared with what Linux said as root.
+#[test]
+fn whom_sigio_may_reach_is_as_in_linux() {
+    let Some(bin) = build("sigio_perm") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let st = vm.exec(spawn(&["/t"]));
+    let got = String::from_utf8_lossy(&vm.out);
+    let want = include_str!("guest/sigio_perm.txt");
+    for (w, g) in want.lines().zip(got.lines()) {
+        assert_eq!(w, g, "Linux left, snowglob right");
+    }
+    assert_eq!((got.lines().count(), st), (want.lines().count(), 0), "{got}");
+}
+/// The control of the test above: with any process told (PK_SIGIOANYONE=1), it notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_anyone_told_by_sigio_it_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_SIGIOANYONE", "1");
+        }
+        let out = c.args(["--exact", "whom_sigio_may_reach_is_as_in_linux"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("Linux left, snowglob right"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+/// What of it is refused here, openly, where Linux has it: F_SETSIG with another signal than SIGIO, and turning it on for a
+/// terminal, its master or inotify. Not compared with Linux, which accepts all of these.
+#[test]
+fn what_signal_driven_io_has_not_is_refused() {
+    let Some(bin) = build("sigio_refused") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let st = vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out);
+    assert_eq!(st, 0, "{out}");
+    let want = "\
+F_SETSIG SIGUSR1: -1 EINVAL
+F_SETSIG SIGRTMIN: -1 EINVAL
+F_SETSIG 65: -1 EINVAL
+F_SETSIG SIGIO: 0 ok
+F_GETSIG: 29
+F_SETSIG 0: 0 ok
+F_GETSIG: 0
+pty master F_SETFL O_ASYNC: -1 EINVAL
+pty master FIOASYNC on: -1 EINVAL
+pty master FIOASYNC off: 0 ok
+pty master F_GETFL O_ASYNC: 0
+pty opened O_ASYNC: F_GETFL O_ASYNC 1
+pty F_SETFL without O_ASYNC: 0 ok
+pty FIOASYNC off: 0 ok
+pty F_SETFL O_ASYNC: 0 ok
+pty FIOASYNC on, the flag set: 0 ok
+inotify F_SETFL O_ASYNC: -1 EINVAL
+inotify FIOASYNC on: -1 EINVAL
+inotify F_GETFL O_ASYNC: 0
+";
+    assert_eq!(out, want);
+    let u = vm.m.usage();
+    assert_eq!((u.procs, u.threads, u.mem_frames, u.open_files), (0, 0, 0, 0), "leaked");
+}
 /// One thread of several takes cwd, root and umask of its own, or descriptors. Found by running snowglob's tests in snowglob.
 #[test]
 fn a_thread_unshares_what_is_its_own() {
@@ -369,6 +458,30 @@ fn clone3_attacks() {
 #[test]
 fn clone3_threads_and_namespaces() {
     against_linux("clone3more")
+}
+/// A thread made with `CLONE_THREAD|CLONE_VFORK` makes its maker wait until the thread ends or execs, as on Linux.
+/// A process child of vfork that execs lets its maker go at the exec, though its number still names a live thread.
+#[test]
+fn a_thread_with_vfork_makes_its_maker_wait() {
+    against_linux("vforkthread")
+}
+/// A machine saved while a vfork parent is blocked resumes with the wait in place: the child ends, the maker reads the flag it wrote.
+#[test]
+fn a_stored_machine_resumes_a_vfork_wait() {
+    let Some(bin) = build("vforkthread") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    while !m.processes().is_empty() && saved < 3000 {
+        out.extend(run_for(&mut cpu, &mut m, 3_000_000));
+        if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+            m.advance_to(t);
+        }
+        (m, saved) = (reload(&m), saved + 1);
+    }
+    out.extend(text(m.events()));
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "vforkthread after {saved} saves");
 }
 /// At the limit of mappings a split is refused as on Linux, and a copy that loses its marked areas still comes to be: half made,
 /// its memory went back, so nothing could show that it leaked (K6 of the first outside review), and the copy failed.
@@ -739,6 +852,18 @@ fn out_of_memory_ends_the_one_linux_chooses() {
         assert_eq!((status, String::from_utf8_lossy(&vm.out).into_owned()), (0, want.to_string()));
     }
 }
+/// The choice at the memory limit is the same on one CPU and on four: the test above in a process of its own for each,
+/// because the number of CPUs is fixed before the first machine starts.
+#[test]
+fn out_of_memory_choice_on_one_and_four_cpus() {
+    for cpus in ["1", "4"] {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.env("CPUS", cpus);
+        let out = c.args(["--exact", "out_of_memory_ends_the_one_linux_chooses"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && text.contains("1 passed"), "CPUS={cpus}: {text}");
+    }
+}
 /// Calls answered yes must have their effect, as on Linux: limits of processes, CPU time, locked memory and queued signals,
 /// MADV_DONTFORK, our own setgroups and uid_map, a socket filter. Before, only a prototype script compared them.
 #[test]
@@ -1023,6 +1148,13 @@ fn udp_v4mapped() {
         return not_run("the host has no IPv6");
     }
     against_linux("udp_v4mapped")
+}
+/// A TCP socket never bound, after a refused connect: Linux lets listen succeed and getsockname
+/// keeps the ephemeral port of the attempt. snowglob refused listen (EINVAL) because the CALLED
+/// flag was set even for a refused blocking connect. Issue #229.
+#[test]
+fn refused_connect_port() {
+    against_linux("refused_connect_port")
 }
 
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.

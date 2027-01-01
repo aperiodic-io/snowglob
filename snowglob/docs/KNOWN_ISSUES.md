@@ -74,7 +74,8 @@ and each is needed:
 * seccomp filters (`SECCOMP_SET_MODE_FILTER`): refused, so neither a worker nor the server can give up system calls;
 * their notifications (`SECCOMP_FILTER_FLAG_NEW_LISTENER`, `EINVAL`): how system calls of a guest come to our kernel;
 * a confined process that stops at a system call and hands its registers over, which rests on the two above;
-* a signal for each write to a pipe (`F_SETSIG`; accepted, but no signal comes, see below): how a guest is stopped when its time is up;
+* a signal for each write to a pipe (`F_SETSIG` with `SIGURG`: only plain `SIGIO` is sent, another signal is refused with `EINVAL`): how a guest is
+  stopped when its time is up;
 * Landlock: "not implemented" (`--allow-no-landlock` would go without it).
 
 Also refused for want of them: the walls of `crates/dome` (its unit tests), the broker of `crates/net` (`tests/broker.rs`), and every test that
@@ -292,13 +293,27 @@ This is within one tenant. With `--multi` another tenant isn't held up: beside o
 together wanted more than the host may give (`--memory-reserve-mib 8000` of 16 GB), a session of a third took at most 5.2 s in the rounds that were kept, and 1.6 to 1.9 s without them.
 If programs outside of snowglob take the host's memory, a session that needs more waits for a minute and is then ended, as documented.
 
-## A socket whose connect was refused says it has a port, once under load (open; not reproduced on main e6eaa011)
+## A socket whose connect was refused says it has a port, once under load (repaired; see below)
 
 `getsockname` of a TCP socket that was never bound, after a `connect` that was refused and a `listen` that failed: Linux says `0.0.0.0:0`, we said
 `0.0.0.0:` with a port (0xe0), so a field invented. Seen once on 27 December 2026 by the random sequences (`SEED=100219516`, 3,000 of them) in a
 hostile quick run on a branch since removed, while filter captures and builds ran beside it. Not reproduced in 8 runs on main e6eaa011 and on that
 branch, 4 each, alternating: so maybe a race between the refused connect and its answer, and nothing that the branch changed. The sequence, as input for
 `tests/native/sockets/seq.c`: `sock 3 2 1 0`, `connect 3 0 1` (ECONNREFUSED), `listen 3 0` (EINVAL), `name 3 0`.
+
+**Investigation (issue #229):** On Linux 6.18.62 the `getsockname` part does not reproduce: after a refused blocking connect Linux also reports
+`0.0.0.0:` with the ephemeral port of the attempt, not port 0; snowglob already matched that. What did differ is `listen`: snowglob refused it with
+`EINVAL` after any `connect` attempt because the `CALLED` flag was set before the listener lookup, where Linux 6.18.62 lets `listen` succeed after a
+refused blocking connect and after a non-blocking connect whose refusal has been reported (by a second `connect`; reading `SO_ERROR` alone isn't
+enough), and refuses it while a connect is under way (`EINPROGRESS`) or is connected. Repaired in `sys_connect` (`crates/crystal/src/net.rs`): the
+`CALLED` flag is cleared when a blocking connect is refused and when a non-blocking connect's refusal is reported. Test: `refused_connect_port` in
+`crates/crystal/tests/abi.rs`, which runs the same program natively and in snowglob. The eight lines of sequences #8 to #12 of
+`tests/native/sockets/seqs.want` that recorded `listen -> EINVAL` after `connect -> ECONNREFUSED` weren't what Linux says: Linux 6.18.62 and 6.8.0
+both let `listen` go on there, so the lines are updated, checked line by line against `seq.c` run natively (with `nsrun`) on both.
+
+Still open, not part of that repair: after a connect that **succeeded** and a `connect` with `AF_UNSPEC` that ends it, Linux 6.8.0 lets `listen`
+go on (sequences #13, #21 and #24 of `seqs`, natively), and we refuse it with `EINVAL`, because `disconnect` keeps `CALLED`; `seqs.want` records
+`EINVAL` there. Not yet compared on 6.18.
 
 ## Buffers that end early: bytes sent too many, or lost, without a word (repaired on 25 December 2026 with 1c3ddfb0)
 
@@ -323,11 +338,23 @@ machine and its disk aren't touched by this.
   115 MB** (five runs, 60 MB counted against the limit; `arch/conformance/results/outside-review/k2/k2-everything.c`). The largest part that nobody is charged for is the sources of
   mounts: 8,156 of 4,000 bytes each in that run. `--tenant-mib` still counts guest pages only. **Give the server a memory limit of its own** (cgroup, `MemoryMax`).
 
+## Signal-driven I/O is there in part (31 December 2026, issue #221, open)
+
+`O_ASYNC` by `F_SETFL` or `FIOASYNC` on a pipe, a FIFO or a socket sends `SIGIO` to the owner of `F_SETOWN` or `F_SETOWN_EX` as on Linux,
+plain or, after `F_SETSIG(SIGIO)`, with `si_fd`, `si_code` and `si_band`; who may be told is as Linux's `sigio_perm`. What differs:
+
+* `F_SETSIG` with any other signal is refused with `EINVAL` (Linux queues it once for each event, and falls back to `SIGIO` when the queue is full).
+* On a terminal, its master, inotify or what the host takes in, turning it on is refused with `EINVAL`; Linux tells them.
+* Sockets: the reason is `POLL_HUP` when the socket is shut in both directions and `POLL_IN` for anything else that it can read; a peer's
+  `shutdown(SHUT_RD)` gives a `SIGIO` where Linux sends none; a TCP connect that completes sends no `POLL_OUT`; a reader blocked in `recv` is
+  told too, where Linux leaves it out (`SOCKWQ_ASYNC_WAITDATA`).
+* The owner is kept by number: after it ended, a process that gets its number is told, if it may be. Linux keeps the process itself.
+
+Reproduce: `crates/crystal/tests/guest/sigio.c` compares what is done with Linux; `sigio_refused.c` shows what is refused.
+
 ## Differences from Linux that nothing says (26 December 2026, commit not recorded)
 
-* `O_ASYNC` and `F_SETSIG` are accepted and no signal ever comes (nginx asks for it and does not depend on it).
 * A socket buffer larger than the default is reported as set and gives the stream no more room.
-* A thread made with `CLONE_VFORK` as well does not make its maker wait.
 * `TCP_CORK` does not hold data back, and there is no `TIME_WAIT`: a port is free at once.
 
 Reproduce: not written down.
@@ -360,11 +387,6 @@ the state before 5d1c0e0 (`SEED=1798187626876481665 FUZZ=160`; the seed alone do
 proven. Suspected: process 1 got a parent that didn't exist, its next child got that number, and following the parents went round in a circle. That is
 refused now, and a circle would end the process with a message. Since the parents are looked at it was not seen in 290,000 records.
 
-## At the memory limit a small process can go instead of the big one (25 December 2026, commit not recorded)
-
-When all memory of a machine is used, our kernel ends whichever process wants the next page. Linux ends the one that uses most. So a database or a shell can go
-because of a program beside it that took everything. Not repaired; a machine that shows 137 for a small program is short of memory.
-
 ## The probe of a worker's walls ended early, once in a while (27 December 2026, on main d7df8cc; repaired with cc5cd266)
 
 `mote-cpu`'s `native::tests::a_worker_cannot_reach_the_host_or_another_tenant` failed once in `cargo test --release --workspace` on main d7df8cc,
@@ -386,8 +408,6 @@ could not find `examples/fakeserve` and the other programs they start. With the 
 |---|---|---|
 | fork, `crates/base-server` | A fork after a command takes about 510 ms with a 1.6 GB Debian image (33,000 files), 19 ms with Alpine. Branching into two took 88 to 130 ms on an older server, now 440 to 570. Investigated (issue #174): the fork path stores a fork-point template through `Template::store`, which encodes the snapshot's VM against the base template's VM (`Fs::encode_pages` and `Mm::enc` both take the base and write only what differs). The tree store's `fork_point` keeps a second guard in its own `Sink`; the files store relies on the VM's delta encoding alone. Only the code was read: not run, as the project could not be built there. The cause with numbers is still not stated. | commit 24d0464 |
 | files written by an agent | Python runs the **old** code if a `.py` file changes to another text of the same length within one second (27 of 30 tries, natively too): `.pyc` files are checked by whole seconds and size. Fast edits hit this; `write_file` could delete the matching `.pyc` | worker "agent" |
-answer. The same test passed in the next whole run (on 3b4eb6f), and three times alone. It is in `snowglob-dome` now
-(`stub::tests`, crates/dome/src/stub.rs). The cause was the test: its child puts a socket on
 
 `python/kernel.patch` (keeping a started Python as an image inside the machine) is not applied on purpose: it changes the format of saved state, and the
 architecture is not settled.

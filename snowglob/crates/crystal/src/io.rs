@@ -222,7 +222,9 @@ impl K<'_> {
                 }
                 let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
                 if q.buf.is_empty() {
-                    if q.writers == 0 {
+                    let ended = q.writers == 0;
+                    self.m.sigio_only(Chan::PipeW(p));
+                    if ended {
                         return Ok(0);
                     }
                     return Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::PipeR(p)) });
@@ -337,11 +339,17 @@ impl K<'_> {
                     let mut w = |o: usize, d: &[u8]| b[o..o + d.len()].copy_from_slice(d);
                     w(0, &s.sig.to_le_bytes());
                     w(8, &s.code.to_le_bytes());
-                    w(12, &s.pid.to_le_bytes());
-                    w(16, &s.uid.to_le_bytes());
-                    w(40, &(s.val as u32).to_le_bytes());
-                    w(44, &(s.val as u32).to_le_bytes());
-                    w(48, &s.val.to_le_bytes());
+                    if crate::fasync::is_poll(&s) {
+                        // ssi_fd and ssi_band, as `fasync::tell_owner` keeps them.
+                        w(20, &(s.val as u32).to_le_bytes());
+                        w(28, &s.pid.to_le_bytes());
+                    } else {
+                        w(12, &s.pid.to_le_bytes());
+                        w(16, &s.uid.to_le_bytes());
+                        w(40, &(s.val as u32).to_le_bytes());
+                        w(44, &(s.val as u32).to_le_bytes());
+                        w(48, &s.val.to_le_bytes());
+                    }
                     self.scatter(iov, n, &b)?;
                     n += 128;
                 }
@@ -556,7 +564,9 @@ impl K<'_> {
                 let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
                 let room = self.m.pipe_room(q);
                 let left = len - done;
-                if room > 0 && (left <= room || left > PIPE_BUF) {
+                // Linux tells the readers once for each call, and before each wait for room.
+                let wrote = room > 0 && (left <= room || left > PIPE_BUF);
+                if wrote {
                     let q = self.m.pipes.get_mut(p).ok_or(Errno::EBADF)?;
                     let mut buf = std::mem::take(&mut q.buf);
                     let had = buf.len();
@@ -583,6 +593,9 @@ impl K<'_> {
                 }
                 if done == len {
                     return Ok(len as u64);
+                }
+                if !wrote {
+                    self.m.sigio_only(Chan::PipeR(p));
                 }
                 if nb {
                     return if done > 0 { Ok(done as u64) } else { Err(Errno::EAGAIN) };
@@ -1698,6 +1711,16 @@ impl K<'_> {
     }
 
     // ---- fcntl, locks, ioctl ----
+    /// F_SETOWN and F_SETOWN_EX: who gets SIGIO, and, as Linux keeps them, the real and effective user of who said so.
+    fn set_owner(&mut self, id: u32, v: i32, kind: u8) {
+        let ids = (self.creds().ruid(), self.creds().cred().uid);
+        if let Some(f) = self.m.files.get_mut(id) {
+            (f.owner, f.owner_kind) = (v, kind);
+            if v != 0 {
+                f.owner_ids = ids;
+            }
+        }
+    }
     pub fn sys_fcntl(&mut self, fd: u64, cmd: u64, arg: u64) -> Res {
         let (id, f) = self.file(fd)?;
         let slot = fd as u32 as usize;
@@ -1733,7 +1756,14 @@ impl K<'_> {
                 Ok((f.flags & !crate::state::MEMFD_OWN | if named && f.flags & O_PATH == 0 { 0o100000 } else { 0 }) as u64)
             }
             4 => {
-                const SET: u32 = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME | O_ASYNC;
+                // O_ASYNC is not among them: only the file's `fasync` changes it, and a kind without one keeps it as it is.
+                const SET: u32 = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME;
+                if (arg as u32 ^ f.flags) & O_ASYNC != 0 {
+                    match self.fasync(fd, id, arg as u32 & O_ASYNC != 0) {
+                        Err(Errno::ENOTTY) => {}
+                        r => r?,
+                    }
+                }
                 if let Some(f) = self.m.files.get_mut(id) {
                     f.flags = f.flags & !SET | arg as u32 & SET;
                 }
@@ -1745,26 +1775,31 @@ impl K<'_> {
                 self.set_lock(fd, id, arg, LockOwner::Table(table), cmd == 7)
             }
             37 | 38 => self.set_lock(fd, id, arg, LockOwner::File(id), cmd == 38),
-            8 | 10 => {
+            // F_SETSIG: 0 for a plain SIGIO, or SIGIO for one with the descriptor and the reason. Any other signal is refused:
+            // Linux queues it once for each event and falls back to plain SIGIO when the queue is full, and that isn't done here.
+            10 => {
                 let v = arg as i32;
-                if cmd == 10 && !(0..=64).contains(&v) || cmd == 8 && v == i32::MIN {
+                if !(0..=64).contains(&v) || v != 0 && v != crate::signal::SIGIO {
                     return Err(Errno::EINVAL);
                 }
-                let v = if cmd == 8 { self.rp_signed(v)? } else { v };
+                if let Some(f) = self.m.files.get_mut(id) {
+                    f.sig = v;
+                }
+                Ok(0)
+            }
+            8 => {
+                let v = arg as i32;
+                if v == i32::MIN {
+                    return Err(Errno::EINVAL);
+                }
+                let v = self.rp_signed(v)?;
                 let there = v == 0
                     || self.m.tasks.get(v.unsigned_abs()).is_some()
                     || self.m.procs.iter().any(|(p, q)| if v > 0 { p == v as u32 } else { q.pgid == v.unsigned_abs() });
-                if cmd == 8 && !there {
+                if !there {
                     return Err(Errno::ESRCH);
                 }
-                if let Some(f) = self.m.files.get_mut(id) {
-                    if cmd == 8 {
-                        f.owner = v;
-                        f.owner_kind = if v < 0 { 2 } else { 1 };
-                    } else {
-                        f.sig = v;
-                    }
-                }
+                self.set_owner(id, v, if v < 0 { 2 } else { 1 });
                 Ok(0)
             }
             9 => Ok(if f.owner < 0 { -(self.vp(f.owner.unsigned_abs()) as i64) } else { self.vp(f.owner as u32) as i64 } as u64),
@@ -1788,10 +1823,7 @@ impl K<'_> {
                 if !there {
                     return Err(Errno::ESRCH);
                 }
-                if let Some(f) = self.m.files.get_mut(id) {
-                    f.owner = v;
-                    f.owner_kind = kind as u8;
-                }
+                self.set_owner(id, v, kind as u8);
                 Ok(0)
             }
             16 => {
@@ -2009,17 +2041,12 @@ impl K<'_> {
                 });
             }
             0x5450 | 0x5451 => return self.sys_fcntl(fd, 2, (cmd == 0x5451) as u64),
-            // Kept, but SIGIO never comes. nginx asks for it on a pair of sockets, and does not depend on it.
+            // FIOASYNC: the file's `fasync` when it would change O_ASYNC, ENOTTY where there is none; else nothing.
             0x5452 => {
                 let on = self.get_u32(arg)? != 0;
-                let able =
-                    matches!(kind, FileKind::Pipe(..) | FileKind::Sock(_) | FileKind::Tty(_) | FileKind::Ptm(_) | FileKind::HostOut(..))
-                        || matches!(kind, FileKind::Event(e) if self.notes_len(e).is_some());
-                if on && !able {
-                    return Err(Errno::ENOTTY);
-                }
-                if let Some(f) = self.m.files.get_mut(id) {
-                    f.flags = f.flags & !O_ASYNC | if on { O_ASYNC } else { 0 };
+                let flags = self.m.files.get(id).map_or(0, |f| f.flags);
+                if (flags & O_ASYNC != 0) != on {
+                    self.fasync(fd, id, on)?;
                 }
                 return Ok(0);
             }
