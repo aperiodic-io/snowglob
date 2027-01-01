@@ -2,6 +2,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::codec;
+use crate::guest::Reach;
 use crate::io::MSG_CMSG_CLOEXEC;
 use crate::kern::K;
 use crate::net::*;
@@ -333,10 +334,50 @@ impl K<'_> {
         }
         Ok((t, c))
     }
-    /// Hands the descriptors of a message to the caller: as many as fit, the others are closed.
-    pub fn take_files(&mut self, files: Vec<u32>, flags: u64, c: &mut Cmsgs) {
+    /// Writes the control messages to `va` one after the other, as Linux's `put_cmsg` and `scm_detach_fds`, and says how long
+    /// they are. One that can't be written whole is left out, and the next goes in its place; the message is received all the
+    /// same. SCM_RIGHTS, the last, gets the numbers of `given` one by one: a descriptor whose number can't be written is closed
+    /// again, and the header says how many were written.
+    pub fn put_cmsgs(&mut self, va: u64, c: &mut Cmsgs, given: &[(usize, u32)]) -> Result<usize, Errno> {
+        let rights = given.first().map(|g| g.0 - 16);
+        let (mut at, mut cur) = (0, 0);
+        while at + 16 <= rights.unwrap_or(c.end) {
+            let len = u64::from_le_bytes(c.b[at..at + 8].try_into().unwrap_or_default()) as usize;
+            if self.put_partial(va.wrapping_add(cur as u64), &c.b[at..at + len]).ok() == Some(len) {
+                cur += len.next_multiple_of(8).min(c.room - cur);
+            }
+            at = (at + len).next_multiple_of(8).min(c.room);
+        }
+        if rights.is_none() {
+            return Ok(cur);
+        }
+        let mut kept = 0;
+        for &(_, fd) in given {
+            if self.put(va.wrapping_add((cur + 16 + 4 * kept) as u64), &fd.to_le_bytes()).is_err() {
+                break;
+            }
+            kept += 1;
+        }
+        for &(_, fd) in &given[kept..] {
+            let _ = self.sys_close(fd.into());
+            c.cut = true;
+        }
+        if kept > 0 {
+            let len = 16 + 4 * kept;
+            let mut h = (len as u64).to_le_bytes().to_vec();
+            h.extend(1i32.to_le_bytes());
+            h.extend(1i32.to_le_bytes());
+            if self.put(va.wrapping_add(cur as u64), &h).is_ok() {
+                cur += len.next_multiple_of(8).min(c.room - cur);
+            }
+        }
+        Ok(cur)
+    }
+    /// Hands the descriptors of a message to the caller: as many as fit, the others are closed. Says where in `c` the number of
+    /// each one given goes, and the number.
+    pub fn take_files(&mut self, files: Vec<u32>, flags: u64, c: &mut Cmsgs) -> Vec<(usize, u32)> {
         if files.is_empty() {
-            return;
+            return vec![];
         }
         let n = (c.room.saturating_sub(c.b.len() + 16) / 4).min(files.len());
         c.cut |= n < files.len();
@@ -351,9 +392,11 @@ impl K<'_> {
                 self.m.drop_file(f);
             }
         }
+        let at = c.b.len() + 16;
         if !nums.is_empty() {
             c.put(1, 1, &nums);
         }
+        nums.chunks_exact(4).enumerate().map(|(i, n)| (at + i * 4, u32::from_le_bytes([n[0], n[1], n[2], n[3]]))).collect()
     }
 }
 

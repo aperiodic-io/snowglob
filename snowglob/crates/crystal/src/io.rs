@@ -159,16 +159,14 @@ impl K<'_> {
         Ok(n)
     }
 
-    pub fn read_file(&mut self, id: u32, iov: &Iov, at: Option<u64>) -> Res {
+    /// What a descriptor can't do for a read at `at`, said before anything else is looked at: readv and preadv say it before they
+    /// read their list of places, as Linux's `vfs_readv` and `do_preadv` do.
+    pub fn may_read(&self, id: u32, at: Option<u64>) -> Result<(), Errno> {
         let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
-        if crate::vfs::no_read(f.flags) && !matches!(f.kind, FileKind::Pipe(..)) {
+        if matches!(f.kind, FileKind::Path(_)) {
             return Err(Errno::EBADF);
         }
-        iov.outside()?;
-        let nb = f.flags & O_NONBLOCK != 0;
-        if at.is_some_and(|a| a > i64::MAX as u64) {
-            return Err(Errno::EINVAL);
-        }
+        // Without a position first: also the end of a pipe that is for writing.
         if at.is_some()
             && !matches!(
                 f.kind,
@@ -184,6 +182,27 @@ impl K<'_> {
             )
         {
             return Err(Errno::ESPIPE);
+        }
+        let readable = match f.kind {
+            FileKind::Pipe(_, read, _) => read,
+            _ => !crate::vfs::no_read(f.flags),
+        };
+        if !readable {
+            return Err(Errno::EBADF);
+        }
+        // Nothing can be read from these at all: Linux's `FMODE_CAN_READ`, also for a read of no bytes.
+        if matches!(f.kind, FileKind::Epoll(_) | FileKind::Pidfd(_)) {
+            return Err(Errno::EINVAL);
+        }
+        Ok(())
+    }
+    pub fn read_file(&mut self, id: u32, iov: &Iov, at: Option<u64>) -> Res {
+        self.may_read(id, at)?;
+        let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
+        iov.outside()?;
+        let nb = f.flags & O_NONBLOCK != 0;
+        if at.is_some_and(|a| a > i64::MAX as u64) {
+            return Err(Errno::EINVAL);
         }
         let len = iov.len();
         // No file goes on behind the last position there is.
@@ -2141,9 +2160,10 @@ impl K<'_> {
             }
             _ => {}
         }
+        let readable = !crate::vfs::no_read(self.file(fd)?.1.flags);
         match kind {
-            FileKind::Tty(t) => self.tty_ioctl(t, false, cmd, arg),
-            FileKind::Ptm(t) => self.tty_ioctl(t, true, cmd, arg),
+            FileKind::Tty(t) => self.tty_ioctl(t, false, cmd, arg, readable),
+            FileKind::Ptm(t) => self.tty_ioctl(t, true, cmd, arg, readable),
             FileKind::Sock(s) if (0x8910..0x8950).contains(&cmd) => self.if_ioctl(s, cmd, arg),
             FileKind::Path(_) => Err(Errno::EBADF),
             _ => Err(Errno::ENOTTY),

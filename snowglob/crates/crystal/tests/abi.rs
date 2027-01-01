@@ -293,6 +293,30 @@ fn an_address_of_its_own_on_lo() {
 fn the_addresses_of_lo_are_as_in_linux() {
     against_linux("ifaddrs")
 }
+/// readv and preadv say what a descriptor can't do before they read their list of places, as on Linux, and no places read
+/// nothing. A timerfd's count goes across places as Linux 6.10 and later give it; 6.8 and 6.9 read it place by place.
+#[test]
+fn readv_says_what_a_descriptor_cant_do_first() {
+    let new_old = [("readv(t, v, 2): -1 22", "readv(t, v, 2): 8 0"), ("readv(t, eight, 2): 8 0", "readv(t, eight, 2): -1 11")];
+    against_linux_but("readv_order", &new_old)
+}
+/// Descriptors received into a control buffer that can't be written, or only in part, are the receiver's only where their number
+/// was written; the message is received all the same, as on Linux.
+#[test]
+fn descriptors_without_room_for_their_numbers_are_not_given() {
+    against_linux("rights_no_room")
+}
+/// A filter given to all threads by one with no_new_privs gives them no_new_privs too.
+#[test]
+fn a_filter_for_all_threads_gives_them_no_new_privs() {
+    against_linux("tsync_nnp")
+}
+/// A terminal that is another session's is taken away only with the right to, and a descriptor open only for writing can't make
+/// one the caller's without it.
+#[test]
+fn a_terminal_of_another_session_is_taken_only_with_the_right() {
+    against_linux("ctty_taken")
+}
 /// A route netlink request of a header alone, a list asked for or not: Linux does nothing with it but acknowledge it where that is
 /// asked for, and the engine goes on too.
 #[test]

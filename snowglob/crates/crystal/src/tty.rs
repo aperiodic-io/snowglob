@@ -2,7 +2,7 @@
 use crate::guest::Reach;
 use std::collections::VecDeque;
 
-use snowglob_fs::{Cred, Errno, Ino, Kind, ROOT};
+use snowglob_fs::{cap, Cred, Errno, Ino, Kind, ROOT};
 
 use crate::guest::Iov;
 use crate::io::{HUP, RD, WR};
@@ -423,7 +423,8 @@ impl K<'_> {
         let wr = master || tty.output.len() < self.m.tty_most();
         (if rd { RD } else { 0 } | if wr { WR } else { 0 } | if hup { HUP } else { 0 }, tty.gen, tty.gen)
     }
-    pub fn tty_ioctl(&mut self, t: u32, master: bool, cmd: u32, arg: u64) -> Res {
+    /// `readable`: whether the descriptor was opened for reading.
+    pub fn tty_ioctl(&mut self, t: u32, master: bool, cmd: u32, arg: u64, readable: bool) -> Res {
         let tty = self.m.ttys.get(t).ok_or(Errno::EIO)?.clone();
         let (pid, sid, pgid, ctty) = {
             let p = self.proc();
@@ -483,8 +484,28 @@ impl K<'_> {
             }
             // TCSBRK, TCXONC
             0x5409 | 0x540a | 0x5425 => {}
+            // TIOCSCTTY, as Linux's `tiocsctty`.
             0x540e => {
-                if pid != sid || (ctty.is_some() && ctty != Some(t)) || (tty.sid != 0 && tty.sid != sid && arg != 1) {
+                if pid == sid && tty.sid == sid {
+                    return Ok(0);
+                }
+                if pid != sid || ctty.is_some() {
+                    return Err(Errno::EPERM);
+                }
+                // In the machine's first user namespace, as Linux's `capable`.
+                let admin = self.capable_in(0, cap::SYS_ADMIN);
+                if tty.sid != 0 {
+                    // Another session's: only taken away with arg 1 and the right, and then that session has it no more.
+                    if arg != 1 || !admin {
+                        return Err(Errno::EPERM);
+                    }
+                    for p in self.m.procs.keys() {
+                        if let Some(p) = self.m.procs.get_mut(p).filter(|p| p.sid == tty.sid && p.tty == Some(t)) {
+                            p.tty = None;
+                        }
+                    }
+                }
+                if !readable && !admin {
                     return Err(Errno::EPERM);
                 }
                 let x = self.m.ttys.get_mut(t).ok_or(Errno::EIO)?;
