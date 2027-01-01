@@ -4,10 +4,13 @@
 usage: unsafe-list.py [--update | --plant | --count]
 
 The code: src/ and build.rs of the crates that `snowglob` (base-server's program) is built from, CRATES, without the tests (items under
-`#[cfg(test)]` or `#[cfg(kani)]`, and files that their parent declares `#[cfg(test)] mod x;`, with their directories). Each `unsafe` there is one site: a block, an `unsafe fn`
+`#[cfg(test)]`, `#[cfg(kani)]` or `#[cfg(verus_keep_ghost)]`, and files that only a test module names, with their directories; a file that
+a module of the program names too is the program's). CRATES must be what the manifests say base-server depends on, and no module of the
+program may come from outside its crate's src/ (`#[path]`, `include!`), except the generated files INCLUDES names.
+Each `unsafe` there is one site: a block, an `unsafe fn`
 (its whole body is unsafe in this edition), an `unsafe impl`, an `unsafe trait`, an `unsafe extern` block or an `#[unsafe(..)]` attribute.
 A site is named by its file, the items around it (`Type::function`) and a mark: the first 8 hex digits of SHA-256 of its text without
-comments (strings kept), with all white space as one blank. Moving a site within its function keeps its entry; a new site, one moved to another
+comments (strings kept), with all white space as one blank; inside `macro_rules!`, of the whole macro. Moving a site within its function keeps its entry; a new site, one moved to another
 function or file, and one whose text changed have none, and the check fails until a person has read it and written its row.
 
 docs/UNSAFE.md has a section `## FILE` for each file with a table: where, kind, mark, the invariant, and where it is checked. The last
@@ -18,14 +21,25 @@ the top of the file that are not those of the rows.
 its old text behind TODO), and the counts are written. Only then read and fill in what it added.
 --plant is the control: each fault, put into a copy of the sources, must be found: a new block, a block moved to another function, a
 block whose text changed, a block in a file without a section, a row that names nothing in the sources, one that says TODO, and
-counts that are wrong. A block in a test module, in a comment or in a string, and one moved within its function, must not be.
+counts that are wrong, a crate of the program missing from CRATES, a module or an `include!` from outside src/, a generated include that
+INCLUDES doesn't name or whose build.rs says `unsafe`, a change in what a macro wraps in `unsafe`, and a file of the program beside a
+test module of its name. A block in a test module, in a comment or in a string, and one moved within its function, must not be.
 --count prints the counts.
 """
-import collections, functools, hashlib, os, re, shutil, sys, tempfile
+import collections, functools, hashlib, os, re, shutil, sys, tempfile, tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIST = "docs/UNSAFE.md"
-# What `cargo tree -p snowglob-base-server -e normal` names of the workspace. pk and agent are test and benchmark programs, not shipped.
+# What the program `snowglob` (crates/base-server) is built from of this workspace, by its dependencies and build dependencies:
+# `shipped` reads it from the manifests (what `cargo metadata` resolves, but without cargo, so that the job without Rust runs it too), and
+# the check fails where they differ.
+# pk and agent are test and benchmark programs, not shipped.
+PROGRAM = "snowglob-base-server"
+# Code that `include!` brings in from outside src/, and why no `unsafe` comes with it. Anything else from outside src/ fails the check.
+INCLUDES = {
+    ("crates/base-server/src/api/mod.rs", 'concat!(env!("OUT_DIR"), "/console.rs")'): "a table of the console's files, written by build.rs",
+    ("crates/flurry/src/place.rs", 'concat!(env!("OUT_DIR"), "/abi.rs")'): "constants of dome/stub/abi.h, written by build.rs",
+}
 CRATES = ("base-edge", "base-sched", "base-server", "crystal", "dome", "flake", "flurry", "fs", "glint", "mold", "net", "seal", "storage")
 READING = "by reading only"
 # A row that starts so counts with those by reading only.
@@ -35,6 +49,7 @@ HEAD = "| Where | Kind | Mark | Invariant | Checked by |"
 TOKEN = re.compile(r'''(//[^\n]*)|(/\*)|((?:br|cr|r)(\#*)".*?"\4|[bc]?"(?:\\.|[^"\\])*")|(b?'(?:\\.[^'\n]*|[^'\\\n])')|'\w+|\w+''', re.S)
 
 
+@functools.lru_cache(maxsize=None)
 def bare(text, strings=False):
     """Without comments, and without strings and characters unless `strings`, each character in its place (as scripts/surface.py)."""
     out, at = [], 0
@@ -80,27 +95,46 @@ def blank(text, a, b):
     return text[:a] + re.sub(r"[^\n]", " ", text[a:b]) + text[b:]
 
 
-TEST = re.compile(r"#\[cfg\((?:test|kani|all\((?:test|kani)\b[^\]]*)\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]*\))?\s+)?(mod|fn|use|const|static|impl|struct|enum)\b\s*(\w*)")
+# Items that the program is built without: tests, proofs (Kani) and what only Verus reads.
+NOT_BUILT = r"(?:test|kani|verus_keep_ghost|all\((?:test|kani|verus_keep_ghost)\b[^\]]*)"
+TEST = re.compile(r"#\[cfg\(" + NOT_BUILT + r"\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]*\))?\s+)?(mod|fn|use|const|static|impl|struct|enum|include)\b\s*(\w*)")
 
 
 @functools.lru_cache(maxsize=None)
 def product(text):
-    """Without comments, strings and the items under #[cfg(test)]; and the names of test modules that are files of their own."""
-    text, files = bare(text), set()
+    """Without comments, strings and the items that the program is built without."""
+    text = bare(text)
     while m := TEST.search(text):
         semi, brace = text.find(";", m.end()), text.find("{", m.end())
-        if 0 <= semi and (brace < 0 or semi < brace):
-            end = semi + 1
-            if m[1] == "mod":
-                files.add(m[2])
-        else:
-            end = close(text, brace)
+        end = semi + 1 if 0 <= semi and (brace < 0 or semi < brace) else close(text, brace)
         text = blank(text, m.start(), end)
-    return text, files
+    return text
+
+
+MOD = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
+PATH = re.compile(r'#\[path\s*=\s*"([^"]*)"\s*\]')
+
+
+def modules(root, f):
+    """The files that `f` declares as modules: [(file, built)], `built` false for a test module. A `#[path]` is followed."""
+    raw = open(os.path.join(root, f)).read()
+    if not MOD.search(raw):
+        return []
+    text = bare(raw, strings=True)
+    here = os.path.dirname(f) if os.path.basename(f) in ("lib.rs", "main.rs", "mod.rs") else f[:-3]
+    out = []
+    for m in MOD.finditer(text):
+        built = not re.search(r"#\[cfg\(" + NOT_BUILT + r"\)\]", m[1])
+        if p := PATH.search(m[1]):
+            out.append((os.path.normpath(os.path.join(os.path.dirname(f), p[1])), built))
+        else:
+            out.append((f"{here}/{m[2]}.rs" if os.path.exists(os.path.join(root, f"{here}/{m[2]}.rs")) else f"{here}/{m[2]}/mod.rs", built))
+    return out
 
 
 def sources(root):
-    """The files of CRATES, without those that a parent declares as a test module."""
+    """The files of CRATES, without those that are only test modules. A file that a test module and a module of the program both
+    name (`#[cfg(test)] #[path = ..] mod x;` beside `#[cfg(not(test))] mod x;`) is the program's."""
     out = []
     for c in CRATES:
         top = os.path.join(root, "crates", c)
@@ -109,16 +143,12 @@ def sources(root):
         for d, dirs, files in os.walk(os.path.join(top, "src")):
             dirs.sort()
             out += [os.path.relpath(os.path.join(d, f), root) for f in sorted(files) if f.endswith(".rs")]
-    tests = set()
-    for f in out:
-        text = open(os.path.join(root, f)).read()
-        if not re.search(r"cfg\((?:all\()?(?:test|kani)", text):
-            continue
-        _, mods = product(text)
-        here = os.path.dirname(f) if os.path.basename(f) in ("lib.rs", "main.rs", "mod.rs") else f[:-3]
-        tests |= {f"{here}/{m}" for m in mods}
+    decl = [x for f in out if not f.endswith("build.rs") for x in modules(root, f)]
+    built = {f for f, b in decl if b}
+    tests = {f for f, b in decl if not b} - built
     # A test module's file, and whatever lies in its directory.
-    return [f for f in out if not any(f == t + ".rs" or f.startswith(t + "/") for t in tests)]
+    dirs = {t[:-len("mod.rs")] if t.endswith("/mod.rs") else t[:-3] + "/" for t in tests}
+    return [f for f in out if f not in tests and not any(f.startswith(d) and f not in built for d in dirs)]
 
 
 # Items with a body that name what is in them. An `impl` block stands at the start of its line; `impl Trait` as a type doesn't.
@@ -165,7 +195,7 @@ def sites(root, f):
     raw = open(os.path.join(root, f)).read()
     if not SITE.search(raw):
         return []
-    text, _ = product(raw)
+    text = product(raw)
     # The mark is taken from the text with its strings: a path or a name in a call is part of what was read.
     marked = bare(raw, strings=True)
     body = items(text)
@@ -193,15 +223,81 @@ def sites(root, f):
             own = " ".join(text[m.start():o].split())
         else:
             kind, end = "other", m.end()
-        around = [n for s, e, n in body if s < m.start() < e] + ([own] if own else [])
+        inside = [(s, e, n) for s, e, n in body if s < m.start() < e]
+        around = [n for _, _, n in inside] + ([own] if own else [])
+        # In a macro the keyword may stand before what the macro is given (`unsafe $b`): the mark is the whole macro's.
+        macro = [(s, e) for s, e, n in inside if n.endswith("!")]
+        if macro:
+            end = max(end, macro[-1][1])
+            start = macro[-1][0]
+        else:
+            start = m.start()
         where = "::".join(around) or "(file)"
-        mark = hashlib.sha256(" ".join(marked[m.start():end].split()).encode()).hexdigest()[:8]
+        mark = hashlib.sha256(" ".join(marked[start:end].split()).encode()).hexdigest()[:8]
         out.append((where, kind, mark, text.count("\n", 0, m.start()) + 1))
     return out
 
 
 def found(root):
     return {f: sites(root, f) for f in sources(root)}
+
+
+def shipped(root):
+    """The folders below crates/ of the workspace crates that PROGRAM depends on, however far away (normal and build dependencies, for
+    every target, optional ones too), read from the manifests."""
+    top = tomllib.load(open(os.path.join(root, "Cargo.toml"), "rb"))
+    paths = {n: d.get("path") for n, d in top.get("workspace", {}).get("dependencies", {}).items() if isinstance(d, dict)}
+    dirs = {}
+    for d in sorted(os.listdir(os.path.join(root, "crates"))):
+        m = os.path.join(root, "crates", d, "Cargo.toml")
+        if os.path.exists(m):
+            t = tomllib.load(open(m, "rb"))
+            dirs[t["package"]["name"]] = (d, t)
+
+    def needs(t):
+        tables = [t.get(k, {}) for k in ("dependencies", "build-dependencies")]
+        tables += [v.get(k, {}) for v in t.get("target", {}).values() for k in ("dependencies", "build-dependencies")]
+        for table in tables:
+            for name, spec in table.items():
+                spec = spec if isinstance(spec, dict) else {}
+                name = spec.get("package", name)
+                if name in dirs and (spec.get("path") or spec.get("workspace") and paths.get(name)):
+                    yield name
+
+    seen, todo = set(), [PROGRAM]
+    while todo:
+        n = todo.pop()
+        if n not in seen:
+            seen.add(n)
+            todo += needs(dirs[n][1])
+    return {dirs[n][0] for n in seen}
+
+
+INCLUDE = re.compile(r"\binclude!\s*\(")
+
+
+def outside(root, files):
+    """Code that a file of the program takes from outside its crate's src/, by `#[path]` or `include!`, and INCLUDES doesn't name."""
+    out = []
+    for f in files:
+        if f.endswith("build.rs"):
+            continue
+        src = f.split("/src/")[0] + "/src/"
+        for t, built in modules(root, f):
+            if built and not t.startswith(src):
+                out.append(f"{f}: a module of the program in {t}, outside {src}: not looked at for `unsafe`")
+        raw = open(os.path.join(root, f)).read()
+        if "include!" not in raw:
+            continue
+        text, kept = product(raw), bare(raw, strings=True)
+        for m in INCLUDE.finditer(text):
+            arg = kept[m.end():close(kept, m.end() - 1) - 1].strip()
+            lit = re.fullmatch(r'"([^"]*)"', arg)
+            at = os.path.normpath(os.path.join(os.path.dirname(f), lit[1])) if lit else None
+            if (f, arg) in INCLUDES or at and at.startswith(src):
+                continue
+            out.append(f"{f}: `include!({arg})` takes code from outside {src}: not looked at for `unsafe` (or name it in INCLUDES)")
+    return out
 
 
 Row = collections.namedtuple("Row", "where kind mark invariant checked")
@@ -260,6 +356,13 @@ def problems(root, names=None):
     """What is wrong. Names in the last column are looked for in the sources under `names` (the tree itself, if not given)."""
     have, (intro, sections) = found(root), read(os.path.join(root, LIST))
     out = []
+    if (s := shipped(root)) != set(CRATES):
+        out.append(f"CRATES in scripts/unsafe-list.py is not what {PROGRAM} is built from: {', '.join(sorted(s))}")
+    out += outside(root, sources(root))
+    for (f, _), why in INCLUDES.items():
+        build = os.path.join(root, f.split("/src/")[0], "build.rs")
+        if os.path.exists(build) and SITE.search(open(build).read()):
+            out.append(f"{f}: its build.rs, which writes what it includes ({why}), has the word `unsafe`: look at what it writes")
     for f in sorted(set(have) | set(sections)):
         code = collections.Counter((w, k, m) for w, k, m, _ in have.get(f, []))
         listed = collections.Counter((r.where, r.kind, r.mark) for r in sections.get(f, ([], []))[1])
@@ -325,13 +428,13 @@ def plant():
     f, text, u, other = None, "", None, None
     for f in (f for f, s in have.items() if f in sections and any(k == "block" for _, k, _, _ in s)):
         text = open(os.path.join(ROOT, f)).read()
-        src = product(text)[0]
+        src = product(text)
         u = next(m for m in SITE.finditer(src) if src[m.end():].lstrip().startswith("{"))
         fns = [(o, close(src, o)) for o, _, n in [(s_, e, n) for s_, e, n in items(src)] if src[o] == "{"]
         other = next((o for o, e in fns if not o < u.start() < e and o > 0 and re.search(r"\bfn\s+\w+[^{]*$", src[max(0, o - 300):o])), None)
         if other is not None:
             break
-    end = close(product(text)[0], product(text)[0].index("{", u.end()))
+    end = close(product(text), product(text).index("{", u.end()))
     block, bad = text[u.start():end], []
     empty = next(x for x in sources(ROOT) if x not in sections and re.search(r"\bfn\s", open(os.path.join(ROOT, x)).read()))
     # A row that names a test, and one more row.
@@ -344,6 +447,11 @@ def plant():
                 shutil.copytree(os.path.join(ROOT, "crates", c), os.path.join(tmp, "crates", c), ignore=shutil.ignore_patterns("target"))
             os.makedirs(os.path.join(tmp, "docs"))
             shutil.copy(os.path.join(ROOT, LIST), os.path.join(tmp, LIST))
+            shutil.copy(os.path.join(ROOT, "Cargo.toml"), tmp)
+            for c in os.listdir(os.path.join(ROOT, "crates")):
+                if c not in CRATES and os.path.exists(os.path.join(ROOT, "crates", c, "Cargo.toml")):
+                    os.makedirs(os.path.join(tmp, "crates", c))
+                    shutil.copy(os.path.join(ROOT, "crates", c, "Cargo.toml"), os.path.join(tmp, "crates", c))
             change(tmp)
             got = problems(tmp, names=ROOT)
             if expect is None and got:
@@ -384,6 +492,29 @@ def plant():
     run("a row that names a test that is nowhere", edit(LIST, lambda t: t.replace(row(named), row(named._replace(checked=f"`planted_{os.getpid()}_nowhere`")), 1)), "found nowhere")
     run("a row that says TODO", edit(LIST, lambda t: t.replace(row(named), row(named._replace(invariant="TODO")), 1)), "not read yet")
     run("counts that are not those of the rows", edit(LIST, lambda t: re.sub(r"\*\*(\d+) sites\*\*", lambda m: f"**{int(m[1]) + 1} sites**", t, 1)), "counts at the top")
+    run("a crate of the program that CRATES doesn't name", edit("crates/base-server/Cargo.toml",
+        lambda t: t.replace("[dependencies]\n", "[dependencies]\nagent = { path = \"../agent\" }\n", 1)), "is not what")
+    run("a module of the program outside src/", edit(f, lambda t: t + "\n#[path = \"../../noise.rs\"]\nmod planted_outside;\n"), "outside")
+    run("code included from outside src/", edit(f, lambda t: t + "\ninclude!(\"../../../verify/place/spec.rs\");\n"), "outside")
+    run("generated code that INCLUDES doesn't name", edit(f, lambda t: t + '\ninclude!(concat!(env!("OUT_DIR"), "/planted.rs"));\n'), "outside")
+    run("a build.rs that writes `unsafe` into what is included", edit("crates/flurry/build.rs", lambda t: t + "\n// unsafe\n"), "has the word")
+
+    def macro(tmp):
+        # A macro that puts `unsafe` before what it is given, read and written down; then only what it wraps changes.
+        edit(f, lambda t: t + "\nmacro_rules! planted { ($b:block) => { unsafe $b }; }\n")(tmp)
+        update(tmp)
+        edit(LIST, lambda t: t.replace("TODO", "read"))(tmp)
+        edit(f, lambda t: t.replace("=> { unsafe $b }", "=> { let _p = 1; unsafe $b }", 1))(tmp)
+    run("what a macro wraps in `unsafe` changed", macro, "names no site")
+
+    def shadow(tmp):
+        # A file of the program that a test module of the same name, with a path of its own, would hide.
+        lib = "crates/base-edge/src/lib.rs"
+        edit(lib, lambda t: t + "\n#[cfg(test)]\n#[path = \"planted_t.rs\"]\nmod planted;\n#[cfg(not(test))]\nmod planted;\n")(tmp)
+        for n, body in (("planted.rs", "pub fn p() -> u8 { unsafe { core::ptr::read_volatile(&0u8) } }\n"), ("planted_t.rs", "")):
+            with open(os.path.join(tmp, "crates/base-edge/src", n), "w") as o:
+                o.write(body)
+    run("a file of the program beside a test module of its name", shadow, "planted.rs:1: an `unsafe` block")
     run("a block in a test module", edit(f, lambda t: t + "\n#[cfg(test)]\nmod planted {\n    fn p() -> u8 { unsafe { core::ptr::read_volatile(&0u8) } }\n}\n"), None)
     run("a block in a comment and in a string", edit(f, lambda t: t + "\n// unsafe { x }\nconst PLANTED: &str = \"unsafe { y }\";\n"), None)
     run("a block moved within its function", edit(f, lambda t: t[:u.start()] + "\n\n" + block + t[end:]), None)

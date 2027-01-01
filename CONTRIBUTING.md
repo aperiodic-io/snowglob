@@ -58,7 +58,8 @@ What is proven, and how to run it: [verify/README.md](snowglob/verify/README.md)
 * **What the check guards against:** outsiders, and honest mistakes. Not a holder of write access: whoever can push can also write a clearance or a status. A pull request from a fork gets a token that reads only, and can't post the status. Whoever merges by hand or by a tool checks that the status `review` was posted by `github-actions[bot]` and links to a run of `review.yml`; where the rules of the branch require it, they pin it to GitHub Actions.
 * **Every `unsafe` of the server has its row** in [UNSAFE.md](snowglob/docs/UNSAFE.md): what it rests on, and the test, proof or control that
   checks it, or "by reading only". A new one, one moved to another function and one whose text changed fail `check.sh` (step `unsafe`)
-  until its author has written the row (`scripts/unsafe-list.py --update` adds it as TODO).
+  until its author has written the row (`scripts/unsafe-list.py --update` adds it as TODO). The script reads text, not what the compiler
+  builds; what it can't see is listed in UNSAFE.md ("What the script can't see").
 * A new shortcut (an answer without a stop, a shared page, a reused process) lists what takes it back. **What the list doesn't name counts as a danger**, never as harmless.
 * A new system call says what it does in namespaces: whose pid, uid and gid does it take and return, and with whose rights?
 * A security fix goes before everything else and gets a test that stays.

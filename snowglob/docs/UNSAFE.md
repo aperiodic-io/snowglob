@@ -4,9 +4,12 @@ For the independent review of snowglob ([SECURITY_REVIEW.md](SECURITY_REVIEW.md)
 says what they guard). One row for each `unsafe` in the code that the program `snowglob` is built from: what must be true for it to
 be sound, and where that is checked.
 
-**What is listed.** `src/` and `build.rs` of the crates that `cargo tree -p snowglob-base-server -e normal` names of this workspace:
-base-edge, base-sched, base-server, crystal, dome, flake, flurry, fs, glint, mold, net, seal and storage. Not listed: tests (items under
-`#[cfg(test)]` or `#[cfg(kani)]`, files that their parent declares `#[cfg(test)] mod x;`, `tests/` folders), `pk` and `agent` (programs
+**What is listed.** `src/` and `build.rs` of the crates of this workspace that `snowglob-base-server` depends on, however far away:
+base-edge, base-sched, base-server, crystal, dome, flake, flurry, fs, glint, mold, net, seal and storage. The script reads this from the
+manifests and fails when its list differs. It also fails on a module of the program taken from outside its crate's `src/` by `#[path]` or
+`include!`; the two files that build scripts generate (the console's file table and the constants of `dome/stub/abi.h`) are named in the
+script, and it fails if their `build.rs` has the word `unsafe`. Not listed: tests (items under `#[cfg(test)]`, `#[cfg(kani)]` or
+`#[cfg(verus_keep_ghost)]`, files that only a test module names, `tests/` folders), `pk` and `agent` (programs
 for tests and measurements, not shipped), `fuzz/`, `bench/`, and the C code of the helper inside a worker (`crates/dome/stub/`), which
 has no `unsafe` keyword and is covered by its own filter (`crates/dome/stub/calls.h`) and the tests of `crates/dome/src/stub.rs`.
 `crystal`, `glint`, `mold`, `seal` and `base-sched` have none; `crystal`, `mold` and `seal` forbid it (`#![forbid(unsafe_code)]`), and for
@@ -19,9 +22,20 @@ first 8 hex digits of SHA-256 of its text without comments. `scripts/check.sh` (
 a row says TODO, or a name in the last column is found nowhere in the sources. A new site, one moved to another function and one whose
 text changed need a row that a person wrote; `unsafe-list.py --update` adds it as TODO and keeps the old text beside it.
 
+**What the script can't see.** It reads the text, not what the compiler builds:
+- `cfg` is understood only as the test, proof and Verus conditions above. Code behind any other condition (a feature, a target) is listed
+  as if it were built; a `#[cfg(test)]` written in another form (`cfg_attr`, `any(test, ..)`) is listed too, which errs on the side of
+  listing.
+- The list of crates counts every dependency in the manifests, optional ones and those of other targets too, so it can only be too long.
+- `unsafe` that a macro of a crate outside the list brings in (a dependency's macro that expands to it) is not seen here; `crystal`,
+  `mold` and `seal` forbid it at compile time, the other crates don't.
+- Inside `macro_rules!`, a site is marked by the whole macro: any change in that macro asks for the row to be read again.
+- A file that both a test module and a module of the program name is listed whole; its test-only items are still left out by their `cfg`.
+
 **How to read the last column.** It names a test, a proof or a switch (`PK_...`, the control of a test) that fails when the invariant
 is broken, or the process of the test ends. A test that only runs the code without looking at what the invariant protects is named after
-"exercised by", and the row counts as **by reading only**. Nothing here has run under Miri, a sanitizer or a race checker
+"exercised by", and the row counts as **by reading only**; so does a row whose check covers one part of the invariant (the bounds of a
+piece, say) and not another (that its page is live): the row names the check for the part it covers. Nothing here has run under Miri, a sanitizer or a race checker
 ([SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4), so a row "covered" by a test says that the test would notice a wrong result, not undefined
 behaviour that happens to give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not
 confirm either way.
@@ -30,7 +44,8 @@ confirm either way.
 was read against the lines around it, and the invariant written here is what the code needs, not always the comment's words. Where a
 site has no such comment, the row says so. Whether each caller of an `unsafe fn` keeps its condition was read at the callers named in
 the rows of their blocks, not traced through every path. The names in the last column were checked to exist by the script, not run for
-this page, except `fuzz/memmodel` (below).
+this page, except `fuzz/memmodel` (below). After the first independent review, each row that named a check was read again against
+what that check looks at, and moved to "by reading only" where the check doesn't fail when the invariant is broken.
 
 **What most rows rest on**, in a few kinds:
 
@@ -40,7 +55,7 @@ this page, except `fuzz/memmodel` (below).
 | Between `fork` and `exec` | only async-signal-safe calls in the child; or no other thread runs yet | by reading; `the_zygote_gets_nothing_else_of_ours_or_does_not_run`, `the_front_and_the_starter_may_do_only_their_work` |
 | The rest of a machine (`at_rest`, `Vm::dup`, `encode`, `decode`, `seal`, `Keep::*`) | no guest of the machine runs or begins while its pages are copied or read | by reading at the callers (the server's core lock, `settle`); `may_copy` ends a copy made on a thread that works for a running machine (`a_copy_beside_a_turn_ends_the_machine`, control `PK_COPYASIDE`); the engine keeps guests out while the host copies (`nobody_runs_while_the_host_copies`) |
 | Frames of the arena (`flake`) | an index comes from `alloc`; a page is written only while its reference count is 1; a page mapped by a confined process is not freed | `fuzz/memmodel` (`threads_share_and_drop_maps`), the unit tests of `flake`, and the book of the native tests with its controls ([verify/book](../verify/book/README.md)) |
-| Guest pages and control pages (`flurry/src/guest.rs`, `place.rs`, `native.rs`) | a piece of memory stays inside one live page; a word of the shared pages is read once and stays inside | Kani proofs ([verify/edges](../verify/edges/README.md)), and the Verus proofs of `place.rs` and `pagestate.rs` |
+| Guest pages and control pages (`flurry/src/guest.rs`, `place.rs`, `native.rs`) | a piece of memory stays inside one live page; a word of the shared pages is read once and stays inside | the bounds by Kani proofs ([verify/edges](../verify/edges/README.md)), and the Verus proofs of `place.rs` and `pagestate.rs`; that the page is live and, for a write, this machine's alone, mostly by reading |
 | `Send` and `Sync` of types with raw pointers or `UnsafeCell` | what is shared is reached under a lock, by atomics, or by one thread only | by reading |
 
 **Fixed while this was written:** `fuzz/memmodel` no longer compiled, as `Frame::bytes` and `PageMap::get_mut` had become `unsafe fn`
@@ -48,7 +63,7 @@ this page, except `fuzz/memmodel` (below).
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**501 sites** in 67 files: 113 with a test, a proof or a switch named beside them, 388 by reading only or not settled by reading.
+**501 sites** in 67 files: 42 with a test, a proof or a switch named beside them, 459 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -81,7 +96,7 @@ this page, except `fuzz/memmodel` (below).
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `Auth::change` | block | `1fc335cf` | an open descriptor; closing it gives the lock back | `a_revocation_beside_the_server_stays` |
+| `Auth::change` | block | `1fc335cf` | an open descriptor; closing it gives the lock back | by reading only; exercised by `a_revocation_beside_the_server_stays` |
 
 ## crates/base-server/src/bench.rs
 
@@ -117,13 +132,13 @@ this page, except `fuzz/memmodel` (below).
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `hear` | block | `8f41ae59` | a valid descriptor and a buffer of `HEARD` bytes of ours; descriptors sent along are closed by the kernel | `a_worker_that_ends_with_messages_unread_is_gone` |
-| `spawn` | block | `9c99924a` | only async-signal-safe calls between `fork` and `exec` | `the_front_and_the_starter_may_do_only_their_work` |
+| `hear` | block | `8f41ae59` | a valid descriptor and a buffer of `HEARD` bytes of ours; descriptors sent along are closed by the kernel | by reading only; exercised by `a_worker_that_ends_with_messages_unread_is_gone` |
+| `spawn` | block | `9c99924a` | only async-signal-safe calls between `fork` and `exec` | by reading only; exercised by `the_front_and_the_starter_may_do_only_their_work` |
 | `starter` | block | `99bd1653` | a child we have not waited for, so its id is still its own | by reading only |
 | `Front::split` | block | `442f1c1b` | a valid descriptor and buffer | by reading only |
 | `Front::split` | block | `407c9a35` | a valid descriptor | by reading only |
-| `send` | block | `a1918711` | the message refers only to locals that live across the call, and the control buffer holds one descriptor | `of_descriptors_cut_short_none_is_taken` |
-| `recv` | block | `9bfcf126` | as in `send`; a descriptor received is new and owned once | `of_descriptors_cut_short_none_is_taken`, `a_gone_workers_descriptors_are_closed` |
+| `send` | block | `a1918711` | the message refers only to locals that live across the call, and the control buffer holds one descriptor | by reading only; exercised by `of_descriptors_cut_short_none_is_taken` |
+| `recv` | block | `9bfcf126` | as in `send`; a descriptor received is new and owned once | by reading only; exercised by `of_descriptors_cut_short_none_is_taken`, `a_gone_workers_descriptors_are_closed` (they look at descriptors that leak, not at one owned twice) |
 | `tell` | block | `b3cf65a8` | a valid descriptor and buffer. Not to wait for the front: it reads the next | by reading only |
 | `run` | block | `6fbfa3c0` | no other thread runs yet, so the child may do anything the parent may | by reading only |
 | `run` | block | `dfd676eb` | one valid entry. Without events it reports only that the other side is gone | by reading only |
@@ -235,16 +250,16 @@ this page, except `fuzz/memmodel` (below).
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
 | `files` | block | `fc6619e5` | a plain struct, and a call that fills it | by reading only |
-| `prepare` | block | `f7bdd704` | plain calls on local data | `what_the_server_starts_first_is_prepared_as_the_server` |
+| `prepare` | block | `f7bdd704` | plain calls on local data | by reading only; exercised by `what_the_server_starts_first_is_prepared_as_the_server` |
 | `signals` | block | `73645b65` | the set is initialised by sigemptyset | by reading only |
 | `terminated` | block | `79bb49b0` | valid pointers for the duration of the call | by reading only |
-| `drain_children` | block | `a3875817` | reaps any child without a status pointer (no `SAFETY` comment) | `the_server_reaps_orphaned_descendants` |
-| `reap_children` | block | `8ba44d2a` | a signal disposition of this process, no pointer | `the_server_reaps_orphaned_descendants` |
+| `drain_children` | block | `a3875817` | reaps any child without a status pointer (no `SAFETY` comment) | by reading only; exercised by `the_server_reaps_orphaned_descendants` |
+| `reap_children` | block | `8ba44d2a` | a signal disposition of this process, no pointer | by reading only; exercised by `the_server_reaps_orphaned_descendants` |
 | `may_write` | block | `9b2a7d3a` | a valid string. What is not there will be reported by whoever needs it | by reading only |
 | `may_write` | block | `3b9d84e7` | a plain call | by reading only |
 | `listen` | block | `72314207` | a plain call on our own socket, which listens already: this only makes its queue longer | by reading only |
 | `network` | block | `3b9d84e7` | a plain query | by reading only |
-| `Unix::new` | block | `deccb8a1` | zeroes are a valid address; the descriptor is new and owned once | `the_socket_answers_behind_the_walls_and_after_a_crash` |
+| `Unix::new` | block | `deccb8a1` | zeroes are a valid address; the descriptor is new and owned once | by reading only; exercised by `the_socket_answers_behind_the_walls_and_after_a_crash` |
 | `Unix::listen` | block | `c515be8e` | a socket of ours, with its name | by reading only |
 | `serve` | block | `eda49b9e` | the front passes the link as descriptor 3, and nothing has touched it yet | by reading only |
 | `serve` | block | `686c8926` | a plain call on a descriptor we own. No program that we start may hold it | by reading only |
@@ -386,9 +401,9 @@ this page, except `fuzz/memmodel` (below).
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `filter` | block | `7d76730f` | `getpid` takes no pointer | `others_are_left_alone` |
+| `filter` | block | `7d76730f` | `getpid` takes no pointer | by reading only (nothing to check: no pointer) |
 | `become_user` | block | `e6437d70` | plain system calls; an empty group list needs no pointer | by reading only |
-| `enter` | block | `f57ace56` | `prctl` and `setrlimit` with structures that live across the calls | `a_confined_broker_has_no_capability_and_no_raw_socket` |
+| `enter` | block | `f57ace56` | `prctl` and `setrlimit` with structures that live across the calls | by reading only; exercised by `a_confined_broker_has_no_capability_and_no_raw_socket` |
 
 ## crates/dome/src/foreign.rs
 
@@ -403,37 +418,37 @@ this page, except `fuzz/memmodel` (below).
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `install` | block | `7d76730f` | `getpid` takes no pointer | `nothing_is_done_to_others_by_the_back_door`, `no_other_by_number_call_reaches_a_neighbour` |
+| `install` | block | `7d76730f` | `getpid` takes no pointer | by reading only (nothing to check: no pointer) |
 | `no_capabilities` | block | `9a7bf70a` | the header and data structures live across the calls and have the size of this version of `capset` | `a_confined_broker_has_no_capability_and_no_raw_socket` |
 | `shut_strays` | block | `7e2fd4b6` | `stat` is plain numbers, all zeros valid | by reading only |
-| `shut_strays` | block | `5b0889ef` | a descriptor number read from `/proc/self/fd`, a buffer of ours | `inherited_writable_descriptors_are_shut` |
-| `shut_strays` | block | `8b59f0af` | the descriptor is not used again by this process | `inherited_writable_descriptors_are_shut` |
-| `shut_strays` | block | `eecef197` | `fcntl(F_GETFL)` on an open descriptor, no pointer | `inherited_writable_descriptors_are_shut` |
-| `shut_strays` | block | `f1c4158d` | a valid C string, and `dup2` onto a standard stream number that we own | `inherited_writable_descriptors_are_shut` |
+| `shut_strays` | block | `5b0889ef` | a descriptor number read from `/proc/self/fd`, a buffer of ours | by reading only; exercised by `inherited_writable_descriptors_are_shut` |
+| `shut_strays` | block | `8b59f0af` | the descriptor is not used again by this process | by reading only; exercised by `inherited_writable_descriptors_are_shut` (it looks at what is shut, not at what must stay open) |
+| `shut_strays` | block | `eecef197` | `fcntl(F_GETFL)` on an open descriptor, no pointer | by reading only (nothing to check: no pointer) |
+| `shut_strays` | block | `f1c4158d` | a valid C string, and `dup2` onto a standard stream number that we own | by reading only; exercised by `inherited_writable_descriptors_are_shut` |
 | `Started::now` | block | `7e2fd4b6` | `stat` is plain numbers, all zeros valid | by reading only |
-| `Started::now` | block | `5b0889ef` | `fstat` of a number into a buffer of ours; one that is gone fails | `what_was_opened_after_the_start_is_kept` |
-| `process_and` | block | `0c698956` | `prctl` with numbers only | `filters_kill` |
+| `Started::now` | block | `5b0889ef` | `fstat` of a number into a buffer of ours; one that is gone fails | by reading only; exercised by `what_was_opened_after_the_start_is_kept` |
+| `process_and` | block | `0c698956` | `prctl` with numbers only | by reading only (nothing to check: no pointer) |
 | `pull::share` | block | `3b9d84e7` | `geteuid` takes no pointer | by reading only |
-| `pull::lose_root` | block | `5bdc2f95` | calls on this process's own credentials with arrays that live | `the_image_helper_keeps_to_its_own` |
+| `pull::lose_root` | block | `5bdc2f95` | calls on this process's own credentials with arrays that live | by reading only; exercised by `the_image_helper_keeps_to_its_own` |
 | `pull::die_with` | block | `8760d379` | `prctl` with numbers only | by reading only |
 | `pull::spawn_one` | block | `07205594` | `fcntl` with numbers only | by reading only |
 | `pull::spawn_one` | block | `c5b3ebf1` | `getpid` takes no pointer | by reading only |
-| `pull::spawn_one` | block | `43909ec8` | between `fork` and `exec` only async-signal-safe calls (`prctl`, `getppid`, `dup2`), no allocation | `the_image_helper_keeps_to_its_own`; the rest by reading only |
+| `pull::spawn_one` | block | `43909ec8` | between `fork` and `exec` only async-signal-safe calls (`prctl`, `getppid`, `dup2`), no allocation | by reading only; exercised by `the_image_helper_keeps_to_its_own` (it can't see a call that isn't async-signal-safe) |
 | `pull::high` | block | `db31bbe6` | a valid descriptor; the copy is new and ours | by reading only |
 | `pull::high` | block | `ef3ba456` | `n` is a new descriptor (checked above), owned once | by reading only |
 | `pull::given` | block | `7e2fd4b6` | `stat` is plain numbers, all zeros valid | by reading only |
 | `pull::given` | block | `5b0889ef` | `fstat` of a number that may be no descriptor at all; the error is the answer | by reading only |
 | `pull::end` | block | `3229f8f9` | our own child, not yet waited for: its pid and its group are still its own | by reading only |
-| `pull::close_all_but` | block | `ddd48fd0` | a constant C string (no `SAFETY` comment) | `descriptor_directory_errors_are_reported` |
-| `pull::close_all_but` | block | `2cedc452` | `dir` is not null (checked) (no `SAFETY` comment) | `descriptor_directory_errors_are_reported` |
-| `pull::close_all_but` | block | `7a893eb2` | `dir` is open and closed once on this path (no `SAFETY` comment) | `descriptor_directory_errors_are_reported` |
+| `pull::close_all_but` | block | `ddd48fd0` | a constant C string (no `SAFETY` comment) | by reading only; exercised by `descriptor_directory_errors_are_reported` |
+| `pull::close_all_but` | block | `2cedc452` | `dir` is not null (checked) (no `SAFETY` comment) | by reading only; exercised by `descriptor_directory_errors_are_reported` (it doesn't reach the error of `dirfd`) |
+| `pull::close_all_but` | block | `7a893eb2` | `dir` is open and closed once on this path (no `SAFETY` comment) | by reading only; exercised by `descriptor_directory_errors_are_reported` (it reaches the read error, not the error of `dirfd`, and doesn't look at whether `dir` is closed once) |
 | `pull::close_all_but` | block | `8caf0071` | the thread's own `errno` (no `SAFETY` comment) | by reading only |
 | `pull::close_all_but` | block | `618463b9` | `dir` is open (no `SAFETY` comment) | by reading only |
 | `pull::close_all_but` | block | `5959c515` | `entry` is not null (checked) and its name ends with a zero byte, valid until the next `readdir` (no `SAFETY` comment) | by reading only |
-| `pull::close_all_but` | block | `7a893eb2` | `dir` is open and closed once on this path (no `SAFETY` comment) | `descriptor_directory_errors_are_reported` |
-| `pull::close_all_but` | block | `7a893eb2` | `dir` is open and closed once on this path (no `SAFETY` comment) | by reading only |
+| `pull::close_all_but` | block | `7a893eb2` | `dir` is open and closed once on this path (no `SAFETY` comment) | by reading only; exercised by `descriptor_directory_errors_are_reported` (it reaches the read error, not the error of `dirfd`, and doesn't look at whether `dir` is closed once) |
+| `pull::close_all_but` | block | `7a893eb2` | `dir` is open and closed once on this path (no `SAFETY` comment) | by reading only; exercised by `descriptor_directory_errors_are_reported` (it reaches the read error, not the error of `dirfd`, and doesn't look at whether `dir` is closed once) |
 | `pull::close_all_but` | block | `8b59f0af` | a descriptor of this process that is not used again: called where a helper starts, before anything of its own is open | by reading only |
-| `pull::confine_helper` | block | `493c296d` | `prctl` and `setrlimit` with structures valid for each call | `the_image_helper_keeps_to_its_own` |
+| `pull::confine_helper` | block | `493c296d` | `prctl` and `setrlimit` with structures valid for each call | by reading only; exercised by `the_image_helper_keeps_to_its_own` |
 
 ## crates/dome/src/walls.rs
 
@@ -441,8 +456,8 @@ this page, except `fuzz/memmodel` (below).
 |---|---|---|---|---|
 | `Filter::install` | block | `66410877` | the filter program outlives the call and its length is right | `filters_kill`; `verify/filters/run.sh` and its planted faults |
 | `Lock::close` | block | `8d7fed2b` | the Landlock structures match the kernel ABI and live across the calls; the descriptor is a new one of ours | `each_part_takes_its_own` with the control `PK_LANDLOCK3`; `a_lock_that_cannot_be_closed_is_an_error` |
-| `version` | block | `3309706c` | asks for the version, no pointer | `each_part_takes_its_own` |
-| `libraries` | block | `2deb0959` | a valid C string; these are libraries the C library would load by itself, and they stay loaded | `libraries_get_along` |
+| `version` | block | `3309706c` | asks for the version, no pointer | by reading only (nothing to check: no pointer) |
+| `libraries` | block | `2deb0959` | a valid C string; these are libraries the C library would load by itself, and they stay loaded | by reading only; exercised by `libraries_get_along` |
 
 ## crates/dome/src/zygote.rs
 
@@ -455,8 +470,8 @@ this page, except `fuzz/memmodel` (below).
 | `spawn` | block | `11182062` | the call fills two numbers of a live array | by reading only |
 | `spawn` | block | `21ec4e7a` | two new descriptors, owned once from here on, and closed on every way out | by reading only |
 | `spawn` | block | `47417d62` | the option is read from `on`, which lives | by reading only |
-| `spawn` | block | `6fbfa3c0` | the child makes only async-signal-safe calls between `fork` and `exec` | `the_zygote_gets_nothing_else_of_ours_or_does_not_run` |
-| `spawn` | block | `62fdb961` | as above; the child ends here, in the program or in `_exit` | `the_zygote_gets_nothing_else_of_ours_or_does_not_run` |
+| `spawn` | block | `6fbfa3c0` | the child makes only async-signal-safe calls between `fork` and `exec` | by reading only; exercised by `the_zygote_gets_nothing_else_of_ours_or_does_not_run` (it can't see a call that isn't async-signal-safe) |
+| `spawn` | block | `62fdb961` | as above; the child ends here, in the program or in `_exit` | by reading only; exercised by `the_zygote_gets_nothing_else_of_ours_or_does_not_run` (it can't see a call that isn't async-signal-safe) |
 
 ## crates/flake/src/arena.rs
 
@@ -472,7 +487,7 @@ this page, except `fuzz/memmodel` (below).
 | `Frame::copy` | block | `ec53abf7` | `ready` gives one live page of the arena, `PAGE_SIZE` readable bytes | by reading only |
 | `Frame::bytes` | fn | `ed4bdd6e` | the page is in memory and nobody writes it while the reference lives | by reading only: at each caller; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) reads through it |
 | `Frame::bytes` | block | `a57a71a2` | as `Frame::bytes` | by reading only |
-| `Frame::peek` | block | `16d4ac6c` | both pointers name one whole page each; the source may be written by a guest, which `raw::copy` tolerates (one read of each byte) | `a_page_that_a_guest_writes` (raw.rs) |
+| `Frame::peek` | block | `16d4ac6c` | both pointers name one whole page each; the source may be written by a guest, which `raw::copy` tolerates (one read of each byte) | by reading only for the pointers; that a guest may write the source meanwhile: `a_page_that_a_guest_writes` |
 | `Frame::make_mut` | fn | `9532bbe7` | the page is in memory and, once `own_ptr` copied a shared one, referenced by this handle alone; nobody else reads or writes it while the reference lives | by reading only: at each caller |
 | `Frame::make_mut` | block | `bf54876f` | as `Frame::make_mut` | by reading only |
 
@@ -480,21 +495,21 @@ this page, except `fuzz/memmodel` (below).
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `Slab::note` | block | `3d41f2df` | `i` is a cell index below the slab's size (from `alloc`); the bits' lock is held, as the `&mut Bits` shows | `each_cell_is_counted_on_who_took_it`, `a_tiny_arena_gives_each_cell_to_one` |
-| `Slab::assign` | block | `8fcc1aee` | as `note`; the caller holds a reference to cell `i`, and the lock is held | `each_cell_is_counted_on_who_took_it` |
-| `Slab::nobody` | block | `ca04838b` | as `note`; the caller holds references to the cells, and the lock is held | `free_cells_with_memory_are_counted` |
-| `Slab::free_bit` | block | `8fcc1aee` | as `note`; the lock is held | `each_cell_is_counted_on_who_took_it` |
-| `Slab::empty` | block | `258e65c5` | the range lies in the slab's own shared mapping, and the caller owns those cells: nobody else sees them lose their contents | `free_cells_between_others_give_their_memory_back` |
+| `Slab::note` | block | `3d41f2df` | `i` is a cell index below the slab's size (from `alloc`); the bits' lock is held, as the `&mut Bits` shows | by reading only; exercised by `each_cell_is_counted_on_who_took_it`, `a_tiny_arena_gives_each_cell_to_one` (an index out of range would not be seen) |
+| `Slab::assign` | block | `8fcc1aee` | as `note`; the caller holds a reference to cell `i`, and the lock is held | by reading only; exercised by `each_cell_is_counted_on_who_took_it` |
+| `Slab::nobody` | block | `ca04838b` | as `note`; the caller holds references to the cells, and the lock is held | by reading only; exercised by `free_cells_with_memory_are_counted` |
+| `Slab::free_bit` | block | `8fcc1aee` | as `note`; the lock is held | by reading only; exercised by `each_cell_is_counted_on_who_took_it` |
+| `Slab::empty` | block | `258e65c5` | the range lies in the slab's own shared mapping, and the caller owns those cells: nobody else sees them lose their contents | by reading only |
 | `Slab::empty` | block | `87729216` | the caller owns the `n` cells from `i`, inside the mapping | by reading only |
-| `Slab::trim` | block | `0d284640` | the words given back are wholly free under the lock: no cell of them is referenced | `trim_gives_back_only_what_is_free` |
-| `Slab::shred` | block | `e4f821e9` | the cells are free under the lock and lie inside the mapping | `free_cells_between_others_give_their_memory_back` |
+| `Slab::trim` | block | `0d284640` | the words given back are wholly free under the lock: no cell of them is referenced | `trim_gives_back_only_what_is_free`, `free_cells_between_others_give_their_memory_back` (the contents of cells in use are checked after each trim) |
+| `Slab::shred` | block | `e4f821e9` | the cells are free under the lock and lie inside the mapping | `free_cells_between_others_give_their_memory_back` (the contents of the cells that stay are checked after the shreds) |
 | `back` | block | `fc9ce121` | `at` and `bytes` name reserved address space that nobody uses yet; `MAP_FIXED` replaces only it | by reading only |
 
 ## crates/flake/src/cold.rs
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `Source::read_many` | block | `ab4130cd` | each pointer names one page that the caller gives to this read alone | `pages_taken_over_are_the_same_pages` |
+| `Source::read_many` | block | `ab4130cd` | each pointer names one page that the caller gives to this read alone | by reading only; exercised by `pages_taken_over_are_the_same_pages` |
 | `bits` | block | `e6540655` | `AtomicU64` and `u64` have the same size, alignment and validity; the vector is new and not shared | by reading only |
 | `warm` | block | `15bb6081` | the caller holds the frame, and until its bit is cleared every other reader waits, so this write is the only access | `pages_taken_over_are_the_same_pages`, `a_page_in_no_place_while_it_moves_is_noticed`; the book (`PK_BOOK`: no frame mapped by a confined process is free, one that may be written is mapped by nobody else), with and `PK_COLDMAP`, controls `PK_NOLIMBO`, `PK_NOCOW`, `PK_NOSHARE` |
 | `send` | fn | `ab50c176` | the caller holds every reference to these frames, nobody has them mapped, and nobody reads or writes them meanwhile | `cold_pages`, `mixed_ages`; the book (d) with control `PK_COLDMAP` |
@@ -526,7 +541,7 @@ this page, except `fuzz/memmodel` (below).
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `copy` | fn | `4f4b96f2` | `n` bytes at `src` are readable and `n` at `dst` writable; overlap gives unspecified bytes but no fault. One `rep movsb`, so each source byte is read once, also while a guest writes it | `a_page_that_a_guest_writes` |
+| `copy` | fn | `4f4b96f2` | `n` bytes at `src` are readable and `n` at `dst` writable; overlap gives unspecified bytes but no fault. One `rep movsb`, so each source byte is read once, also while a guest writes it | by reading only for the caller's pointers; that each byte is read once while a guest writes: `a_page_that_a_guest_writes` |
 | `clear` | fn | `730fa476` | `n` bytes at `dst` are writable | by reading only |
 
 ## crates/flake/src/slab.rs
@@ -534,16 +549,16 @@ this page, except `fuzz/memmodel` (below).
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
 | `host_page` | block | `e478079f` | `sysconf` takes no pointer | by reading only |
-| `unsafe impl Send for Slab` | impl | `b9d930c2` | the pointers name mappings that live as long as the process; cells are handed out under the bits' lock and by atomic counts | `no_leaks_across_threads`; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
-| `unsafe impl Sync for Slab` | impl | `123981a9` | as `Send`: shared access goes through the lock and atomics | `no_leaks_across_threads`; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `unsafe impl Send for Slab` | impl | `b9d930c2` | the pointers name mappings that live as long as the process; cells are handed out under the bits' lock and by atomic counts | by reading only; exercised by `no_leaks_across_threads`, `threads_share_and_drop_maps` (no race checker) |
+| `unsafe impl Sync for Slab` | impl | `123981a9` | as `Send`: shared access goes through the lock and atomics | by reading only; exercised by `no_leaks_across_threads`, `threads_share_and_drop_maps` (no race checker) |
 | `try_reserve` | block | `d9ec56a6` | under Miri only: the layout is never of size 0 | by reading only |
 | `try_reserve` | block | `b5e14f21` | a new anonymous mapping aliases nothing; the result is checked for `MAP_FAILED` | by reading only |
 | `affordable` | block | `f6660916` | the range was mapped just before and never used | by reading only |
 | `Slab::new` | block | `3f9231d9` | the three ranges (guard, counts, cells) lie inside the mapping just made | by reading only |
 | `Slab::new` | block | `32cde12a` | `raw + guard` lies inside the mapping just made | by reading only |
 | `Slab::new` | block | `32cde12a` | inside the mapping | by reading only |
-| `Slab::ptr` | block | `e5caf1cc` | `i` comes from `alloc` or is below `first`, so it is below the number of cells | `a_tiny_arena_gives_each_cell_to_one`, `cells_below_the_first_go_to_nobody` with the control `with_the_low_cells_given_out_it_is_noticed` |
-| `Slab::rc` | block | `e82c026a` | as `ptr`: `i` is in range | `a_tiny_arena_gives_each_cell_to_one` |
+| `Slab::ptr` | block | `e5caf1cc` | `i` comes from `alloc` or is below `first`, so it is below the number of cells | by reading only; exercised by `a_tiny_arena_gives_each_cell_to_one`, `cells_below_the_first_go_to_nobody` (an index out of range would not be seen) |
+| `Slab::rc` | block | `e82c026a` | as `ptr`: `i` is in range | by reading only; exercised by `a_tiny_arena_gives_each_cell_to_one` |
 | `Slab::give_back` | block | `a5f98280` | whole host pages of the private mapping whose every cell is free and ours; contents are unspecified until `alloc` | by reading only |
 
 ## crates/flurry/src/ahead.rs
@@ -561,10 +576,10 @@ this page, except `fuzz/memmodel` (below).
 | `flat` | block | `1fa0bbc0` | the blocks are plain bytes, and each is as long as its alignment, so the slice covers them exactly | `there_and_back` |
 | `flat_mut` | block | `302787a3` | as `flat`; every byte pattern is a valid block | `there_and_back` |
 | `Store::new` | block | `096223a2` | a call on our own file without pointers | by reading only |
-| `Store::read_many` | block | `61f96d8e` | each pointer names a page that the caller gives to this read alone; `b` is our buffer | `there_and_back`, `damage_is_noticed` |
-| `Away::put` | fn | `a95fe6cc` | the caller holds every frame, nobody else does or has them mapped, and nobody reads or writes them meanwhile | `only_what_nobody_else_has`, `what_the_caller_holds_goes_too` |
-| `Away::put_in` | block | `383fc88d` | a live frame that nobody writes (the condition of `put`) | `only_what_nobody_else_has` |
-| `Away::put_in` | block | `94558567` | as `put`: the frames are exclusive and unmapped; the chunks sent are not read or written again | `there_and_back`; `cold_pages` |
+| `Store::read_many` | block | `61f96d8e` | each pointer names a page that the caller gives to this read alone; `b` is our buffer | by reading only; exercised by `there_and_back`, `damage_is_noticed` |
+| `Away::put` | fn | `a95fe6cc` | the caller holds every frame, nobody else does or has them mapped, and nobody reads or writes them meanwhile | by reading only that the frames are unmapped and nobody reads or writes them; that only frames held alone are chosen: `only_what_nobody_else_has`, `what_the_caller_holds_goes_too` |
+| `Away::put_in` | block | `383fc88d` | a live frame that nobody writes (the condition of `put`) | by reading only that nobody writes the frame; that it is held alone: `only_what_nobody_else_has` |
+| `Away::put_in` | block | `94558567` | as `put`: the frames are exclusive and unmapped; the chunks sent are not read or written again | by reading only; exercised by `there_and_back`, `cold_pages` |
 
 ## crates/flurry/src/calls.rs
 
@@ -576,35 +591,35 @@ this page, except `fuzz/memmodel` (below).
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `learn` | block | `1aed22ba` | between `fork` and `_exit` the child makes only plain system calls (async-signal-safe); the page is shared with nobody else | `learning_takes_no_other_error_for_good_news` |
+| `learn` | block | `1aed22ba` | between `fork` and `_exit` the child makes only plain system calls (async-signal-safe); the page is shared with nobody else | by reading only; exercised by `learning_takes_no_other_error_for_good_news` (it can't see a call that isn't async-signal-safe) |
 | `Door::anybody` | block | `dfd676eb` | one valid `pollfd` | by reading only |
-| `Door::wait` | block | `f2e11c62` | `n` is the structure of 80 bytes that `SECCOMP_IOCTL_NOTIF_RECV` fills | `a_wait_ends_with_the_process_at_any_moment` |
+| `Door::wait` | block | `f2e11c62` | `n` is the structure of 80 bytes that `SECCOMP_IOCTL_NOTIF_RECV` fills | by reading only; exercised by `a_wait_ends_with_the_process_at_any_moment` |
 | `Door::gone` | block | `9882c177` | one valid `pollfd` | by reading only |
-| `Door::answer` | block | `c87f9843` | `r` is the structure of 24 bytes that `SECCOMP_IOCTL_NOTIF_SEND` reads | `a_call_that_the_host_makes_again_is_not_a_new_one` |
+| `Door::answer` | block | `c87f9843` | `r` is the structure of 24 bytes that `SECCOMP_IOCTL_NOTIF_SEND` reads | by reading only; exercised by `a_call_that_the_host_makes_again_is_not_a_new_one` |
 
 ## crates/flurry/src/guest.rs
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `Piece::new` | fn | `b30cd4ef` | `page` is a live page of 4096 bytes; `in_page` keeps the piece inside it | Kani `a_piece_lies_in_its_page` |
-| `Piece::copy_to` | block | `24b1f839` | `n` bytes inside one live page; `out` is ours and as long (asserted) | Kani `a_piece_is_read_whole` |
-| `Piece::push_to` | block | `3c26c35a` | as `copy_to`; the room was just reserved, and all of it is written before `set_len` counts it | Kani `a_piece_goes_to_the_end_of_a_list` |
-| `Piece::copy_from` | fn | `ab369665` | the page was asked for with `Access::Write`, so it is this machine's alone (no copy shares it) | `a_write_after_a_read_leaves_the_copy_alone`; Kani `a_piece_is_written_whole` |
-| `Piece::copy_from` | block | `4e0dd768` | as `copy_from` | Kani `a_piece_is_written_whole` |
-| `Memory::mm_read` | block | `88f87e99` | `mm_page` gives a live page of 4096 bytes | Kani `a_piece_lies_in_its_page` |
-| `Memory::mm_write` | block | `11b76fae` | a live page of 4096 bytes, this machine's alone as it was asked for writing | Kani `a_piece_lies_in_its_page`; `a_write_after_a_read_leaves_the_copy_alone` |
-| `Memory::mm_write` | block | `2d8e19e2` | as above | `a_write_after_a_read_leaves_the_copy_alone` |
+| `Piece::new` | fn | `b30cd4ef` | `page` is a live page of 4096 bytes; `in_page` keeps the piece inside it | by reading only that the page is live; that the piece stays inside it: Kani `a_piece_lies_in_its_page` |
+| `Piece::copy_to` | block | `24b1f839` | `n` bytes inside the piece's page (as `Piece::new` made it, whose condition is that the page lives); `out` is ours and as long (asserted) | Kani `a_piece_is_read_whole` |
+| `Piece::push_to` | block | `3c26c35a` | the piece's bytes as `copy_to`; the room was just reserved, and all of it is written before `set_len` counts it | Kani `a_piece_goes_to_the_end_of_a_list` |
+| `Piece::copy_from` | fn | `ab369665` | the page was asked for with `Access::Write`, so it is this machine's alone (no copy shares it) | `a_write_after_a_read_leaves_the_copy_alone`; the bytes: Kani `a_piece_is_written_whole` |
+| `Piece::copy_from` | block | `4e0dd768` | as `copy_from` | `a_write_after_a_read_leaves_the_copy_alone`; the bytes: Kani `a_piece_is_written_whole` |
+| `Memory::mm_read` | block | `88f87e99` | `mm_page` gives a live page of 4096 bytes | by reading only that `mm_page` gives a live page; the piece's bounds: Kani `a_piece_lies_in_its_page` |
+| `Memory::mm_write` | block | `11b76fae` | a live page of 4096 bytes, this machine's alone as it was asked for writing | by reading only that the page lives and is this machine's alone; the piece's bounds: Kani `a_piece_lies_in_its_page` |
+| `Memory::mm_write` | block | `2d8e19e2` | as above | by reading only |
 | `Memory::mm_update` | block | `cb3e920e` | a page of this machine alone, and a word aligned to 4 (checked above) inside it | by reading only |
-| `word` | block | `cb24d03f` | aligned to 4 (checked above), inside a live page; for reading the word may be a copy's too, and only `load` is used then | `what_is_given_for_reading_is_a_copys_too` |
-| `Reach::piece` | block | `33a4abd0` | `page` gives a live page | Kani `a_piece_lies_in_its_page` |
+| `word` | block | `cb24d03f` | aligned to 4 (checked above), inside a live page; for reading the word may be a copy's too, and only `load` is used then | by reading only; exercised by `what_is_given_for_reading_is_a_copys_too` |
+| `Reach::piece` | block | `33a4abd0` | `page` gives a live page | by reading only that `page` gives a live page; the piece's bounds: Kani `a_piece_lies_in_its_page` |
 | `Reach::load_file` | block | `95c350ca` | a live page of this machine alone; the file system was only read since | by reading only |
 | `Reach::load_file` | block | `69824c18` | as above, and the `n` bytes from there lie in that page, which is none of the file's (no overlap) | by reading only |
 | `Reach::store_file` | block | `4d35252e` | a live page; nothing changed since | by reading only |
 | `Reach::store_file` | block | `b984b59e` | as above, and the page is none of the file's | by reading only |
-| `Reach::put` | block | `06dc51d9` | a live page, this machine's alone as it was asked for writing | Kani `a_piece_lies_in_its_page` |
-| `Reach::put` | block | `083715b8` | as above | Kani `a_piece_is_written_whole` |
-| `Reach::put_partial` | block | `a839c8c8` | a live page, this machine's alone as it was asked for writing | Kani `a_piece_lies_in_its_page` |
-| `Reach::put_partial` | block | `9fdf1b42` | as above | Kani `a_piece_is_written_whole` |
+| `Reach::put` | block | `06dc51d9` | a live page, this machine's alone as it was asked for writing | by reading only that the page lives and is this machine's alone; the piece's bounds: Kani `a_piece_lies_in_its_page` |
+| `Reach::put` | block | `083715b8` | as above | by reading only; the bytes: Kani `a_piece_is_written_whole` |
+| `Reach::put_partial` | block | `a839c8c8` | a live page, this machine's alone as it was asked for writing | by reading only that the page lives and is this machine's alone; the piece's bounds: Kani `a_piece_lies_in_its_page` |
+| `Reach::put_partial` | block | `9fdf1b42` | as above | by reading only; the bytes: Kani `a_piece_is_written_whole` |
 | `Reach::words` | block | `820a33b8` | a live page of this machine alone, aligned; whoever else writes it does so atomically | by reading only |
 
 ## crates/flurry/src/layout.rs
@@ -634,13 +649,13 @@ this page, except `fuzz/memmodel` (below).
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `ring` | block | `c1891a51` | one byte that lives; an error (the process gone) is of no interest | `the_watchdog_rings_the_bell_of_the_turn_it_holds` |
+| `ring` | block | `c1891a51` | one byte that lives; an error (the process gone) is of no interest | by reading only; exercised by `the_watchdog_rings_the_bell_of_the_turn_it_holds` |
 | `rings` | block | `db676693` | plain calls on descriptors and memory of ours | by reading only |
 | `Lane::load` | block | `a45c13ac` | the register state is plain numbers; the slice covers exactly it | Kani `registers_are_written_inside` |
 | `Lane::store` | block | `1c8e3cd2` | as above; every byte pattern is valid | Kani `registers_are_read_inside` |
 | `fuzz_frame` | block | `b34edf81` | in builds with `hostile` only: the descriptor is new, and owned once | by reading only |
 | `Stub::kick` | block | `27ac3d4e` | `bell` is set when the lane is made and never changes | by reading only |
-| `Go::lane` | block | `e1dc440a` | lane `i` is used by CPU `i` only, so this `&mut` is the only one | Kani `a_lane_number_lies_in_the_list` (the index); the rest by reading only |
+| `Go::lane` | block | `e1dc440a` | lane `i` is used by CPU `i` only, so this `&mut` is the only one | by reading only that one CPU uses each lane; the index: Kani `a_lane_number_lies_in_the_list` |
 | `Go::load` | block | `728a0cd2` | `ctl` is set when the lane is made and never changes | by reading only |
 | `Go::run` | block | `ffaff27e` | a private futex wake of a static | by reading only |
 | `fp_size` | block | `32b20a8b` | nobody uses the lane yet | by reading only |
@@ -657,17 +672,17 @@ this page, except `fuzz/memmodel` (below).
 |---|---|---|---|---|
 | `Pages::range` | block | `a4bc1917` | `at + len` was just checked against the length of the pages | Kani `bytes_go_to_their_place` |
 | `Pages::one` | block | `1f3b5863` | `len` is a power of two and `at` was checked, so this is an aligned word inside | Kani `a_word_lies_inside` |
-| `Pages::word` | block | `ddfc722c` | inside, aligned, and mapped as long as we live | Kani `a_word_lies_inside` |
-| `Pages::set` | block | `0892e90f` | as above | Kani `a_word_lies_inside` |
+| `Pages::word` | block | `ddfc722c` | inside, aligned, and mapped as long as we live | by reading only that the mapping lives; inside and aligned: Kani `a_word_lies_inside` |
+| `Pages::set` | block | `0892e90f` | as above | by reading only that the mapping lives; inside and aligned: Kani `a_word_lies_inside` |
 | `Pages::read` | block | `8f87fbbe` | inside; `to` is ours and can't overlap; the other side may write there meanwhile, which `raw::copy` tolerates | Kani `bytes_go_to_their_place` |
 | `Pages::write` | block | `cc21c18c` | as above | Kani `bytes_go_to_their_place` |
-| `Pages::atomic` | block | `bad2cd46` | inside, aligned, and our mapping stays | Kani `a_word_lies_inside` |
+| `Pages::atomic` | block | `bad2cd46` | inside, aligned, and our mapping stays | by reading only that the mapping lives; inside and aligned: Kani `a_word_lies_inside` |
 | `Pages::ours` | fn | `5bc78d2f` | the other side can't write these bytes, and nobody else of ours uses them meanwhile | proof `verify/place` (shared pages are wiped before a process gets them); `a_place_used_again_shows_nothing` |
 | `guarded` | block | `c37d4b9c` | a mapping of our own; what is made accessible lies inside it | by reading only |
-| `erase` | block | `25f32324` | whoever calls holds the place alone | `a_place_that_cannot_be_wiped_stops_nobody` |
+| `erase` | block | `25f32324` | whoever calls holds the place alone | by reading only; exercised by `a_place_that_cannot_be_wiped_stops_nobody` |
 | `behind` | block | `8ec8042b` | the callers stay inside a mapping of ours | by reading only |
 | `unsafe impl Send for Place` | impl | `4b5b03d1` | the pointers are into mappings that live as long as the place | by reading only |
-| `Place::left` | block | `f8103ca8` | the place belongs to nobody, so nobody writes it | `a_place_used_again_shows_nothing` |
+| `Place::left` | block | `f8103ca8` | the place belongs to nobody, so nobody writes it | by reading only; exercised by `a_place_used_again_shows_nothing` |
 | `unsafe impl Send for Clean` | impl | `04982408` | as for `Place` | by reading only |
 | `unsafe impl Send for Places` | impl | `386c0815` | as for `Place` | by reading only |
 
@@ -679,15 +694,15 @@ this page, except `fuzz/memmodel` (below).
 | `ancillary` | fn | `4682c4b1` | `h` was filled by a successful `recvmsg`; its control buffer is read only through the `CMSG_*` macros, within `msg_controllen` | by reading only |
 | `memfd` | block | `fd6e98f8` | a C string that lives, and a descriptor that `memfd_create` just returned (checked by `cvt`), owned once (no `SAFETY` comment) | by reading only |
 | `map` | block | `0b834ea0` | a new shared mapping of our own file; the result is checked for `MAP_FAILED` (no `SAFETY` comment) | by reading only |
-| `lasting` | block | `e47301ce` | two calls without pointers | `who_asks_first_may_end_at_once` with the control `PK_BYCALLER` |
+| `lasting` | block | `e47301ce` | two calls without pointers | by reading only (nothing to check: no pointer) |
 | `open_host` | block | `0136482f` | plain calls on our end of the link; the kernel fills the message no further than the lengths given | by reading only |
 | `unsafe impl Send for Stub` | impl | `1fb1171b` | the lanes are `UnsafeCell`s, each used by the CPU of its number only (see `Go::lane`); the other fields shared are atomics, locks or set once (no `SAFETY` comment) | by reading only |
 | `unsafe impl Sync for Stub` | impl | `bc6ab519` | as `Send` (no `SAFETY` comment) | by reading only |
 | `know_files` | block | `7e2fd4b6` | `rlimit` is plain numbers, all zeros valid | by reading only |
 | `know_files` | block | `8635ebda` | the call fills a struct of ours | by reading only |
-| `Host::hear` | block | `6cc27006` | the kernel fills no more than the lengths given | `a_start_comes_from_the_process_that_the_parent_named` |
+| `Host::hear` | block | `6cc27006` | the kernel fills no more than the lengths given | by reading only; exercised by `a_start_comes_from_the_process_that_the_parent_named` |
 | `Host::end` | block | `453aebaf` | 4 bytes of a live array | by reading only |
-| `Host::start` | block | `57fb3ed5` | 16 bytes of a live array | `a_start_comes_from_the_process_that_the_parent_named` |
+| `Host::start` | block | `57fb3ed5` | 16 bytes of a live array | by reading only; exercised by `a_start_comes_from_the_process_that_the_parent_named` |
 | `Host::start` | block | `f256062d` | an `ioctl` with a number, no pointer | by reading only |
 | `Host::start` | block | `4ca863ab` | a valid mask of 8 bytes; the thread id comes from the control page and is only a number to the host, which checks it | by reading only |
 | `orphaned` | block | `85d70267` | `_exit` ends the process | by reading only |
@@ -759,7 +774,7 @@ this page, except `fuzz/memmodel` (below).
 | `cpus` | block | `0b205192` | `CPU_ISSET` reads a set of ours at an index below `CPU_SETSIZE` | by reading only |
 | `ordered` | block | `751da9ac` | amd64 always has `lfence` and `rdtsc`; the fence keeps the read after what came before | by reading only |
 | `turns` | block | `c15097a5` | a system call into memory of ours, no more than the size given | by reading only |
-| `counter` | block | `87a1ceb6` | `rdtscp` is used only where `mode` found it on this processor | `a_look_that_was_not_finished_counts_as_skewed` |
+| `counter` | block | `87a1ceb6` | `rdtscp` is used only where `mode` found it on this processor | by reading only; exercised by `a_look_that_was_not_finished_counts_as_skewed` |
 | `thread` | block | `85d70267` | `_exit` ends the process | by reading only |
 | `watch` | block | `192e0437` | a private futex wait on a static word, with a timeout of ours | by reading only |
 | `tsc` | block | `83d27ee2` | amd64 always has `rdtsc` | by reading only |
@@ -768,7 +783,7 @@ this page, except `fuzz/memmodel` (below).
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `most` | block | `99f647df` | all zeros is a valid value of the struct, and the call fills it | `a_process_weighs_what_it_has_until_the_host_took_it_away` |
+| `most` | block | `99f647df` | all zeros is a valid value of the struct, and the call fills it | by reading only; exercised by `a_process_weighs_what_it_has_until_the_host_took_it_away` |
 
 ## crates/fs/src/codec.rs
 
@@ -797,7 +812,7 @@ this page, except `fuzz/memmodel` (below).
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `own_addresses` | block | `9a9035f7` | the list is read only between `getifaddrs` and `freeifaddrs`, and each address as the type its family says | `own_addresses_are_asked`, `a_private_range_does_not_open_this_host` |
+| `own_addresses` | block | `9a9035f7` | the list is read only between `getifaddrs` and `freeifaddrs`, and each address as the type its family says | by reading only; exercised by `own_addresses_are_asked`, `a_private_range_does_not_open_this_host` |
 
 ## crates/net/src/audit.rs
 
