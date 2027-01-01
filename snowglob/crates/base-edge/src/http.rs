@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::door::{Client, Door};
 use crate::json::J;
+use crate::pace::Pace;
 use crate::util::lock;
 use snowglob_dome::foreign::{Foreign, Strict};
 
@@ -34,7 +35,7 @@ const HEAD_TIME: Duration = Duration::from_secs(10);
 const BODY_TIME: Duration = Duration::from_secs(60);
 /// The same for clients that have not shown a key.
 pub(crate) const STRANGER_TIME: Duration = Duration::from_secs(2);
-/// A client may take the reply this slowly.
+/// A client that takes nothing of the reply for this long has gone. How slowly it may take it all: `pace`.
 const WRITE_TIME: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Default, PartialEq)]
@@ -347,6 +348,9 @@ pub struct Conn<S> {
     bare: bool,
     sent: bool,
     chunked: bool,
+    /// How its client reads the replies, those to requests that follow at once together. A connection that wanted nothing for a while
+    /// has waited at the door and is a new one here.
+    pace: Pace,
     /// Requests answered on this connection.
     pub served: u64,
     /// It has shown a valid key.
@@ -536,7 +540,15 @@ impl<S: Read + Write> Conn<S> {
     fn flush(&mut self) {
         let (mut at, mut last) = (0, Instant::now());
         while at < self.out.len() {
-            match self.s.write(&self.out[at..]) {
+            // It gives up after a `TICK`, with what was taken until then.
+            let t = Instant::now();
+            let r = self.s.write(&self.out[at..]);
+            self.pace.waited(t.elapsed(), *r.as_ref().unwrap_or(&0));
+            if self.pace.late() {
+                (self.keep, self.broken) = (false, true);
+                break;
+            }
+            match r {
                 Ok(n) if n > 0 => (at, last) = (at + n, Instant::now()),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {
                     if last.elapsed() > WRITE_TIME || !self.known && CROWDED.load(Relaxed) {
@@ -868,6 +880,7 @@ fn conn<S>(s: S, quit: Arc<AtomicBool>) -> Conn<S> {
         bare: false,
         sent: false,
         chunked: false,
+        pace: Pace::default(),
         served: 0,
         known: false,
         source: 0,

@@ -228,6 +228,7 @@ session that exists keeps its own, and a fork has those of its parent, except fo
 | files beyond the image | 1024 MiB | `--disk-mib`; `size_mib` of the template (image included) | `ENOSPC` |
 | processes and threads | 1024 | `--max-processes`; `max_processes` of the template | `fork` fails with `EAGAIN` |
 | output of a command | 8 MiB, 64 MiB for streams | `--output-kib`; `limits.output_kib` | the rest is dropped and `result.truncated` is true |
+| a client that reads slowly | 60 s behind 16 KiB/s | fixed | it is disconnected, see [Connections](#connections) |
 | CPU time of a session | none | `--cpu-seconds`; `limits.cpu_s` | all its processes end (exit code 137, `ok:false`), new commands get 403; files can still be read |
 | time without requests or clients | none | `--idle-timeout`; `expires_after_s`, see below | the session is deleted |
 | age | none | `--max-lifetime`; `limits.max_lifetime_s` | the session is deleted |
@@ -458,6 +459,14 @@ A connection takes a thread only while a request runs. It must send a whole requ
 16 KiB, within 10 s, and may stay idle for 120 s. When there is no room for more, those without a valid key end first,
 from the address that has the most. When half of the threads are busy, requests without a valid key get 503; signing in
 to the console does not. Closed idle connections are normal: open a new one.
+
+**A client must read what it asked for**, at 16 KiB/s or more while the server waits for it. One that falls more than 60 s behind that
+is disconnected. Only time in which the server has something to send and the client doesn't take it counts, and it is made up for by
+reading faster again, so a stream or a download may last as long as it likes if the client keeps up. `n` bytes can keep the server
+waiting for about `60 + n / 16384` seconds at most. This holds for replies, streams, published ports (from when output begins to wait until none
+does) and answers on the Unix socket. Answers on one connection that follow each other at once count together. A client that takes nothing at all is disconnected sooner from the HTTP API, after 20 s; after
+60 s from a published port. An answer that was cut lacks its end (the rest of `Content-Length`, the last chunk, the `exit` event), the
+command of a stream is stopped as if the client had left, and on the Unix socket the session ends with the connection. The limits are fixed.
 
 ## Several tenants
 

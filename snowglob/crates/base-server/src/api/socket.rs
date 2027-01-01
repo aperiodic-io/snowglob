@@ -1,5 +1,8 @@
 //! The Unix socket: one JSON object per line, each an operation on the connection's own session.
 use super::*;
+use snowglob_base_edge::pace::Pace;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 
 /// So many requests of one client of the socket are worked on at a time, so many of all, and each client may always have a few.
 const OPS: [usize; 3] = [64, 1024, 4];
@@ -63,28 +66,83 @@ pub fn serve_socket(api: Arc<Api>, l: std::os::unix::net::UnixListener, max: usi
         });
     }
 }
+/// The client's end, and how it reads: the lock is for whole lines.
+struct Line {
+    s: UnixStream,
+    reads: Mutex<Reads>,
+}
+#[derive(Default)]
+struct Reads {
+    pace: Pace,
+    /// When the last answer was written.
+    last: Option<Instant>,
+}
+/// After so long without an answer that waits to be written, what its reader was behind is forgotten.
+const QUIET: Duration = Duration::from_secs(1);
+impl Line {
+    fn say(&self, j: &J) -> std::io::Result<()> {
+        let mut g = lock(&self.reads);
+        if g.last.is_some_and(|t| t.elapsed() > QUIET) {
+            g.pace = Pace::default();
+        }
+        let r = write(&self.s, format!("{j}\n").as_bytes(), &mut g.pace);
+        g.last = Some(Instant::now());
+        r
+    }
+}
+/// Write all of it. A client that reads too slowly loses its connection, and with it the session.
+fn write(s: &UnixStream, b: &[u8], pace: &mut Pace) -> std::io::Result<()> {
+    let mut at = 0;
+    while at < b.len() {
+        let (t, rest) = (Instant::now(), &b[at..]);
+        // SAFETY: the bytes are there.
+        let n = unsafe { libc::send(s.as_raw_fd(), rest.as_ptr().cast(), rest.len(), libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+        if n >= 0 {
+            at += n as usize;
+        } else {
+            let e = std::io::Error::last_os_error();
+            match e.kind() {
+                std::io::ErrorKind::Interrupted => continue,
+                std::io::ErrorKind::WouldBlock => {}
+                _ => return Err(e),
+            }
+            let mut p = libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+            // SAFETY: one entry, ours. Not for longer than a second: there may be room before the host says so.
+            unsafe { libc::poll(&mut p, 1, 1000) };
+        }
+        pace.waited(t.elapsed(), n.max(0) as usize);
+        if pace.late() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "it reads too slowly"));
+        }
+    }
+    Ok(())
+}
 /// Does what a client asked for and answers; with `false` it only says that there is no thread for it.
 type Job = Box<dyn FnOnce(bool) + Send>;
-fn socket_session(
+fn socket_session(api: &Arc<Api>, s: UnixStream, jobs: mpsc::Sender<Job>, all: &Arc<AtomicUsize>) -> std::io::Result<()> {
+    // One descriptor: this thread may not make another.
+    let out = Arc::new(Line { s, reads: Mutex::default() });
+    let cell = match api.create(Create::plain(), None) {
+        Ok((c, _)) => c,
+        Err(e) => return out.say(&obj! {"ready" => false, "error" => e.1}),
+    };
+    let r = socket_requests(api, &cell, &out, jobs, all);
+    // However it ended: nobody else can reach it.
+    let _ = api.delete_session(&cell.name);
+    r
+}
+fn socket_requests(
     api: &Arc<Api>,
-    s: std::os::unix::net::UnixStream,
+    cell: &Arc<Cell>,
+    out: &Arc<Line>,
     jobs: mpsc::Sender<Job>,
     all: &Arc<AtomicUsize>,
 ) -> std::io::Result<()> {
     use std::io::{BufRead, BufReader};
-    // One descriptor: this thread may not make another. The lock is for whole lines.
-    let out = Arc::new((s, Mutex::new(())));
-    let say = |out: &(std::os::unix::net::UnixStream, Mutex<()>), j: &J| {
-        let _one = lock(&out.1);
-        (&out.0).write_all(format!("{j}\n").as_bytes())
-    };
-    let cell = match api.create(Create::plain(), None) {
-        Ok((c, _)) => c,
-        Err(e) => return say(&out, &obj! {"ready" => false, "error" => e.1}),
-    };
-    say(&out, &obj! {"ready" => true, "session_id" => cell.name.as_str(), "fs_disk" => J::Null})?;
+    out.say(&obj! {"ready" => true, "session_id" => cell.name.as_str(), "fs_disk" => J::Null})?;
     let mine = Arc::new(AtomicUsize::new(0));
-    let mut r = BufReader::new(&out.0);
+    let mut r = BufReader::new(&out.s);
     loop {
         let mut line = Vec::new();
         if (&mut r).take(crate::http::MAX_BODY as u64).read_until(b'\n', &mut line)? == 0 {
@@ -92,16 +150,16 @@ fn socket_session(
         }
         if line.len() == crate::http::MAX_BODY && !line.ends_with(b"\n") {
             // What follows would be taken for the next request.
-            say(&out, &obj! {"ok" => false, "error" => format!("a request is too long: at most {} bytes", crate::http::MAX_BODY)})?;
+            out.say(&obj! {"ok" => false, "error" => format!("a request is too long: at most {} bytes", crate::http::MAX_BODY)})?;
             break;
         }
         let Some(q) = door::socket::line(&line) else {
-            say(&out, &obj! {"ok" => false, "error" => "invalid JSON"})?;
+            out.say(&obj! {"ok" => false, "error" => "invalid JSON"})?;
             continue;
         };
         let ((own, before), (one, others)) = (Held::new(&mine), Held::new(all));
         if !(before < OPS[2] || before < OPS[0] && others < OPS[1] || q.interrupt() && before < OPS[0] + STOPS) {
-            say(&out, &obj! {"ok" => false, "error" => "too many requests at once", "id" => q.id().clone()})?;
+            out.say(&obj! {"ok" => false, "error" => "too many requests at once", "id" => q.id().clone()})?;
             continue;
         }
         // One thread per request, so that an interrupt can overtake the command it stops.
@@ -121,13 +179,12 @@ fn socket_session(
                 Err(e) => obj! {"ok" => false, "error" => e.1},
             };
             j.push("id", id);
-            let _ = say(&out, &j);
+            let _ = out.say(&j);
         });
         if jobs.send(job).is_err() {
             break;
         }
     }
-    let _ = api.delete_session(&cell.name);
     Ok(())
 }
 fn socket_op(api: &Api, cell: &Arc<Cell>, op: SocketOp, t0: Instant) -> Result<J, Fail> {
