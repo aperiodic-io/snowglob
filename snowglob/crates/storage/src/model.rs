@@ -321,10 +321,7 @@ impl Disk {
         // it waits for every one of them, whichever ends last, and is recorded right after it, in the order the calls were noted.
         let mut opening: BTreeMap<u64, (u64, usize, String)> = BTreeMap::new();
         let mut opening_paths: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
-        // The last: still under way at the cut, so no flush covers it.
-        let mut waiting: Vec<(BTreeSet<u64>, Name, bool, bool)> = vec![];
-        // The same for what is in `later`, by its place there.
-        let mut under_way: BTreeSet<usize> = BTreeSet::new();
+        let mut waiting: Vec<(BTreeSet<u64>, Name, bool)> = vec![];
         // Names that a deferred rename or unlink took away, and where the first such call was noted: what comes to such a name after
         // that, by a create or a rename, and any rename or unlink of it noted since, waits behind it for the same opens, or the deferred
         // call would act on the newcomer, or the later call on what the deferred one took away. A create noted before it is what the
@@ -377,19 +374,19 @@ impl Disk {
                 }
                 3 if ok => {
                     let d = &if len > 0 { text(0, len) } else { dirs[&ino].clone() };
-                    // A call still under way at the cut is covered by no flush: it may have come after the flush reached the disk.
-                    // A known limit: a flush covers what was noted before its own note. A call that ended, but whose end note comes after
-                    // this note, still counts as covered, though another thread's flush may have reached the disk before the call was
-                    // done. Writes are read the same way. It takes a flush inside the window of the call.
-                    for (i, (n, there)) in m.later.iter_mut().enumerate() {
+                    // Known limits: a flush covers what was noted before its own note. A call still under way at the cut (a kill leaves
+                    // it without an end note) counts as covered by a flush noted after it, and so does a call that ended but whose end
+                    // note comes after this note, though the flush may have reached the disk before the call was done. Writes are read
+                    // the same way. It takes a flush inside the window of the call.
+                    for (n, there) in &mut m.later {
                         let (Name::New(p, _) | Name::Moved(p, _) | Name::Gone(p)) = &*n;
-                        *there |= dir_of(p) == d && !under_way.contains(&i);
+                        *there |= dir_of(p) == d;
                     }
                     // A flush also covers a rename or unlink deferred with a create whose open has not ended: the real call was
                     // already done when the flush was noted. The new name itself is not covered until the open ends.
-                    for (_, n, there, under) in &mut waiting {
+                    for (_, n, there) in &mut waiting {
                         let (Name::New(p, _) | Name::Moved(p, _) | Name::Gone(p)) = &*n;
-                        *there |= dir_of(p) == d && !*under;
+                        *there |= dir_of(p) == d;
                     }
                 }
                 3 => {}
@@ -406,12 +403,9 @@ impl Disk {
                         match after(&away, &name, now - 1) {
                             Some(w) => {
                                 opening_paths.entry(name.clone()).or_default().extend(&w);
-                                waiting.push((w, Name::New(name, m.files.len()), false, true));
+                                waiting.push((w, Name::New(name, m.files.len()), false));
                             }
-                            None => {
-                                under_way.insert(m.later.len());
-                                m.later.push((Name::New(name, m.files.len()), false));
-                            }
+                            None => m.later.push((Name::New(name, m.files.len()), false)),
                         }
                     }
                     m.files.push(One::default());
@@ -426,15 +420,12 @@ impl Disk {
                         .copied()
                         .collect();
                     if wait.is_empty() {
-                        if how == 0 {
-                            under_way.insert(m.later.len());
-                        }
                         m.later.push((Name::Moved(from, to), false));
                     } else {
                         // The new name belongs to the same opens: a later rename or unlink of it waits for them too.
                         opening_paths.entry(to.clone()).or_default().extend(&wait);
                         away.entry(from.clone()).or_insert((BTreeSet::new(), now - 1)).0.extend(&wait);
-                        waiting.push((wait, Name::Moved(from, to), false, how == 0));
+                        waiting.push((wait, Name::Moved(from, to), false));
                     }
                 }
                 6 if !failed => {
@@ -444,23 +435,18 @@ impl Disk {
                     match Some(w).filter(|w| !w.is_empty()) {
                         Some(w) => {
                             away.entry(path.clone()).or_insert((BTreeSet::new(), now - 1)).0.extend(&w);
-                            waiting.push((w, Name::Gone(path), false, how == 0));
+                            waiting.push((w, Name::Gone(path), false));
                         }
-                        None => {
-                            if how == 0 {
-                                under_way.insert(m.later.len());
-                            }
-                            m.later.push((Name::Gone(path), false));
-                        }
+                        None => m.later.push((Name::Gone(path), false)),
                     }
                 }
                 7 if !failed => m.files[at[&ino]].resize(len as u64),
                 5..=7 => {}
                 9 => {
                     if let Some((ino, f, name)) = opening.remove(&pos) {
-                        let flushed = waiting.iter().any(|(w, _, flushed, _)| *flushed && w.contains(&pos));
+                        let flushed = waiting.iter().any(|(w, _, flushed)| *flushed && w.contains(&pos));
                         // Calls on the name noted while this open was under way follow the open.
-                        let first = waiting.iter().position(|(w, _, _, _)| w.contains(&pos)).unwrap_or(waiting.len());
+                        let first = waiting.iter().position(|(w, _, _)| w.contains(&pos)).unwrap_or(waiting.len());
                         for w in opening_paths.values_mut().chain(away.values_mut().map(|(w, _)| w)) {
                             w.remove(&pos);
                         }
@@ -470,22 +456,17 @@ impl Disk {
                         match after(&away, &name, pos) {
                             Some(w) => {
                                 opening_paths.entry(name.clone()).or_default().extend(&w);
-                                waiting.insert(first, (w, Name::New(name, f), flushed, false));
+                                waiting.insert(first, (w, Name::New(name, f), flushed));
                             }
                             None => m.later.push((Name::New(name, f), flushed)),
                         }
-                        for (w, _, _, _) in &mut waiting {
+                        for (w, _, _) in &mut waiting {
                             w.remove(&pos);
                         }
                         // What waited only for this open (or for others that ended before) follows it, in the order it was noted.
-                        let (ready, rest): (Vec<_>, Vec<_>) = waiting.drain(..).partition(|(w, _, _, _)| w.is_empty());
+                        let (ready, rest): (Vec<_>, Vec<_>) = waiting.drain(..).partition(|(w, _, _)| w.is_empty());
                         waiting = rest;
-                        for (_, n, flushed, under) in ready {
-                            if under {
-                                under_way.insert(m.later.len());
-                            }
-                            m.later.push((n, flushed));
-                        }
+                        m.later.extend(ready.into_iter().map(|(_, n, flushed)| (n, flushed)));
                     }
                 }
                 _ => panic!("a note of kind {kind}"),
@@ -906,34 +887,6 @@ mod tests {
             assert_eq!((r("s"), r("x"), r("t")), want, "renamed to t {to_t}: the call on the new x acted on the first one");
             drop(disk);
         }
-        for d in [&dir, &base, &after] {
-            let _ = fs::remove_dir_all(d);
-        }
-    }
-    /// A flush that begins while a rename is still under way (no end note before the cut) may have reached the disk before the rename:
-    /// it does not cover it, as with a write that is under way.
-    #[test]
-    fn a_flush_does_not_cover_a_rename_still_under_way() {
-        let dir = std::env::temp_dir().join(format!("snowglob-model-underway-{}", std::process::id()));
-        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
-        for d in [&dir, &base] {
-            let _ = fs::remove_dir_all(d);
-            fs::create_dir_all(d).unwrap();
-            fs::write(d.join("w"), b"w").unwrap();
-        }
-        let disk = Disk::new(Path::new("unused"), &dir, &base);
-        let (w, s, d) =
-            (dir.join("w").to_str().unwrap().to_string(), dir.join("s").to_str().unwrap().to_string(), dir.to_str().unwrap().to_string());
-        let mut b = vec![];
-        // The rename is noted and has not ended at the cut; a flush of its directory is noted after it and ends.
-        note(&mut b, 5, 0, w.len() as u64, s.len() as u64, [w.as_str(), s.as_str()].concat().as_bytes());
-        let f = note(&mut b, 3, 0, 0, d.len() as u64, d.as_bytes());
-        done(&mut b, f);
-        disk.f.write_all_at(&b, PG).unwrap();
-        disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
-        disk.model().unwrap().after(Lost::All, &after);
-        assert!(after.join("w").exists() && !after.join("s").exists(), "a flush covered a rename that was still under way");
-        drop(disk);
         for d in [&dir, &base, &after] {
             let _ = fs::remove_dir_all(d);
         }
