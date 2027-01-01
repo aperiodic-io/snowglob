@@ -19,6 +19,28 @@ fn it_sees_all_of_a_machine() {
     }
 }
 
+/// What is stored now has the name that layout.rs writes down, so that no change renames the stored sessions without anybody noticing:
+/// #304 wrote a variable of a writer with another name, and the next version refused every session stored before it.
+#[test]
+fn the_layout_has_the_name_written_down() {
+    let l = layout(&sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")));
+    assert_eq!(
+        name(&l),
+        NAME,
+        "the stored layout has the hash {:#018x}, which gives no name but its own: if the bytes that are written are the same, add it to \
+         SAME in layout.rs once tests/upgrade.py passes; if what is stored changed, set NAME",
+        hash(&l)
+    );
+    // The control: the same kind of change as in #304, another name for the variable of a writer, gives another name, which the
+    // assertion above refuses.
+    let mut s = sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
+    let f = s.iter_mut().find(|f| f.0.ends_with("base-server/src/keep.rs")).unwrap();
+    let old = "    let mut e = Enc(vec![rec::IMAGE]);\n    e.u(cell.sid).u(0);\n    e\n";
+    assert_eq!(f.1.matches(old).count(), 1);
+    f.1 = f.1.replace(old, "    let mut w = Enc(vec![rec::IMAGE]);\n    w.u(cell.sid).u(0);\n    w\n");
+    assert_ne!(name(&layout(&s)), NAME, "another name of a variable in a writer went unnoticed");
+}
+
 fn with(file: &str, old: &str, new: &str) -> u64 {
     let mut l = sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
     let f = l.iter_mut().find(|f| f.0.ends_with(file)).unwrap();
