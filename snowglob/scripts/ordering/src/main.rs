@@ -6,7 +6,10 @@
 //! * cold.rs: a page read in by one thread (`warm`, then `forget`) and looked at by another through `is`, the fast way that skips
 //!   the bit once no page is cold;
 //! * watchdog.rs: an offset stored before the bit of its CPU (`measure`), and read after it (`known`, `table`); and that the host is
-//!   skewed (`SKEWED`), stored before such a bit and read after the bits (`Go::load` in native.rs: `table`, then `mode`).
+//!   skewed (`SKEWED`), stored before such a bit and read after the bits (`Go::load` in native.rs: `table`, then `mode`);
+//! * the clock page between `Go::load`, which writes the mode and the offset, a fence, then the bit, and the guest's reader in
+//!   crates/crystal/src/vdso/amd64.c, which reads the mode, the bit and the offset, then the mode again. Its loads are amd64's, each
+//!   of which acquires.
 //!
 //! Keep the orderings here equal to those in the sources; scripts/ordering.sh compares them.
 use loom::cell::UnsafeCell;
@@ -218,6 +221,50 @@ fn mode_with_offset(o: Skew) {
     t.join().unwrap();
 }
 
+/// The clock page: whether `Go::load` puts a fence between the mode and offset and the bit, and whether the guest reads the bit inside
+/// its loop, before it reads the mode again, or after the loop, as it did.
+#[derive(Clone, Copy)]
+struct Page {
+    fence: bool,
+    bit_in_loop: bool,
+}
+impl Page {
+    const NOW: Page = Page { fence: true, bit_in_loop: true };
+}
+/// A lane writes mode 2 and the bit of a CPU with an offset while a guest on another lane reads the clock: it must not take the new
+/// bit with mode 1.
+fn guest_reads_the_page(o: Page) {
+    let (mode, bit, off) = (Arc::new(AtomicU64::new(1)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicI64::new(0)));
+    let t = {
+        let (mode, bit, off) = (mode.clone(), bit.clone(), off.clone());
+        thread::spawn(move || {
+            // Plain stores in `Go::load`; amd64 would keep them in order, arm64 only with the fence.
+            mode.store(2, Relaxed);
+            off.store(-5, Relaxed);
+            if o.fence {
+                loom::sync::atomic::fence(Release);
+            }
+            bit.store(1, Relaxed);
+        })
+    };
+    let read_bit = || {
+        let b = bit.load(Acquire);
+        (b, if b != 0 { off.load(Acquire) } else { 0 })
+    };
+    let (m, (b, v)) = loop {
+        let m = mode.load(Acquire);
+        let bv = if o.bit_in_loop { Some(read_bit()) } else { None };
+        // `*m!=CTL[3]`: read again if the mode changed.
+        if mode.load(Acquire) == m {
+            break (m, bv.unwrap_or_else(read_bit));
+        }
+    };
+    if b != 0 && v != 0 {
+        assert_eq!(m, 2, "the guest took a new bit with the old mode");
+    }
+    t.join().unwrap();
+}
+
 fn main() {
     /// Each model with the orderings of the source, and with each weaker one that it must catch, and the word it is caught by.
     type Run = Box<dyn Fn()>;
@@ -262,6 +309,17 @@ fn main() {
             "mode: mode before the table",
             Box::new(|| loom::model(|| mode_with_offset(Skew { table_first: false, ..Skew::WATCHDOG_RS }))),
             "mode 1 with a non-zero offset",
+        ),
+        ("vdso/amd64.c: the bit inside the loop", Box::new(|| loom::model(|| guest_reads_the_page(Page::NOW))), ""),
+        (
+            "page: the bit after the loop, as before",
+            Box::new(|| loom::model(|| guest_reads_the_page(Page { bit_in_loop: false, ..Page::NOW }))),
+            "the old mode",
+        ),
+        (
+            "page: no fence before the bit",
+            Box::new(|| loom::model(|| guest_reads_the_page(Page { fence: false, ..Page::NOW }))),
+            "the old mode",
         ),
     ];
     // A failing model may abort, so each variant gets its own process.

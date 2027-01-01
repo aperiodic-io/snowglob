@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Model-check the memory ordering of the page reference counts, the cold pages and the table of measured CPUs (see
+# Model-check the memory ordering of the page reference counts, the cold pages, the table of measured CPUs and the clock page (see
 # scripts/ordering/src/main.rs).
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -28,6 +28,8 @@ for want in sys.argv[2:]:
 PY
 }
 in_order flurry/src/watchdog.rs 'OFF[c].store(off, Relaxed);' 'SKEWED.store(true, Relaxed);' 'KNOWN[c / 64].fetch_or(1 << (c % 64), Release);'
+in_order crystal/src/vdso/amd64.c '*m=CTL[3];' 'bit=*m&&c<CPUS?CTL[32+c/64]>>(c%64)&1:0;o=bit?CTL[96+c]:0;' \
+    '}while(z!=CTL[1]||b!=CTL[0]||r!=CTL[2]||*m!=CTL[3]);'
 in_order flurry/src/native.rs 'let (n, known, off) = table();' '(280, mode())' 'std::sync::atomic::fence(Release);' 'page.set(512 + 8 * i, *k);'
 cd "$SNOWGLOB/scripts/ordering"
 cargo run -q --release --target-dir "$SNOWGLOB/target/ordering"

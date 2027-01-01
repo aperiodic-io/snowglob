@@ -37,11 +37,12 @@ Memory ordering in `crates/flake`: counts are taken with `Relaxed`, dropped with
 free list is under a mutex. A page that another thread read in is seen through its cold bit or, once no page is cold, through the count of cold
 pages: both are cleared with `Release` and looked at with `Acquire`. The offset of a measured CPU (`crates/flurry/src/watchdog.rs`) and, where it
 is not 0, that the host is skewed are stored before its bit, which is set with `Release` and read with `Acquire`; `Go::load` reads the table
-before the mode. `scripts/ordering.sh` checks every execution the C11 model allows of these protocols, and shows that each weaker ordering or
+before the mode, and the guest's reader takes a bit only with the mode that was there after it. `scripts/ordering.sh` checks every execution the C11 model allows of these protocols, and shows that each weaker ordering or
 other order would be caught.
 
 Every other atomic access of the workspace was read once for a processor that reorders (January 2027): the rest are counters and switches
 that publish nothing but their own value, are read under the lock that wrote them, or are `SeqCst`. Two things are outside the C11 model and
 were only read: words shared with the confined processes, which are handed over by system calls (a wake of a futex, a notification of seccomp)
-that order memory in the kernel; and the clock page, whose mode and offsets `Go::load` writes before the bits, with a fence between, while the
-guest's reader, `vdso/amd64.c`, relies on amd64 keeping its loads in order: a port has to put an acquire between them.
+that order memory in the kernel; and the clock page, whose mode and offsets `Go::load` writes before the bits, with a fence between. The guest's
+reader, `vdso/amd64.c`, reads the mode, then the bit and the offset, then the mode again, and reads all again if it changed; the model in
+`scripts/ordering.sh` checks that order with amd64's loads, each of which acquires. A port's reader needs an acquire between these loads.
