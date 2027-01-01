@@ -353,6 +353,20 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     if first.is_some() {
         auth.save()?;
     }
+    // Keys go to a terminal only: a pipe or a file (the journal, `docker logs`) is read by others and kept. Elsewhere they go
+    // to a file of this user's alone, written now, beside the key set, so that a start that fails below doesn't lose them.
+    // Written whole under another name and renamed: a reader never sees half of it, and a file left there with another mode
+    // is replaced, not reused. The control of the test (PK_KEYSINPIPE=1) takes the check away, as before.
+    let shown = stdout_is_terminal || snowglob_flake::switch("PK_KEYSINPIPE").is_ok();
+    let keys_file = match (&first, cfg.data.as_deref()) {
+        (Some((a, k)), Some(d)) if !shown => {
+            let path = d.join("initial-keys");
+            let text = format!("admin token (console sign-in): {a}\nAPI key: {k}\nDelete this file once they are kept elsewhere.\n");
+            crate::wal::write_atomic(&path, text.as_bytes())?;
+            Some(path)
+        }
+        _ => None,
+    };
     let hub = Hub::open(cfg, auth, make, kind)?;
     let rec = lock(&hub.recovered).clone();
     if rec.sessions > 0 {
@@ -390,17 +404,11 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     }
     match first {
         Some((a, k)) => {
-            // Keys go to a terminal only: a pipe or a file (the journal, `docker logs`) is read by others and kept.
-            // The control of the test (PK_KEYSINPIPE=1) takes the check away, as before.
-            if stdout_is_terminal || snowglob_flake::switch("PK_KEYSINPIPE").is_ok() {
+            if shown {
                 println!("admin token (console sign-in): {a}\nAPI key: {k}\nThese are shown once.");
-            } else if let Some(d) = hub.cfg.data.as_deref() {
-                let path = d.join("initial-keys");
-                let mut f = crate::wal::create_private(&path)?;
-                writeln!(f, "admin token (console sign-in): {a}\nAPI key: {k}\nThese are shown once.")?;
-                f.sync_all()?;
+            } else if let Some(path) = &keys_file {
                 println!(
-                    "admin token and API key: in {} (mode 0600, only this user); 'snowglob keys add LABEL' makes a new one",
+                    "admin token and API key: in {} (mode 0600, only this user; delete it once read); 'snowglob keys add LABEL' makes a new one",
                     path.display()
                 );
             } else {
