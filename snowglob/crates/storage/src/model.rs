@@ -7,6 +7,11 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(test)]
+thread_local! {
+    static LOST_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub const PG: u64 = 4096;
 const ROOM: u64 = 1 << 30;
 
@@ -388,7 +393,7 @@ impl Disk {
                 }
                 5 if !failed => {
                     let (from, to) = (text(0, pos as usize), text(pos as usize, len));
-                    let wait = opening_paths.get(&from).cloned().unwrap_or_default();
+                    let wait: BTreeSet<u64> = [&from, &to].into_iter().filter_map(|p| opening_paths.get(p)).flatten().copied().collect();
                     if wait.is_empty() {
                         m.later.push((Name::Moved(from, to), false));
                     } else {
@@ -408,12 +413,13 @@ impl Disk {
                 5..=7 => {}
                 9 => {
                     if let Some((ino, f, name)) = opening.remove(&pos) {
+                        let flushed = waiting.iter().any(|(w, _, flushed)| *flushed && w.contains(&pos));
                         for w in opening_paths.values_mut() {
                             w.remove(&pos);
                         }
                         opening_paths.retain(|_, w| !w.is_empty());
                         at.insert(ino, f);
-                        m.later.push((Name::New(name, f), false));
+                        m.later.push((Name::New(name, f), flushed));
                         for (w, _, _) in &mut waiting {
                             w.remove(&pos);
                         }
@@ -460,6 +466,10 @@ impl Model {
                 Name::New(p, f) => drop(names.insert(p.clone(), *f)),
                 Name::Gone(p) => drop(names.remove(p)),
                 Name::Moved(a, b) => {
+                    #[cfg(test)]
+                    if LOST_RENAME.with(|p| p.get()) {
+                        continue;
+                    }
                     if let Some(f) = names.remove(a) {
                         names.insert(b.clone(), f);
                         continue;
@@ -740,10 +750,45 @@ mod tests {
             let _ = fs::remove_dir_all(d);
         }
     }
-    /// A flush of the directory noted while a rename is deferred with a create covers the rename: the real rename was already done.
-    /// The new name itself is not covered until the open ends (a_flush_before_the_open_ends_does_not_keep_the_name).
     #[test]
-    fn a_flush_covers_a_rename_deferred_with_a_create() {
+    fn a_rename_onto_a_name_still_opening_keeps_the_renamed_file() {
+        let dir = std::env::temp_dir().join(format!("snowglob-model-dest-{}", std::process::id()));
+        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
+        for d in [&dir, &base] {
+            let _ = fs::remove_dir_all(d);
+            fs::create_dir_all(d).unwrap();
+        }
+        let disk = Disk::new(Path::new("unused"), &dir, &base);
+        let (w, s) = (dir.join("w").to_str().unwrap().to_string(), dir.join("s").to_str().unwrap().to_string());
+        let mut b = vec![];
+        let cs = note(&mut b, 4, 8, 0, s.len() as u64, s.as_bytes());
+        let cw = note(&mut b, 4, 7, 0, w.len() as u64, w.as_bytes());
+        let mut body = Vec::new();
+        body.extend_from_slice(w.as_bytes());
+        body.extend_from_slice(s.as_bytes());
+        let r = note(&mut b, 5, 0, w.len() as u64, s.len() as u64, &body);
+        done(&mut b, r);
+        done(&mut b, cw);
+        let i = note(&mut b, 1, 7, 0, 3, b"new");
+        done(&mut b, i);
+        done(&mut b, cs);
+        let i = note(&mut b, 1, 8, 0, 3, b"old");
+        done(&mut b, i);
+        disk.f.write_all_at(&b, PG).unwrap();
+        disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
+        disk.model().unwrap().after(Lost::Nothing, &after);
+        assert_eq!(fs::read(after.join("s")).unwrap(), b"new", "the replaced destination came back");
+        assert!(!after.join("w").exists(), "the model kept the old source name");
+        drop(disk);
+        for d in [&dir, &base, &after] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+    /// A rename noted after a create's note but before its open ends proves that the open already happened. A directory flush after
+    /// the rename covers both, so a loss of everything else keeps the destination. Without the successful rename, the flush can precede
+    /// the open (a_flush_before_the_open_ends_does_not_keep_the_name).
+    #[test]
+    fn a_flush_after_a_rename_keeps_the_destination() {
         let dir = std::env::temp_dir().join(format!("snowglob-model-refl-{}", std::process::id()));
         let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
         for d in [&dir, &base] {
@@ -760,7 +805,7 @@ mod tests {
         body.extend_from_slice(s.as_bytes());
         let r = note(&mut b, 5, 0, w.len() as u64, s.len() as u64, &body);
         done(&mut b, r);
-        // The directory is flushed after the rename, before the open ends: the rename is durable, the new name is not.
+        // The directory is flushed after the rename, before the create's DONE note.
         let f = note(&mut b, 3, 0, 0, d.len() as u64, d.as_bytes());
         done(&mut b, f);
         done(&mut b, a);
@@ -770,9 +815,16 @@ mod tests {
         // With nothing lost, the rename is there.
         m.after(Lost::Nothing, &after);
         assert!(after.join("s").exists() && !after.join("w").exists(), "Lost::Nothing lost the rename");
-        // With all that no flush covered lost, the new name (not covered) goes, and the rename (covered) has nothing left to move.
-        m.after(Lost::All, &after);
-        assert!(!after.join("s").exists() && !after.join("w").exists(), "Lost::All kept a name no flush covered");
+        // With all that no flush covered lost, the rename and its destination survive; the old name does not.
+        let right = || {
+            m.after(Lost::All, &after);
+            after.join("s").exists() && !after.join("w").exists()
+        };
+        assert!(right(), "Lost::All lost the durable rename");
+        LOST_RENAME.with(|p| p.set(true));
+        let control = right();
+        LOST_RENAME.with(|p| p.set(false));
+        assert!(!control, "the planted lost rename was not detected");
         drop(disk);
         for d in [&dir, &base, &after] {
             let _ = fs::remove_dir_all(d);
