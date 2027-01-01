@@ -264,8 +264,7 @@ impl Keep for Stored {
                 return false;
             }
         };
-        let refs: Vec<_> = changes.iter().map(|(k, p)| (*k, p.as_ref())).collect();
-        let put = Put { machine: fork_key(t.id), parent: Some(&head), changes: &refs, meta: &meta, account: t.share.key.as_ref() };
+        let put = Put { machine: fork_key(t.id), parent: Some(&head), changes: &changes, meta: &meta, account: t.share.key.as_ref() };
         let r = self.tree.apply(&[Op::Put(put)]).map_err(|e| say!("", "fork", "snowglob: cannot store a fork: {e}"));
         t.share.set(size);
         r.is_ok()
