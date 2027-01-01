@@ -2904,7 +2904,7 @@ mod tests {
             let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
             let auth = crate::auth::Auth::open(None, "local", none).unwrap();
             let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::default())).unwrap();
-            hub.add_template(Template::from_vm("default", Box::new(Fake::default()), vec![], "/")).unwrap();
+            unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::default()), vec![], "/")) }.unwrap();
             let t = hub.template("default").map_err(|e| e.1).unwrap();
             let cell = hub.create(Some("count"), &t, &[], Limits::default(), None, false, "owner").map_err(|e| e.1).unwrap().0;
             let (kib, bound) = if owed { (0, 100) } else { (100, 0) };
