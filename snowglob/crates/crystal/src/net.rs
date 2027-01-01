@@ -521,6 +521,20 @@ impl Machine {
         self.drop_files(files);
         self.unlisten(family, net, &local);
     }
+    /// Is there a TCP connection between these two addresses already, whichever side it is seen from? One end of it may be closed.
+    fn same_ends(&self, id: u32, from: SocketAddr, to: SocketAddr) -> bool {
+        let Some(net) = self.socks.get(id).map(|s| s.net) else { return false };
+        let is = |a: &Addr, b: SocketAddr| matches!(a, Addr::Inet(a) if (plain(a.ip()), a.port()) == (plain(b.ip()), b.port()));
+        self.socks.iter().any(|(i, s)| {
+            i != id
+                && s.net == net
+                && s.family != UNIX
+                && s.ty == STREAM
+                && !s.listening
+                && !s.closed()
+                && (is(&s.local, from) && is(&s.remote, to) || is(&s.local, to) && is(&s.remote, from))
+        })
+    }
     /// Queue a connected socket on listener `l`.
     fn enqueue(&mut self, l: u32, s: u32) {
         if let Some(q) = self.socks.get_mut(l) {
@@ -953,6 +967,10 @@ impl K<'_> {
                     return if nb { Err(Errno::EINPROGRESS) } else { self.await_dial(id) };
                 }
                 let from = self.my_end(id, x.ip())?;
+                // A port that was only now chosen is in no connection.
+                if self.s(id)?.bound != 0 && self.m.same_ends(id, from, (v4, x.port()).into()) {
+                    return Err(Errno::EADDRNOTAVAIL);
+                }
                 self.called(id)?;
                 mine = Addr::Inet(from);
                 match self.m.lookup(net, LO, ty, from, (v4, x.port()).into()) {

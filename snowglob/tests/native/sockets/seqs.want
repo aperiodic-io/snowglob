@@ -5901,3 +5901,51 @@ connect 1 10 0 -> 0 | 0:1 1:4
 bg connect 0 10 0 -> waits | 0:1 1:4
 listen 0 5 -> 0 | 0:1 1:4
 join -> back: EINVAL | 0:1 1:4
+#351
+sock 0 2 1 1 -> 0 | 0:14
+bind 0 0 0 -> 0 | 0:14
+listen 0 5 -> 0 | 0:0
+sock 1 2 1 0 -> 0 | 0:0 1:14
+connect 1 10 0 -> 0 | 0:1 1:4
+accept 0 2 1 -> 0 127.0.0.1:e0 | 0:0 1:4 2:4
+shutdown 0 0 -> 0 | 0:14 1:4 2:4
+connect 0 11 2 -> EADDRNOTAVAIL | 0:14 1:4 2:4
+name 0 0 -> 0 127.0.0.1:p0 | 0:14 1:4 2:4
+connect 0 11 2 -> EADDRNOTAVAIL | 0:14 1:4 2:4
+listen 0 5 -> EADDRINUSE | 0:14 1:4 2:4
+shutdown 0 2 -> ENOTCONN | 0:2015 1:4 2:4
+close 2 -> 0 | 0:2015 1:2005
+connect 0 10 1 -> EADDRNOTAVAIL | 0:2015 1:2005
+shutdown 1 2 -> 0 | 0:2015 1:2015
+connect 0 10 1 -> EINPROGRESS | 0:201d 1:2015
+connect 0 10 1 -> ECONNREFUSED | 0:14 1:2015
+#352
+sock 0 2 1 0 -> 0 | 0:14
+bind 0 1 0 -> 0 | 0:14
+listen 0 5 -> 0 | 0:0
+sock 1 2 1 0 -> 0 | 0:0 1:14
+connect 1 10 0 -> 0 | 0:1 1:4
+accept 0 2 1 -> 0 127.0.0.1:e0 | 0:0 1:4 2:4
+shutdown 0 2 -> 0 | 0:14 1:4 2:4
+connect 0 11 2 -> EADDRNOTAVAIL | 0:14 1:4 2:4
+listen 0 5 -> EADDRINUSE | 0:14 1:4 2:4
+shutdown 0 2 -> ENOTCONN | 0:2015 1:4 2:4
+close 1 -> 0 | 0:2015 2:2005
+connect 0 11 2 -> EADDRNOTAVAIL | 0:2015 2:2005
+shutdown 2 2 -> 0 | 0:2015 2:2015
+connect 0 0 1 -> ECONNREFUSED | 0:14 2:2015
+listen 0 5 -> 0 | 0:0 2:2015
+#353
+sock 0 2 1 0 -> 0 | 0:14
+bind 0 0 0 -> 0 | 0:14
+listen 0 5 -> 0 | 0:0
+sock 1 2 1 0 -> 0 | 0:0 1:14
+set 1 0 1 -> 0 | 0:0 1:14
+bind 1 0 1 -> 0 | 0:0 1:14
+connect 1 10 0 -> 0 | 0:1 1:4
+accept 0 2 1 -> 0 127.0.0.1:p1 | 0:0 1:4 2:4
+sock 3 2 1 0 -> 0 | 0:0 1:4 2:4 3:14
+set 3 0 1 -> 0 | 0:0 1:4 2:4 3:14
+bind 3 0 1 -> 0 | 0:0 1:4 2:4 3:14
+connect 3 10 0 -> EADDRNOTAVAIL | 0:0 1:4 2:4 3:14
+name 3 0 -> 0 127.0.0.1:p1 | 0:0 1:4 2:4 3:14
