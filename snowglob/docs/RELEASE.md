@@ -19,6 +19,8 @@ then the build. It is written into every log, to say who wrote it. **It is no wa
 as both lay a machine out in the same way.
 
 The **guest version** (`GUEST_VERSION` in `crates/crystal/src/lib.rs`) is a number raised by hand when guests are meant to see something else.
+`snowglob version` prints it (`guest snowglob-PACKAGE/N`), and `release.sh` reads it from the commit it builds and refuses a program
+whose line says another one.
 
 Whether machines move to another version depends on the layout of the stored state, the line `data` of `snowglob version` (also in
 `MANIFEST.json`): the same line reads the other's machines, in both directions, another one refuses them. The notes of a release must say

@@ -97,6 +97,8 @@ links() {
 }
 toolchain() { python3 -I packaging/toolchain-test.py; }
 sums() { python3 -I scripts/sums.py && python3 -I scripts/sums.py --plant; }
+# release.sh and advisories.sh on a made-up tree: what they say and refuse.
+release_scripts() { python3 -I packaging/release-test.py; }
 tools() { verify/tools-test.sh && python3 -I verify/edges/kani-test.py && python3 -I verify/proven-test.py && python3 -I scripts/count/count.py rule-test; }
 surface() { python3 -I scripts/surface.py; }
 surface_planted() { python3 -I scripts/surface.py --plant; }
@@ -313,6 +315,7 @@ step sums 1 '' sums
 step switches 1 '' switches
 step controls-named 1 '' controls_named
 step tools 1 '' tools
+step release-scripts 1 '' release_scripts
 step licences 1 '' licences
 step cheats 1 '' cheats
 step heart 1 '' heart

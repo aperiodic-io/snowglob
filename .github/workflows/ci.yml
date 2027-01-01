@@ -127,7 +127,7 @@ jobs:
         if: needs.scope.outputs.docs != 'yes'
         with: { tool: cargo-deny }
       - if: needs.scope.outputs.docs != 'yes'
-        run: scripts/check.sh fast --only fmt,shell,links,places,sums,switches,controls-named,licences,cheats,clippy
+        run: scripts/check.sh fast --only fmt,shell,links,places,sums,switches,controls-named,release-scripts,licences,cheats,clippy
       # Docs alone: the checks of text, which need no toolchain.
       - if: needs.scope.outputs.docs == 'yes'
         run: scripts/check.sh fast --only links,places,sums,switches,cheats

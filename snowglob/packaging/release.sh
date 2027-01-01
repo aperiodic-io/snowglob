@@ -30,7 +30,19 @@ rustc=$(rustc -V | cut -d' ' -f2)
 commit=$(git -C "$SNOWGLOB" rev-parse --verify "$rev^{commit}")
 [ "$rev" != HEAD ] || [ -z "$(git -C "$SNOWGLOB" status --porcelain -- .)" ] || echo "release: warning: uncommitted changes are left out"
 epoch=$(git -C "$SNOWGLOB" log -1 --format=%ct "$commit")
-guest=$(engine_version) data=''
+work=$SNOWGLOB/target/release-build
+dist=$SNOWGLOB/target/dist
+export_to() { # directory: the commit's snowglob/ tree, and nothing else
+    rm -rf "$1"
+    mkdir -p "$1"
+    git -C "$SNOWGLOB" archive "$commit" . | tar -x -C "$1"
+}
+# The versions are the commit's, not those of the working tree: --rev builds another commit, and a version file may be edited.
+export_to "$work/source"
+guest=$(engine_version "$work/source") data=''
+# Commits from before `snowglob version` printed the guest version can still be built.
+says_guest=1
+grep -qF '"guest ' "$work/source/crates/base-server/src/main.rs" || { says_guest=0; echo "release: warning: this commit does not print its guest version, so the program's is not compared"; }
 version=${guest#snowglob-} version=${version%/*}
 engine=
 for t in $targets; do
@@ -40,16 +52,13 @@ done
 
 export SOURCE_DATE_EPOCH=$epoch TZ=UTC LC_ALL=C CARGO_INCREMENTAL=0
 umask 022
-work=$SNOWGLOB/target/release-build
-dist=$SNOWGLOB/target/dist
 rm -rf "$dist"
 mkdir -p "$dist"
 
 build() { # directory target: builds DIR/bin/TARGET/{snowglob,snowglob.debug}
     local src=$1/src t=$2 T flags sysroot cargo
-    rm -rf "$src"
-    mkdir -p "$src" "$1/bin/$t"
-    git -C "$SNOWGLOB" archive "$commit" . | tar -x -C "$src"
+    export_to "$src"
+    mkdir -p "$1/bin/$t"
     sysroot=$(rustc --print sysroot) cargo=${CARGO_HOME:-$HOME/.cargo}
     T=${t//-/_}
     flags=(--remap-path-prefix="$src=/snowglob" --remap-path-prefix="$1=/build" --remap-path-prefix="$cargo=/cargo" --remap-path-prefix="$sysroot=/rust")
@@ -90,6 +99,10 @@ for t in $targets; do
         [[ $got =~ ^snowglob-"$version"/native-[0-9a-f]{16}$ ]] || die "the $t binary reports engine '$got', not snowglob-$version/FINGERPRINT"
         [ "${engine:-$got}" = "$got" ] || die "the $t binary reports engine $got, another one $engine"
         engine=$got
+        if [ $says_guest = 1 ]; then
+            got=$("$work/a/bin/$t/snowglob" version | sed -n 's/^guest //p')
+            [ "$got" = "$guest" ] || die "the $t binary reports guest version ${got:-none}, but the commit's sources say $guest"
+        fi
         data=$("$work/a/bin/$t/snowglob" version | sed -n 's/^data //p')
     fi
     arch=${t%%-*}
