@@ -12,7 +12,8 @@ usage: surface.py [--plant]
 * of the standard library it uses what STD and ITEMS list, by the paths that the compiler has resolved (`resolved`, with the same features): no file,
   process, thread or socket of the host, whatever name it was imported under, called or only pointed at;
 * its product code, written and expanded, names nothing of `snowglob_flurry::host`, where the switches of the walls are, and no function that takes a page
-  of a file without the engine's knowledge (QUIET);
+  of a file without the engine's knowledge (QUIET, and every other method of snowglob-fs that hands out a page, a map of pages or a pointer
+  into one: found by its signature, so that a new name is no way around it);
 * the public items of snowglob-flurry, as the compiler sees them, are those in SURFACE.md, and none is there that is gone.
 --plant is the control: each fault, put into a copy of the sources, must be found.
 """
@@ -42,8 +43,12 @@ ITEMS = {
 # All crates that it is built from. One with a thread of its own in it would show that only under its own name.
 # snowglob-seal: the pure decoders, which forbid unsafe code themselves and export no macro; without its feature `proto` it brings no crate.
 BUILT = {"snowglob-crystal", "snowglob-flurry", "snowglob-fs", "snowglob-flake", "snowglob-glint", "snowglob-dome", "snowglob-seal", "libc"}
-# Of snowglob-fs: whoever calls these has a page, or a map of them, and the engine doesn't hear of it. `Fs::pages` tells it.
-QUIET = re.compile(r"\b(?:map_of|own_files|page_ptr|page_mut|pages_mut)\b")
+# Of snowglob-fs: whoever calls these has a page, or a map of them, and the engine doesn't hear of it. `Fs::pages` tells it. `quiet` adds the
+# others that hand one out, by their signatures.
+QUIET = {"map_of", "own_files", "page_ptr", "page_mut", "pages_mut"}
+DOOR = "pages"
+# What a signature hands out that is a page: a map of them, a frame, a pointer, or the bytes of a whole page.
+PAGE_TYPE = re.compile(r"\b(?:PageMap|Frame)\b|\*\s*(?:mut|const)\b|PAGE_SIZE\s*\]")
 # What says nothing about safety. Traits of our own are items by themselves.
 PLAIN = {"Debug", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Copy", "StructuralPartialEq", "Codec", "Weight", "Listed", "System", "Memory",
          "Reach", "TrivialClone", "ToOwned", "Send", "Sync"}
@@ -119,9 +124,25 @@ def macros(text):
         yield line(text, m.start()), f"{m[1]}: a macro that this check doesn't understand"
 
 
-def reach(name, text):
-    """What code of snowglob-crystal, already without its strings, names and may not."""
-    bad = [f"{name}:{line(text, m.start())}: `{m[0]}`: the engine doesn't hear who has the page then" for m in QUIET.finditer(text)]
+def quiet(root):
+    """The functions of snowglob-fs that snowglob-crystal may not name: QUIET, and every public one whose result is a page or has one in it, but
+    the door. By the signature: `frame` was `map_of` under another name, and the list alone didn't see it."""
+    found = set()
+    for f in sources(f"{root}/crates/fs/src"):
+        for m in re.finditer(r"\bpub\s+(?:const\s+)?(?:unsafe\s+)?fn\s+(\w+)\s*(?:<[^>{]*>)?\s*\([^{]*?\)\s*->\s*([^{]*?)\s*(?:\{|\bwhere\b)",
+                             bare(open(f).read()), re.S):
+            if PAGE_TYPE.search(m[2]):
+                found.add(m[1])
+    # The signatures of these are known: if they aren't found, the reading is what broke.
+    if not {"map_of", "page_ptr", DOOR} <= found:
+        raise SystemExit(f"surface.py: the functions of snowglob-fs that hand out pages were not found ({sorted(found)}): the check is broken")
+    names = (QUIET | found) - {DOOR}
+    return re.compile(r"\b(?:" + "|".join(sorted(names)) + r")\b")
+
+
+def reach(name, text, refused):
+    """What code of snowglob-crystal, already without its strings, names and may not. `refused`: see `quiet`."""
+    bad = [f"{name}:{line(text, m.start())}: `{m[0]}`: the engine doesn't hear who has the page then" for m in refused.finditer(text)]
     for m in re.finditer(r"\bsnowglob_flurry\b", text):
         rest = text[m.end():]
         to = rest[: rest.find(";") if re.match(r"::\s*\{", rest) else 60]
@@ -144,7 +165,7 @@ def expanded(root, target, features):
         for m in re.finditer(r"\b(?:unsafe|no_mangle|export_name|link_section|global_asm)\b", text):
             within = re.findall(r"\bfn\s+(\w+)", text[:m.start()])
             bad.append(f"{name}: `{' '.join(text[m.start():m.start() + 60].split())}`, after fn {within[-1] if within else '?'}: a macro wrote it")
-        bad += reach(name, text)
+        bad += reach(name, text, quiet(root))
     return bad
 
 
@@ -208,7 +229,7 @@ def code(root):
     if not re.search(r"^#!\[forbid\(unsafe_code\)\]", open(f"{root}/{LINUX}/lib.rs").read(), re.M):
         bad.append(f"{LINUX}/lib.rs doesn't forbid unsafe code")
     for f in sources(f"{root}/{LINUX}"):
-        bad += reach(os.path.relpath(f, root), product(open(f).read()))
+        bad += reach(os.path.relpath(f, root), product(open(f).read()), quiet(root))
     return bad
 
 
@@ -364,6 +385,8 @@ PLANTS = [
     ("the host's time", LINUX + "/turn.rs", "use crate::smp::{", "fn f() -> std::time::SystemTime { std::time::SystemTime::now() }\nuse crate::smp::{", "`std::time::SystemTime` in turn::f: not among"),
     ("the host's random numbers", LINUX + "/turn.rs", "use crate::smp::{", "fn f() -> usize { std::collections::HashMap::<u8, u8>::new().len() }\nuse crate::smp::{", "in turn::f: with a random hash"),
     ("a page behind the engine's back", LINUX + "/turn.rs", "use crate::smp::{", "fn f(m: &Machine) { let _ = Fs::map_of(&m.fs, 1); }\nuse crate::smp::{", "doesn't hear"),
+    ("the same under a new name", "crates/fs/src/lib.rs", "    pub fn map_of(", "    pub fn planted_frame(&self, ino: Ino, idx: u64) -> Option<Frame> {\n        self.map_of(ino)?.get(idx).cloned()\n    }\n    pub fn map_of(", "`planted_frame`: the engine doesn't hear",
+     {}, "pub fn planted(m: &Machine) -> bool { m.fs.planted_frame(1, 0).is_some() }\n"),
     ("a method of a re-exported type", "crates/flake/src/arena.rs", "    pub fn index(&self) -> u32 {", "    pub fn planted(&self) -> u32 { self.0 }\n    pub fn index(&self) -> u32 {", "mem::Frame::planted: public in crates/flurry"),
     ("a page read without its contract", LINUX + "/turn.rs", "use crate::smp::{", "fn f(f: &snowglob_flurry::mem::Frame) { let _ = f.bytes(); }\nuse crate::smp::{", "snowglob-crystal doesn't build"),
     ("a private field made public", "crates/flurry/src/hands.rs", "    cpu: &'a mut Cpu,\n    slots:", "    pub cpu: &'a mut Cpu,\n    slots:", "hands::Hands.cpu: public"),
