@@ -348,6 +348,11 @@ impl Client {
         s.set_nodelay(true)?;
         Ok(Client { host: host.into(), key: key.into(), s: std::io::BufReader::new(s) })
     }
+    /// How long `call` waits for the server to send or take something before it fails. Without one it waits without end.
+    pub fn deadline(&mut self, d: std::time::Duration) -> std::io::Result<()> {
+        self.s.get_mut().set_read_timeout(Some(d))?;
+        self.s.get_mut().set_write_timeout(Some(d))
+    }
     pub fn call(&mut self, method: &str, path: &str, body: &[u8]) -> std::io::Result<(u16, Vec<u8>)> {
         use std::io::BufRead;
         let mut m = format!(

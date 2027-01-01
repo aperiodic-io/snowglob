@@ -467,12 +467,24 @@ fn busy_guests_do_not_stop_time() {
     let (key, port) = (key(&dir), port());
     // The console's burst, below.
     let mut s = serve_with(&dir, port, &key, &["--console"]);
+    // A server that answers nothing must fail the test, not hang it.
+    let client = || {
+        let mut c = Client::new(&format!("127.0.0.1:{port}"), &key).unwrap();
+        c.deadline(Duration::from_secs(60)).unwrap();
+        c
+    };
+    let sh = |id: &str, cmd: &str| {
+        let q = snowglob_base_server::obj! {"command" => cmd, "create_if_missing" => true}.to_string();
+        let (st, b) = client().call("POST", &format!("/v1/sessions/{id}/exec"), q.as_bytes()).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        let j = J::parse(&b).unwrap();
+        assert!(st == 200 && j.get("result").get("exit_code").u64() == Some(0), "{cmd}: {st} {j}");
+    };
     let most = std::thread::available_parallelism().unwrap().get() + 2;
     for n in 0..=most {
         let mut all: Vec<_> = (0..4)
             .map(|_| {
                 let t = Instant::now();
-                s.sh("calm", "sleep 1");
+                sh("calm", "sleep 1");
                 t.elapsed()
             })
             .collect();
@@ -480,12 +492,11 @@ fn busy_guests_do_not_stop_time() {
         eprintln!("{n} busy guests: sleep 1 takes {:.2?} to {:.2?}", all[0], all[3]);
         assert!(all[3] < Duration::from_secs(4), "{n} busy guests: {all:?}");
         let t = Instant::now();
-        s.sh(&format!("busy{n}"), "(while :; do :; done) > /dev/null 2>&1 &");
+        sh(&format!("busy{n}"), "(while :; do :; done) > /dev/null 2>&1 &");
         assert!(t.elapsed() < Duration::from_secs(4), "{n} busy guests: a new session took {:?}", t.elapsed());
         // This runs as a job of the scheduler, behind the machines that wait.
         let t = Instant::now();
-        let mut c = Client::new(&format!("127.0.0.1:{port}"), &key).unwrap();
-        let (st, b) = c.call("POST", "/api/console/burst", b"{\"count\":8}").unwrap();
+        let (st, b) = client().call("POST", "/api/console/burst", b"{\"count\":8}").unwrap();
         let b = J::parse(&b).unwrap();
         assert!(st == 200 && b.get("failed").u64() == Some(0), "{b}");
         eprintln!("  a job beside {} takes {:.2?}", n + 1, t.elapsed());
