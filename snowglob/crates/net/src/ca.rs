@@ -39,22 +39,60 @@ fn other(e: impl std::fmt::Display) -> io::Error {
 
 impl Ca {
     /// Machines keep the certificate in their files, so it must stay the same across restarts.
+    ///
+    /// A reader never sees half a file, or a key and a certificate that don't belong together, wherever the broker that made them
+    /// stopped: both are written under new names (`ca.key.new`, `ca.crt.new`) and made durable, then given their names, the
+    /// certificate first. A start after a stop between the two gives the second its name, once the pair is checked. Each start checks
+    /// that the two belong together. The key is read and written only as a file in its place, never through a link, and only its user
+    /// may read it.
     pub fn load_or_create(dir: &Path) -> io::Result<Ca> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        let (kp, cp) = (dir.join("ca.key"), dir.join("ca.crt"));
-        match (std::fs::read_to_string(&kp), std::fs::read_to_string(&cp)) {
-            (Ok(k), Ok(c)) => return Ca::from_pem(k, c),
-            (Err(k), Err(c)) if k.kind() == io::ErrorKind::NotFound && c.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err(other(format!("{}: ca.key and ca.crt must both be readable, or both be missing", dir.display()))),
+        let at = |p: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", p.display()));
+        let names = [(dir.join("ca.key"), dir.join("ca.key.new")), (dir.join("ca.crt"), dir.join("ca.crt.new"))];
+        let [(kp, kn), (cp, cn)] = &names;
+        match (read(kp).map_err(|e| at(kp, e))?, read(cp).map_err(|e| at(cp, e))?) {
+            (Some(k), Some(c)) => return Ca::from_pem(k, c).map_err(|e| at(dir, e)),
+            (None, None) => {}
+            // Stopped between the two names: the other one is under its new name still.
+            (k, c) => {
+                let or_new = |f: Option<String>, new: &Path| f.map_or_else(|| read(new).map_err(|e| at(new, e)), |f| Ok(Some(f)));
+                let (Some(k), Some(c)) = (or_new(k, kn)?, or_new(c, cn)?) else {
+                    return Err(other(format!("{}: ca.key and ca.crt must both be readable, or both be missing", dir.display())));
+                };
+                let ca = Ca::from_pem(k, c).map_err(|e| at(dir, e))?;
+                for (name, new) in &names {
+                    if !exists(name)? {
+                        std::fs::rename(new, name).map_err(|e| at(new, e))?;
+                    }
+                }
+                sync_dir(dir)?;
+                return Ok(ca);
+            }
         }
         let (key, cert) = Ca::generate()?;
         std::fs::create_dir_all(dir)?;
-        for (p, text, mode) in [(&kp, &key, 0o600), (&cp, &cert, 0o644)] {
-            let mut f = std::fs::File::options().write(true).create_new(true).mode(mode).open(p)?;
-            f.write_all(text.as_bytes())?;
-            f.sync_all()?;
+        // The control of a test (PK_CA_IN_PLACE=1): written under their names one after the other, as before the repair.
+        let in_place = snowglob_flake::switch("PK_CA_IN_PLACE").is_ok();
+        for ((name, new), text, mode) in [(&names[0], &key, 0o600), (&names[1], &cert, 0o644)] {
+            let p = if in_place { name } else { new };
+            // What an earlier start left, or anything else: a link there is removed, not followed.
+            match std::fs::remove_file(p) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(at(p, e)),
+                _ => {}
+            }
+            let open = std::fs::File::options().write(true).create_new(true).mode(mode).custom_flags(libc::O_NOFOLLOW).open(p);
+            let mut f = open.map_err(|e| at(p, e))?;
+            f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| at(p, e))?;
         }
+        if !in_place {
+            sync_dir(dir)?;
+            // The certificate first: a key alone in its place would be taken for one that lost its certificate.
+            for (name, new) in names.iter().rev() {
+                std::fs::rename(new, name).map_err(|e| at(new, e))?;
+            }
+        }
+        sync_dir(dir)?;
         Ca::from_pem(key, cert)
     }
     /// The same every time but for the dates, which do not matter to an issuer.
@@ -75,8 +113,12 @@ impl Ca {
         Ok((key.serialize_pem(), cert.pem()))
     }
     fn from_pem(key: String, pem: String) -> io::Result<Ca> {
-        CertificateDer::from_pem_slice(pem.as_bytes()).map_err(other)?;
-        let issuer = Issuer::new(Ca::params(), KeyPair::from_pem(&key).map_err(other)?);
+        let der = CertificateDer::from_pem_slice(pem.as_bytes()).map_err(other)?;
+        let key = KeyPair::from_pem(&key).map_err(other)?;
+        if !belong_together(&key, der)? {
+            return Err(other("ca.key and ca.crt don't belong together: the certificate names another key"));
+        }
+        let issuer = Issuer::new(Ca::params(), key);
         Ok(Ca { pem, issuer, made: Mutex::default() })
     }
     /// For the guest's bundle of trusted certificates. Public.
@@ -111,6 +153,47 @@ impl Ca {
         made.insert(name.clone(), (Instant::now(), c.clone()));
         Ok(c)
     }
+}
+
+/// A file's text, or `None` if there is none. Never by way of a link.
+fn read(p: &Path) -> io::Result<Option<String>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = match std::fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(p) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        f => f?,
+    };
+    if !f.metadata()?.is_file() {
+        return Err(other("not a file"));
+    }
+    let mut text = String::new();
+    f.read_to_string(&mut text)?;
+    Ok(Some(text))
+}
+fn exists(p: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(p) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+/// Names given and removed in `dir` survive a crash.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    std::fs::File::open(dir).and_then(|d| d.sync_all())
+}
+/// Whether the certificate names the public key of `key`.
+fn belong_together(key: &KeyPair, cert: CertificateDer<'_>) -> io::Result<bool> {
+    use rcgen::PublicKeyData;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert).map_err(other)?;
+    // Its value, without the tag and the length in front, as the certificate's is given.
+    let info = key.subject_public_key_info();
+    let head = match info.get(1) {
+        Some(&n) if n < 0x80 => 2,
+        Some(&n) => 2 + (n & 0x7f) as usize,
+        None => return Ok(false),
+    };
+    Ok(roots.roots.first().is_some_and(|r| info.get(head..) == Some(&r.subject_public_key_info[..])))
 }
 
 pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
