@@ -25,8 +25,10 @@ const EP_PATHS: [u32; EP_NESTS as usize + 1] = [u32::MAX, 500, 100, 50, 10];
 /// each is looked at once.
 #[derive(Default)]
 pub struct Walk {
-    /// Sets and whether they are ready.
-    ready: BTreeMap<u32, bool>,
+    /// Sets, whether they are ready, and their news (see `ep_news`) where it was asked for.
+    ready: BTreeMap<u32, (bool, Option<u64>)>,
+    /// Whether the file now looked at is watched with EPOLLET, so that a set must say its news.
+    news: bool,
     /// Sets, and files with whether writing is waited for, whose channels are noted.
     sets: BTreeSet<u32>,
     files: BTreeSet<(u32, bool)>,
@@ -229,6 +231,8 @@ impl K<'_> {
                     }
                     return Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::PipeR(p)) });
                 }
+                // As Linux's `pipe_read`, a writer that waits with EPOLLET hears of a read only when there was no room.
+                let was_full = self.m.pipe_room(q) < PIPE_BUF;
                 let q = self.m.pipes.get_mut(p).ok_or(Errno::EBADF)?;
                 let mut buf = std::mem::take(&mut q.buf);
                 let packet = q.packets.pop_front().map(|n| n as usize);
@@ -243,7 +247,7 @@ impl K<'_> {
                         // It stays, and so does its end.
                         q.packets.push_front(n as u32);
                     }
-                    q.wgen += 1;
+                    q.wgen = q.wgen.wrapping_add(was_full as u64);
                 }
                 self.m.wake(Chan::PipeW(p));
                 r.map(|n| n as u64)
@@ -897,6 +901,7 @@ impl K<'_> {
         self.cpu.icount += b.len() as u64 >> COPY_SHIFT;
         let n = self.sink(&okind, oflags, oino, dst, &b)?;
         if let FileKind::Pipe(p, ..) = ikind {
+            let was_full = self.m.pipes.get(p).is_some_and(|q| self.m.pipe_room(q) < PIPE_BUF);
             if let Some(q) = self.m.pipes.get_mut(p) {
                 q.buf.drain(..n.min(q.buf.len()));
                 // What is left of a packet stays one.
@@ -909,7 +914,7 @@ impl K<'_> {
                     gone -= *p as usize;
                     q.packets.pop_front();
                 }
-                q.wgen += 1;
+                q.wgen = q.wgen.wrapping_add(was_full as u64);
             }
             self.m.wake(Chan::PipeW(p));
         } else if off_in != 0 {
@@ -1259,31 +1264,45 @@ impl K<'_> {
             FileKind::Timer(t) => self.m.timerfds.get(t).map_or((ERR, 0, 0), |t| (if t.fired > 0 { IN } else { 0 }, t.gen, 0)),
             FileKind::Signal(m) => {
                 let set = (self.task().pending.set | self.proc().pending.set) & m;
-                (if set != 0 { IN } else { 0 }, set, 0)
+                (if set != 0 { IN } else { 0 }, self.task().pending.count.wrapping_add(self.proc().pending.count), 0)
             }
             FileKind::Pidfd(p) => (if self.m.procs.get(p).is_none_or(|p| p.exit.is_some()) { RD } else { 0 }, 0, 0),
             FileKind::PosixMsgQ(q) => self.m.posix_msgqs.get(q).map_or((ERR, 0, 0), |q| {
                 let rd = if q.msgs.is_empty() { 0 } else { RD };
                 let wr = if q.msgs.len() as i64 >= q.max_msgs { 0 } else { WR };
-                (rd | wr, 0, 0)
+                (rd | wr, q.gens.0, q.gens.1)
             }),
             FileKind::Epoll(e) => {
-                let known = walk.ready.get(&e).copied();
-                let ready = known.unwrap_or_else(|| {
+                // Looked at once, or twice when its news is asked for after a look that didn't need it.
+                let known = walk.ready.get(&e).copied().filter(|k| k.1.is_some() || !walk.news);
+                let (ready, news) = known.unwrap_or_else(|| {
                     // Said before the look, so that not even a circle would be followed.
-                    walk.ready.insert(e, false);
-                    let ready = depth <= EP_NESTS
-                        && self.m.epolls.get(e).is_some_and(|v| {
-                            v.iter().any(|i| {
+                    walk.ready.insert(e, (false, Some(0)));
+                    let (mut ready, mut news) = (false, walk.news.then_some(0u64));
+                    let asked = walk.news;
+                    if depth <= EP_NESTS {
+                        if let Some(v) = self.m.epolls.get(e) {
+                            for i in v.iter() {
                                 walk.looked = walk.looked.saturating_add(1);
+                                // An item with EPOLLET needs the news of what it watches, to see whether there is any.
+                                walk.news = asked || i.events & ET != 0;
                                 let (m, r, w) = self.poll_file(i.file, depth.saturating_add(1), walk);
-                                ep_ready(i, m, r, w) != 0
-                            })
-                        });
-                    walk.ready.insert(e, ready);
-                    ready
+                                ready |= ep_ready(i, m, r, w) != 0;
+                                // News on any item is news on the set: then each is looked at, else up to the first ready.
+                                match &mut news {
+                                    Some(n) => *n = n.wrapping_add(ep_news(i, r, w)),
+                                    None if ready => break,
+                                    None => {}
+                                }
+                            }
+                            walk.news = asked;
+                        }
+                    }
+                    walk.ready.insert(e, (ready, news));
+                    (ready, news)
                 });
-                (if ready { RD } else { 0 }, 0, 0)
+                let news = news.unwrap_or(0);
+                (if ready { RD } else { 0 }, news, news)
             }
             FileKind::Tty(t) => self.tty_poll(t, false),
             FileKind::Ptm(t) => self.tty_poll(t, true),
@@ -1652,16 +1671,25 @@ impl K<'_> {
         if op == 1 && !(full && at.is_none()) {
             self.epoll_nesting(e, file, at.is_none())?;
         }
+        // An item added or changed starts afresh for a set that watches this one with EPOLLET: news only if it is ready.
+        let mut it = EpItem { fd: fd as i32, file, events, data, seen: (0, 0), salt: self.m.ep_serial, base: 0 };
+        if op == 1 || op == 3 {
+            self.m.ep_serial = self.m.ep_serial.wrapping_add(1);
+            let mut walk = Walk { news: true, ..Walk::default() };
+            let (m, r, w) = self.poll_file(file, 1, &mut walk);
+            self.cpu.icount = self.cpu.icount.saturating_add(walk.looked);
+            let c = ep_count(&it, r, w);
+            it.base = if ep_ready(&it, m, r, w) != 0 { c.wrapping_sub(1) } else { c };
+        }
         let v = self.m.epolls.get_mut(e).ok_or(Errno::EBADF)?;
         match (op, at) {
             (1, None) if full => return Err(Errno::ENOSPC),
-            (1, None) => v.push(EpItem { fd: fd as i32, file, events, data, seen: (0, 0) }),
+            (1, None) => v.push(it),
             (1, Some(_)) => return Err(Errno::EEXIST),
             (2, Some(i)) => drop(v.remove(i)),
             (3, Some(i)) if v[i].events & 1 << 28 != 0 => return Err(Errno::EINVAL),
             (3, Some(i)) => {
-                let it = &mut v[i];
-                (it.events, it.data, it.seen) = (events, data, (0, 0));
+                v[i] = it;
             }
             (2 | 3, None) => return Err(Errno::ENOENT),
             _ => return Err(Errno::EINVAL),
@@ -1688,6 +1716,7 @@ impl K<'_> {
         let mut walk = Walk::default();
         for i in 0..n {
             let Some(it) = self.m.epolls.get(e).and_then(|v| v.get(i)) else { break };
+            walk.news = it.events & ET != 0;
             let (m, r, w) = self.poll_file(it.file, 1, &mut walk);
             let ev = ep_ready(it, m, r, w);
             if ev != 0 {
@@ -2148,6 +2177,32 @@ fn ep_ready(i: &EpItem, m: u32, rgen: u64, wgen: u64) -> u32 {
     } else {
         0
     }
+}
+
+/// What the file of an item has had that the item's interest takes: the sum of the generations of the sides it waits for.
+/// Errors and hang-ups, which every item takes, move the generation of the side they end. An item that waits for neither side
+/// but its end counts both, rather than miss the end; one disarmed after EPOLLONESHOT counts nothing, as on Linux.
+fn ep_count(i: &EpItem, rgen: u64, wgen: u64) -> u64 {
+    let armed = i.events & 0x0fff_ffff & !(ERR | HUP);
+    let (reads, writes) = (armed & !(WR | WRBAND) != 0, armed & (WR | WRBAND) != 0);
+    let both = !reads && !writes && i.events & 0x0fff_ffff != 0;
+    (if reads || both { rgen } else { 0 }).wrapping_add(if writes || both { wgen } else { 0 })
+}
+
+/// What an item adds to the news of its set, which an outer set watching the set with EPOLLET compares. On Linux that set is
+/// told of each event on an item that the item's interest takes (`ep_poll_callback`), and of an item added or changed that is
+/// ready. So an item adds nothing until its file has news since it was added (`base`), and then a mix of that news and of its
+/// own number (`salt`), which no other item, also one later in the same slot, shares: a ready item read empty, another one
+/// written as often, or a new file where an old one was, is no news, and its end is.
+fn ep_news(i: &EpItem, rgen: u64, wgen: u64) -> u64 {
+    // splitmix64's finish: summed, the terms of different items don't cancel out.
+    let mix = |mut x: u64| {
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    };
+    let salt = mix(i.salt);
+    mix(salt ^ ep_count(i, rgen, wgen)).wrapping_sub(mix(salt ^ i.base))
 }
 
 impl Machine {

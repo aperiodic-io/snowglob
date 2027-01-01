@@ -130,10 +130,12 @@ impl Pending {
             // As Linux: what carries data is refused, anything else arrives without details.
             let plain = s.sig < 32 || s.code == SI_USER || s.code == SI_KERNEL;
             self.set |= if plain { b } else { 0 };
+            self.count = self.count.wrapping_add(plain as u64);
             return plain;
         }
         self.set |= b;
         self.q.push(s);
+        self.count = self.count.wrapping_add(1);
         true
     }
     /// Lowest pending signal in `mask`.

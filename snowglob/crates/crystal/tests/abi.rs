@@ -2309,6 +2309,40 @@ fn issue168_chdir_survives_a_store() {
 fn epoll_nested() {
     against_linux("epoll_nested")
 }
+/// Issue #218: an outer set watching an inner one with EPOLLET is told of each new event on the inner set, as on Linux,
+/// for pipes, UNIX sockets and eventfd, also in a set restored from a stored machine.
+#[test]
+fn epoll_et_nested() {
+    against_linux("epoll_et_nested")
+}
+/// Issue #218: what is news to the outer set, as on Linux, also through one and two sets between: an event on an item of the
+/// inner set that its interest takes, not a read, nor another ready item in place of the first.
+#[test]
+fn epoll_et_nested_news() {
+    against_linux("epoll_et_nested_news")
+}
+/// Issue #218, in a machine stored and read back between the writes: the outer set still reports each new event.
+#[test]
+fn epoll_et_nested_restored() {
+    let Some(bin) = build("epoll_et_nested_stored") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let mut out = run_for(&mut cpu, &mut m, 10_000_000_000);
+    for _ in 0..3 {
+        m = reload(&m);
+        m.write_stdin(pid, b"x");
+        out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    }
+    // The same program on the host's Linux, with the three bytes at once.
+    let mut linux = Command::new(&bin).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut linux.stdin.take().unwrap(), b"xxx").unwrap();
+    let want = linux.wait_with_output().unwrap();
+    assert!(want.status.success());
+    let (want, got) = (String::from_utf8_lossy(&want.stdout), String::from_utf8_lossy(&out));
+    assert_eq!(want.lines().count(), 4, "{want}");
+    assert_eq!(got, want, "epoll_et_nested restored");
+}
 /// A guest builds K^4 ways through five sets. No call may walk them one by one, nor may reading the machine back: it would take
 /// the host's time and memory for minutes. In a process of its own, so that the peak of its memory is its own.
 #[test]
