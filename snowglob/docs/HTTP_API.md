@@ -57,7 +57,7 @@ A 429 can mean too many requests of a key, or a session that crashed more than t
 
 Authenticate with `Authorization: Bearer <api key>`. Console pages may instead use the `snowglob_session`
 cookie set by `POST /api/console/login`; requests that use it to change something must carry an `Origin`
-header of this server (403 otherwise; with `--public-url` exactly that address, without it one with the host that `Host` names). `login` and `logout` refuse an `Origin` of another page the same way; programs, which send none, may sign in. `Authorization`, `Cookie`, `Host` and `Origin` may each come once (400 otherwise).
+header of this server (403 otherwise; with `--public-url` exactly that address, without it exactly `http://` and the host and port that `Host` names). `login` and `logout` refuse an `Origin` of another page the same way; programs, which send none, may sign in. `Authorization`, `Cookie`, `Host` and `Origin` may each come once (400 otherwise).
 **Within one tenant every key has all rights over all sessions**, whichever key made them, those of `--demo` visitors included. Customers who
 must not see each other are separated by `--multi`, not by keys.
 Unknown paths under `/api` and `/v1` give a JSON 404. Times end in `_us` or `_ns` and are measured, never estimated.

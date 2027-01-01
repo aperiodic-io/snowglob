@@ -193,9 +193,11 @@ All of these take `--data DATA` and run as the same user as the server:
 * The web console is off unless `snowglob serve --console` asks for it: without the option its pages, the sign-in and `/api/console/` answer 404,
   and the server says so at the start. The API under `/v1` is the same either way.
 * Say with `--public-url https://snowglob.example.com` where browsers find the console. A page may then use the console's cookie, or sign somebody in,
-  only if it comes from exactly there: scheme, host and port. **Without the option only host and port are compared, with the `Host` of the
-  request:** a page that somebody on the way puts at `http://` of the same name counts as ours, as snowglob can't see whether a browser came over
-  https. Programs with a key in `Authorization` don't notice the option.
+  only if it comes from exactly there: scheme, host and port. **Pass it whenever others reach the console**: `serve --console` refuses to start
+  without it when `--listen` is an address beyond this host (`0.0.0.0`, a LAN address, also inside a container) or `--proxy` names a proxy. Give
+  the address that browsers type, e.g. `--public-url http://127.0.0.1:8787` for a container published on `127.0.0.1:8787`.
+* Without the option, on 127.0.0.1, a page is ours only at `http://` and the host and port that the request's `Host` names, as the server speaks
+  plain http; a page at `https://` or at another port is not. Programs with a key in `Authorization` don't notice the option.
 
 ### The key file
 

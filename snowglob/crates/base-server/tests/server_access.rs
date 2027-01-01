@@ -136,28 +136,7 @@ fn the_console_switch_is_said_and_demo_needs_it() {
     let dir = std::env::temp_dir().join(format!("snowglob-e2e-console-switch-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let data = dir.join("data").to_str().unwrap().to_string();
-    let snowglob = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("snowglob");
-    // What it says until it has said whether there is a console, or ends; then it is stopped.
-    let start = |more: &[&str]| {
-        let log = dir.join("log");
-        let mut c = Command::new(&snowglob);
-        c.args(["serve", "--listen", "127.0.0.1:0", "--data", &data, "--allow-no-landlock"]).args(more);
-        c.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &dir);
-        c.stdout(std::fs::File::create(&log).unwrap()).stderr(std::fs::File::options().append(true).open(&log).unwrap());
-        let mut c = c.spawn().unwrap();
-        let t = Instant::now();
-        let said = |s: &str| s.contains("console") || s.contains("confined");
-        while !said(&std::fs::read_to_string(&log).unwrap()) && c.try_wait().unwrap().is_none() && t.elapsed() < Duration::from_secs(60) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        // Whatever comes right after it, too.
-        std::thread::sleep(Duration::from_millis(300));
-        let ended = c.try_wait().unwrap();
-        let _ = c.kill();
-        c.wait().unwrap();
-        (ended.and_then(|e| e.code()), std::fs::read_to_string(&log).unwrap())
-    };
+    let start = |more: &[&str]| start_serve(&dir, &[&["--listen", "127.0.0.1:0"][..], more].concat());
     let (_, text) = start(&[]);
     assert!(text.contains("the console is off") && text.contains("--console"), "without: {text}");
     let (code, text) = start(&["--demo"]);
@@ -166,6 +145,52 @@ fn the_console_switch_is_said_and_demo_needs_it() {
     assert!(code.is_none() && !text.contains("the console is off"), "control, with --console: {code:?} {text}");
     let (code, text) = start(&["--demo", "--console"]);
     assert!(code.is_none() && !text.contains("needs --console"), "control, --demo with --console: {code:?} {text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The real program, `snowglob serve` with `args`, in `dir`: how it ended, if it did, and what it said until it had said whether there
+/// is a console; then it is stopped.
+fn start_serve(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String) {
+    let data = dir.join("data").to_str().unwrap().to_string();
+    let snowglob = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("snowglob");
+    let log = dir.join("log");
+    let mut c = Command::new(&snowglob);
+    c.args(["serve", "--data", &data, "--allow-no-landlock"]).args(args);
+    c.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", dir);
+    c.stdout(std::fs::File::create(&log).unwrap()).stderr(std::fs::File::options().append(true).open(&log).unwrap());
+    let mut c = c.spawn().unwrap();
+    let t = Instant::now();
+    let said = |s: &str| s.contains("console") || s.contains("confined");
+    while !said(&std::fs::read_to_string(&log).unwrap()) && c.try_wait().unwrap().is_none() && t.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Whatever comes right after it, too.
+    std::thread::sleep(Duration::from_millis(300));
+    let ended = c.try_wait().unwrap();
+    let _ = c.kill();
+    c.wait().unwrap();
+    (ended.and_then(|e| e.code()), std::fs::read_to_string(&log).unwrap())
+}
+
+/// The real program: a console that others can reach, on an address beyond this host or behind a proxy, needs `--public-url`, because
+/// only that says from which page a browser may use it; the start is refused without it, and says so. On this host alone it starts as
+/// before, and so does a server without the console (the controls).
+#[test]
+fn a_console_that_others_reach_needs_a_public_url() {
+    let dir = std::env::temp_dir().join(format!("snowglob-e2e-console-public-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let start = |more: &[&str]| start_serve(&dir, more);
+    for wide in [&["--listen", "0.0.0.0:0"][..], &["--listen", "127.0.0.1:0", "--proxy", "127.0.0.1"]] {
+        let (code, text) = start(&[wide, &["--console"]].concat());
+        assert!(code == Some(2) && text.contains("--public-url"), "{wide:?} without --public-url: {code:?} {text}");
+        let (code, text) = start(&[wide, &["--console", "--public-url", "https://snowglob.example.com"]].concat());
+        assert!(code.is_none() && !text.contains("--public-url"), "control, {wide:?} with --public-url: {code:?} {text}");
+        let (code, text) = start(wide);
+        assert!(code.is_none() && text.contains("the console is off"), "control, {wide:?} without the console: {code:?} {text}");
+    }
+    let (code, text) = start(&["--listen", "127.0.0.1:0", "--console"]);
+    assert!(code.is_none() && !text.contains("--public-url"), "control, on this host: {code:?} {text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -908,14 +933,14 @@ fn the_cookie_is_secure_over_https() {
         t.read_to_string(&mut r).unwrap();
         r.lines().find_map(|l| l.strip_prefix("Set-Cookie: ")).unwrap_or_else(|| panic!("{r}")).to_string()
     };
-    assert!(cookie("Origin: https://x\r\n").contains("; Secure"));
     assert!(cookie("X-Forwarded-Proto: https\r\n").contains("; Secure"));
     assert!(!cookie("Origin: http://x\r\n").contains("Secure"));
     assert!(!cookie("").contains("Secure"));
 }
 
 /// A page at `http://` of our own name can be anybody's on the way there. The server can't see how a browser came, as TLS ends at the proxy, but if
-/// the operator says where it is to be found, only pages from exactly there may use a cookie to change something, or sign somebody in.
+/// the operator says where it is to be found, only pages from exactly there may use a cookie to change something, or sign somebody in. Without
+/// the option only the address that the server itself speaks is ours: `http://` and the `Host` of the request, never `https://`.
 #[test]
 fn a_page_from_another_scheme_is_another_page() {
     for (public, mode) in [(Some("https://x"), "off"), (Some("https://x"), "multi"), (None, "off")] {
@@ -944,14 +969,16 @@ fn a_page_from_another_scheme_is_another_page() {
         let cookie = cookie.split(';').next().unwrap();
         let change = |origin: &str| post("/v1/exec", &format!("Cookie: {cookie}\r\n{origin}"), "{}");
         let refused = |r: &str| r.starts_with("HTTP/1.1 403 ");
-        assert!(!refused(&change("Origin: https://x\r\n")), "{}", change("Origin: https://x\r\n"));
-        // Without the option it is as it was: only the name is compared.
+        // With the option exactly that address is ours; without it the one this server speaks: http, and the name that `Host` says.
+        assert_eq!(refused(&change("Origin: https://x\r\n")), public.is_none(), "{public:?}, {mode}");
+        assert_eq!(refused(&login("Origin: https://x\r\n")), public.is_none(), "{public:?}, {mode}");
         assert_eq!(refused(&change("Origin: http://x\r\n")), public.is_some(), "{public:?}, {mode}");
-        assert_eq!(refused(&login("Origin: http://x\r\n")), public.is_some());
-        for other in ["", "Origin: https://y\r\n", "Origin: null\r\n", "Origin: https://x:444\r\n"] {
+        assert_eq!(refused(&login("Origin: http://x\r\n")), public.is_some(), "{public:?}, {mode}");
+        for other in ["", "Origin: https://y\r\n", "Origin: null\r\n", "Origin: https://x:444\r\n", "Origin: http://x:444\r\n"] {
             assert!(refused(&change(other)), "{other}: {}", change(other));
         }
-        assert!(login("Origin: https://x\r\n").contains("Set-Cookie: "));
+        let ours = if public.is_some() { "Origin: https://x\r\n" } else { "Origin: http://x\r\n" };
+        assert!(login(ours).contains("Set-Cookie: "), "{public:?}, {mode}");
     }
 }
 #[test]
@@ -1215,6 +1242,68 @@ fn sign_in_and_out_only_from_our_own_pages() {
     let made = |head: &str| ask("/v1/sessions", &format!("{head}Cookie: snowglob_session={cookie}\r\n"), "{}");
     assert_eq!(made(&ours), "200");
     assert_ne!(made("Origin: null\r\n"), "200", "no Host, and an Origin without a host");
+}
+
+/// Without `--public-url` the server itself is what browsers reach, and it speaks plain http: a page is ours only if its `Origin` is
+/// `http://` and the `Host` of the request, scheme, name and port alike. A page at `https://` of the same name, or at another port, is
+/// somebody else's, for signing in and out and for every change that the console's cookie may make. The control: the same requests from
+/// our own page pass this check.
+#[test]
+fn without_a_public_url_only_the_address_we_serve_is_ours() {
+    let s = Server::new("exact-origin", "off");
+    let host = format!("127.0.0.1:{}", s.port);
+    let login = format!("{{\"token\":\"{}\"}}", s.key);
+    let ask = |m: &str, path: &str, head: &str, body: &str| {
+        raw(
+            s.port,
+            &format!("{m} {path} HTTP/1.1\r\nHost: {host}\r\n{head}Connection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()),
+        )
+    };
+    let refused = |r: &str| r.starts_with("HTTP/1.1 403 ") && r.contains("cross-origin request refused");
+    let cookie = sign_in(s.port, &login).unwrap();
+    let ours = format!("http://{host}");
+    let theirs = [
+        format!("https://{host}"),
+        format!("http://127.0.0.1:{}", s.port.wrapping_add(1).max(1)),
+        format!("https://127.0.0.1:{}", s.port.wrapping_add(1).max(1)),
+        "https://127.0.0.1".to_string(),
+        "http://127.0.0.1".to_string(),
+        format!("ftp://{host}"),
+        format!("HTTP://{host}"),
+        format!("http://{host}/"),
+    ];
+    // What the console's cookie may change: every endpoint that is not a GET.
+    let changes: [(&str, &str, &str); 10] = [
+        ("POST", "/api/console/keys", r#"{"label":"x"}"#),
+        ("DELETE", "/api/console/keys/none", ""),
+        ("DELETE", "/api/console/sessions/none", ""),
+        ("POST", "/api/console/templates", r#"{"name":"t","image":"local:x"}"#),
+        ("DELETE", "/api/console/templates/none", ""),
+        ("POST", "/api/console/playground", "{}"),
+        ("POST", "/api/console/burst", r#"{"count":1}"#),
+        ("POST", "/v1/sessions", "{}"),
+        ("DELETE", "/v1/sessions/none", ""),
+        ("POST", "/v1/exec", "{}"),
+    ];
+    for o in &theirs {
+        let r = ask("POST", "/api/console/login", &format!("Origin: {o}\r\n"), &login);
+        assert!(refused(&r) && !r.contains("Set-Cookie"), "{o}: sign in: {r}");
+        let r = ask("POST", "/api/console/logout", &format!("Origin: {o}\r\nCookie: {cookie}\r\n"), "");
+        assert!(refused(&r), "{o}: sign out: {r}");
+        for (m, path, body) in changes {
+            let r = ask(m, path, &format!("Origin: {o}\r\nCookie: {cookie}\r\n"), body);
+            assert!(refused(&r), "{o}: {m} {path}: {r}");
+        }
+    }
+    // The cookie still counts: nobody above signed it out.
+    for (m, path, body) in changes {
+        let r = ask(m, path, &format!("Origin: {ours}\r\nCookie: {cookie}\r\n"), body);
+        assert!(!refused(&r), "control, our page: {m} {path}: {r}");
+    }
+    let r = ask("POST", "/api/console/logout", &format!("Origin: {ours}\r\nCookie: {cookie}\r\n"), "");
+    assert!(r.starts_with("HTTP/1.1 200 "), "control, our page signs out: {r}");
+    let r = ask("POST", "/api/console/login", &format!("Origin: {ours}\r\n"), &login);
+    assert!(r.starts_with("HTTP/1.1 200 ") && r.contains("Set-Cookie"), "control, our page signs in: {r}");
 }
 
 /// A key signs in as often as it likes, and the server keeps the newest of these sign-ins: an older one is signed out, and they take
