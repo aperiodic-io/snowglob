@@ -105,6 +105,12 @@ package() { # build-directory out-directory target: everything that is released 
     python3 -I "$src/packaging/image.py" "$stage" "$arch" "$version" "$commit" "$epoch" "$out/$name.image.tar"
 }
 
+unlike() { # what differs between the two builds; nothing is left that looks like a release
+    cd "$SNOWGLOB"
+    rm -rf "$dist"
+    die "$1 is not reproducible"
+}
+
 files=()
 again=$work/another-directory
 rm -rf "$again/dist"
@@ -114,7 +120,7 @@ for t in $targets; do
     if [ $verify = 1 ]; then
         build "$again" "$t"
         for f in snowglob snowglob.debug; do
-            cmp "$work/a/bin/$t/$f" "$again/bin/$t/$f" || die "$t/$f is not reproducible"
+            cmp "$work/a/bin/$t/$f" "$again/bin/$t/$f" || unlike "$t/$f"
         done
     fi
     # The binary must know which logs it can read, or users find out during recovery.
@@ -150,8 +156,7 @@ sums "$dist"
 if [ $verify = 1 ]; then
     sums "$again/dist"
     for f in "${files[@]}" MANIFEST.json SHA256SUMS; do
-        # Nothing is left that looks like a release.
-        cmp "$dist/$f" "$again/dist/$f" || { cd "$SNOWGLOB"; rm -rf "$dist"; die "$f is not reproducible"; }
+        cmp "$dist/$f" "$again/dist/$f" || unlike "$f"
     done
     echo "release: $targets is reproducible"
 fi

@@ -35,7 +35,10 @@ n=$(sed -n 's/^pub const GUEST_VERSION: u32 = \([0-9]*\);$/\1/p' crates/crystal/
 guest="guest snowglob-$pkg/${FAKE_GUEST:-$n}\\n"
 grep -q '"guest ' crates/base-server/src/main.rs || guest=
 mkdir -p "$d/$t/release"
-printf '#include <stdio.h>\nint main(void){printf("snowglob-%s/native-0123456789abcdef\\n%sdata state/1\\n");return 0;}\n' "$pkg" "$guest" |
+# The planted fault: a program that holds where it was built.
+data=1
+[ ! -e packaging/plant-program ] || data=$(basename "$(dirname "$d")")
+printf '#include <stdio.h>\nint main(void){printf("snowglob-%s/native-0123456789abcdef\\n%sdata state/%s\\n");return 0;}\n' "$pkg" "$guest" "$data" |
     gcc -static -x c - -o "$d/$t/release/snowglob"
 """
 # A packer: the same bytes from the same input, unless the tree says to plant a fault in it.
@@ -147,6 +150,9 @@ class Release(unittest.TestCase):
         self.assertRegex(r.stderr, rf"{artifact} is not reproducible")
         # Nothing is left that looks like a release.
         self.assertFalse(os.path.exists(os.path.join(self.root, "target/dist")))
+
+    def test_verify_notices_the_program(self):
+        self.verify_notices("program", "/snowglob")
 
     def test_verify_notices_the_sbom(self):
         self.verify_notices("inventory", r"\.sbom\.cdx\.json|\.tar\.gz")
@@ -295,6 +301,12 @@ def cargo_tests():
     return [c for line in lines if not line.lstrip().startswith(("#", "echo ")) for c in re.findall(r'(?<![`"\w])cargo test [^|&;]*', line)]
 
 
+def started(text, command):
+    """Is the function of check.sh that holds `command` the function of a `step` line?"""
+    functions = re.findall(r"(?ms)^([a-z0-9_]+)\(\) \{(.*?)^\}$", text)
+    return any(command in body and re.search(rf"(?m)^ *step \S+ .* {name}$", text) for name, body in functions)
+
+
 class Steps(unittest.TestCase):
     """What the steps of check.sh must do so that the verdict sees every test."""
 
@@ -302,6 +314,13 @@ class Steps(unittest.TestCase):
         commands = cargo_tests()
         self.assertGreater(len(commands), 20)
         self.assertEqual([c for c in commands if "--show-output" not in c and '"${r[@]}"' not in c], [])
+
+    def test_the_step_of_such_a_target_is_started(self):
+        with open(os.path.join(ROOT, "scripts/check.sh")) as f:
+            text = f.read()
+        self.assertTrue(started(text, "--test power"))
+        # The control: the function alone, with no `step` line, runs nothing.
+        self.assertFalse(started(re.sub(r"(?m)^ *step power .*\n", "", text), "--test power"))
 
     def test_every_target_with_required_features_has_a_step(self):
         found = 0
