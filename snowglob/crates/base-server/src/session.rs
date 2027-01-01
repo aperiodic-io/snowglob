@@ -1573,7 +1573,9 @@ impl Core {
         for (what, first) in [("as it was", 0u64), ("2 s of running later", 2_000)] {
             let mut copy = vm.dup();
             let t = Instant::now();
-            while (t.elapsed().as_millis() as u64) < first {
+            // What the copy writes takes memory that nobody can send to the disk, and for which others that wait for memory would be ended:
+            // it stops when that is short.
+            while (t.elapsed().as_millis() as u64) < first && hub.blamed(cell.number).is_none() {
                 copy.apply(&Input::Advance(vm.now() + since_ns(t)));
                 if let Run::Idle { .. } = copy.run(slot, SLICE, &AtomicBool::new(false)) {
                     std::thread::sleep(Duration::from_millis(10));
