@@ -10,14 +10,14 @@
 use snowglob_glint::say;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::api::console::token as login_key;
-use crate::auth::{mark_of, shown, signs_in, Mark, Shown};
+use crate::auth::{mark_of, shown, signs_in, source, Mark, Shown};
 use crate::http::{busy_reply, crowded, error_response, inspect, First, Request, PEEK, STRANGER_TIME};
 use crate::json::J;
 use crate::keys::KEYS_MAX;
@@ -161,6 +161,55 @@ pub fn tag(key: &[u8; 32], tenant: &str) -> String {
     hex(&hmac(key, tenant.as_bytes()))
 }
 
+/// A key that the front doesn't know, and that doesn't say for sure whose it is, costs a look at the files that it may be of, one each,
+/// and if none has it one at the files of all tenants (`Keys::sweep`). That sweep is seldom (`Keys::sweep`), but whoever starts one
+/// makes the front read every tenant's file. So each address may start `TURNS` of them at once and one more every `1 / TURNS_RATE`
+/// seconds, and no more: one client can't have all files read again whenever that is allowed. The files that a key names are always
+/// read, so no key that one of them has is refused.
+const TURNS: f64 = 3.0;
+const TURNS_RATE: f64 = 0.1;
+/// So many addresses are remembered at most, a few hundred KiB. Whoever comes when all places are taken shares one allowance with
+/// the others who do; those who had a place keep it.
+const ADDRESSES: usize = 4096;
+/// The turns that one address has left, and when.
+#[derive(Clone, Copy)]
+struct Left(f64, Instant);
+impl Left {
+    /// As many as there are at `now`.
+    fn at(self, now: Instant) -> f64 {
+        (self.0 + now.saturating_duration_since(self.1).as_secs_f64() * TURNS_RATE).min(TURNS)
+    }
+}
+/// The turns of all addresses.
+struct Turns {
+    of: HashMap<u64, Left>,
+    /// Of those who find no place.
+    shared: Left,
+    /// When places were last made free: at most once a second, as it takes a look at all.
+    freed: Instant,
+}
+impl Turns {
+    fn new(now: Instant) -> Turns {
+        Turns { of: HashMap::new(), shared: Left(TURNS, now), freed: now }
+    }
+    /// One turn of `from`, if it has one left.
+    fn take(&mut self, from: u64, now: Instant) -> bool {
+        let new = !self.of.contains_key(&from);
+        if new && self.of.len() >= ADDRESSES && now.saturating_duration_since(self.freed) >= Duration::from_secs(1) {
+            self.freed = now;
+            // All of whose turns are back is the same as one that never asked.
+            self.of.retain(|_, l| l.at(now) < TURNS);
+        }
+        let l = if !new || self.of.len() < ADDRESSES { self.of.entry(from).or_insert(Left(TURNS, now)) } else { &mut self.shared };
+        *l = Left(l.at(now), now);
+        let yes = l.0 >= 1.0;
+        if yes {
+            l.0 -= 1.0;
+        }
+        yes
+    }
+}
+
 /// Which tenant a key belongs to. Strangers may ask as often as they like, so nobody who has a good key waits for the disk on their account,
 /// and what they cost doesn't grow with the number of tenants.
 struct Keys {
@@ -168,8 +217,11 @@ struct Keys {
     known: Mutex<Known>,
     /// When all tenants may be looked through again. Whoever does it holds this.
     due: Mutex<Instant>,
-    /// Key files that were looked at, for the tests.
+    /// Key files that were looked at, and sweeps over all of them, for the tests.
     looked: AtomicU64,
+    swept: AtomicU64,
+    /// Of each address, the sweeps it may start.
+    turns: Mutex<Turns>,
 }
 #[derive(Default)]
 struct Known {
@@ -196,7 +248,15 @@ fn key_file(f: &Path) -> Option<(Mark, Vec<u8>)> {
 }
 impl Keys {
     fn new(root: PathBuf) -> Keys {
-        Keys { root, known: Mutex::default(), due: Mutex::new(Instant::now()), looked: AtomicU64::new(0) }
+        let now = Instant::now();
+        Keys {
+            root,
+            known: Mutex::default(),
+            due: Mutex::new(now),
+            looked: AtomicU64::new(0),
+            swept: AtomicU64::new(0),
+            turns: Mutex::new(Turns::new(now)),
+        }
     }
     /// Look at this tenant's key file, if it isn't the one that we know. Only keys that are good count.
     fn read(&self, tenant: &str) {
@@ -261,14 +321,20 @@ impl Keys {
         }
         true
     }
-    /// Look at the files of all tenants. That takes the longer the more there are, so it is done for a hundredth of the time at most.
-    fn sweep(&self) {
+    /// Look at the files of all tenants. That takes the longer the more there are, so it is done for a hundredth of the time at most;
+    /// for a client at the address `from`, only if that address has a turn left (`Turns`), which it spends only on a sweep that is done.
+    fn sweep(&self, from: Option<u64>) {
         // Whoever comes while another does it doesn't wait: that would be a way to keep all threads busy.
         let Ok(mut due) = self.due.try_lock() else { return };
         let t = Instant::now();
         if t < *due {
             return;
         }
+        // The control of a test (PK_ANYTURN=1): anybody may start as many as they like, as before.
+        if from.is_some_and(|a| !lock(&self.turns).take(a, t)) && snowglob_flake::switch("PK_ANYTURN").is_err() {
+            return;
+        }
+        self.swept.fetch_add(1, Relaxed);
         for e in std::fs::read_dir(keys_dir(&self.root)).into_iter().flatten().flatten() {
             if let Some(n) = e.file_name().to_str().filter(|n| crate::api::valid_name(n)) {
                 self.read(n);
@@ -276,7 +342,8 @@ impl Keys {
         }
         *due = Instant::now() + (t.elapsed() * 100).max(Duration::from_millis(100));
     }
-    fn tenant_of(&self, secret: &str) -> Option<String> {
+    /// The tenant of `secret`, asked by the client at the address `from` (`Foreign::source`).
+    fn tenant_of(&self, secret: &str, from: u64) -> Option<String> {
         let h = hex(&sha256(secret.as_bytes()));
         // Keys that we make say whose they are, and are nobody else's, whatever another file says and however early it was read.
         let (names, sure) = crate::keys::tenants_in(secret);
@@ -286,12 +353,12 @@ impl Keys {
             self.read(&t);
             return find();
         }
-        // Keys can be new: then one file tells.
+        // Keys can be new: then one file tells, or if it doesn't say which, at times those of all, as far as its address may.
         for &t in &names {
             self.read(t);
         }
         if !sure && find().is_none() {
-            self.sweep();
+            self.sweep(Some(from));
         }
         find()
     }
@@ -302,29 +369,38 @@ pub struct Tenants {
     /// Makes the tags. The starter has it too, nobody else.
     seal: [u8; 32],
     keys: Keys,
+    /// The proxies that the operator named (`--proxy`): they say who the client is.
+    proxies: Vec<IpAddr>,
 }
 impl Tenants {
     pub fn new(root: PathBuf, seal: [u8; 32]) -> Tenants {
-        Tenants { keys: Keys::new(root.clone()), root, seal }
+        Tenants { keys: Keys::new(root.clone()), root, seal, proxies: vec![] }
+    }
+    /// Whose word on the client's address counts besides the connection's: that of these proxies, as the server's own (`--proxy`).
+    pub fn trusting(mut self, proxies: Vec<IpAddr>) -> Tenants {
+        self.proxies = proxies;
+        self
     }
     /// Look at the key files of all tenants, as far as `Keys::sweep` may now.
     pub fn sweep(&self) {
-        self.keys.sweep();
+        self.keys.sweep(None);
     }
-    /// Whose request this is, if it shows that, and whether it shows a key that is good now.
-    pub fn tenant(&self, r: &Request) -> Option<(String, bool)> {
+    /// Whose request this is, if it shows that, and whether it shows a key that is good now. `from` is the address of the connection
+    /// (`Foreign::source`).
+    pub fn tenant(&self, r: &Request, from: u64) -> Option<(String, bool)> {
+        let from = source(r, from, &self.proxies);
         if signs_in(r) {
             // The control of a test (PK_TWICE=raw): the key is searched for in the bytes of the body, as S3 of the first outside
             // review found the front, so that the front and the server can read two different keys.
             if snowglob_flake::switch("PK_TWICE").is_ok_and(|v| v == "raw") {
                 let b = std::str::from_utf8(&r.body).ok()?;
                 let k = &b[["sg_", "mote_"].iter().find_map(|p| b.find(p))?..];
-                return Some((self.keys.tenant_of(&k[..k.find('"').unwrap_or(k.len())])?, true));
+                return Some((self.keys.tenant_of(&k[..k.find('"').unwrap_or(k.len())], from)?, true));
             }
-            return Some((self.keys.tenant_of(login_key(&J::parse(&r.body).ok()?)?)?, true));
+            return Some((self.keys.tenant_of(login_key(&J::parse(&r.body).ok()?)?, from)?, true));
         }
         match shown(r)? {
-            Shown::Key(k) => Some((self.keys.tenant_of(k)?, true)),
+            Shown::Key(k) => Some((self.keys.tenant_of(k, from)?, true)),
             Shown::Cookie(c) => {
                 let (t, proof) = named(c)?;
                 // The control of a test (PK_COOKIENAME=1): the name is believed without its tag, as S1 of the first outside review found it.
@@ -399,7 +475,8 @@ impl Tenants {
         };
         // Without a usable credential there is still the site, and somebody has to say 400 or 401.
         let local = || ("local".to_string(), true);
-        let (mut tenant, start) = r.and_then(|r| self.tenant(&r)).unwrap_or_else(local);
+        let from = s.peer_addr().map_or(0, |a| snowglob_dome::foreign::number(a.ip()));
+        let (mut tenant, start) = r.and_then(|r| self.tenant(&r, from)).unwrap_or_else(local);
         let mut given = give(&tenant, &s, start);
         if let Ok(false) = given {
             tenant = local().0;
@@ -522,12 +599,12 @@ mod tests {
     fn a_new_tenant_of_an_old_name_has_none_of_its_keys() {
         let root = tenants("same-name", 1);
         let key = format!("sg_{:048x}", 0);
-        assert_eq!(Keys::new(root.clone()).tenant_of(&key).as_deref(), Some("t0"));
+        assert_eq!(Keys::new(root.clone()).tenant_of(&key, 1).as_deref(), Some("t0"));
         std::fs::remove_dir_all(tenant_dir(&root, "t0")).unwrap();
-        assert_eq!(Keys::new(root.clone()).tenant_of(&key), None, "a tenant that was taken away");
+        assert_eq!(Keys::new(root.clone()).tenant_of(&key, 1), None, "a tenant that was taken away");
         // Another one, under the same name.
         std::fs::create_dir_all(tenant_dir(&root, "t0")).unwrap();
-        assert_eq!(Keys::new(root.clone()).tenant_of(&key), None, "a key of the tenant that was taken away enters the new one");
+        assert_eq!(Keys::new(root.clone()).tenant_of(&key, 1), None, "a key of the tenant that was taken away enters the new one");
         std::fs::remove_dir_all(root).unwrap();
     }
     /// Who read a key file before a key in it was revoked, and is slow, doesn't bring the key back when others know better.
@@ -539,7 +616,7 @@ mod tests {
         for known in [false, true] {
             if known {
                 k.read("t0");
-                assert_eq!(k.tenant_of(&key).as_deref(), Some("t0"));
+                assert_eq!(k.tenant_of(&key, 1).as_deref(), Some("t0"));
                 // Another mark, so that the slow one has something to bring.
                 std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + " ").unwrap();
             }
@@ -549,7 +626,7 @@ mod tests {
             k.read("t0");
             assert!(!k.put("t0", slow), "what is older than what we know counts");
             assert!(lock(&k.known).by_hash.is_empty(), "the revoked key is good again");
-            assert_eq!(k.tenant_of(&key), None);
+            assert_eq!(k.tenant_of(&key, 1), None);
             std::fs::write(&file, good).unwrap();
         }
         std::fs::remove_dir_all(root).unwrap();
@@ -561,25 +638,26 @@ mod tests {
         const N: usize = 3000;
         let root = tenants("strangers", N);
         let k = Keys::new(root.clone());
-        k.sweep();
+        k.sweep(None);
         let all = |since: u64| k.looked.load(Relaxed) - since;
         assert_eq!(all(0), N as u64);
         let (t, mut asked) = (Instant::now(), 0);
         while t.elapsed() < Duration::from_secs(1) {
             asked += 1;
-            assert_eq!(k.tenant_of(&format!("sg_{:048x}", u64::MAX - asked)), None);
+            assert_eq!(k.tenant_of(&format!("sg_{:048x}", u64::MAX - asked), asked), None);
         }
         // Without a limit that knows how long it takes it was ten times in this second.
-        assert!(asked > 1000 && all(N as u64) - asked <= 3 * N as u64, "{asked} keys had {} files looked at", all(N as u64));
+        // Each from an address of its own, as the turns of one would stop them before the sweep does (`Turns`).
+        assert!(asked > 1000 && all(N as u64) <= asked + 3 * N as u64, "{asked} keys had {} files looked at", all(N as u64));
         let before = k.looked.load(Relaxed);
         for i in 0..1000 {
-            assert_eq!(k.tenant_of(&format!("sg_t{i}_{:048x}", 7)), None);
+            assert_eq!(k.tenant_of(&format!("sg_t{i}_{:048x}", 7), 1), None);
         }
         assert!(all(before) <= 2000);
         // Those that are good are known, also without a name in them, and end with their file.
-        assert_eq!(k.tenant_of(&format!("sg_{:048x}", 17)).as_deref(), Some("t17"));
+        assert_eq!(k.tenant_of(&format!("sg_{:048x}", 17), 1).as_deref(), Some("t17"));
         std::fs::remove_file(keys_of(&tenant_dir(&root, "t17"), "t17")).unwrap();
-        assert_eq!(k.tenant_of(&format!("sg_{:048x}", 17)), None);
+        assert_eq!(k.tenant_of(&format!("sg_{:048x}", 17), 1), None);
         std::fs::remove_dir_all(root).unwrap();
     }
     /// A tenant's process writes its key file itself: what it puts there is no way to another's keys, nor to the front's memory.
@@ -614,18 +692,18 @@ mod tests {
         let good = std::fs::read_to_string(&mine).unwrap();
         let key = format!("sg_{:048x}", 0);
         let k = Keys::new(root.clone());
-        assert_eq!(k.tenant_of(&key).as_deref(), Some("t0"));
+        assert_eq!(k.tenant_of(&key, 1).as_deref(), Some("t0"));
         let revoked = good.replace("\"active\":true", "\"active\":false");
         for bad in
             [format!("{good},"), revoked.replace("]}", ",{\"id\":\"broken\"}]}"), good.replace("\"active\":true", "\"active\":\"true\"")]
         {
             std::fs::write(&mine, &bad).unwrap();
             k.read("t0");
-            assert_eq!(k.tenant_of(&key).as_deref(), Some("t0"), "{bad} changed the keys");
+            assert_eq!(k.tenant_of(&key, 1).as_deref(), Some("t0"), "{bad} changed the keys");
         }
         std::fs::write(&mine, &revoked).unwrap();
         k.read("t0");
-        assert_eq!(k.tenant_of(&key), None, "the control: a good revocation did not count");
+        assert_eq!(k.tenant_of(&key, 1), None, "the control: a good revocation did not count");
         std::fs::remove_dir_all(root).unwrap();
     }
     /// A key file larger than 16 MiB is refused like a damaged one: the front keeps what it knew, as the tenant's process keeps the
@@ -636,17 +714,17 @@ mod tests {
         let mine = keys_of(&tenant_dir(&root, "t0"), "t0");
         let key = format!("sg_{:048x}", 0);
         let k = Keys::new(root.clone());
-        assert_eq!(k.tenant_of(&key).as_deref(), Some("t0"));
+        assert_eq!(k.tenant_of(&key, 1).as_deref(), Some("t0"));
         let mut b = std::fs::read(&mine).unwrap();
         b.resize(KEYS_MAX as usize + 1, b' ');
         std::fs::write(&mine, &b).unwrap();
         k.read("t0");
-        assert_eq!(k.tenant_of(&key).as_deref(), Some("t0"), "a file too large dropped the keys");
+        assert_eq!(k.tenant_of(&key, 1).as_deref(), Some("t0"), "a file too large dropped the keys");
         let mut b = String::from_utf8(std::fs::read(&mine).unwrap()).unwrap().replace("\"active\":true", "\"active\":false").into_bytes();
         b.truncate(KEYS_MAX as usize);
         std::fs::write(&mine, &b).unwrap();
         k.read("t0");
-        assert_eq!(k.tenant_of(&key), None, "the control: a good revocation of 16 MiB did not count");
+        assert_eq!(k.tenant_of(&key, 1), None, "the control: a good revocation of 16 MiB did not count");
         std::fs::remove_dir_all(root).unwrap();
     }
     /// A key counts for the tenant whose file has it only if it is that tenant's: its process skips the others (`Keys::load`), so the
@@ -660,7 +738,7 @@ mod tests {
         let k = Keys::new(root.clone());
         k.read("t0");
         k.read("t1");
-        assert_eq!(k.tenant_of(&format!("sg_{:048x}", 1)).as_deref(), Some("t1"), "t0 took t1's key");
+        assert_eq!(k.tenant_of(&format!("sg_{:048x}", 1), 1).as_deref(), Some("t1"), "t0 took t1's key");
         std::fs::remove_dir_all(root).unwrap();
     }
     /// The control of the test above: with every key of a file counted (PK_FOREIGNKEY=1), as before, it notices.
@@ -690,8 +768,8 @@ mod tests {
         std::fs::write(&mine, format!("{{\"keys\":[{},{}]}}", line(&named), line(&plain))).unwrap();
         let k = Keys::new(root.clone());
         k.read("t0");
-        assert_eq!(k.tenant_of(&named), None, "t0 took a key that names t1");
-        assert_eq!(k.tenant_of(&plain).as_deref(), Some("t0"), "the control");
+        assert_eq!(k.tenant_of(&named, 1), None, "t0 took a key that names t1");
+        assert_eq!(k.tenant_of(&plain, 1).as_deref(), Some("t0"), "the control");
         std::fs::remove_dir_all(root).unwrap();
     }
     /// A tenant's own tag proves its own name only: renamed in the cookie, it would open another tenant's process (S1 by another
@@ -700,10 +778,188 @@ mod tests {
     fn a_tag_counts_only_for_its_own_name() {
         let root = tenants("tag-name", 2);
         let t = Tenants::new(root.clone(), [7; 32]);
-        let ask = |c: String| t.tenant(&first(format!("GET / HTTP/1.1\r\nCookie: snowglob_session={c}\r\n\r\n").as_bytes()).unwrap().0);
+        let ask = |c: String| t.tenant(&first(format!("GET / HTTP/1.1\r\nCookie: snowglob_session={c}\r\n\r\n").as_bytes()).unwrap().0, 1);
         let own = tag(&[7; 32], "t0");
         assert_eq!(ask(format!("t0~00~{own}")), Some(("t0".into(), false)), "the control: its own name with its tag");
         assert_eq!(ask(format!("t1~00~{own}")), None, "t0's tag opened t1");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    /// Give `tenant` (made if it isn't there) a key file with one key, `secret`: a new file, not the old one changed, as the front knows a
+    /// file by its mark.
+    fn one_key(root: &Path, tenant: &str, secret: &str) {
+        let d = tenant_dir(root, tenant);
+        std::fs::create_dir_all(keys_of(&d, tenant).parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        claim_keys(&d, tenant).unwrap();
+        let (f, tmp) = (keys_of(&d, tenant), keys_of(&d, tenant).with_extension("tmp"));
+        std::fs::write(&tmp, format!("{{\"keys\":[{}]}}", record(&hex(&sha256(secret.as_bytes())), tenant))).unwrap();
+        std::fs::rename(tmp, f).unwrap();
+    }
+    /// A key of a tenant named `admin` looks like an admin token of `local` (`sg_admin_...`), so it doesn't say for sure whose it is. One
+    /// look at each of the two files finds it, and no limit of its client's address keeps that look from it.
+    #[test]
+    fn a_key_of_the_tenant_admin_is_found_however_busy_its_address() {
+        let root = tenants("admin-name", 2);
+        one_key(&root, "local", &format!("sg_{:048x}", 1000));
+        one_key(&root, "admin", &format!("sg_admin_{:048x}", 1));
+        let k = Keys::new(root.clone());
+        k.sweep(None);
+        // Its address has no turn left, as after many keys that nobody has, or behind the same address as those who sent them.
+        while lock(&k.turns).take(A, Instant::now()) {}
+        // A new key in a file that the front hasn't seen since its sweep.
+        let new = format!("sg_admin_{:048x}", 2);
+        one_key(&root, "admin", &new);
+        assert_eq!(k.tenant_of(&new, A).as_deref(), Some("admin"), "a new key of the tenant admin was refused for its address");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    const A: u64 = 0x0a00_0001;
+    const B: u64 = 0x0a00_0002;
+    /// A key that names no tenant and that nobody has makes the front read the files of all tenants, as often as `Keys::sweep` may. One
+    /// address that asks for such keys as fast as it can starts few of those sweeps, and no other address starts fewer for it: a key
+    /// that is new in a file is found for B while A has used up its own turns. A key that is known is found for A, too.
+    #[test]
+    fn one_address_asking_for_keys_nobody_has_holds_up_no_other() {
+        let root = tenants("turns", 50);
+        let k = Keys::new(root.clone());
+        let t = Instant::now();
+        let mut i = 0;
+        // Long enough for a sweep every 100 ms.
+        while t.elapsed() < Duration::from_millis(1200) {
+            i += 1;
+            assert_eq!(k.tenant_of(&format!("sg_{:048x}", u64::MAX - i), A), None);
+        }
+        let (swept, spent) = (k.swept.load(Relaxed), t.elapsed().as_secs_f64());
+        let most = TURNS + TURNS_RATE * spent;
+        println!("{i} keys of one address in {spent:.3} s had all files read {swept} times, at most {most:.1} allowed");
+        assert!(swept as f64 <= most, "one address had all files read {swept} times for {i} keys in {spent:.3} s");
+        // A new key, in a file that the front hasn't seen, and a sweep that may be done.
+        one_key(&root, "t3", &format!("sg_{:048x}", 5003));
+        std::thread::sleep(Duration::from_millis(150));
+        let new = format!("sg_{:048x}", 5003);
+        assert_eq!(k.tenant_of(&new, A), None, "A, whose turns are used up, had all files read");
+        assert_eq!(k.tenant_of(&new, B).as_deref(), Some("t3"), "B found no new key beside A");
+        assert_eq!(k.tenant_of(&new, A).as_deref(), Some("t3"), "a key that is known needs no turn");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    /// The control of the test above: with sweeps not counted for the address that starts them (PK_ANYTURN=1), as before, it notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn lookups_not_counted_for_their_address_are_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_ANYTURN", "1");
+            }
+            let out = c.args(["--exact", "front::tests::one_address_asking_for_keys_nobody_has_holds_up_no_other"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("had all files read"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
+    }
+    fn sign_in(key: &str, head: &str) -> Request {
+        let b = format!("{{\"token\":\"{key}\"}}");
+        first(format!("POST /api/console/login HTTP/1.1\r\nHost: x\r\n{head}Content-Length: {}\r\n\r\n{b}", b.len()).as_bytes()).unwrap().0
+    }
+    /// Behind a proxy that the operator named, everybody comes from its address: each client has turns of its own by what the proxy
+    /// says. A client that is no such proxy says what it likes in the same header, and it doesn't count.
+    #[test]
+    fn behind_a_proxy_each_client_has_its_own_turns() {
+        let root = tenants("proxy-turns", 2);
+        let proxy: IpAddr = "127.0.0.1".parse().unwrap();
+        let p = snowglob_dome::foreign::number(proxy);
+        let (trusting, not) = (Tenants::new(root.clone(), [7; 32]).trusting(vec![proxy]), Tenants::new(root.clone(), [7; 32]));
+        // The proxy's own turns for the one, the first client's for the other: used up.
+        for (t, a) in [(&trusting, snowglob_dome::foreign::number("10.0.0.1".parse().unwrap())), (&not, p)] {
+            while lock(&t.keys.turns).take(a, Instant::now()) {}
+        }
+        // A key that only a sweep finds; the first of each is due.
+        let new = format!("sg_{:048x}", 5001);
+        one_key(&root, "t1", &new);
+        let second = "X-Forwarded-For: 10.0.0.2\r\n";
+        assert_eq!(not.tenant(&sign_in(&new, second), p), None, "an address in the header of somebody who is no proxy counted");
+        assert_eq!(trusting.tenant(&sign_in(&new, "X-Forwarded-For: 10.0.0.1\r\n"), p), None, "the first client had more turns");
+        assert_eq!(trusting.tenant(&sign_in(&new, second), p), Some(("t1".into(), true)), "the second client had the first one's turns");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    /// The places for addresses are bounded: whoever comes when all are taken shares one allowance with the others who do, and an
+    /// address whose turns are all back is forgotten, as if it had never asked.
+    #[test]
+    fn the_turns_of_many_addresses_take_bounded_memory() {
+        let t0 = Instant::now();
+        let mut t = Turns::new(t0);
+        for a in 0..ADDRESSES as u64 {
+            assert!(t.take(a, t0));
+        }
+        assert_eq!(t.of.len(), ADDRESSES);
+        // All places are taken and none is free yet: the others share one.
+        let shared = (0..).take_while(|a| t.take(ADDRESSES as u64 + a, t0)).count();
+        assert_eq!((shared, t.of.len()), (TURNS as usize, ADDRESSES));
+        // Those that had a place still have their own turns.
+        assert!(t.take(0, t0));
+        // Once the turns are back, the places are free again.
+        let later = t0 + Duration::from_secs_f64(TURNS / TURNS_RATE + 1.0);
+        assert!(t.take(u64::MAX, later));
+        assert_eq!(t.of.len(), 1);
+    }
+    /// How long a good key's sign-in takes at the front, alone and beside one address that asks for keys nobody has, 160,000 a second
+    /// from 8 threads; and what one of those costs, in time and in looks at key files. Printed for the pull request (the control
+    /// PK_ANYTURN=1 gives the numbers without turns); the bound only catches a great loss.
+    #[test]
+    fn a_good_sign_in_beside_one_busy_address() {
+        let root = tenants("busy-address", 500);
+        let t = std::sync::Arc::new(Tenants::new(root.clone(), [7; 32]));
+        t.sweep();
+        let good = sign_in(&key_of(17), "");
+        let ask = |n: usize| {
+            let mut v: Vec<Duration> = (0..n)
+                .map(|_| {
+                    let s = Instant::now();
+                    assert_eq!(t.tenant(&good, B), Some(("t17".into(), true)));
+                    let d = s.elapsed();
+                    std::thread::sleep(Duration::from_millis(1));
+                    d
+                })
+                .collect();
+            v.sort();
+            (v[n / 2], v[n * 99 / 100])
+        };
+        let quiet = ask(500);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let looked = t.keys.looked.load(Relaxed);
+        let busy: Vec<_> = (0..8u64)
+            .map(|j| {
+                let (t, stop) = (t.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let (mut i, mut spent) = (0u64, Duration::ZERO);
+                    while !stop.load(Relaxed) {
+                        for _ in 0..20 {
+                            i += 1;
+                            let r = sign_in(&format!("sg_{:048x}", 1 << 63 | j << 40 | i), "");
+                            let s = Instant::now();
+                            assert_eq!(t.tenant(&r, A), None);
+                            spent += s.elapsed();
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    (i, spent)
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(200));
+        let beside = ask(500);
+        stop.store(true, Relaxed);
+        let (asked, spent) = busy.into_iter().map(|h| h.join().unwrap()).fold((0, Duration::ZERO), |a, b| (a.0 + b.0, a.1 + b.1));
+        let looked = t.keys.looked.load(Relaxed) - looked;
+        println!(
+            "a good sign-in p50 {:?} p99 {:?} alone, p50 {:?} p99 {:?} beside {asked} keys of one address, which took {:?} each and had {looked} files looked at",
+            quiet.0,
+            quiet.1,
+            beside.0,
+            beside.1,
+            spent / asked.max(1) as u32
+        );
+        assert!(beside.0 < quiet.0 * 20 + Duration::from_millis(5), "alone {quiet:?}, beside one busy address {beside:?}");
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1041,6 +1297,55 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A connection to `to` from the address `from` of this host.
+    fn connect_from(from: std::net::Ipv4Addr, to: std::net::SocketAddr) -> TcpStream {
+        use std::os::fd::FromRawFd;
+        let std::net::SocketAddr::V4(to) = to else { panic!("{to}") };
+        let addr = |a: std::net::Ipv4Addr, port: u16| libc::sockaddr_in {
+            sin_family: libc::AF_INET as libc::sa_family_t,
+            sin_port: port.to_be(),
+            sin_addr: libc::in_addr { s_addr: u32::from(a).to_be() },
+            sin_zero: [0; 8],
+        };
+        let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        // SAFETY: a new socket of ours, and addresses on the stack of the size given.
+        unsafe {
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+            assert!(fd >= 0);
+            let s = TcpStream::from_raw_fd(fd);
+            assert_eq!(libc::bind(fd, (&addr(from, 0) as *const libc::sockaddr_in).cast(), len), 0);
+            assert_eq!(libc::connect(fd, (&addr(*to.ip(), to.port()) as *const libc::sockaddr_in).cast(), len), 0);
+            s
+        }
+    }
+    /// The front counts sweeps for the address that the connection comes from: one whose turns are used up starts none, and another
+    /// address still has its own.
+    #[test]
+    fn the_front_counts_sweeps_by_the_address_of_the_connection() {
+        let root = tenants("route-turns", 2);
+        let t = std::sync::Arc::new(Tenants::new(root.clone(), [7; 32]));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ask = |from: &str, i: u64| {
+            let mut c = connect_from(from.parse().unwrap(), l.local_addr().unwrap());
+            let (s, _) = l.accept().unwrap();
+            let body = format!("{{\"token\":\"sg_{:048x}\"}}", u64::MAX - i);
+            write!(c, "POST /api/console/login HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let routed = Mutex::new(vec![]);
+            t.route(s, |tenant, _, start| {
+                lock(&routed).push((tenant.to_string(), start));
+                Ok(true)
+            });
+            assert_eq!(*lock(&routed), [("local".to_string(), true)]);
+        };
+        let two = snowglob_dome::foreign::number("127.0.0.2".parse().unwrap());
+        while lock(&t.keys.turns).take(two, Instant::now()) {}
+        // The first sweep is due.
+        ask("127.0.0.2", 1);
+        assert_eq!(t.keys.swept.load(Relaxed), 0, "an address without turns had all files read");
+        ask("127.0.0.3", 2);
+        assert_eq!(t.keys.swept.load(Relaxed), 1, "another address had no turn beside it");
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn a_tenant_that_cannot_start_gets_a_json_503() {
         for kind in [io::ErrorKind::OutOfMemory, io::ErrorKind::Other] {

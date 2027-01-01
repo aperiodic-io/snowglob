@@ -463,6 +463,11 @@ pub(crate) fn confine_front(root: &Path, lax: bool) -> io::Result<()> {
 fn memory_arg(args: &[String], name: &str) -> Option<u64> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)?.parse().ok())
 }
+/// The proxies of `--proxy` among the arguments for workers, as main.rs reads them for each worker: it has refused a list that isn't one.
+fn proxies(args: &[String]) -> Vec<std::net::IpAddr> {
+    let list = args.iter().position(|a| a == "--proxy").and_then(|i| args.get(i + 1));
+    list.map_or(vec![], |l| l.split(',').filter_map(|a| a.trim().parse().ok()).collect())
+}
 /// Accept connections and distribute them until a termination signal. `args` go to every worker.
 /// `network` is where the rules for the outside are. `sandbox` says whether to go on without Landlock; `None` turns the whole sandbox off.
 pub fn run(
@@ -529,7 +534,8 @@ pub fn run(
     snowglob_glint::hook();
     let watched = ours.try_clone()?;
     // Whoever comes first shouldn't wait for this, nor be told that a good key is none because somebody else is at it.
-    let tenants = Tenants::new(root, seal);
+    // Behind the proxies of `--proxy` the client is who they say.
+    let tenants = Tenants::new(root, seal).trusting(proxies(&args));
     tenants.sweep();
     let f = Arc::new(Front { tenants, workers: Mutex::default(), starter: Mutex::new(ours), room, cap });
     let h = f.clone();
@@ -577,6 +583,14 @@ pub fn run(
 mod tests {
     use super::*;
     use std::io::Read;
+    /// The front takes the word of the same proxies on the client's address as each worker does.
+    #[test]
+    fn the_front_trusts_the_proxies_of_the_workers() {
+        let args = |a: &[&str]| a.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(proxies(&args(&["--rps", "5"])), Vec::<std::net::IpAddr>::new());
+        let p = proxies(&args(&["--console", "--proxy", "10.0.0.1, ::1", "--public-url", "https://x"]));
+        assert_eq!(p, ["10.0.0.1".parse::<std::net::IpAddr>().unwrap(), "::1".parse().unwrap()]);
+    }
     /// Who sends more than agreed may be taken over, and each one kept is one less for everybody.
     #[test]
     fn of_several_descriptors_none_is_kept() {
