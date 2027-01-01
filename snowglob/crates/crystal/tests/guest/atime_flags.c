@@ -86,6 +86,22 @@ static void to_sock(const char *p, size_t len) {
     close(sv[1]);
     close(in);
 }
+// A memfd is on no mount the guest sees; Linux's internal one has no relatime, so atime is strict there.
+static void memfd_case(const char *what, int how) {
+    int f = memfd_create("a", 0);
+    assert(f >= 0 && write(f, "hello", 5) == 5);
+    struct timespec ts[2] = {{time(0) + 3600, 0}, {200, 0}};
+    assert(!futimens(f, ts));
+    if (how == 0) assert(pread(f, b, 5, 0) == 5);
+    if (how == 1) {
+        void *m = mmap(0, 4096, PROT_READ, MAP_SHARED, f, 0);
+        assert(m != MAP_FAILED && !munmap(m, 4096));
+    }
+    struct stat s;
+    assert(!fstat(f, &s));
+    printf("memfd, atime ahead: %s: moved %d\n", what, s.st_atim.tv_sec != ts[0].tv_sec);
+    close(f);
+}
 static void sendfile_at(const char *p, int flags, off_t at, size_t len, ssize_t want) {
     int in = open(p, O_RDONLY | flags);
     assert(in >= 0);
@@ -191,6 +207,8 @@ int main(void) {
     ahead(); sendfile_rd("t/a", 0); say("relatime, atime ahead: sendfile", "t/a");
     ahead(); splice_rd("t/a", 0); say("relatime, atime ahead: splice", "t/a");
     ahead(); cfr_rd("t/a", 0); say("relatime, atime ahead: copy_file_range", "t/a");
+    memfd_case("read", 0);
+    memfd_case("mmap", 1);
     assert(!mkdir("ro", 0755) && !mount("t", "ro", 0, MS_BIND, 0));
     assert(!mount(0, "ro", 0, MS_BIND | MS_REMOUNT | MS_RDONLY, 0));
     old(); rd("ro/a", 0, 0); say("read-only mount", "t/a");
@@ -206,6 +224,14 @@ int main(void) {
     old(); splice_rd("ro/a", 0); say("splice noatime mount", "t/a");
     old(); cfr_rd("ro/a", 0); say("copy_file_range noatime mount", "t/a");
     old(); mmap_shared("ro/a", O_RDONLY, PROT_READ, 0); say("mmap MAP_SHARED noatime mount", "t/a");
+    assert(!mount(0, "ro", 0, MS_BIND | MS_REMOUNT | MS_STRICTATIME, 0));
+    ahead(); rd("ro/a", 0, 0); say("strictatime mount, atime ahead: read", "t/a");
+    ahead(); mmap_rd("ro/a", 0); say("strictatime mount, atime ahead: mmap", "t/a");
+    ahead(); mmap_shared("ro/a", O_RDONLY, PROT_READ, 0); say("strictatime mount, atime ahead: mmap MAP_SHARED", "t/a");
+    ahead(); sendfile_rd("ro/a", 0); say("strictatime mount, atime ahead: sendfile", "t/a");
+    ahead(); splice_rd("ro/a", 0); say("strictatime mount, atime ahead: splice", "t/a");
+    ahead(); cfr_rd("ro/a", 0); say("strictatime mount, atime ahead: copy_file_range", "t/a");
+    ahead(); rd("t/a", 0, 0); say("relatime beside it, atime ahead: read", "t/a");
     assert(!umount("ro") && !umount("t"));
     assert(!rmdir("ro") && !rmdir("t") && !chdir("/") && !rmdir(d));
     return 0;

@@ -411,7 +411,7 @@ impl K<'_> {
     /// directory under `nodiratime`, always under `strictatime`, and under `relatime` (the default)
     /// only when atime is behind mtime or ctime or a day old. ctime does not move, as on Linux.
     pub(crate) fn update_atime(&mut self, ino: Ino, m: u32) {
-        use crate::mount::{MS_NOATIME, MS_NODIRATIME, MS_RDONLY, MS_RELATIME, MS_STRICTATIME};
+        use crate::mount::{MS_NOATIME, MS_NODIRATIME, MS_RDONLY, MS_RELATIME};
         let flags = self.m.mnt_flags(m);
         if flags & (MS_NOATIME | MS_RDONLY) != 0 {
             return;
@@ -421,12 +421,10 @@ impl K<'_> {
             return;
         }
         let now = self.wall() as i64;
-        if flags & MS_STRICTATIME == 0 {
-            // Relatime (also when no atime flag is set at all): only what is behind or a day old.
-            let relatime = flags & MS_RELATIME != 0 || flags & (MS_NOATIME | MS_STRICTATIME) == 0;
-            if relatime && s.atime > s.mtime && s.atime > s.ctime && now.saturating_sub(s.atime) < 24 * 60 * 60 * 1_000_000_000 {
-                return;
-            }
+        // Relatime: only what is behind or a day old. A mount keeps MS_RELATIME unless it was made `noatime` or
+        // `strictatime` (mount.rs), as Linux's MNT_RELATIME; without it, and without MS_NOATIME, atime is strict.
+        if flags & MS_RELATIME != 0 && s.atime > s.mtime && s.atime > s.ctime && now.saturating_sub(s.atime) < 24 * 60 * 60 * 1_000_000_000 {
+            return;
         }
         if s.atime != now {
             let _ = self.fsw().touch_atime(ino);
