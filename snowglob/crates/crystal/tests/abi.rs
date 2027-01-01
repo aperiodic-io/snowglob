@@ -298,6 +298,12 @@ fn the_addresses_of_lo_are_as_in_linux() {
 fn a_filter_for_all_threads_gives_them_no_new_privs() {
     against_linux("tsync_nnp")
 }
+/// A terminal that is another session's is taken away only with the right to, and a descriptor open only for writing can't make
+/// one the caller's without it.
+#[test]
+fn a_terminal_of_another_session_is_taken_only_with_the_right() {
+    against_linux("ctty_taken")
+}
 /// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
 /// a group there comes from the first address that isn't loopback's.
 #[test]
