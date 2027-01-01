@@ -44,34 +44,56 @@ fn errno() -> i32 {
 /// Runs `f` in a child and returns its answer, or the signal that ended it as a negative number. `NO_CHILD`: there was none.
 /// No other thread may run, since the child gets a copy of locks that others hold.
 const NO_CHILD: i32 = 5000;
-fn ask(f: impl FnOnce() -> i32) -> i32 {
+fn ask_inner(f: impl FnOnce() -> Result<i32, i32>) -> Result<i32, i32> {
     // SAFETY: a copy of a process with one thread may do what the original may. 20 s are plenty even on an emulated host.
     unsafe {
         let mut p = [0; 2];
         if pipe2(p.as_mut_ptr(), O_CLOEXEC) != 0 {
-            return NO_CHILD;
+            return Err(NO_CHILD);
         }
         let pid = fork();
         if pid == 0 {
             alarm(20);
             // A panic, too, must end here and not in a copy of our caller.
-            let v = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(-SIGABRT);
-            write(p[1], (&v as *const i32).cast(), 4);
+            let v = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(Err(-SIGABRT));
+            let (value, error) = match v {
+                Ok(v) => (v, 0),
+                Err(e) => (0, e),
+            };
+            let answer = [value, error];
+            write(p[1], answer.as_ptr().cast(), 8);
             _exit(0);
         }
         close(p[1]);
-        let (mut v, mut st) = (0i32, 0);
-        let n = if pid > 0 { read(p[0], (&mut v as *mut i32).cast(), 4) } else { -1 };
+        let (mut answer, mut st) = ([0i32; 2], 0);
+        let n = if pid > 0 { read(p[0], answer.as_mut_ptr().cast(), 8) } else { -1 };
         close(p[0]);
         if pid < 0 {
-            return NO_CHILD;
+            return Err(NO_CHILD);
         }
         waitpid(pid, &mut st, 0);
-        if n == 4 {
-            v
-        } else {
-            -WTERMSIG(st).max(1)
+        if n != 8 {
+            return Err(-WTERMSIG(st).max(1));
         }
+        if answer[1] != 0 {
+            Err(answer[1])
+        } else {
+            Ok(answer[0])
+        }
+    }
+}
+fn ask(f: impl FnOnce() -> i32) -> i32 {
+    match ask_inner(|| Ok(f())) {
+        Ok(v) => v,
+        Err(e) => e,
+    }
+}
+fn ask_io(f: impl FnOnce() -> io::Result<i32>) -> io::Result<i32> {
+    match ask_inner(|| f().map_err(|e| e.raw_os_error().unwrap_or(1))) {
+        Ok(v) => Ok(v),
+        Err(NO_CHILD) => Err(io::Error::other(NONE_LEFT)),
+        Err(e) if e < 0 => Err(io::Error::other(format!("trying it ended with signal {}", -e))),
+        Err(e) => Err(io::Error::from_raw_os_error(e)),
     }
 }
 const NONE_LEFT: &str =
@@ -93,9 +115,13 @@ pub const NO_SCOPE: &str =
     "one wall of two: the filter of system calls keeps a server that a guest has taken over from ending others of its \
      user, the servers of other tenants too. The second wall, Landlock's scope for signals, needs Linux 6.12";
 /// Whether `only_our_own` keeps a signal from our caller, who is older than the child that tries. Only before other threads run.
-pub fn signals_stay_at_home() -> bool {
+pub fn signals_stay_at_home() -> io::Result<bool> {
     // SAFETY: plain calls; signal 0 only asks.
-    ask(|| (crate::sandbox::only_our_own() && unsafe { kill(getppid(), 0) } != 0) as i32) == 1
+    ask_io(|| {
+        let own = crate::sandbox::only_our_own()?;
+        Ok((own && unsafe { kill(getppid(), 0) } != 0) as i32)
+    })
+    .map(|v| v == 1)
 }
 const LANDLOCK: &str = "files of this user stay out of reach of a server that a guest has taken over (Landlock)";
 const CALLS: &str = "our own process gives up most system calls before a guest runs (seccomp)";
@@ -114,12 +140,20 @@ fn walls() -> Vec<Finding> {
         e => finding(Is::Impossible, CALLS, because(e)),
     });
     let r = ask(|| {
-        if snowglob_net::walls::version() == 0 {
-            // SAFETY: as in `walls::version`.
-            unsafe { syscall(444, std::ptr::null::<u8>(), 0usize, 1u32) };
-            return errno();
+        match snowglob_net::walls::version() {
+            Ok(0) => {
+                // SAFETY: as in `walls::version`.
+                unsafe { syscall(444, std::ptr::null::<u8>(), 0usize, 1u32) };
+                return errno();
+            }
+            Ok(_) => {}
+            Err(e) => return e.raw_os_error().unwrap_or(1),
         }
-        let on = crate::sandbox::process(crate::sandbox::Role::Starter, &[], &[]).unwrap_or(false);
+        // Rules that the kernel refused are not rules that don't hold: the start stops there, with or without the flag.
+        let on = match crate::sandbox::process(crate::sandbox::Role::Starter, &[], &[]) {
+            Ok(on) => on,
+            Err(e) => return e.raw_os_error().unwrap_or(EIO),
+        };
         // SAFETY: a constant path.
         if on && unsafe { open(c"/".as_ptr(), O_RDONLY | O_DIRECTORY) } < 0 {
             0
@@ -128,8 +162,16 @@ fn walls() -> Vec<Finding> {
         }
     });
     v.push(landlock_finding(r));
-    if r == 0 && !signals_stay_at_home() {
-        v.push(finding(Is::Limited, "other processes of this user are out of reach of signals", NO_SCOPE));
+    if r == 0 {
+        match signals_stay_at_home() {
+            Ok(true) => {}
+            Ok(false) => v.push(finding(Is::Limited, "other processes of this user are out of reach of signals", NO_SCOPE)),
+            Err(e) => v.push(finding(
+                Is::Impossible,
+                "other processes of this user are out of reach of signals",
+                because(e.raw_os_error().unwrap_or(1)),
+            )),
+        }
     }
     // SAFETY: a plain call.
     if unsafe { geteuid() } == 0 {
@@ -144,8 +186,8 @@ fn walls() -> Vec<Finding> {
 }
 /// What `snowglob check` and a starting server say about the Landlock wall, from the answer trying it gave. Kept apart from
 /// the trying so the words can be read in a test. A container that refuses the Landlock calls outright (EPERM) is told to
-/// let those three calls through, not to take the wall down: `--allow-no-landlock` runs every guest unwalled, the opposite
-/// of what an operator who ran into a seccomp profile is after, so it is left out of that one case.
+/// let those three calls through. `--allow-no-landlock` accepts only a kernel without Landlock (`ENOSYS`, `EOPNOTSUPP`): where
+/// the calls are refused, or the rules are, a server does not start with it either, so the check says impossible.
 fn landlock_finding(r: i32) -> Finding {
     let allow = "Pass --allow-no-landlock to run without this wall";
     match r {
@@ -157,14 +199,20 @@ fn landlock_finding(r: i32) -> Finding {
         ),
         -1 => finding(Is::Open, LANDLOCK, format!("the rules were accepted but do not hold. {allow}")),
         EPERM | EACCES => finding(
-            Is::Open,
+            Is::Impossible,
             LANDLOCK,
             "a container's seccomp profile is refusing the Landlock calls (landlock_create_ruleset, landlock_add_rule, \
              landlock_restrict_self: syscalls 444, 445, 446 on amd64). Let those three through: with Docker, run under \
              --security-opt seccomp=profile.json that names them; under Kubernetes, a securityContext.seccompProfile that \
              allows them. --allow-no-landlock is not the fix here: it would run every guest without this wall.",
         ),
-        e => finding(Is::Open, LANDLOCK, format!("{}; it needs Linux 5.13. {allow}", because(e))),
+        ENOSYS | NO_CHILD => finding(Is::Open, LANDLOCK, format!("{}; it needs Linux 5.13. {allow}", because(r))),
+        // `--allow-no-landlock` accepts a kernel without Landlock, never rules that one with it refuses.
+        e => finding(
+            Is::Impossible,
+            LANDLOCK,
+            format!("the kernel has it, but refused the rules: {}. --allow-no-landlock does not cover that", because(e)),
+        ),
     }
 }
 
@@ -348,7 +396,7 @@ mod engine {
             // SAFETY: a plain call.
             unsafe { signal(SIGPIPE, SIG_IGN) };
             // In the order of the server, which has to end these processes when it has locked itself in.
-            crate::vm::prepare();
+            crate::vm::prepare().unwrap();
             let (n, asks) = (snowglob_flurry::host::fp_size() as i32, snowglob_flurry::host::asks() as i32);
             if crate::sandbox::process(crate::sandbox::Role::Server, &[], &[]).is_ok() && !snowglob_flurry::host::ends_ours() {
                 return 1 << 22;
@@ -500,7 +548,7 @@ mod tests {
     fn a_forbidden_landlock_is_told_to_allow_the_calls_not_to_drop_the_wall() {
         let recommends = |w: &str| w.contains("Pass --allow-no-landlock");
         let f = landlock_finding(EPERM);
-        assert_eq!(f.is, Is::Open);
+        assert_eq!(f.is, Is::Impossible);
         assert!(f.why.contains("landlock_create_ruleset"), "names no forbidden call: {}", f.why);
         assert!(f.why.contains("seccomp"), "does not point at the seccomp profile: {}", f.why);
         assert!(f.why.contains("Docker") && f.why.contains("Kubernetes"), "no container guidance: {}", f.why);
@@ -511,5 +559,15 @@ mod tests {
         assert!(recommends(&landlock_finding(EOPNOTSUPP).why), "switched-off case lost the override");
         assert!(recommends(&landlock_finding(ENOSYS).why), "old-kernel case lost the override");
         assert!(landlock_finding(0).why.is_empty(), "the working wall should say nothing");
+    }
+    // `--allow-no-landlock` accepts a kernel without Landlock, not rules that one with it refuses: a server refuses to start
+    // then, with the flag too, so the check may neither call that a missing wall nor offer the flag for it.
+    #[test]
+    fn refused_rules_are_not_a_missing_wall() {
+        for e in [EINVAL, ENOMEM, E2BIG, EPERM, EACCES] {
+            let f = landlock_finding(e);
+            assert_eq!(f.is, Is::Impossible, "{e}: {}", f.why);
+            assert!(!f.why.contains("Pass --allow-no-landlock"), "{e} offers the flag: {}", f.why);
+        }
     }
 }

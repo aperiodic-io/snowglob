@@ -31,10 +31,13 @@ let ACCESS = 3
 let WRITING = 1
 let BOTH = 2
 let CLONE_THREAD = 0x10000
+let AF_UNIX = 1
 let AF_INET = 2
 let AF_INET6 = 10
 let AF_NETLINK = 16
 let NETLINK_ROUTE = 0
+let IPPROTO_TCP = 6
+let IPPROTO_UDP = 17
 let KIND = 0xf
 let SOCK_STREAM = 1
 let SOCK_DGRAM = 2
@@ -124,9 +127,13 @@ allow: bind listen connect getsockname getpeername
 refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
 refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
 allow: getsockopt setsockopt
-allow: socket if (low(a0) == AF_INET or low(a0) == AF_INET6) and (low(a1) & KIND == SOCK_STREAM or low(a1) & KIND == SOCK_DGRAM)
+allow: socket if (low(a0) == AF_INET or low(a0) == AF_INET6) and ((low(a1) & KIND == SOCK_STREAM and (low(a2) == 0 or low(a2) == IPPROTO_TCP)) or (low(a1) & KIND == SOCK_DGRAM and (low(a2) == 0 or low(a2) == IPPROTO_UDP)))
+refuse EPROTONOSUPPORT: socket if (low(a0) == AF_INET or low(a0) == AF_INET6) and (low(a1) & KIND == SOCK_STREAM or low(a1) & KIND == SOCK_DGRAM)
 refuse EAFNOSUPPORT: socket
-allow: socketpair if low(a1) & KIND == SOCK_STREAM
+allow: socketpair if low(a0) == AF_UNIX and low(a1) & KIND == SOCK_STREAM and low(a2) == 0
+refuse EPROTONOSUPPORT: socketpair if low(a0) == AF_UNIX and low(a1) & KIND == SOCK_STREAM
+kill: socketpair if low(a0) == AF_UNIX
+refuse EAFNOSUPPORT: socketpair
 # Files; which ones is up to Landlock. Before Linux 6.2 that does not see that a file is emptied, unless it is opened to be written.
 allow: openat if low(a2) & O_TRUNC == 0 or low(a2) & ACCESS == WRITING or low(a2) & ACCESS == BOTH
 refuse EACCES: openat
@@ -238,7 +245,10 @@ refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
 refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
 allow: getsockopt setsockopt
 refuse EAFNOSUPPORT: socket
-allow: socketpair if low(a1) & KIND == SOCK_STREAM
+allow: socketpair if low(a0) == AF_UNIX and low(a1) & KIND == SOCK_STREAM and low(a2) == 0
+refuse EPROTONOSUPPORT: socketpair if low(a0) == AF_UNIX and low(a1) & KIND == SOCK_STREAM
+kill: socketpair if low(a0) == AF_UNIX
+refuse EAFNOSUPPORT: socketpair
 allow: openat if low(a2) & O_TRUNC == 0 or low(a2) & ACCESS == WRITING or low(a2) & ACCESS == BOTH
 refuse EACCES: openat
 allow: open if low(a1) & O_TRUNC == 0 or low(a1) & ACCESS == WRITING or low(a1) & ACCESS == BOTH
@@ -316,9 +326,15 @@ allow: connect bind getsockname getpeername
 refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
 refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
 allow: getsockopt setsockopt
-allow: socketpair if low(a1) & KIND == SOCK_STREAM
+allow: socketpair if low(a0) == AF_UNIX and low(a1) & KIND == SOCK_STREAM and low(a2) == 0
+refuse EPROTONOSUPPORT: socketpair if low(a0) == AF_UNIX and low(a1) & KIND == SOCK_STREAM
+kill: socketpair if low(a0) == AF_UNIX
+refuse EAFNOSUPPORT: socketpair
 # Netlink is for its own addresses and routes, which the C library asks for.
-allow: socket if low(a0) == AF_INET or low(a0) == AF_INET6 or low(a0) == AF_NETLINK and low(a2) == NETLINK_ROUTE
+allow: socket if (low(a0) == AF_INET or low(a0) == AF_INET6) and ((low(a1) & KIND == SOCK_STREAM and (low(a2) == 0 or low(a2) == IPPROTO_TCP)) or (low(a1) & KIND == SOCK_DGRAM and (low(a2) == 0 or low(a2) == IPPROTO_UDP)))
+allow: socket if low(a0) == AF_NETLINK and low(a2) == NETLINK_ROUTE
+refuse EPROTONOSUPPORT: socket if (low(a0) == AF_INET or low(a0) == AF_INET6) and (low(a1) & KIND == SOCK_STREAM or low(a1) & KIND == SOCK_DGRAM)
+refuse EPERM: socket if low(a0) == AF_INET or low(a0) == AF_INET6
 refuse EAFNOSUPPORT: socket
 allow: openat open stat lstat fstat newfstatat statx access faccessat faccessat2 readlink readlinkat getdents64
 # How much room its disk has, asked of the log that is open already.

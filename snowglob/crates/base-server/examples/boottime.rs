@@ -11,7 +11,7 @@ use snowglob_base_server::vm::{Input, Real, Slot};
 fn main() {
     let dir = std::env::args().nth(1).unwrap();
     let l = Limits { rps: 1e9, burst: 1e9, in_flight: 100, max_keys: 1 };
-    snowglob_base_server::vm::prepare();
+    snowglob_base_server::vm::prepare().unwrap();
     let make = Box::new(Slot::plain);
     let c = snowglob_crystal::Config { hostname: "x".into(), mem_limit_frames: 1, max_procs: 1, seed: [0; 32], wall_ns: 0 };
     let kind = Box::new(Real(snowglob_crystal::Machine::new(snowglob_fs::Fs::new(), c)));

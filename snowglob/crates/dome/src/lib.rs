@@ -17,3 +17,19 @@ mod testwait;
 pub mod walls;
 #[cfg(feature = "native")]
 pub mod zygote;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn release_overflow_checks_are_enabled() {
+        if cfg!(debug_assertions) {
+            return;
+        }
+        let result = std::panic::catch_unwind(|| {
+            let mut n = std::hint::black_box(u8::MAX);
+            n += 1;
+            n
+        });
+        assert!(result.is_err(), "release arithmetic wrapped instead of stopping");
+    }
+}
