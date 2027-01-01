@@ -891,6 +891,38 @@ mod tests {
             let _ = fs::remove_dir_all(d);
         }
     }
+    /// A rename of a name whose create is under way at the cut, then a flush: the rename proves that the open came before it, so the
+    /// flush covers both. t holds `old`; the create of s is noted and does not end before the cut; s is renamed onto
+    /// t; the directory is flushed. On Linux (ext4) t is the new empty file after everything unflushed is lost; `old` can't come back.
+    #[test]
+    fn a_rename_of_a_name_still_opening_at_the_cut_is_covered_with_it() {
+        let dir = std::env::temp_dir().join(format!("snowglob-model-cutren-{}", std::process::id()));
+        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
+        for d in [&dir, &base] {
+            let _ = fs::remove_dir_all(d);
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("t"), b"old").unwrap();
+        }
+        let disk = Disk::new(Path::new("unused"), &dir, &base);
+        let (s, t, d) =
+            (dir.join("s").to_str().unwrap().to_string(), dir.join("t").to_str().unwrap().to_string(), dir.to_str().unwrap().to_string());
+        let mut b = vec![];
+        // Its end note comes after the cut.
+        note(&mut b, 4, 9, 0, s.len() as u64, s.as_bytes());
+        let r = note(&mut b, 5, 0, s.len() as u64, t.len() as u64, [s.as_str(), t.as_str()].concat().as_bytes());
+        done(&mut b, r);
+        let f = note(&mut b, 3, 0, 0, d.len() as u64, d.as_bytes());
+        done(&mut b, f);
+        disk.f.write_all_at(&b, PG).unwrap();
+        disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
+        disk.model().unwrap().after(Lost::All, &after);
+        assert_eq!(fs::read(after.join("t")).ok(), Some(vec![]), "the file that the rename replaced came back");
+        assert!(!after.join("s").exists(), "the model kept the old name s");
+        drop(disk);
+        for d in [&dir, &base, &after] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
     #[test]
     fn a_rename_onto_a_name_still_opening_keeps_the_renamed_file() {
         let dir = std::env::temp_dir().join(format!("snowglob-model-dest-{}", std::process::id()));
