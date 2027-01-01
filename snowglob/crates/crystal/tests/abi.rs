@@ -737,7 +737,9 @@ fn statx_gives_the_mount_id() {
 fn fallocate_reserves_blocks() {
     against_linux("fallocate_blocks")
 }
-/// atime stays with `O_NOATIME` and on read-only and `noatime` mounts, and moves on a read that gets nothing.
+/// atime stays with `O_NOATIME` and on read-only and `noatime` mounts, and moves on a read that gets nothing; the same for
+/// mmap (private and shared), sendfile, splice and copy_file_range. Into a pipe, sendfile and splice look for room before they
+/// read, as Linux does: a full pipe gives `EAGAIN` and leaves atime, also for a call past the end.
 #[test]
 fn atime_moves_only_where_linux_moves_it() {
     against_linux("atime_flags")

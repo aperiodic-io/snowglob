@@ -690,6 +690,18 @@ impl K<'_> {
         self.m.send_sig(pid, Some(tid), SigInfo { sig: SIGPIPE, code: SI_USER, pid, uid, val: 0 });
         Err(Errno::EPIPE)
     }
+    /// Linux's `wait_for_space` before sendfile or splice read a file into pipe `p`: `EPIPE` without readers, then wait for
+    /// room, or `EAGAIN` with `nb`. Before the file is read, so a call that finds no room leaves its atime alone.
+    fn pipe_space(&mut self, p: u32, nb: bool) -> Result<(), Errno> {
+        let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
+        if q.readers == 0 {
+            return self.epipe().map(|_| ());
+        }
+        if self.m.pipe_room(q) > 0 {
+            return Ok(());
+        }
+        Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::PipeW(p)) })
+    }
 
     /// Where reading of `maps` stands after `pos` bytes: the address to go on at and what is left of a record.
     fn maps_seek(&mut self, m: u32, p: crate::state::P, mut pos: u64) -> (u64, Vec<u8>) {
@@ -863,6 +875,10 @@ impl K<'_> {
                 b => b,
             },
             FileKind::Reg => {
+                // Into a pipe (the other end is one): room first, as on Linux, and only then is the file read.
+                if let FileKind::Pipe(p, ..) = okind {
+                    self.pipe_space(p, oflags & O_NONBLOCK != 0)?;
+                }
                 let mut b = vec![0; len];
                 let n = self.m.fs.read_at(ino, src, &mut b)?;
                 b.truncate(n);
@@ -999,7 +1015,14 @@ impl K<'_> {
         if self.did() > 0 && okind != FileKind::Reg {
             return Ok(self.did());
         }
-        if (!copy_range || len > 0) && iflags & crate::vfs::O_NOATIME == 0 {
+        // Into a pipe, as Linux's splice_file_to_pipe: room first, and a call for nothing reads nothing. Into a file or a
+        // socket the file is read first (atime moves also for nothing, and when the socket then takes nothing);
+        // copy_file_range stops before that when there is nothing to copy.
+        let pipe = if let FileKind::Pipe(p, ..) = okind { Some(p) } else { None };
+        if let Some(p) = pipe {
+            self.pipe_space(p, oflags & O_NONBLOCK != 0)?;
+        }
+        if (len > 0 || !copy_range && pipe.is_none()) && iflags & crate::vfs::O_NOATIME == 0 {
             self.update_atime(ino, im);
         }
         let start = (self.done & !BUSY) as usize;
