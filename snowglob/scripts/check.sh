@@ -207,7 +207,7 @@ controls() {
         a_move_without_room_is_noticed ending_the_one_that_needs_the_page_is_noticed \
         a_hole_left_mapped_is_noticed the_edges_that_linux_answers_are_noticed \
         an_answer_without_its_effect_is_noticed a_memfd_that_cannot_run_is_noticed a_wrong_word_on_hardlinks_is_noticed an_ignored_nice_limit_is_noticed capabilities_kept_after_a_drop_are_noticed \
-        with_anyone_told_by_sigio_it_is_noticed || rc=1
+        with_anyone_told_by_sigio_it_is_noticed with_the_clock_page_shared_a_changed_copy_is_noticed || rc=1
     ! has storage || cargo test "${how[@]}" -p snowglob-storage --features hostile --lib "${r[@]}" --exact \
         image::tests::without_the_sum_changed_files_are_read staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed wal::tests::a_reserve_that_is_not_given_back_is_noticed \
         wal::tests::a_flood_that_holds_up_others_is_noticed wal::tests::more_in_memory_than_was_given_is_noticed \

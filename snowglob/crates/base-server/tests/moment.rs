@@ -75,7 +75,7 @@ fn stores(hold: bool) -> (usize, u64, String) {
     let (mut bad, mut during, mut example) = (0, 0, String::new());
     for k in 0..STORES {
         let then = pages(&mut m).unwrap();
-        let copy = snowglob_flake::at_rest(|| m.clone());
+        let copy = unsafe { snowglob_flake::at_rest(|| m.clone()) };
         let mut meta = vec![];
         let mut back = if hold {
             let recs = pager.encode(false, |o, s| copy.encode(None, o, s));

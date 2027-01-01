@@ -929,7 +929,12 @@ mod tests {
             r ^= r << 17;
             r % n
         };
-        let frames: Vec<snowglob_flake::Frame> = snowglob_flake::Frame::extent(2048).collect();
+        // SAFETY: every frame is overwritten below before any mapping sees it.
+        let frames: Vec<snowglob_flake::Frame> = unsafe { snowglob_flake::Frame::extent(2048) }.collect();
+        for f in &frames {
+            // SAFETY: these frames are new and alone until the test maps them below.
+            unsafe { std::ptr::write_bytes(f.ptr(), 0, snowglob_flake::PAGE_SIZE) };
+        }
         // Few places, so that they meet: within a piece, across its end, in the next GB and far away.
         let places: Vec<u64> = [0x10, 0x3f0, 0x400, 0x40000, 0x7fff0, 0x100_0000, (VA_LIMIT >> 12) - 700].to_vec();
         let used: [Arc<Used>; 2] = Default::default();

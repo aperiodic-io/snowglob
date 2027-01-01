@@ -48,7 +48,7 @@ pub fn main(a: &[String]) {
                 // Output that is not fetched yet belongs to the snapshot as well: it comes again after a return.
                 let mut m = s.with(|m, _| m.clone());
                 s.thaw();
-                snowglob_flake::at_rest(|| m.expect_return());
+                unsafe { snowglob_flake::at_rest(|| m.expect_return()) };
                 if snaps.len() == 6 {
                     snaps.swap_remove(any(6) as usize);
                 }
@@ -58,7 +58,7 @@ pub fn main(a: &[String]) {
             4..=6 if !snaps.is_empty() => {
                 let k = &snaps[any(snaps.len() as u64) as usize];
                 s.freeze();
-                let mut new = crate::twin(&k.0);
+                let mut new = unsafe { crate::twin(&k.0) };
                 let killed = if end_them && any(2) == 0 { native::end_armed(std::env::var("PK_NOWAIT").is_err()) } else { 0 };
                 let used = STATS.armed.load(Relaxed);
                 let old = s.with(|m, c| {
@@ -85,7 +85,7 @@ pub fn main(a: &[String]) {
             }
             7 if !snaps.is_empty() => {
                 let k = &snaps[any(snaps.len() as u64) as usize];
-                let (b, bt) = smp(crate::twin(&k.0), n);
+                let (b, bt) = smp(unsafe { crate::twin(&k.0) }, n);
                 let mut at = k.1;
                 let r = follow(&b, &mut at, 5_000_000_000, 3);
                 b.finish(bt);

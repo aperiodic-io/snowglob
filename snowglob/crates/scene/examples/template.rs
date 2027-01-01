@@ -38,9 +38,14 @@ fn show(r: &Report, verbose: bool) {
     }
 }
 fn summary(t: &Template, took: Duration) {
-    let u = t.machine.usage();
+    let u = t.machine().usage();
     eprintln!("{}: ready after {:.2} s; {} processes, {} MiB of files", t.name, took.as_secs_f64(), u.procs, u.fs_bytes >> 20);
     t.warnings.iter().for_each(|w| eprintln!("warning: {w}"));
+}
+
+fn build(builder: &Builder, recipe: &Recipe) -> Result<Template> {
+    // SAFETY: these builders use freshly pulled images and their own cache, shared with no running machine outside the build.
+    unsafe { builder.build(recipe) }
 }
 
 fn real_main() -> Result<()> {
@@ -73,13 +78,13 @@ fn real_main() -> Result<()> {
     let r = load()?;
     let t0 = Instant::now();
     match cmd.as_str() {
-        "build" => summary(&b.build(&r)?, t0.elapsed()),
+        "build" => summary(&build(&b, &r)?, t0.elapsed()),
         "plan" => {
             println!("image {}", r.image);
             r.steps.iter().enumerate().for_each(|(i, s)| println!("{:>3}  line {:<4} {}", i + 1, s.line, s.title));
         }
         "run" | "sql" => {
-            let t = b.build(&r)?;
+            let t = build(&b, &r)?;
             let t0 = Instant::now();
             let mut vm = t.vm(t.fork(seed()));
             let argv: Vec<&str> = more.iter().map(String::as_str).collect();
@@ -107,11 +112,11 @@ fn bench(dir: &std::path::Path, r: &Recipe) -> Result<()> {
         Ok(b)
     };
     let t0 = Instant::now();
-    builder(false)?.build(r)?;
+    build(&builder(false)?, r)?;
     println!("build from nothing            {:>10.0} ms", ms(t0.elapsed()));
-    builder(true)?.build(r)?;
+    build(&builder(true)?, r)?;
     let t0 = Instant::now();
-    let t = builder(true)?.build(r)?;
+    let t = build(&builder(true)?, r)?;
     println!("load from the cache           {:>10.0} ms", ms(t0.elapsed()));
     let cold = |t: &Template| -> Result<f64> {
         let t0 = Instant::now();
@@ -149,8 +154,9 @@ fn bench(dir: &std::path::Path, r: &Recipe) -> Result<()> {
         let mut v = Vec::new();
         for i in 0..50 {
             let m = t.fork([i; 32]);
-            drop(vm.swap(snowglob_flake::at_rest(|| m.clone())));
-            drop(vm.swap(snowglob_flake::at_rest(|| t.machine.clone())));
+            // SAFETY: the fresh fork and sealed template are not running; the previous turn has parked its CPUs.
+            drop(vm.swap(unsafe { snowglob_flake::at_rest(|| m.clone()) }));
+            drop(vm.swap(unsafe { snowglob_flake::at_rest(|| t.machine().clone()) }));
             let t0 = Instant::now();
             vm.swap(t.fork([i + 100; 32]));
             f(&mut vm)?;

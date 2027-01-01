@@ -5,15 +5,16 @@ pub fn main(a: &[String]) {
     let (n, cpus): (usize, usize) = (a[1].parse().unwrap(), 4);
     native::NCPU.store(cpus as u64, Relaxed);
     let mut m = image(&a[0]);
-    m.seal();
+    // SAFETY: the image has not been given to a CPU yet.
+    unsafe { snowglob_flake::at_rest(|| m.seal()) };
     // PK_STAY: with a process that is still there when the machine is dropped.
     let stay = if std::env::var_os("PK_STAY").is_some() { "sleep 1000 & " } else { "" };
     let argv = ["/usr/bin/env", "sh", "-c", &format!("{stay}for i in 1 2 3; do echo $i > /tmp/$i; cat /tmp/$i; done")].map(String::from);
     let once = |m: &Machine| {
-        let (s, t) = smp(crate::twin(m), cpus);
+        let (s, t) = smp(unsafe { crate::twin(m) }, cpus);
         // PK_COLD: go back to the machine as it was before it had CPUs.
         let back = if std::env::var_os("PK_COLD").is_some() {
-            crate::twin(m)
+            unsafe { crate::twin(m) }
         } else {
             s.freeze();
             let copy = s.with(|m, _| m.clone());

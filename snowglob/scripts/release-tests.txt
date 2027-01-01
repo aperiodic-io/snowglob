@@ -23,6 +23,7 @@ abi tests/abi.rs a_clone_keeps_its_copies_when_the_original_cuts
 abi tests/abi.rs a_clone_that_fails_leaves_nothing
 abi tests/abi.rs a_control_message_with_nothing_in_it
 abi tests/abi.rs a_copy_finds_its_clock_page_or_makes_one_and_keeps_none_more
+abi tests/abi.rs a_copy_keeps_its_clock_page_while_the_original_goes_on
 abi tests/abi.rs a_copy_learns_it_after_a_reload_and_with_inodes_full
 abi tests/abi.rs a_copy_learns_that_it_is_one_with_a_full_disk
 abi tests/abi.rs a_cut_takes_the_copies_from_every_mapping
@@ -164,6 +165,7 @@ abi tests/abi.rs stat_says_which_signals_are_blocked
 abi tests/abi.rs statx_gives_no_mount_id_that_is_not_the_files
 abi tests/abi.rs statx_gives_the_mount_id
 abi tests/abi.rs tables_of_descriptors_are_stored_as_they_are_shared
+abi tests/abi.rs taking_the_clock_frame_does_not_copy_the_files
 abi tests/abi.rs terminals_are_memory
 abi tests/abi.rs the_addresses_of_lo_are_as_in_linux
 abi tests/abi.rs the_calls_agents_make_most
@@ -197,6 +199,7 @@ abi tests/abi.rs with_a_failed_pidfd_taken_for_done_it_is_noticed
 abi tests/abi.rs with_anyone_told_by_sigio_it_is_noticed
 abi tests/abi.rs with_dropped_events_counted_the_difference_is_noticed
 abi tests/abi.rs with_nothing_unmapped_at_the_limit_it_is_noticed
+abi tests/abi.rs with_the_clock_page_shared_a_changed_copy_is_noticed
 abi tests/abi.rs with_the_length_unchecked_a_short_control_message_is_noticed
 abi tests/abi.rs with_the_page_a_hole_a_copy_on_a_full_disk_is_noticed
 abi tests/abi.rs without_the_check_a_mapping_past_the_last_offset_is_noticed
