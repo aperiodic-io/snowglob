@@ -201,7 +201,6 @@ impl K<'_> {
     }
     /// Small mappings must come to us from now on.
     fn without_pool(&mut self) -> Result<(), Errno> {
-        #[cfg(feature = "native")]
         if self.mm().pool != 0 {
             self.leave_pool()?;
         }

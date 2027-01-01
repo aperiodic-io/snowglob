@@ -1393,7 +1393,6 @@ mod tests {
     /// proven at the storage level (`image::tests::read_cold_keeps_pages_on_the_disk`); this test proves
     /// the reading path itself.
     #[test]
-    #[cfg(feature = "native")]
     fn a_session_read_back_through_the_cold_path_is_whole() {
         use crate::vm::{fake::Fake, Slot};
         let dir = std::env::temp_dir().join(format!("snowglob-cold-session-{}", std::process::id()));
@@ -1435,7 +1434,6 @@ mod tests {
     /// with the file; one that is stored takes them over, and the old file is closed. Pages that only a copy still has are in no other
     /// file: it stays open for them, counted on the key, also when the session is deleted, until the copy gives them up.
     #[test]
-    #[cfg(feature = "native")]
     fn a_replaced_file_is_closed_or_counted() {
         use crate::vm::{fake::Fake, Slot};
         use snowglob_flake::Frame;
@@ -1540,7 +1538,6 @@ mod tests {
     /// until somebody looks: a page read later counts on the key, so that its limit holds after a start, and the limit of the whole
     /// process doesn't refuse it as a page of an image. Found by a review of the cold reading (31 December 2026): they counted on nobody.
     #[test]
-    #[cfg(feature = "native")]
     fn the_pages_of_a_session_read_back_are_counted_on_its_key() {
         use crate::vm::{fake::Fake, Slot};
         let dir = std::env::temp_dir().join(format!("snowglob-counted-session-{}", std::process::id()));

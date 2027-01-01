@@ -50,7 +50,7 @@ def main():
 
     def run(tests):
         env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(out, "build"))
-        cmd = ["cargo", "test", "--release", "-q", "-p", "snowglob-crystal", "--features", "native", "--test", "abi"]
+        cmd = ["cargo", "test", "--release", "-q", "-p", "snowglob-crystal", "--test", "abi"]
         b = subprocess.run(cmd + ["--no-run"], cwd=src, env=env, text=True, capture_output=True)
         if b.returncode:
             return None, b.stderr

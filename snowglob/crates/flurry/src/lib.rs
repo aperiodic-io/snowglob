@@ -9,8 +9,6 @@ compile_error!("snowglob reads guest memory in host byte order: only little-endi
 compile_error!(
     "snowglob runs programs for amd64 directly on the processor, so it needs Linux on amd64 (x86_64). There is no version for ARM yet: see docs/PORTING.md"
 );
-#[cfg(not(feature = "native"))]
-compile_error!("the feature `native` is the only engine: build with the default features");
 
 // For the paths of files that were in another crate.
 
@@ -71,16 +69,13 @@ macro_rules! trace {
         $crate::trace::say(format_args!($($a)*));
     }};
 }
-#[cfg(feature = "native")]
 pub use native::{Regs, RegsPlace, INSN, RET};
 
 /// Only our kernel uses it here, and there is one per address space.
-#[cfg(feature = "native")]
 pub(crate) const TLB_BITS: u32 = 6;
 pub(crate) const TLB_SIZE: usize = 1 << TLB_BITS;
 /// Guest addresses are below this. What lies above belongs to our own code in the confined process: part of the wall, also
 /// in stub/abi.h.
-#[cfg(feature = "native")]
 pub const VA_LIMIT: u64 = 0x7000_0000_0000;
 /// A tag no canonical page-aligned address can equal.
 pub(crate) const TAG_INVALID: u64 = u64::MAX;
@@ -112,7 +107,6 @@ pub(crate) struct HostPage {
     pub(crate) ptr: *mut u8,
     /// Set only if the guest may write and the frame is exclusive to this machine.
     pub(crate) writable: bool,
-    #[cfg(feature = "native")]
     pub(crate) exec: bool,
 }
 
@@ -121,18 +115,14 @@ pub(crate) trait Mmu {
     /// Translate the page containing `va` for a read or a write, resolving copy-on-write.
     fn translate(&mut self, va: u64, acc: Access) -> Option<HostPage>;
     /// Pages near `va` that may be mapped together with it, at no extra cost in memory for reads.
-    #[cfg(feature = "native")]
     fn around(&mut self, _va: u64, _acc: Access, _n: u64, _f: &mut dyn FnMut(u64, HostPage)) {}
     /// The guest was stopped at `va`, and that is dealt with: what will it need soon?
-    #[cfg(feature = "native")]
     fn guess(&mut self, _va: u64, _acc: Access, _f: &mut dyn FnMut(u64, HostPage, u64)) {}
     /// Pages near `va`, itself included, that may be mapped with it for reading, as runs: the first page, what it is, and how many
     /// pages follow each other in the guest and in the arena.
-    #[cfg(feature = "native")]
     fn runs(&mut self, _va: u64, _n: u64, _f: &mut dyn FnMut(u64, HostPage, u64)) {}
     /// What `translate` said of `va` is known now to the process and to our own translations. Without this both are asked again later.
     /// What the functions above give out has to be made known before the guest runs, without this.
-    #[cfg(feature = "native")]
     fn entered(&mut self, _va: u64) {}
 }
 
@@ -147,7 +137,6 @@ pub enum Exit {
     /// `ebreak`; `pc` is at the instruction.
     Break,
     /// Arithmetic error, with the host's `si_code`.
-    #[cfg(feature = "native")]
     Math { code: i32 },
     /// `icount >= deadline`; `pc` is at the next instruction.
     Deadline,
@@ -164,7 +153,6 @@ pub(crate) struct Cpu {
     log: [u16; TLB_LOG],
     log_len: usize,
     /// The confined process of this address space.
-    #[cfg(feature = "native")]
     pub(crate) shadow: native::Shadow,
 }
 
@@ -198,7 +186,6 @@ impl Cpu {
             }
             (&raw mut (*p).log).write_bytes(0, 1);
             (&raw mut (*p).log_len).write(0);
-            #[cfg(feature = "native")]
             (&raw mut (*p).shadow).write(Default::default());
             b.assume_init()
         }
@@ -215,7 +202,6 @@ impl Cpu {
         if va >= VA_LIMIT {
             return;
         }
-        #[cfg(feature = "native")]
         self.shadow.check(va >> 12, &page);
         let at = (va >> 12) as usize & (TLB_SIZE - 1);
         trace!("F {:p} {} {} {}", &self.shadow, va >> 12, snowglob_flake::frame_of(page.ptr), page.writable as u8);
@@ -252,7 +238,6 @@ impl Cpu {
         trace!("J {:p}", &self.shadow);
     }
     /// Map pages that nobody asked for yet.
-    #[cfg(feature = "native")]
     pub(crate) fn map_guess(&mut self, mut got: Vec<(u64, HostPage, u64)>) {
         got.sort_by_key(|g| (g.0, g.2));
         for (pg, p, n) in &got {
@@ -282,7 +267,6 @@ impl Cpu {
     pub(crate) fn drop_writable(&mut self) {
         self.each_filled(|e| e.write_tag = TAG_INVALID);
         trace!("O {:p}", &self.shadow);
-        #[cfg(feature = "native")]
         self.shadow.protect_all();
     }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Whether the functions that were made for the proofs cost time: cost.sh OLD-PK NEW-PK [ROUNDS]. Two builds of `pk`
-# (cargo build --release -p pk --features native), alternating, on a machine with nothing else to do.
+# (cargo build --release -p pk), alternating, on a machine with nothing else to do.
 set -eu
 here=$(dirname "$(readlink -f "$0")") w=$(mktemp -d); trap 'rm -rf "$w"' EXIT; ulimit -c 0
 mkdir -p "$w/root/bin" "$w/root/tmp" "$w/root/dev" "$w/root/proc"; gcc -O2 -static -o "$w/root/bin/stops" "$here/stops.c"

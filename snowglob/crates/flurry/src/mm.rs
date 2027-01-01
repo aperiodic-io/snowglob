@@ -38,15 +38,9 @@ pub const VVAR_VA: u64 = VDSO_VA - PAGE;
 pub const CLOCK_VA: u64 = VVAR_VA - PAGE;
 // vdso/amd64.c has it as a number.
 const _: () = assert!(CLOCK_VA == 0x6fff_ffff_c000);
-/// `__vdso_rt_sigreturn`.
-#[cfg(not(feature = "native"))]
-pub(crate) const SIGRETURN_VA: u64 = VDSO_VA + 0x340;
 pub const STACK_TOP: u64 = VA_LIMIT - 5 * PAGE;
 pub const MMAP_TOP: u64 = VA_LIMIT - (264 << 20);
-#[cfg(feature = "native")]
 pub const PIE_BASE: u64 = 0x5555_5555_4000 - (4 << 20);
-#[cfg(not(feature = "native"))]
-pub const PIE_BASE: u64 = 0x2a_aaaa_a000 - (4 << 20);
 const _: () = assert!(PIE_BASE < MMAP_TOP);
 pub(crate) const MAX_VMAS: usize = 65530;
 
@@ -193,40 +187,28 @@ pub struct Mm {
     /// Address space of the sealed template this one descends from, plus one. Delta encoding.
     pub origin: u32,
     /// Mappings to start with, until it first runs.
-    #[cfg(feature = "native")]
     pub(crate) plan: Option<Arc<crate::native::Plan>>,
     /// The same, better, in a snapshot that will be returned to: another thread fills it in. Lasts as long as `plan`.
-    #[cfg(feature = "native")]
     pub(crate) later: Option<Arc<std::sync::OnceLock<Arc<crate::native::Plan>>>>,
     /// Pages written so far: what a similar process will write as well.
-    #[cfg(feature = "native")]
     pub(crate) wrote: Arc<Vec<u64>>,
     /// What the program did at the start of earlier runs, and what this run does.
-    #[cfg(feature = "native")]
     pub guess: crate::guess::Guess,
     /// Pages to make writable before it first runs.
-    #[cfg(feature = "native")]
     pub(crate) ahead: Option<Arc<Vec<u64>>>,
     /// What the last child that ended wrote, and the same of the parent, to be told at the end.
-    #[cfg(feature = "native")]
     pub(crate) children: Arc<std::sync::Mutex<Arc<Vec<u64>>>>,
-    #[cfg(feature = "native")]
     pub(crate) parent: Option<Arc<std::sync::Mutex<Arc<Vec<u64>>>>>,
     /// Where small mappings come from without a call to us, see stub/pool.h; 0: nowhere yet.
-    #[cfg(feature = "native")]
     pub pool: u64,
     /// Small mappings asked of us since then, and the call at which we last made the pool usable.
-    #[cfg(feature = "native")]
     pub small: u32,
-    #[cfg(feature = "native")]
     pub pool_try: u64,
     /// A thread here has filters on its calls, so none may be answered without us: no pool, for good.
     pub filtered: bool,
     /// Requests the present pool had no room for, and pools given up for that reason.
-    #[cfg(feature = "native")]
     pub full: (u32, u32),
     /// Pools given up because the program changed something in them.
-    #[cfg(feature = "native")]
     pub claimed: u32,
     /// Pages charged to the machine so far.
     pub charged: usize,
@@ -266,30 +248,18 @@ impl Mm {
             users: 1,
             origin: 0,
             charged: 0,
-            #[cfg(feature = "native")]
             plan: None,
-            #[cfg(feature = "native")]
             later: None,
-            #[cfg(feature = "native")]
             wrote: Default::default(),
-            #[cfg(feature = "native")]
             ahead: None,
-            #[cfg(feature = "native")]
             guess: Default::default(),
-            #[cfg(feature = "native")]
             children: Default::default(),
-            #[cfg(feature = "native")]
             parent: None,
-            #[cfg(feature = "native")]
             pool: 0,
-            #[cfg(feature = "native")]
             small: 0,
-            #[cfg(feature = "native")]
             claimed: 0,
-            #[cfg(feature = "native")]
             pool_try: 0,
             filtered: false,
-            #[cfg(feature = "native")]
             full: (0, 0),
             peak: 0,
             freed: 0,
@@ -313,7 +283,6 @@ impl Mm {
         self.vmas.get(i).filter(|v| v.start <= va)
     }
     /// Is this page there in such a way that making it writable shows in no answer: mincore, smaps, statm?
-    #[cfg(feature = "native")]
     pub(crate) fn is_there(&self, page: u64, fs: &Fs) -> bool {
         self.find(page << 12).is_some_and(|v| match v.shared() {
             true => fs.map_of(v.ino).is_some_and(|m| m.get(v.page_of(page << 12)).is_some()),
@@ -396,7 +365,6 @@ impl Mm {
         if v.prot & X != 0 {
             self.code_changed();
         }
-        #[cfg(feature = "native")]
         {
             self.guess.news = true;
         }
@@ -653,19 +621,12 @@ impl Mm {
             charged: 0,
             peak: 0,
             stamp,
-            #[cfg(feature = "native")]
             plan: None,
-            #[cfg(feature = "native")]
             later: None,
-            #[cfg(feature = "native")]
             wrote: Default::default(),
-            #[cfg(feature = "native")]
             ahead: Some(self.children.lock().unwrap_or_else(|e| e.into_inner()).clone()),
-            #[cfg(feature = "native")]
             guess: Default::default(),
-            #[cfg(feature = "native")]
             children: Default::default(),
-            #[cfg(feature = "native")]
             parent: Some(self.children.clone()),
             ..unsafe { snowglob_flake::seen_to(|| self.clone()) }
         };
@@ -678,7 +639,6 @@ impl Mm {
     pub fn release(self, fs: &mut Fs) {
         crate::trace!("Z {}", self.stamp.name());
         crate::slots::dead(self.stamp.name());
-        #[cfg(feature = "native")]
         if let Some(p) = &self.parent {
             *p.lock().unwrap_or_else(|e| e.into_inner()) = self.written();
         }
@@ -713,7 +673,6 @@ impl Mm {
         self.vmas.enc(w);
         (self.brk0, self.brk, self.filtered).enc(w);
         (self.users, self.origin).enc(w);
-        #[cfg(feature = "native")]
         self.pool.enc(w);
         snowglob_fs::encode_page_map(&self.pages, base.map(|b| &*b.pages), w.out, w.sink);
     }
@@ -723,8 +682,7 @@ impl Mm {
         let ok = vmas.iter().all(Vma::is_sound)
             && vmas.windows(2).all(|p| p[0].end <= p[1].start)
             // Anonymous shared memory has an inode as well.
-            && vmas.iter().all(|v| v.start >= MIN_ADDR && v.prot <= 7 && (v.ino != 0 || !v.shared()))
-            && (cfg!(feature = "native") || vmas.iter().all(|v| v.prot & (WR | X) != WR | X || !v.shared()));
+            && vmas.iter().all(|v| v.start >= MIN_ADDR && v.prot <= 7 && (v.ino != 0 || !v.shared()));
         if !ok || vmas.len() > MAX_VMAS + 2 {
             return None;
         }
@@ -733,9 +691,7 @@ impl Mm {
             return None;
         }
         let (users, origin) = Codec::dec(r)?;
-        #[cfg(feature = "native")]
         let pool: u64 = Codec::dec(r)?;
-        #[cfg(feature = "native")]
         if pool != 0 {
             // It lies in memory of its own that the program can write, and nobody asks a filter about it.
             let end = pool.checked_add(crate::native::POOL_PAGES << 12).filter(|&e| pool & 0xfff == 0 && !filtered && e <= MMAP_TOP)?;
@@ -761,18 +717,7 @@ impl Mm {
         if stray {
             return None;
         }
-        let mm = Mm {
-            vmas,
-            pages: Pages::of(pages),
-            brk0,
-            brk,
-            filtered,
-            users,
-            origin,
-            #[cfg(feature = "native")]
-            pool,
-            ..Mm::new()
-        };
+        let mm = Mm { vmas, pages: Pages::of(pages), brk0, brk, filtered, users, origin, pool, ..Mm::new() };
         Some(Mm { charged: mm.cost(), ..mm })
     }
 }
@@ -795,12 +740,7 @@ fn host(ptr: *mut u8, writable: bool, _v: &Vma) -> HostPage {
     if _v.shared() {
         snowglob_flake::book::shared(ptr);
     }
-    HostPage {
-        ptr,
-        writable,
-        #[cfg(feature = "native")]
-        exec: _v.prot & X != 0,
-    }
+    HostPage { ptr, writable, exec: _v.prot & X != 0 }
 }
 
 /// The running address space, as the engines see it.
@@ -872,7 +812,6 @@ impl Space<'_> {
 }
 
 impl Mmu for Space<'_> {
-    #[cfg(feature = "native")]
     fn guess(&mut self, va: u64, acc: Access, out: &mut dyn FnMut(u64, HostPage, u64)) {
         self.mm.guess.saw(va >> 12, acc);
         self.foresee(out);
@@ -886,7 +825,6 @@ impl Mmu for Space<'_> {
                 if v.prot & WR == 0 {
                     return None;
                 }
-                #[cfg(feature = "native")]
                 self.mm.note(idx);
                 if v.shared() {
                     return self.shared_write(&v, va);
@@ -932,15 +870,12 @@ impl Mmu for Space<'_> {
         }
     }
 
-    #[cfg(feature = "native")]
     fn entered(&mut self, va: u64) {
         self.mm.pages.all_know(va >> 12, (va >> 12) + 1);
     }
-    #[cfg(feature = "native")]
     fn around(&mut self, va: u64, acc: Access, n: u64, out: &mut dyn FnMut(u64, HostPage)) {
         self.near(va, acc, n, out)
     }
-    #[cfg(feature = "native")]
     fn runs(&mut self, va: u64, n: u64, out: &mut dyn FnMut(u64, HostPage, u64)) {
         self.all_runs(va, n, out)
     }
@@ -1067,9 +1002,7 @@ mod tests {
     /// A process made ready ahead of a timer must not be shown a page whose contents are still on disk: the guest would read zeroes, and
     /// nobody would know. Nor the page of the file behind it.
     #[test]
-    #[cfg(feature = "native")]
     fn a_plan_leaves_cold_pages_out() {
-        #[cfg(feature = "native")]
         struct Disk;
         impl snowglob_flake::cold::Source for Disk {
             fn read(&self, _: u64, to: &mut [u8; PAGE_SIZE]) -> bool {
@@ -1092,7 +1025,6 @@ mod tests {
     }
     /// A mapping that is moved takes its pages along, and none of them is read for that.
     #[test]
-    #[cfg(feature = "native")]
     fn moving_reads_no_cold_page() {
         struct Disk;
         impl snowglob_flake::cold::Source for Disk {
@@ -1109,7 +1041,6 @@ mod tests {
     /// A page that can't be read is never shown, and never counts as a fault of the guest's alone: the machine ends. If we go ahead of the
     /// guest it is left out, and nobody ends for a page that he may never want.
     #[test]
-    #[cfg(feature = "native")]
     fn a_page_that_cannot_be_read_is_not_shown() {
         struct Bad;
         impl snowglob_flake::cold::Source for Bad {
@@ -1154,9 +1085,7 @@ mod tests {
     }
     /// Our own calls refuse it, but a stored machine could have a mapping that begins at page 0.
     #[test]
-    #[cfg(feature = "native")]
     fn going_ahead_at_the_first_page() {
-        #[cfg(feature = "native")]
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
         mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
         let mut s = Space { mm: &mut mm, fs: &mut fs, max_own: 1000, note: Note::Segv };
@@ -1172,7 +1101,6 @@ mod tests {
     /// be new frames that nobody wrote, and a durable commit would store each of them (in December 2026, 51 of the 74.7 pages of a
     /// commit of one write). Fresh memory ahead of the write is still taken, since it would fault anyway.
     #[test]
-    #[cfg(feature = "native")]
     fn writing_ahead_copies_no_shared_page() {
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
         mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
@@ -1198,7 +1126,6 @@ mod tests {
     /// that the guest of tests/moment.rs made 0 rounds where it had made 63 thousand (30 December 2026). After a long enough run
     /// of its own pages behind the write, the shared ones ahead are copied as before.
     #[test]
-    #[cfg(feature = "native")]
     fn writing_in_order_copies_shared_pages_ahead() {
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
         mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
@@ -1218,7 +1145,6 @@ mod tests {
     }
     /// The control of the test above: with the old way back, it finds the copies.
     #[test]
-    #[cfg(feature = "native")]
     #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
     fn the_control_of_writing_ahead() {
         let o = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1233,7 +1159,6 @@ mod tests {
     /// each other nor with anything that ran before.
     #[test]
     fn restored_spaces_get_their_own_ids() {
-        #[cfg(feature = "native")]
         struct None_;
         impl snowglob_fs::PageSink for None_ {
             fn page(&mut self, _: &Frame) -> u64 {
@@ -1268,7 +1193,6 @@ mod tests {
     /// there already (`write_ahead`). Counted again each time, the resident size of statm, status and ru_maxrss grew with every return.
     #[test]
     fn a_page_put_over_another_is_counted_once() {
-        #[cfg(feature = "native")]
         let mut m = Mm::new();
         for _ in 0..3 {
             m.add_page(16, Frame::zeroed());

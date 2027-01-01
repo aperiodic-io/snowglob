@@ -242,7 +242,6 @@ pub fn free(p: &Path) -> io::Result<u64> {
     Ok(v.f_bavail * v.f_frsize)
 }
 
-#[cfg(feature = "native")]
 pub mod disk {
     //! Pages that are read from a file when somebody looks at them. A page that cannot be read ends the machine that looked: see
     //! `snowglob_flake::cold`.
@@ -458,10 +457,8 @@ pub struct ImageFile {
     /// Of one whose pages stay on the disk: whether one of them could not be read since.
     unread: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Pages in it that were cold when they were written (`store`), until `take_over`.
-    #[cfg(feature = "native")]
     cold: disk::Written,
     /// Pages that are read from it.
-    #[cfg(feature = "native")]
     readers: Option<disk::Readers>,
 }
 impl ImageFile {
@@ -469,16 +466,7 @@ impl ImageFile {
         Ok(ImageFile::of(path, Some(create_private(path)?), 0))
     }
     fn of(path: &Path, f: Option<File>, len: u64) -> ImageFile {
-        ImageFile {
-            path: path.into(),
-            f,
-            len,
-            unread: None,
-            #[cfg(feature = "native")]
-            cold: vec![],
-            #[cfg(feature = "native")]
-            readers: None,
-        }
+        ImageFile { path: path.into(), f, len, unread: None, cold: vec![], readers: None }
     }
     pub fn rename(&mut self, to: PathBuf) -> io::Result<()> {
         std::fs::rename(&self.path, &to)?;
@@ -527,16 +515,12 @@ impl ImageFile {
         let (mut at, mut cold) = (self.len, vec![]);
         self.append(std::iter::from_fn(|| {
             let r = recs.next_with(|f, i, p| {
-                #[cfg(feature = "native")]
                 disk::note(&mut cold, f, at + (HEADER + i) as u64, p);
-                #[cfg(not(feature = "native"))]
-                let _: (&mut Vec<()>, Frame, usize, &[u8; PAGE_SIZE]) = (&mut cold, f, i, p);
             })?;
             at += (HEADER + r.len()) as u64;
             Some(r)
         }))?;
-        #[cfg(feature = "native")]
-        (self.cold = cold);
+        self.cold = cold;
         Ok(())
     }
     /// The file is durable under its name, and took the place of another one (`leave`). Pages of it that are still only in a file that
@@ -547,31 +531,23 @@ impl ImageFile {
     /// Nothing is appended any more: the one descriptor is for these pages, and goes with the last of them.
     pub fn take_over(&mut self, of: u16) {
         let f = self.f.take();
-        #[cfg(feature = "native")]
         if let Some(f) = f {
             self.readers = Some(disk::take_over(f, &self.path, std::mem::take(&mut self.cold), of));
         }
-        #[cfg(not(feature = "native"))]
-        let _ = (f, of);
     }
     /// The file was replaced or is deleted. Pages that are only there are read from it until another file takes them over.
     pub fn leave(&self) {
-        #[cfg(feature = "native")]
         self.readers.iter().for_each(disk::Readers::leave);
     }
     /// If pages are still read from it, `keep` makes what is dropped once it is closed: what counts its bytes, for a file without a name.
     pub fn until_closed<T: std::any::Any + Send + Sync>(&self, keep: impl FnOnce() -> T) {
-        #[cfg(feature = "native")]
         if let Some(r) = &self.readers {
             r.until_closed(keep);
         }
-        #[cfg(not(feature = "native"))]
-        let _ = keep;
     }
     /// As `load`, for whoever wants nothing else. The pages of a large one stay where they are until somebody looks.
     /// The `ImageFile` comes back too, for whoever means to replace the file with a new checkpoint.
     pub fn read(path: &Path) -> io::Result<(ImageFile, Vec<u8>, Pages)> {
-        #[cfg(feature = "native")]
         if std::fs::metadata(path)?.len() > in_memory() {
             return disk::read(path, |_| None);
         }
@@ -583,10 +559,7 @@ impl ImageFile {
     /// `whose` is told the metadata first and gives the number of the key whose pages these are: a page read later counts on it, as it
     /// did when the whole file was read under `count_on`, and the limit of the process doesn't refuse it as a page of an image.
     pub fn read_cold(path: &Path, whose: impl FnOnce(&[u8]) -> u16) -> io::Result<(ImageFile, Vec<u8>, Pages)> {
-        #[cfg(feature = "native")]
-        return disk::read(path, |meta| Some(whose(meta)));
-        #[cfg(not(feature = "native"))]
-        ImageFile::load(path).inspect(|(_, meta, _)| _ = whose(meta))
+        disk::read(path, |meta| Some(whose(meta)))
     }
     /// Read the last commit. A file has its name only since it was complete: one that is damaged anywhere is refused, as what stands
     /// before the damage would be an older machine. Nothing is changed, and nothing can be appended: nobody knows whether what was read
@@ -630,7 +603,6 @@ mod tests {
         std::fs::write(&p, bytes).unwrap();
         let loaded = ImageFile::load(&p);
         let metadata = meta(&p);
-        #[cfg(feature = "native")]
         let cold = disk::read(&p, |_| None);
         std::fs::remove_file(&p).unwrap();
         assert!(empty.is_err(), "an empty record was written");
@@ -638,7 +610,6 @@ mod tests {
         assert_eq!(len, 0, "a refused record changed the file");
         assert!(loaded.is_err(), "the in-memory reader accepted the record");
         assert!(metadata.is_none(), "the metadata reader accepted the record");
-        #[cfg(feature = "native")]
         assert!(cold.is_err(), "the on-disk reader accepted the record");
     }
     /// A checkpoint is frozen, the session goes back to an older state, that is logged, and only then is the file written.
@@ -717,7 +688,6 @@ mod tests {
     }
     /// Two at once in one directory, from one process or, in containers, from two with the same number: each has a file of its own.
     #[test]
-    #[cfg(feature = "native")]
     fn images_unpacked_at_once() {
         let dir = std::env::temp_dir().join(format!("snowglob-at-once-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -741,7 +711,6 @@ mod tests {
     }
     /// Files of an image that are damaged while it is unpacked, or exchanged for each other, are not read as if they were right.
     #[test]
-    #[cfg(feature = "native")]
     fn unpacked_files_that_change_are_noticed() {
         let dir = std::env::temp_dir().join(format!("snowglob-spill-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -773,7 +742,6 @@ mod tests {
     }
     /// Pages that stay on the disk are the same ones, without memory until somebody looks, and a damaged file is noticed at once.
     #[test]
-    #[cfg(feature = "native")]
     fn pages_on_the_disk() {
         let p = std::env::temp_dir().join(format!("snowglob-img-disk-{}", std::process::id()));
         let frames: Vec<Frame> = (1..=1000u32).map(|i| Frame::from_slice(&i.to_le_bytes())).collect();
@@ -820,7 +788,6 @@ mod tests {
     /// `read_cold` keeps the pages on the disk whatever the file's size, and gives back the `ImageFile`
     /// as `load` does, so that a session's file can be replaced by a new checkpoint after a start.
     #[test]
-    #[cfg(feature = "native")]
     fn read_cold_keeps_pages_on_the_disk() {
         let p = std::env::temp_dir().join(format!("snowglob-img-cold-{}", std::process::id()));
         let frames: Vec<Frame> = (1..=100u32).map(|i| Frame::from_slice(&i.to_le_bytes())).collect();
@@ -841,7 +808,6 @@ mod tests {
     /// read at a start holds it for as long as it has such pages, and descriptors are what limits the confined processes of the host.
     /// What comes back as the `ImageFile` is never appended to, and is refused if somebody tries.
     #[test]
-    #[cfg(feature = "native")]
     fn a_file_read_cold_is_open_once() {
         let p = std::env::temp_dir().join(format!("snowglob-img-once-{}", std::process::id()));
         let frames: Vec<Frame> = (1..=10u32).map(|i| Frame::from_slice(&i.to_le_bytes())).collect();
@@ -862,7 +828,6 @@ mod tests {
     /// A new file takes the cold pages of the one it replaces over: each is read from its place there, across records, and checked there.
     /// The old file is closed then, and one that was not left keeps its pages.
     #[test]
-    #[cfg(feature = "native")]
     fn a_new_file_takes_cold_pages_over() {
         let p = |n: u32| std::env::temp_dir().join(format!("snowglob-img-over-{n}-{}", std::process::id()));
         let n = 2 * BATCH as u32 + 100;
@@ -912,7 +877,6 @@ mod tests {
     /// that is the host's error, not a damaged file, and the file must be left alone (the disk suite found it renamed to `.bad` after one
     /// read failed while the session was decoded).
     #[test]
-    #[cfg(feature = "native")]
     fn a_page_that_cannot_be_read_later_is_told() {
         let p = std::env::temp_dir().join(format!("snowglob-img-unread-{}", std::process::id()));
         let frames: Vec<Frame> = (1..=4u32).map(|i| Frame::from_slice(&i.to_le_bytes())).collect();
@@ -989,7 +953,6 @@ mod tests {
             let b = [&good[..at], &r.damage(&good[at..end], &[&good[..40]]), &good[end..]].concat();
             std::fs::write(&p, &b).unwrap();
             let got = read();
-            #[cfg(feature = "native")]
             assert_eq!(disk::read(&p, |_| None).is_ok(), got.is_some(), "the two readers differ about a damaged file");
             assert!(got.is_none() || b == good, "{got:?} from a damaged file");
             assert!(std::fs::read(&p).unwrap() == b, "reading changed the file");

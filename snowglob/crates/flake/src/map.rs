@@ -103,7 +103,6 @@ impl Clone for Tree {
 }
 impl Drop for Tree {
     fn drop(&mut self) {
-        #[cfg(feature = "native")]
         if self.root != 0 && crate::arena::limbo::keep_map(self.root, self.height - 1) {
             return;
         }
@@ -300,7 +299,6 @@ impl PageMap {
     }
 
     /// Would `get_mut` return the present page without copying anything?
-    #[cfg(feature = "native")]
     pub fn is_owned(&self, idx: u64) -> bool {
         let t = &self.delta;
         if t.height == 0 || idx >= span(t.height) {
@@ -391,7 +389,6 @@ impl PageMap {
 /// The frames that only these maps hold, in ascending order. What anybody else has too, by a copy of a map or in any other way, is left out: a node or a
 /// frame counts only if all references to it were found, coming from nodes that count themselves or from `held`: frames the caller has one more reference
 /// to each, which nobody uses meanwhile.
-#[cfg(feature = "native")]
 pub fn only_in<'a>(maps: impl Iterator<Item = &'a PageMap>, held: &[u32]) -> Vec<u32> {
     use std::collections::HashMap;
     // PK_TAKEALL=1, the control of the server's test `copies_of_machines_on_the_disk`: what others have too counts as well.
@@ -570,7 +567,7 @@ mod tests {
         }
     }
 }
-#[cfg(all(test, feature = "native"))]
+#[cfg(test)]
 mod waits {
     use super::*;
     /// What the proof of the kernel's pagestate.rs takes for granted: a change of one page, or of a range, leaves every other page ours alone

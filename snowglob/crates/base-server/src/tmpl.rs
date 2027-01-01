@@ -322,7 +322,6 @@ impl Template {
 /// them on, and building one leaves less (37 MiB of 107 for python:3.12-alpine), each tenant's process paying them again. The next machine
 /// takes its frames from the host instead, which costs nothing measurable (exec-cost.py, 30 December 2026). PK_NOTPLTRIM=1, the control: kept.
 fn give_back_after_building() {
-    #[cfg(feature = "native")]
     if snowglob_flake::switch("PK_NOTPLTRIM").is_err() {
         snowglob_flake::trim_all(0, usize::MAX);
     }
@@ -403,14 +402,12 @@ impl Hub {
     pub unsafe fn add_template(&self, t: Template) -> Result<Arc<Template>, String> {
         // Storing reads the pages of the image, and behind a front it may wait for room as a guest does: no lock is held of more than this
         // template until the list of templates, below. Not the clerk (`store_late`), which others wait for.
-        #[cfg(feature = "native")]
         let waits = snowglob_flake::cold::Guest::enter();
         let t = Arc::new(self.onto_disk(t)?);
         if self.cfg.data.is_some() {
             lock(&self.forks).push(t.clone());
         }
         let file = self.store_file(&t);
-        #[cfg(feature = "native")]
         drop(waits);
         let mut g = lock(&self.templates);
         let old = g.get(&t.name).filter(|e| e.t.is_some()).cloned();
@@ -436,7 +433,7 @@ impl Hub {
     /// A large one is stored at once, and what is used from then on is what a start of the server would find: its pages are in that file, and
     /// in memory once somebody has looked at them.
     fn onto_disk(&self, t: Template) -> Result<Template, String> {
-        let large = cfg!(feature = "native") && t.base.is_none() && t.disk_kib > crate::image::in_memory() >> 10;
+        let large = t.base.is_none() && t.disk_kib > crate::image::in_memory() >> 10;
         let Some(d) = self.dir.as_ref().filter(|_| large) else { return Ok(t) };
         let (name, p) = (t.name.clone(), template_file(d, t.id));
         self.store_file(&t).map_err(|m| format!("cannot store template {name}: {m}"))?;
@@ -733,7 +730,7 @@ impl Hub {
             return Err("no memory is left for another template".into());
         }
         // What is left, or an image could take more than all sessions may. A larger one lies on the disk, except for its beginning.
-        let on_disk = cfg!(feature = "native") && self.cfg.data.is_some() && room << 20 > crate::image::in_memory();
+        let on_disk = self.cfg.data.is_some() && room << 20 > crate::image::in_memory();
         let most = if on_disk { r.size_mib } else { room.min(r.size_mib) };
         let img = pull(&r.image, r.auth.clone(), &known, most, room, self.cfg.data.as_deref())?;
         let cwd = if img.config.workdir == "/" { "/work" } else { &img.config.workdir };
@@ -988,7 +985,6 @@ fn request(
     }
     // 15 minutes for 4 GiB.
     req.timeout = req.timeout.map(|t| t * size_mib.div_ceil(4096).max(1) as u32);
-    #[cfg(feature = "native")]
     if let Some(d) = data {
         let s = std::fs::create_dir_all(d)
             .and_then(|()| crate::image::disk::Unpacked::new(d))

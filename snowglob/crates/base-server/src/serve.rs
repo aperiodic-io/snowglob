@@ -441,10 +441,7 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         std::thread::Builder::new().name("socket-accept".into()).spawn(move || serve_socket(a, l, clients))?;
     }
     if let Some(l) = &l {
-        println!(
-            "engine: {}",
-            if cfg!(feature = "native") { "native, for linux/amd64 images" } else { "software, for linux/riscv64 images" }
-        );
+        println!("engine: native, for linux/amd64 images");
         println!("listening on http://{}", l.local_addr()?);
     }
     match first {

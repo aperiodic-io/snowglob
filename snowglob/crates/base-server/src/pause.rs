@@ -335,7 +335,6 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
             continue;
         }
         // Memory that lies ready for the next program first. That may be enough.
-        #[cfg(feature = "native")]
         if short && snowglob_flake::trim_all(16 << 8, usize::MAX) > 32 << 8 {
             hub.room.again();
             continue;

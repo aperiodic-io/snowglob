@@ -1,6 +1,5 @@
 //! The second review: hostile guests on the real engine, `smp.rs` and all. Each runs in a process of its own (`one`, below),
 //! as a fault may end or hang the whole kernel process, which is what these tests are about.
-#![cfg(feature = "native")]
 use snowglob_crystal::smp::Smp;
 use snowglob_crystal::*;
 use snowglob_flurry::host as native;

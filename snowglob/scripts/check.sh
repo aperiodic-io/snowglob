@@ -164,7 +164,7 @@ tests() {
 }
 # The loss of power at every point of the tree store's writes: cargo builds it only with its feature, so no other step does.
 power() {
-    ! has storage || cargo test --locked -j "$J" --release -p snowglob-storage --features tape,native --test power -- --show-output
+    ! has storage || cargo test --locked -j "$J" --release -p snowglob-storage --features tape --test power -- --show-output
 }
 # Tests that need something from outside, mostly images: "ignored" in the step above, run here.
 images() {

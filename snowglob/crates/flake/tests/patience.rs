@@ -1,6 +1,5 @@
 //! A thread that runs a guest waits at the memory limit for room, as long as it was given, before a page of an image counts as unreadable;
 //! no other thread waits. In a file of its own, as the limit holds for the whole process.
-#![cfg(feature = "native")]
 use snowglob_flake::{cold, Frame, PAGE_SIZE};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

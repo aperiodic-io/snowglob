@@ -120,7 +120,6 @@ fn fields<'a>(all: &'a [String], name: &str) -> BTreeMap<&'a str, &'a str> {
                 }
                 f = f.strip_prefix("pub(crate)").or(f.strip_prefix("pub ")).unwrap_or(f);
                 if let Some((n, t)) = f.split_once(':') {
-                    // With and without the feature `native` a field may have two types.
                     out.entry(n).and_modify(|_| panic!("{name}.{n} twice")).or_insert(t);
                 }
             }
@@ -262,6 +261,9 @@ const SAME: &[(u64, u64)] = &[
     (0xd47a_906a_abff_9b2b, 0xb008_aa86_7d3b_c1d1),
     // 1 January 2027, #304: the head of a state in the log is made in `log_head`, and its variable is called `e` there, not `head`.
     (0xcb5f_40f8_7f0e_883f, 0x676d_7314_6119_6bc8),
+    // 1 January 2027: the switch `native` went. A second list of `SigAction`, for builds without it, and the switch on a line of
+    // `Mm::enc` were hashed; neither was ever in a program, so the bytes are the same.
+    (0xb73f_1b37_2761_9874, 0x676d_7314_6119_6bc8),
 ];
 /// The name of the layout that is stored now. A change of what is stored gets a new one, here, in the same change. A change that only
 /// writes the same bytes in another way (another name for a variable, a writer moved into a function) keeps it, with an entry in `SAME`,
