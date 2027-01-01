@@ -4,6 +4,8 @@ snowglob runs Linux programs in small machines that you can copy while they run.
 
 Copying an idle machine takes about 20 ms; one with a running Postgres, 0.1 to 0.2 s ([measured how](snowglob/docs/LIMITS.md#speed)). It is one static program for Linux on x86-64, and it needs no KVM, no root and no container engine.
 
+**Run your own code in it, not strangers'.** For now, 1.0 claims isolation for your own code only ([why](#what-it-is-not)).
+
 ```python
 from snowglob import Snowglob
 
@@ -22,6 +24,8 @@ ls: /usr: No such file or directory
 prepared
 /usr
 ```
+
+A program that keeps a random number generator in its memory draws the same keys and tokens in every copy: [SECRETS_IN_COPIES.md](snowglob/docs/SECRETS_IN_COPIES.md) says which do, and what to do.
 
 ## What it is for
 
