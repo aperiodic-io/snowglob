@@ -1,8 +1,7 @@
 //! `base-edge/src/http.rs`: HTTP/1.1 requests from clients. Samples from the crate's tests are
 //! mutated and parsed with `first` and `whole`: no panic, no hang, and the body of a parsed
 //! request stays bounded. `unescape` is fed random strings. One parse takes no more than
-//! `input_max` bytes: the head is at most `MAX_HEAD`, the body at most `MAX_BODY` and never more
-//! than the input holds. `FUZZ_SECS` sets the running time (default 10).
+//! `input_max` bytes: the body is never more than the input holds, whatever `Content-Length` says. `FUZZ_SECS` sets the running time (default 10).
 use snowglob_base_edge::http::{first, unescape, whole, MAX_BODY};
 use std::time::{Duration, Instant};
 
@@ -16,10 +15,11 @@ use watch::Watch;
 static ALLOC: alloc::Counting = alloc::Counting;
 
 /// What one `check` may take for an input of `n` bytes: the parsed request (head strings, headers,
-/// body of at most `MAX_BODY` and never more than the input) and the `unescape` copies. The head is
-/// at most 16 KiB; twice the input plus `MAX_BODY` and 64 KiB covers the request and its accessors.
+/// and a body never larger than the input) and the `unescape` copies. Twice the input and 64 KiB
+/// cover them. `MAX_BODY` is not added: a parser that reserved a body from `Content-Length` before
+/// the bytes came would take up to `MAX_BODY` for a request of a hundred bytes, the fault to catch.
 fn input_max(n: usize) -> usize {
-    n.saturating_mul(2).saturating_add(MAX_BODY).saturating_add(64 << 10)
+    n.saturating_mul(2).saturating_add(64 << 10)
 }
 
 struct Rng(u64);

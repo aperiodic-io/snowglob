@@ -1,7 +1,7 @@
 //! `proto.rs`: the frames between the worker and the broker. Valid messages from the crate's tests are
 //! encoded, mutated, and parsed again: no panic, no hang, and what parses encodes to bytes that parse
 //! to the same message. One input takes no more than `input_max` bytes: a frame's body is bounded by
-//! `BODY_MAX` and by what the input holds, and the round-trip copy doubles that.
+//! what the input holds, whatever its length says, and the round-trip copy doubles that.
 //! `FUZZ_SECS` sets the running time (default 10).
 use snowglob_net::proto::{Frames, Message, ToBroker, ToWorker, BODY_MAX};
 use std::time::{Duration, Instant};
@@ -17,9 +17,10 @@ static ALLOC: alloc::Counting = alloc::Counting;
 
 /// What one `check` may take for an input of `n` bytes: the `Frames` buffer, the parsed messages
 /// (a body no larger than the input), the re-encoded copy and its re-parse. Four times the input
-/// plus room for one maximum-size frame covers all of them.
+/// and 64 KiB cover all of them. `BODY_MAX` is not added: a reader that reserved a body from a
+/// frame's length before the bytes came would take it for a frame of a few bytes, the fault to catch.
 fn input_max(n: usize) -> usize {
-    n.saturating_mul(4).saturating_add(BODY_MAX).saturating_add(64 << 10)
+    n.saturating_mul(4).saturating_add(64 << 10)
 }
 
 struct Rng(u64);
