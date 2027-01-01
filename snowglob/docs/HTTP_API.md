@@ -233,6 +233,11 @@ them, and once for the key that wrote them. Sessions made on the server's comman
   acknowledged. The first command of a session is no exception: if what it leaves is too much, the session is kept as it was made.
 * Sessions of others, and of other keys, go on. `GET /v1/disk` says who holds what. A server started with a higher limit gives it to existing sessions too.
 
+**The size of a state** (`--store files`). What a machine holds besides the pages of its memory and files (its processes and descriptors, and what its
+programs left unread in pipes, sockets and message queues) is stored in one record of at most 256 MiB, with the session's own details. A larger one is not
+stored, whatever the share: commands get 507 with `this could not be stored` and the size, as beyond the share. The machine goes on in memory and is stored
+again once its state is smaller; after a crash it is as it was last acknowledged. Sessions of others go on.
+
 **Expiry.** A session is deleted, like by `DELETE`, once it has not been used for `expires_after_s` seconds (an integer from 1 to 31,536,000, otherwise 400; null or
 missing: never). Everything that resets `idle_secs` is use: a command, file access, `branch`, `checkout`, `undo`, being forked, a connection to a service. While a command
 runs or a client is connected, it does not expire. Reading `status`, `checkpoints`, `services` or the session itself is not use. The setting is made at creation, has
