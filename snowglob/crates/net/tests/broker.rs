@@ -1160,13 +1160,20 @@ fn a_server_that_repeats_the_key_is_cut_off() {
     assert!(s.w.logged("deny").iter().all(|d| d.1 == "the response contains the secret"));
 }
 
-/// The key as a server writes it that passes it through two programs with escapes of two kinds is found; a run of escapes too long
-/// to read to its end stops the answer, whatever it stands for.
+/// The key as a server writes it that passes it through two programs with escapes of two kinds is found, also where the second
+/// writes the inside of the first one's escapes again; a run of escapes too long to read to its end stops the answer, whatever it
+/// stands for.
 #[test]
 fn escapes_of_two_kinds_and_long_runs_hide_no_key() {
     let twice = KEY.replace('-', "%5Cu002d");
+    // `&#45;` put into a URL by an encoder that writes `&`, `#` and `;` as escapes too.
+    let inside = KEY.replace('-', "%26%2345%3B");
     let long = format!("{}/", "\\".repeat(100));
-    for (answer, why) in [(twice, "the response contains the secret"), (long, "the response holds an escape too long to read")] {
+    for (answer, why) in [
+        (twice, "the response contains the secret"),
+        (inside, "the response contains the secret"),
+        (long, "the response holds an escape too long to read"),
+    ] {
         let answer = format!("HTTP/1.1 200 OK\r\n\r\n{answer}");
         let mut s = secret("api.example.com", "", move |_| answer.clone());
         for clear in [false, true] {
