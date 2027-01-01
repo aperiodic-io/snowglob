@@ -955,30 +955,29 @@ mod tests {
     /// engine. On 27 December 2026 `expect_return`, and with it each branch of a session, would have ended the server.
     #[test]
     fn nothing_the_server_does_with_a_machine_at_rest_is_refused_as_a_copy() {
-        // SAFETY: `small` has never run and this test starts no CPUs, so no guest can write these machines.
+        // SAFETY: `small` has never run and this test starts no CPUs, so no guest can write these machines. No `at_rest` around it: each
+        // method has to say so by itself, and one around all of them would hide a method that doesn't.
         unsafe {
-            snowglob_flake::at_rest(|| {
-                let mut m: Box<dyn super::Vm> = Box::new(super::Real(small()));
-                m.seal_template();
-                let mut copy = m.dup();
-                for yes in [true, false, true] {
-                    copy.expect_return(yes);
-                }
-                copy.seal();
-                copy.seal_lightly();
-                assert_eq!((copy.repeats().len(), copy.processes().len()), (0, 1));
-                copy.place("/new", b"x").unwrap();
-                for base in [None, Some(&*m)] {
-                    let (mut out, mut pages) = (vec![], crate::image::Pages::default());
-                    copy.encode(base, &mut out, &mut Keep(&mut pages));
-                    let mut back = m.decode(base, &out, &mut pages).unwrap();
-                    assert_eq!(back.read_file("/new", 9).unwrap(), b"x");
-                    back.expect_return(true);
-                    back.dup().expect_return(true);
-                }
-                assert!(m.read_file("/new", 9).is_err());
-            })
-        };
+            let mut m: Box<dyn super::Vm> = Box::new(super::Real(small()));
+            m.seal_template();
+            let mut copy = m.dup();
+            for yes in [true, false, true] {
+                copy.expect_return(yes);
+            }
+            copy.seal();
+            copy.seal_lightly();
+            assert_eq!((copy.repeats().len(), copy.processes().len()), (0, 1));
+            copy.place("/new", b"x").unwrap();
+            for base in [None, Some(&*m)] {
+                let (mut out, mut pages) = (vec![], crate::image::Pages::default());
+                copy.encode(base, &mut out, &mut Keep(&mut pages));
+                let mut back = m.decode(base, &out, &mut pages).unwrap();
+                assert_eq!(back.read_file("/new", 9).unwrap(), b"x");
+                back.expect_return(true);
+                back.dup().expect_return(true);
+            }
+            assert!(m.read_file("/new", 9).is_err());
+        }
     }
     /// The registers go to and from the shared pages in the length that the machine carries with it, to a place that was checked for the
     /// length of this host. A stored machine is the only way by which another one could come in.
