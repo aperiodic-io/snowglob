@@ -52,7 +52,8 @@ twice 212992 (`net.core.wmem_max`, `rmem_max`). Their bytes count as the machine
   `sock_setsockopt`, not run).
 * The limits can't be changed: there is no `/proc/sys/net/core/wmem_max`.
 
-Reproduce: `crates/crystal/tests/guest/sndbuf.c` compares the sizes with Linux (`a_send_buffer_is_told_as_it_is_given`).
+Reproduce: `crates/crystal/tests/guest/sndbuf.c` compares the sizes with Linux (`a_send_buffer_is_told_as_it_is_given`); `bigbufs.c`
+fills 96 streams with the largest buffers (`large_socket_buffers_are_memory`, control `with_queues_uncounted_large_socket_buffers_are_noticed`).
 
 ## A thread can't leave a namespace alone (31 December 2026, open)
 

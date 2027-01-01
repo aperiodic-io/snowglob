@@ -2303,6 +2303,49 @@ fn a_send_buffer_is_told_as_it_is_given() {
         assert!(told <= 2 * took + 4096, "a buffer told larger than it is given: {line}");
     }
 }
+/// A socket buffer set larger holds more of the host's memory for the guest: what the queues hold is counted against the machine,
+/// and they get no more than their share of it (`queue_room`). 96 streams with buffers as large as may be would hold 52 MB, more
+/// than the machine of 16 MiB. The control: `with_queues_uncounted_large_socket_buffers_are_noticed`.
+#[test]
+fn large_socket_buffers_are_memory() {
+    let Some(bin) = build("bigbufs") else { return };
+    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 16 << 8, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
+    let pid = vm.m.spawn(spawn(&["/t"])).unwrap();
+    assert!(vm.until(|e| matches!(e, Event::Output { data, .. } if data.ends_with(b"\n"))), "no output");
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    let held: usize = out.strip_prefix("full ").and_then(|n| n.trim().parse().ok()).unwrap_or_else(|| panic!("{out}"));
+    let counted = vm.m.usage().mem_frames * 4;
+    println!("{held} kB held in queues, {counted} kB counted for the machine of 16384 kB");
+    // All of it is counted, and the queues hold no more than half of the machine (their share is a quarter).
+    assert!(held > 1024 && held < 8 << 10 && counted >= held && counted <= 16 << 10, "{held} kB held, {counted} kB counted");
+    let mut st = None;
+    vm.until(|e| matches!(e, Event::Exit { pid: p, status, .. } if *p == pid && { st = Some(*status); true }));
+    assert_eq!(st, Some(0), "{}", String::from_utf8_lossy(&vm.out));
+}
+/// The control of the test above: with queues counted as nothing (PK_UNCOUNTED=1, in the engine), the same streams hold more
+/// than the whole machine, and the test must notice.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_queues_uncounted_large_socket_buffers_are_noticed() {
+    let run = |fault: Option<&str>| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if let Some(f) = fault {
+            c.env(f, "1");
+        }
+        let out = c.args(["--exact", "large_socket_buffers_are_memory", "--nocapture"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        let held = text.lines().find_map(|l| l.split(" kB held").next()?.trim().parse::<usize>().ok()).unwrap_or(0);
+        (out.status.success() && text.contains("1 passed"), held, text)
+    };
+    let (ok, _, text) = run(None);
+    assert!(ok, "without the fault: {text}");
+    let (ok, held, text) = run(Some("PK_UNCOUNTED"));
+    println!("with PK_UNCOUNTED: {held} kB held");
+    assert!(!ok && held > 16 << 10, "with PK_UNCOUNTED: {held} kB held: {text}");
+}
 
 /// The page that all processes of a machine share for their clock (vdso/amd64.c) is held by their mappings. A copy that was read back
 /// finds it in a process that maps it, else makes another; one that nobody maps any more is gone, and nothing else is ever taken for it.
