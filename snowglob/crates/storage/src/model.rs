@@ -322,6 +322,13 @@ impl Disk {
         let mut opening: BTreeMap<u64, (u64, usize, String)> = BTreeMap::new();
         let mut opening_paths: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
         let mut waiting: Vec<(BTreeSet<u64>, Name, bool)> = vec![];
+        // Names that a deferred rename or unlink took away, and where the first such call was noted: what comes to such a name after
+        // that, by a create or a rename, waits behind it for the same opens, or the deferred call would take the newcomer along. A
+        // create noted before it is what the call took away, and goes first.
+        let mut away: BTreeMap<String, (BTreeSet<u64>, u64)> = BTreeMap::new();
+        let after = |away: &BTreeMap<String, (BTreeSet<u64>, u64)>, name: &str, noted: u64| {
+            away.get(name).filter(|(w, since)| !w.is_empty() && noted > *since).map(|(w, _)| w.clone())
+        };
         let mut dirs = BTreeMap::new();
         let mut look = |p: &Path| drop(dirs.insert(fs::metadata(p).unwrap().ino(), p.to_str().unwrap().to_string()));
         look(&self.dir);
@@ -387,25 +394,41 @@ impl Disk {
                         opening.insert(now - 1, (ino, m.files.len(), name));
                     } else {
                         at.insert(ino, m.files.len());
-                        m.later.push((Name::New(text(0, len), m.files.len()), false));
+                        let name = text(0, len);
+                        match after(&away, &name, now - 1) {
+                            Some(w) => {
+                                opening_paths.entry(name.clone()).or_default().extend(&w);
+                                waiting.push((w, Name::New(name, m.files.len()), false));
+                            }
+                            None => m.later.push((Name::New(name, m.files.len()), false)),
+                        }
                     }
                     m.files.push(One::default());
                 }
                 5 if !failed => {
                     let (from, to) = (text(0, pos as usize), text(pos as usize, len));
-                    let wait: BTreeSet<u64> = [&from, &to].into_iter().filter_map(|p| opening_paths.get(p)).flatten().copied().collect();
+                    let wait: BTreeSet<u64> = [opening_paths.get(&from), opening_paths.get(&to), away.get(&to).map(|(w, _)| w)]
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .copied()
+                        .collect();
                     if wait.is_empty() {
                         m.later.push((Name::Moved(from, to), false));
                     } else {
                         // The new name belongs to the same opens: a later rename or unlink of it waits for them too.
                         opening_paths.entry(to.clone()).or_default().extend(&wait);
+                        away.entry(from.clone()).or_insert((BTreeSet::new(), now - 1)).0.extend(&wait);
                         waiting.push((wait, Name::Moved(from, to), false));
                     }
                 }
                 6 if !failed => {
                     let path = text(0, len);
-                    match opening_paths.get(&path).filter(|w| !w.is_empty()) {
-                        Some(w) => waiting.push((w.clone(), Name::Gone(path), false)),
+                    match opening_paths.get(&path).filter(|w| !w.is_empty()).cloned() {
+                        Some(w) => {
+                            away.entry(path.clone()).or_insert((BTreeSet::new(), now - 1)).0.extend(&w);
+                            waiting.push((w, Name::Gone(path), false));
+                        }
                         None => m.later.push((Name::Gone(path), false)),
                     }
                 }
@@ -414,12 +437,19 @@ impl Disk {
                 9 => {
                     if let Some((ino, f, name)) = opening.remove(&pos) {
                         let flushed = waiting.iter().any(|(w, _, flushed)| *flushed && w.contains(&pos));
-                        for w in opening_paths.values_mut() {
+                        for w in opening_paths.values_mut().chain(away.values_mut().map(|(w, _)| w)) {
                             w.remove(&pos);
                         }
                         opening_paths.retain(|_, w| !w.is_empty());
+                        away.retain(|_, (w, _)| !w.is_empty());
                         at.insert(ino, f);
-                        m.later.push((Name::New(name, f), flushed));
+                        match after(&away, &name, pos) {
+                            Some(w) => {
+                                opening_paths.entry(name.clone()).or_default().extend(&w);
+                                waiting.push((w, Name::New(name, f), flushed));
+                            }
+                            None => m.later.push((Name::New(name, f), flushed)),
+                        }
                         for (w, _, _) in &mut waiting {
                             w.remove(&pos);
                         }
@@ -746,6 +776,60 @@ mod tests {
         disk.model().unwrap().after(Lost::Nothing, &after);
         assert!(!after.join("w").exists() && !after.join("s").exists(), "the model keeps a name that was unlinked");
         drop(disk);
+        for d in [&dir, &base, &after] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+    /// A rename onto a name whose create has not ended waits for that open; a name that comes back to the old place meanwhile waits
+    /// behind the rename. x is made and written, the create of s is noted, x is renamed to s, and a new x comes, by a create or by a
+    /// rename, all before the open of s ends. On the disk s has the first x and x the new one: the rename must not take the new x along.
+    #[test]
+    fn a_name_that_comes_back_after_a_rename_onto_a_name_still_opening_stays() {
+        let dir = std::env::temp_dir().join(format!("snowglob-model-back-{}", std::process::id()));
+        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
+        for by_rename in [false, true] {
+            for d in [&dir, &base] {
+                let _ = fs::remove_dir_all(d);
+                fs::create_dir_all(d).unwrap();
+            }
+            let disk = Disk::new(Path::new("unused"), &dir, &base);
+            let path = |n: &str| dir.join(n).to_str().unwrap().to_string();
+            let (x, s, y) = (path("x"), path("s"), path("y"));
+            let rename = |b: &mut Vec<u8>, a: &str, to: &str| {
+                let r = note(b, 5, 0, a.len() as u64, to.len() as u64, [a, to].concat().as_bytes());
+                done(b, r);
+            };
+            let mut b = vec![];
+            let i = note(&mut b, 4, 7, 0, x.len() as u64, x.as_bytes());
+            done(&mut b, i);
+            let i = note(&mut b, 1, 7, 0, 2, b"x1\0\0\0\0\0\0");
+            done(&mut b, i);
+            let cs = note(&mut b, 4, 8, 0, s.len() as u64, s.as_bytes());
+            rename(&mut b, &x, &s);
+            let new = if by_rename { &y } else { &x };
+            let i = note(&mut b, 4, 9, 0, new.len() as u64, new.as_bytes());
+            done(&mut b, i);
+            let i = note(&mut b, 1, 9, 0, 2, b"x2\0\0\0\0\0\0");
+            done(&mut b, i);
+            if by_rename {
+                rename(&mut b, &y, &x);
+            }
+            done(&mut b, cs);
+            disk.f.write_all_at(&b, PG).unwrap();
+            disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
+            let m = disk.model().unwrap();
+            let right = || {
+                m.after(Lost::Nothing, &after);
+                let r = |n: &str| fs::read(after.join(n)).ok();
+                (r("s"), r("x"), r("y")) == (Some(b"x1".to_vec()), Some(b"x2".to_vec()), None)
+            };
+            assert!(right(), "by rename {by_rename}: the rename took the new x along, or lost it");
+            LOST_RENAME.with(|p| p.set(true));
+            let control = right();
+            LOST_RENAME.with(|p| p.set(false));
+            assert!(!control, "by rename {by_rename}: the planted lost rename was not detected");
+            drop(disk);
+        }
         for d in [&dir, &base, &after] {
             let _ = fs::remove_dir_all(d);
         }
