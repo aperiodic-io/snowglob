@@ -211,7 +211,7 @@ controls() {
     # which `--test` doesn't build.
     cargo build "${how[@]}" -p snowglob-base-server --features hostile --examples || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --test fair --test mapped --test copies --test review3_shared --test server_crash --test server_store --test server_stops \
-        --test server_access --test server_backtrace --test server_walls --test server_errors "${r[@]}" --exact \
+        --test server_access --test server_backtrace --test server_walls --test server_errors --test server_sessions "${r[@]}" --exact \
         other_orders_are_late_or_unfair other_limits_hold_and_without_them_it_is_noticed a_kernel_that_writes_to_shared_pages_is_noticed \
         a_copy_beside_a_turn_ends_the_machine review3_a_copy_that_leaves_rights_to_write_through_shared_mappings_is_noticed \
         review3_rights_left_to_waiting_processes_at_a_copy_are_noticed \
@@ -223,7 +223,7 @@ controls() {
         opening_a_whole_long_log_is_noticed a_log_that_changes_between_recovery_reads_is_refused \
         share::a_refused_first_state_without_one_before_it_is_noticed \
         a_panic_behind_the_walls_prints_named_frames a_server_that_does_not_know_what_it_was_started_with_does_not_start \
-        internal_errors_share_the_envelope || rc=1
+        internal_errors_share_the_envelope ephemeral_listener_controls_are_noticed || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
         outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed tmpl::tests::tuning_through_a_link_is_noticed \
         keep::tests::a_share_for_each_session_is_noticed front::tests::a_front_that_reads_the_tenants_data_is_noticed \
