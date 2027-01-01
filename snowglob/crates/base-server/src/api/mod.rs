@@ -14,7 +14,7 @@ use snowglob_base_edge::api::socket::Op as SocketOp;
 use snowglob_base_edge::api::{self as door, fail, route, Console, Fail, Route, Templates, V1};
 
 use crate::auth::{now_s, shown, Key, Shown, COOKIE};
-use crate::foreign::{number, Foreign};
+use crate::foreign::Foreign;
 use crate::http::{Conn, Request};
 use crate::hub::Hub;
 use crate::obj;
