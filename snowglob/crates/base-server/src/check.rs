@@ -149,7 +149,11 @@ fn walls() -> Vec<Finding> {
             Ok(_) => {}
             Err(e) => return e.raw_os_error().unwrap_or(1),
         }
-        let on = crate::sandbox::process(crate::sandbox::Role::Starter, &[], &[]).unwrap_or(false);
+        // Rules that the kernel refused are not rules that don't hold: the start stops there, with or without the flag.
+        let on = match crate::sandbox::process(crate::sandbox::Role::Starter, &[], &[]) {
+            Ok(on) => on,
+            Err(e) => return e.raw_os_error().unwrap_or(EIO),
+        };
         // SAFETY: a constant path.
         if on && unsafe { open(c"/".as_ptr(), O_RDONLY | O_DIRECTORY) } < 0 {
             0
@@ -182,8 +186,8 @@ fn walls() -> Vec<Finding> {
 }
 /// What `snowglob check` and a starting server say about the Landlock wall, from the answer trying it gave. Kept apart from
 /// the trying so the words can be read in a test. A container that refuses the Landlock calls outright (EPERM) is told to
-/// let those three calls through, not to take the wall down: `--allow-no-landlock` runs every guest unwalled, the opposite
-/// of what an operator who ran into a seccomp profile is after, so it is left out of that one case.
+/// let those three calls through. `--allow-no-landlock` accepts only a kernel without Landlock (`ENOSYS`, `EOPNOTSUPP`): where
+/// the calls are refused, or the rules are, a server does not start with it either, so the check says impossible.
 fn landlock_finding(r: i32) -> Finding {
     let allow = "Pass --allow-no-landlock to run without this wall";
     match r {
@@ -195,14 +199,20 @@ fn landlock_finding(r: i32) -> Finding {
         ),
         -1 => finding(Is::Open, LANDLOCK, format!("the rules were accepted but do not hold. {allow}")),
         EPERM | EACCES => finding(
-            Is::Open,
+            Is::Impossible,
             LANDLOCK,
             "a container's seccomp profile is refusing the Landlock calls (landlock_create_ruleset, landlock_add_rule, \
              landlock_restrict_self: syscalls 444, 445, 446 on amd64). Let those three through: with Docker, run under \
              --security-opt seccomp=profile.json that names them; under Kubernetes, a securityContext.seccompProfile that \
              allows them. --allow-no-landlock is not the fix here: it would run every guest without this wall.",
         ),
-        e => finding(Is::Open, LANDLOCK, format!("{}; it needs Linux 5.13. {allow}", because(e))),
+        ENOSYS | NO_CHILD => finding(Is::Open, LANDLOCK, format!("{}; it needs Linux 5.13. {allow}", because(r))),
+        // `--allow-no-landlock` accepts a kernel without Landlock, never rules that one with it refuses.
+        e => finding(
+            Is::Impossible,
+            LANDLOCK,
+            format!("the kernel has it, but refused the rules: {}. --allow-no-landlock does not cover that", because(e)),
+        ),
     }
 }
 
@@ -538,7 +548,7 @@ mod tests {
     fn a_forbidden_landlock_is_told_to_allow_the_calls_not_to_drop_the_wall() {
         let recommends = |w: &str| w.contains("Pass --allow-no-landlock");
         let f = landlock_finding(EPERM);
-        assert_eq!(f.is, Is::Open);
+        assert_eq!(f.is, Is::Impossible);
         assert!(f.why.contains("landlock_create_ruleset"), "names no forbidden call: {}", f.why);
         assert!(f.why.contains("seccomp"), "does not point at the seccomp profile: {}", f.why);
         assert!(f.why.contains("Docker") && f.why.contains("Kubernetes"), "no container guidance: {}", f.why);
@@ -549,5 +559,15 @@ mod tests {
         assert!(recommends(&landlock_finding(EOPNOTSUPP).why), "switched-off case lost the override");
         assert!(recommends(&landlock_finding(ENOSYS).why), "old-kernel case lost the override");
         assert!(landlock_finding(0).why.is_empty(), "the working wall should say nothing");
+    }
+    // `--allow-no-landlock` accepts a kernel without Landlock, not rules that one with it refuses: a server refuses to start
+    // then, with the flag too, so the check may neither call that a missing wall nor offer the flag for it.
+    #[test]
+    fn refused_rules_are_not_a_missing_wall() {
+        for e in [EINVAL, ENOMEM, E2BIG, EPERM, EACCES] {
+            let f = landlock_finding(e);
+            assert_eq!(f.is, Is::Impossible, "{e}: {}", f.why);
+            assert!(!f.why.contains("Pass --allow-no-landlock"), "{e} offers the flag: {}", f.why);
+        }
     }
 }

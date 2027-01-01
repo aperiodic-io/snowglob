@@ -339,13 +339,19 @@ fn the_host_is_checked() {
     let (code, text) = check(9999, 0, 0, &[]);
     assert!(code == Some(0) && text.contains("snowglob runs here.\n"), "{text}");
     let (landlock, seccomp) = (libc::SYS_landlock_create_ruleset, libc::SYS_seccomp);
-    for err in [libc::ENOSYS, libc::EPERM, libc::EOPNOTSUPP] {
+    for err in [libc::ENOSYS, libc::EOPNOTSUPP] {
         let (code, text) = check(landlock, 0, err, &[]);
         assert!(code == Some(1) && text.contains("NO WALL") && text.contains("--allow-no-landlock"), "{text}");
         assert!((err == libc::EOPNOTSUPP) == text.contains("lsm="), "{text}");
     }
     let (code, text) = check(landlock, 0, libc::ENOSYS, &["--allow-no-landlock"]);
     assert!(code == Some(0) && text.contains("WITHOUT a wall"), "{text}");
+    // Refused calls are not a kernel without Landlock: a server does not start there with the flag either, and neither says the check.
+    for more in [&[][..], &["--allow-no-landlock"]] {
+        let (code, text) = check(landlock, 0, libc::EPERM, more);
+        let line = text.lines().find(|l| l.contains("(Landlock)")).unwrap_or_default();
+        assert!(code == Some(1) && line.starts_with("IMPOSSIBLE") && line.contains("not the fix"), "{more:?}: {text}");
+    }
     // Setting a filter at all.
     let (code, text) = check(seccomp, 0, libc::EPERM, &[]);
     assert!(code == Some(1) && text.contains("snowglob cannot run here"), "{text}");

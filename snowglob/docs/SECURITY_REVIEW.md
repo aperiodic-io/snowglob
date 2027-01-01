@@ -102,7 +102,9 @@ acknowledged work; availability.
   enumeration now (`others.rs`), and the filters allow them only with pid 0 (`sandbox.rs`, `broker.rs`).
 - **Landlock** is the second wall and, from ABI 6 (Linux 6.12), also scopes signals and abstract sockets; `/proc` is narrowed
   so a confined server sees nothing about other processes. Below ABI 6 only seccomp covers signals and abstract sockets.
-  Without Landlock the server refuses to start unless `--allow-no-landlock` says otherwise.
+  Without Landlock the server refuses to start unless `--allow-no-landlock` says otherwise. The flag covers only a kernel
+  without it or with it switched off (`ENOSYS`, `EOPNOTSUPP`); rules that the kernel refuses, or a refused question for its
+  version, stop the start with the flag too.
 - **Known holes in the host kernel itself** (not snowglob's): calls 335/336 (`uprobe`/`uretprobe`) pass any seccomp filter on
   Linux 6.18; outside a probe they fault. A hole in `mmap` or `futex` reaches the host directly (fact 1).
 
