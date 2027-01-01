@@ -730,11 +730,6 @@ impl Fs {
     pub fn map_of(&self, ino: Ino) -> Option<&PageMap> {
         self.inode(ino)?.file()
     }
-    /// An owned reference to one page. Its reference count tells the engine who holds it; unlike `pages`, this does not hand out a map
-    /// that can be cloned without saying so, and does not mark every file as copied.
-    pub fn frame(&self, ino: Ino, idx: u64) -> Option<Frame> {
-        self.map_of(ino)?.get(idx).cloned()
-    }
     /// Is this page there, and not a hole?
     pub fn has_page(&self, ino: Ino, idx: u64) -> bool {
         self.map_of(ino).is_some_and(|m| m.get(idx).is_some())

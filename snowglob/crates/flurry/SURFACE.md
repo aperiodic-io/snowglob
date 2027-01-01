@@ -53,6 +53,7 @@ engine implements for it is a door.
 | `mm::Mm::insert` | refuses what isn't whole pages below `VA_LIMIT`, or overlaps |
 | `mm::Mm::{remove, protect, drop_pages, move_pages, release}` | write down what changed, whoever asked; the process hears it before it runs, or, if it runs, before the turn's frames are free |
 | `mm::Mm::{show, poke, freeze}` | go by way of `Pages`: a page that somebody else has is copied before it is written to (proven: `verify/pagestate`). Without a mapping over it, nobody sees such a page |
+| `mm::clock_word` | returns a raw pointer, whose dereference is unsafe. It makes the page the machine's own first, as a write would (`Fs::page_ptr`), so a write through it changes no copy, and keeps no reference that could make the page look shared |
 | `mm::Mm::{set_dontfork, lock, code_changed}` | marks |
 | `mm::Mm::pages` | to look at. Who has the map can keep a page, so from there on none counts as alone |
 | `mm::Mm::{vmas, find, overlapping, maps_as, maps_ino, inodes, mapped_bytes, list_frames, cost, find_gap, find_gap_below, has_page, first_page, count_pages, own_frames, present, most, file_pages, locked, first_writes, may_move}` | answers |
@@ -64,7 +65,6 @@ engine implements for it is a door.
 | Items | Why |
 |---|---|
 | `smp::System`, `smp::System::{Event, nothing, asked, must_stop, on, icount, time_base, now, next_timer, earliest_timer, waiting, pinned, each_waiting, events, news, out_bytes, halted, begin, end, add_busy, count_kept, show}` | implemented by Linux: clocks, queues and wishes. Wrong ones make the machine wait, wake or end. What has to be taken from a process that runs, the engine finds out by itself |
-| `smp::System::clock_word` | implemented by Linux: an owned frame of its shared clock page. The engine holds the frame and uses aligned atomic operations, clamping values that a process forged |
 | `smp::System::turn`, `smp::Shift`, `smp::Shift.{i, me, regs, back, stop, again, leave, bare}` | the thread's registers, and what stopped it: values. The CPU's place is found anew, whatever is written there |
 | `smp::Want` | a wish: the engine points at the space and compares it once more before the guest runs. No such space ends the machine |
 | `smp::Me`, `smp::Me.{cur, start, end}`, `smp::Me: Clone`, `smp::Me: Default` | numbers; its place among the processes is private and cut to what there is |

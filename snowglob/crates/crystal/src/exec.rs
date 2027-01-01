@@ -411,10 +411,9 @@ impl Machine {
         found
     }
     /// Where the host sees the word that the processes share for their clock: the most that any of them read, in ns of the machine's
-    /// monotonic clock. Any process may have written anything there.
-    pub fn clock_word(&mut self) -> Option<Frame> {
-        let ino = self.clock_ino()?;
-        self.fs.frame(ino, 0)
+    /// monotonic clock. Any process may have written anything there. As the engine finds it: see `snowglob_flurry::mm::clock_word`.
+    pub fn clock_word(&mut self) -> Option<*mut u64> {
+        snowglob_flurry::mm::clock_word(&self.mms, &mut self.fs)
     }
 }
 /// Code every process sees; see vdso/vdso.S.

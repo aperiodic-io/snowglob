@@ -2103,10 +2103,49 @@ fn taking_the_clock_frame_does_not_copy_the_files() {
         }
         assert!(!m.processes().is_empty(), "the program ended before it mapped its clock page");
     }
-    drop(clock.expect("the running program maps its clock page"));
+    let _ = clock.expect("the running program maps its clock page");
     let copies = m.fs().log().1;
-    drop(m.clock_word().expect("the program still maps its clock page"));
+    let _ = m.clock_word().expect("the program still maps its clock page");
     assert_eq!(m.fs().log().1, copies, "taking the clock frame marked every file as copied");
+}
+/// A copy made while a program holds the clock page stays as it was, however the original goes on: neither the original's processes nor
+/// the host, which writes the word where the host's CPUs differ (`native::mode` 2), write into a page that the copy has too. Rule 2, for
+/// time. From the review of #250: the host's reference to the page was taken without making it the machine's own.
+#[test]
+fn a_copy_keeps_its_clock_page_while_the_original_goes_on() {
+    let Some(bin) = build("clockpage") else { return };
+    let (mut m, mut cpu) = (machine(&bin), cpus());
+    m.spawn(spawn(&["/t", "hold"])).unwrap();
+    for _ in 0..1000 {
+        cpu.run(&mut m, 10_000, &AtomicBool::new(false));
+        m.events();
+        if m.clock_word().is_some() {
+            break;
+        }
+        assert!(!m.processes().is_empty(), "the program ended before it mapped its clock page");
+    }
+    let copy = rest(|| m.clone());
+    let was = image(&copy);
+    let out = run_for(&mut cpu, &mut m, 5_000_000_000);
+    let out = String::from_utf8_lossy(&out);
+    assert!(out.contains("ok clockpage") && m.processes().is_empty(), "{out}");
+    assert!(image(&copy) == was, "the copy changed while the original went on");
+}
+/// The control of the test above, and the test again where the host writes the word: PK_CLAMP=1 takes the host's CPUs for ones whose
+/// counters differ (`native::mode` 2), as on such a host. There, with the page taken as it is (PK_CLOCKSHARED=1), shared with the copy
+/// or not, as #250 once had it, the host writes the original's clock into the copy, and the test says so.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_the_clock_page_shared_a_changed_copy_is_noticed() {
+    let run = |fault: &str| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "a_copy_keeps_its_clock_page_while_the_original_goes_on"]).env("PK_CLAMP", "1").env(fault, "1");
+        let out = c.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("the copy changed while the original went on"))
+    };
+    assert_eq!(run("NOTHING"), (true, false), "without the fault");
+    assert_eq!(run("PK_CLOCKSHARED"), (false, true), "with it");
 }
 /// With the memory for files used up, a program still has the clock page and may write it: it took its memory when it was made.
 #[test]

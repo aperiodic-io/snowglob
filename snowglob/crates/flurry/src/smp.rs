@@ -476,10 +476,6 @@ pub trait System: Memory + Send + Sized + 'static {
     /// ns that the machine has run, and its monotonic clock when that was 0.
     fn icount(&mut self) -> &mut u64;
     fn time_base(&self) -> u64;
-    /// The word that the machine's processes share for their clock, see `native::mode`. None: there is none.
-    fn clock_word(&mut self) -> Option<snowglob_flake::Frame> {
-        None
-    }
     fn now(&self) -> u64;
     /// No timer is due before this; `u64::MAX`: there is none.
     fn next_timer(&self) -> u64;
@@ -1336,10 +1332,11 @@ impl<M: System> Smp<M> {
     /// they ask of the kernel. The kernel hands on what the host's clock says here, and never takes that word for its own time: what
     /// it adds for calls, and each new base of the time, would come back to it from there and drive the clock on.
     fn shared(st: &mut St<M>) {
-        let Some(frame) = st.m.clock_word() else { return };
-        // SAFETY: the held frame keeps the aligned page live; only its processes write it, with atomic operations, and while we hold the lock
-        // nothing else of ours touches it.
-        let w = unsafe { AtomicU64::from_ptr(frame.ptr().cast()) };
+        let (mms, fs) = st.m.spaces();
+        let Some(w) = crate::mm::clock_word(mms, fs) else { return };
+        // SAFETY: an aligned word of a page of the machine's own, which only its processes write, with atomic operations; while we hold the
+        // lock nothing else of ours touches the page, moves it or frees it.
+        let w = unsafe { AtomicU64::from_ptr(w) };
         let base = st.m.time_base();
         let now = base.wrapping_add(st.floor);
         let mut l = w.load(Acquire);

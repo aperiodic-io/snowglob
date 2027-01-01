@@ -238,6 +238,21 @@ pub struct Mm {
     hint: usize,
 }
 
+/// The word that the processes of a machine share for their clock (vdso/amd64.c, `native::mode`): in the page at `CLOCK_VA` of the
+/// first process that maps one of the vDSO's kind. The engine finds it itself, so that Linux hands it no page. The page is made the
+/// machine's own first, as a write of one of its processes would make it (`Fs::page_ptr`): whoever writes the word changes this machine,
+/// never a copy or a template that has the page too. No reference is kept: dropped on a CPU in limbo it would count until the CPUs
+/// settle, and a process that wrote the page meanwhile would find it shared and move it. None: no process maps it, or it has no page.
+pub fn clock_word(mms: &crate::util::Table<Mm>, fs: &mut Fs) -> Option<*mut u64> {
+    let is = |v: &&Vma| v.flags & VDSO != 0 && v.start == CLOCK_VA && v.ino != 0;
+    let ino = mms.iter().find_map(|(_, mm)| mm.find(CLOCK_VA).filter(is).map(|v| v.ino))?;
+    // PK_CLOCKSHARED=1, the control of `a_copy_keeps_its_clock_page_while_the_original_goes_on`: the page as it is, shared or not.
+    if snowglob_flake::switch("PK_CLOCKSHARED").is_ok_and(|v| v == "1") {
+        return fs.map_of(ino)?.get(0).and_then(|f| f.ready().ok()).map(|p| p.cast());
+    }
+    fs.page_ptr(ino, 0).ok().map(|p| p.cast())
+}
+
 impl Mm {
     pub fn new() -> Mm {
         Mm {
