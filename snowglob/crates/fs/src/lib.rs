@@ -130,8 +130,8 @@ pub struct Fs {
     refs: Radix<u32>,
     /// How many live inodes name each one as their parent. A parent stays while one does, as on
     /// Linux, where a dentry holds its parent: ".." out of a deleted directory stays open while a
-    /// descriptor holds it. Counted from the parent fields, so rebuilt when a stored machine is read
-    /// back, not stored itself.
+    /// descriptor holds it. Counted from the parent fields, not stored itself: rebuilt when a whole
+    /// stored machine is read back, moved by what changed when a delta is read back on its base.
     children: Radix<u32>,
     next: Ino,
     now: i64,
@@ -394,7 +394,8 @@ impl Fs {
         self.children.remove(parent);
         true
     }
-    /// Count afresh which live inodes name each one as parent, from their parent fields: after a stored machine is read back.
+    /// Count afresh which live inodes name each one as parent, from their parent fields: after a whole stored machine is
+    /// read back. A delta read back on its base moves the base's counts by what changed instead.
     pub(crate) fn rebuild_children(&mut self) {
         let parents: Vec<(Ino, Ino)> = self.inodes().iter().map(|i| (i.stat.ino, i.parent)).collect();
         self.children = Radix::default();
