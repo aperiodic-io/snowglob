@@ -137,7 +137,7 @@ The native engine with `off` had round trips of 175 to 280 µs. There about ever
 
 ## Tried with the engines that are gone
 
-Tried before December 2026, with an engine that is gone and unmodified riscv64 images on the patched kernel, joined to the confined broker by the example in `crates/net/guest-demo.patch` (a release build; a debug build checks all translated code again and again, and is
+Tried before December 2026, with an engine that is gone and unmodified riscv64 images on the patched kernel, joined to the confined broker by an example of that engine (a release build; a debug build checks all translated code again and again, and is
 too slow for npm and apt):
 
 | image | done in the guest | result |
@@ -149,13 +149,12 @@ too slow for npm and apt):
 
 Unlisted names, ports, literal, private and metadata addresses were refused, as were a path outside `paths` and a reply that repeated the key. A `git clone` from a public host was not tried; the server above is ours.
 
+The patch of the kernel and the example were for that engine and its tree, and can't be applied any more; they are in the history up to
+commit 394dfb5 (`crates/net/kernel.patch`, `crates/net/guest-demo.patch`). What the patch of the kernel added is in `crates/crystal` now.
+The policy alone, with clients on the host:
+
 ```sh
-git apply snowglob/crates/net/{kernel,conn-sent,guest-demo}.patch   # in this order, at the top of the repository
-cd snowglob
-cargo build --release -p snowglob-net -p snowglob-crystal --bins --example net
-# as root: the broker gets a user of its own. -j translates code instead of interpreting it
-target/release/examples/net -j target/release/snowglob-broker OPERATOR.json SESSION.json STATE-DIR LAYER-DIR pip install six
-cargo run -p snowglob-net --example proxy -- OPERATOR.json SESSION.json STATE-DIR   # the policy alone, with clients on the host
+cargo run -p snowglob-net --example proxy -- OPERATOR.json SESSION.json STATE-DIR
 ```
 
 ## Package mirror (later)
@@ -173,7 +172,7 @@ Sizes seen there, through a proxy: a small npm install read 0.35 MB over 3 conne
 ## Steps
 
 1. `crates/net`: policy, addresses, DNS stub, ClientHello check, limits, audit, secrets, broker. A test for every refusal above.
-2. Kernel: `kernel.patch`, for the kernel's owner to take, change or reject, and on top of it `conn-sent.patch`, the send window per connection. Tested with a scripted host.
+2. Kernel: outbound connections and datagrams are in `crates/crystal`. Still a proposal: `conn-sent.patch`, the send window per connection, written against the kernel's tree before it was `crates/crystal`. Tested with a scripted host.
    Steps 1 and 2 are done as far as this repository can go without the kernel's owner.
 3. Server: `network` in the API, a broker per tenant, output gate, resets on fork, undo and recovery, replay with hashes, CA and `resolv.conf` in the guest.
 4. `smoke.py --net` on snowglob, and once more with an empty policy: every test must fail quickly, and a packet capture must show nothing.
