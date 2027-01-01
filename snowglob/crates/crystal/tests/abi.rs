@@ -2326,21 +2326,47 @@ fn epoll_ways_are_not_walked_one_by_one() {
     assert!(peak < 512 << 10, "{peak} kB at the peak");
 }
 /// SO_SNDBUF and SO_RCVBUF as on Linux: what getsockopt says after a size is set, on an AF_UNIX stream and on TCP (Linux doubles it,
-/// up to twice net.core.wmem_max or rmem_max, 212992 here and on the hosts we compare on), and that a larger send buffer lets more
-/// through on a full stream (tests/upstream: gVisor's IncreasedSocketSendBufUnblocksWrites). A set size of the default and above was
-/// told and given as 65536 (issue #223). What is told is also given: a stream takes at least half of it before EAGAIN, as on Linux.
+/// up to twice net.core.wmem_max or rmem_max), and that a larger send buffer lets more through on a full stream (tests/upstream:
+/// gVisor's IncreasedSocketSendBufUnblocksWrites). A set size of the default and above was told and given as 65536 (issue #223).
+/// What is told is also given: a stream takes at least half of it before EAGAIN, as on Linux.
+///
+/// Our limits are Linux's defaults, 212992 for both, whatever the host's. The host's are a setting (GitHub's runner has 4194304 and
+/// 1048576): where one of them isn't 212992, only the sizes from 0 to 212992 are compared with Linux for that option, and those above
+/// and below must be told as twice 212992 here.
 #[test]
 fn a_send_buffer_is_told_as_it_is_given() {
+    const LIMIT: i64 = 212_992;
     let Some(bin) = build("sndbuf") else { return };
     let linux = String::from_utf8_lossy(&reference("sndbuf", &bin).stdout).into_owned();
     let mut vm = Vm::new(machine(&bin));
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
-    let same = |t: &str| t.lines().filter(|l| l.starts_with("set ") || l.starts_with("room ")).map(String::from).collect::<Vec<_>>();
+    let host = |f: &str| std::fs::read_to_string(format!("/proc/sys/net/core/{f}")).ok().and_then(|v| v.trim().parse::<i64>().ok());
+    let default = [("SO_SNDBUF", host("wmem_max")), ("SO_RCVBUF", host("rmem_max"))].map(|(o, v)| (o, v == Some(LIMIT)));
+    // "set unix SO_SNDBUF 4194304: 0, told 425984": the option and the size; None for "room" lines, which are always compared.
+    let size = |l: &str| -> Option<(String, i64)> {
+        let w: Vec<&str> = l.strip_prefix("set ")?.split(' ').collect();
+        Some((w[1].to_string(), w[2].trim_end_matches(':').parse().unwrap()))
+    };
+    let compared = |l: &&str| match size(l) {
+        Some((o, n)) => default.iter().any(|&(d, same)| d == o && same) || (0..=LIMIT).contains(&n),
+        None => l.starts_with("room "),
+    };
+    let same = |t: &str| {
+        t.lines().filter(|l| l.starts_with("set ") || l.starts_with("room ")).filter(compared).map(String::from).collect::<Vec<_>>()
+    };
     let (want, got) = (same(&linux), same(&out));
     let wrong: Vec<_> = want.iter().zip(&got).filter(|(w, g)| w != g).collect();
-    assert!(wrong.is_empty() && want.len() == got.len() && want.len() == 66, "Linux, snowglob: {wrong:#?}\n{out}");
+    let all = default.iter().all(|d| d.1);
+    println!("host's limits are 212992: {default:?}; {} lines compared with Linux", want.len());
+    assert!(
+        wrong.is_empty() && want.len() == got.len() && (want.len() == 66 || !all && want.len() >= 46),
+        "Linux, snowglob: {wrong:#?}\n{out}"
+    );
+    for line in out.lines().filter(|l| size(l).is_some_and(|(_, n)| !(0..=LIMIT).contains(&n))) {
+        assert!(line.ends_with(&format!(": 0, told {}", 2 * LIMIT)), "not held to twice {LIMIT}: {line}");
+    }
     for line in out.lines().filter(|l| l.starts_with("took ")) {
         let n: Vec<u64> = line.split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect();
         let (told, took) = (n[n.len() - 2], n[n.len() - 1]);
