@@ -88,6 +88,11 @@ pub trait Keep: Send + Sync {
     /// # Safety
     /// No guest of `t` or its base may run or begin while their pages are read.
     unsafe fn fork_point(&self, t: &Template, parent: &Cell, lsn: u64) -> bool;
+    /// Whether the state that each of these new copies of one fork point is made with can be stored, or why not. Nobody knows them yet, and
+    /// none has run. One that can't must not be made: nothing of it could ever be stored.
+    fn can_store(&self, _copies: &[Arc<Cell>]) -> Result<(), String> {
+        Ok(())
+    }
     /// Nobody needs the fork point any more.
     fn drop_template(&self, t: &Template);
 
@@ -254,6 +259,18 @@ impl Keep for Files {
         })
         .is_ok()
     }
+    fn can_store(&self, copies: &[Arc<Cell>]) -> Result<(), String> {
+        /// The mark before it, and what a start may make longer in the state that it makes again from the record: numbers take as many
+        /// bytes as they need.
+        const SPARE: usize = 64 << 10;
+        // The copies are of one fork point and differ in nothing but their heads and random numbers. Beside the fork point their state is
+        // next to nothing but what its file holds too, so a copy of one whose whole file is small needs no look, which would cost time.
+        let Some(c) = copies.first().filter(|c| c.template.share.own() > wal::MAX_RECORD as u64 / 2) else { return Ok(()) };
+        let mut meta = Vec::new();
+        // SAFETY: the copy has not run, nobody else knows it, and its fork point is sealed and never runs.
+        unsafe { lock(&c.core).encode(c.template.vm(), &mut meta, &mut Numbers(0)) };
+        copies.iter().try_for_each(|c| may_be_stored(meta.len().saturating_add(SPARE), c))
+    }
     fn drop_template(&self, t: &Template) {
         let _ = std::fs::remove_file(template_file(&self.dir, t.id));
     }
@@ -363,6 +380,35 @@ fn checkpoint_head(cell: &Cell, lsn: u64) -> Vec<u8> {
     e.0
 }
 
+/// Gives pages numbers as a store does, and keeps none: for the size of a state.
+struct Numbers(u64);
+impl crate::vm::PageSink for Numbers {
+    fn page(&mut self, _: &snowglob_flake::Frame) -> u64 {
+        self.0 += 1;
+        self.0
+    }
+}
+/// What stands before the state of a session in its records of the log.
+fn log_head(cell: &Cell) -> Enc {
+    let mut e = Enc(vec![rec::IMAGE]);
+    e.u(cell.sid).u(0);
+    e
+}
+/// Whether both records that hold a state with so many bytes of metadata, the one in the log and the one in the session's file, could be
+/// read back.
+fn may_be_stored(meta: usize, cell: &Cell) -> Result<(), String> {
+    let logged = meta.saturating_add(log_head(cell).0.len());
+    let checkpoint = meta.saturating_add(checkpoint_head(cell, u64::MAX).len()).saturating_add(wal::HEADER);
+    if wal::too_large(logged) || wal::too_large(checkpoint) {
+        return Err(format!(
+            "this session's state needs {} bytes in one record; the limit is {} MiB, so nothing was stored",
+            logged.max(checkpoint),
+            wal::MAX_RECORD >> 20
+        ));
+    }
+    Ok(())
+}
+
 impl Files {
     fn append(&self, cell: &Cell, body: &[u8]) -> u64 {
         // Before the lock that a checkpoint waits for: who waits for its share holds up nobody else. The turn ends after the place.
@@ -408,19 +454,9 @@ impl Files {
         let must = first || none && ck.made.is_none() && !planted;
         // A program that runs on would use up what is left for deletions.
         let full = self.wal.full().filter(|_| !must);
-        let mut head = Enc(vec![rec::IMAGE]);
-        head.u(cell.sid).u(0);
-        let checkpoint_head_len = checkpoint_head(cell, u64::MAX).len();
+        let head = log_head(cell);
         let fits = |pages: usize, meta: usize| {
-            let logged = meta.saturating_add(head.0.len());
-            let checkpoint = meta.saturating_add(checkpoint_head_len).saturating_add(wal::HEADER);
-            if wal::too_large(logged) || wal::too_large(checkpoint) {
-                return Err(format!(
-                    "this session's state needs {} bytes in one record; the limit is {} MiB, so nothing was stored",
-                    logged.max(checkpoint),
-                    wal::MAX_RECORD >> 20
-                ));
-            }
+            may_be_stored(meta, cell)?;
             if let Some(why) = full {
                 return Err(why);
             }
@@ -1874,5 +1910,77 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(again, Ok(()), "after {refused:?}, the state stored before can't be written");
         assert!(meta.is_some(), "no file of the state stored before");
+    }
+    /// A copy of a fork point near the record limit gets a head of its own, which can be longer than its parent's (network policies, a name).
+    /// If the state it is made with is over the limit by that, nothing of it could ever be stored, and it would hold the log for as long as it
+    /// exists. So the fork is refused, and nothing of it is there, now or after a start. With a head that fits, the same fork point gives a
+    /// copy whose state is stored and read back.
+    #[test]
+    fn a_copy_whose_first_state_is_over_the_record_limit_is_not_made() {
+        use crate::session::{Carried, Snap};
+        use crate::vm::{fake::Fake, Slot};
+        let dir = std::env::temp_dir().join(format!("snowglob-copy-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open = |dir: &Path| {
+            let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+            let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+            let cfg = crate::hub::Cfg { data: Some(dir.into()), ..Default::default() };
+            Hub::open(cfg, auth, Box::new(Slot::plain), Box::new(Fake::default())).unwrap()
+        };
+        let hub = open(&dir);
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::default()), vec![], "/")) }.unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let parent = hub.create(Some("parent"), &t, &[], Limits::default(), None, true, "").map_err(|e| e.1).unwrap().0;
+        let keep = hub.keep().unwrap();
+        // The name of a file is in the metadata: the parent and its fork point fit with 300 KiB to spare.
+        let lsn = {
+            let mut core = lock(&parent.core);
+            core.s.vm.place(&"x".repeat(wal::MAX_RECORD - (300 << 10)), b"").unwrap();
+            unsafe { keep.mark(&parent, &core, 0) }
+        };
+        assert!(keep.commit(lsn), "the control: the parent is stored");
+        let fork = |names: &[&str], access| {
+            let state = unsafe { lock(&parent.core).s.dup() };
+            let s = Snap { state, carried: Carried::default(), lsn, had_kib: 0 };
+            hub.fork(&parent, s, names.iter().map(|n| n.to_string()).collect(), false, Limits::default(), access, "")
+        };
+        // As much as the broker takes is 1 MiB.
+        let mut e = Enc::default();
+        e.u(1).s(&"p".repeat(600 << 10)).u(0).s("");
+        let access = Access::decode(&mut Dec(&e.0), None).unwrap();
+        let over = fork(&["over", "too"], access).map(|(cells, _)| {
+            let c = &cells[0].cell;
+            keep.commit(unsafe { keep.mark(c, &lock(&c.core), 0) })
+        });
+        match over {
+            Ok(stored) => panic!("a copy was made that has no state in the store; its next state is stored: {stored}"),
+            Err((code, why)) => assert!(code == 507 && why.contains("256 MiB"), "{code} {why}"),
+        }
+        assert!(hub.cell("over").is_none() && hub.cell("too").is_none(), "a copy that was refused is listed");
+        let (cells, lsn) = fork(&["fits"], None).map_err(|e| e.1).unwrap();
+        assert!(keep.commit(lsn));
+        for f in &cells {
+            assert!(keep.commit(unsafe { keep.mark(&f.cell, &lock(&f.cell.core), 0) }), "a copy that fits is not stored");
+        }
+        drop((cells, parent, t));
+        hub.shutdown();
+        // Threads of the first hub hold its lock until the process ends, so the next one gets what it stored in another place.
+        let moved = dir.with_extension("moved");
+        let _ = std::fs::remove_dir_all(&moved);
+        std::fs::rename(&dir, &moved).unwrap();
+        std::fs::remove_file(moved.join("lock")).unwrap();
+        let hub = open(&moved);
+        let mut names: Vec<_> = hub.cells.read().unwrap().keys().cloned().collect();
+        names.sort();
+        let whole = hub.cell("fits").is_some_and(|c| lock(&c.core).s.vm.usage().files == 1);
+        hub.shutdown();
+        // A checkpoint may still be on its way.
+        let until = Instant::now() + Duration::from_secs(10);
+        while let Err(e) = std::fs::remove_dir_all(&moved) {
+            assert!(Instant::now() < until, "{}: {e}", moved.display());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(names, ["fits", "parent"]);
+        assert!(whole, "the copy came back without its state");
     }
 }

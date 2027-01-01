@@ -21,6 +21,10 @@ pub struct Client {
     pub served: u64,
     /// It has shown a valid key.
     pub known: bool,
+    /// It has shown a key that is no good, and counts as one without a key until it shows a good one.
+    pub wrong: bool,
+    /// Its place among those without a key, while a thread works for it (`http::Pool`).
+    pub place: Option<crate::http::Place>,
 }
 /// Whose connections go first when there is no room, and of which source.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,8 +78,9 @@ pub struct Door {
     max: usize,
 }
 impl Door {
-    /// Room for `max` connections. `start` puts its thread behind the filter, `ready` for each that has sent a whole request.
-    pub fn open(max: usize, start: fn() -> Strict, ready: impl Fn(Client) + Send + 'static) -> std::io::Result<Arc<Door>> {
+    /// Room for `max` connections. `start` puts its thread behind the filter, `ready` for each that has sent a whole request, with
+    /// the bytes that were looked at.
+    pub fn open(max: usize, start: fn() -> Strict, ready: impl Fn(Client, &[u8]) + Send + 'static) -> std::io::Result<Arc<Door>> {
         // SAFETY: a plain call and a new descriptor.
         let ep = unsafe {
             let fd = libc::epoll_create1(libc::EPOLL_CLOEXEC);
@@ -119,7 +124,7 @@ impl Door {
             r.from.entry(from).or_default().insert(id);
         }
     }
-    fn look(&self, buf: &mut [u8], strict: Strict, ready: &dyn Fn(Client)) {
+    fn look(&self, buf: &mut [u8], strict: Strict, ready: &dyn Fn(Client, &[u8])) {
         let mut evs = [libc::epoll_event { events: 0, u64: 0 }; 64];
         // SAFETY: room for 64 events.
         let n = unsafe { libc::epoll_wait(self.ep.as_raw_fd(), evs.as_mut_ptr(), 64, 500) };
@@ -147,7 +152,7 @@ impl Door {
             let Some(w) = r.remove(id) else { continue };
             drop(r);
             w.c.s.forget(&self.ep);
-            ready(w.c);
+            ready(w.c, &buf[..n]);
         }
     }
     /// End those that took too long.

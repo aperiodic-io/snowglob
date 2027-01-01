@@ -1373,6 +1373,9 @@ impl K<'_> {
                         self.m.sent_off(id, m.owner, m.data.len());
                     }
                 }
+                if self.s(id)?.family == NETLINK {
+                    self.nl_go_on(id)?;
+                }
                 if n < want {
                     // There is no memory for all of it. As on Linux the message is gone, and the caller knows.
                     self.m.drop_files(m.files);
