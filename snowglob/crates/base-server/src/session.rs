@@ -857,6 +857,7 @@ impl Cell {
             waits: hold == pause::WAIT,
             wanted: self.wanted(),
             since: self.moved.load(Relaxed),
+            away: self.away_kib.load(Relaxed),
         }
     }
     pub fn expired(&self, busy: bool) -> bool {

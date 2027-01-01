@@ -278,6 +278,18 @@ waiting only begins to bite later. It was the slot of a worker: at 30 s all copi
 unseen, and storing them held all four slots (crates/base-sched/README.md). Repaired with 38ac5f7d: storing leaves one slot
 free. memory.py now runs 40 s and allows a neighbour 1 s; after the repair 471 to 618 ms, and 504 ms over 90 s.
 
+## A large session makes another large one wait as long as its command may run (open; 1 January 2027, #238)
+
+When `--tenant-mib` is reached, one that stood still for memory for 5 s gets a turn against the one that went on longest, but only if it has at most a quarter
+of what that one holds ([HTTP_API.md](HTTP_API.md)). So a small one beside a large session that never ends is done soon (#177): with `--tenant-mib 700`, one
+session that rewrites 512 MiB with a limit of 60 s, and one that writes a file of 90 MB after 5 s, the small one took 12.2 s (p50 of 5, 13.2 s the most) instead
+of 62.1 s (`crates/base-server/tests/turns.py`). Two large ones don't change places: each change would write one of them to the disk and read it back, 512 MiB
+every 5 s for as long as their limits allow, and neither would be done sooner (the first version of the turns wrote 8098 MiB for two limits of 40 s, main 863 MiB).
+So the second of two large ones still waits until the first one's time limit ends, and whoever sends the command chooses that. One that grew large only after
+it got its turn is not sent away again for the other. A machine on the disk comes back only if its key may have more once it is back: while another key has
+anything in memory, a key may hold at most 4 times what is left, so beside another key a large one can stay on the disk longer than the memory for all
+would need; after a minute with nobody else working it comes back all the same, as before.
+
 ## A socket whose connect was refused says it has a port, once under load (repaired; see below)
 
 `getsockname` of a TCP socket that was never bound, after a `connect` that was refused and a `listen` that failed: Linux says `0.0.0.0:0`, we said

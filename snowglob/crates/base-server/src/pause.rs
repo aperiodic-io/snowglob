@@ -38,6 +38,10 @@ const OTHERS: Duration = Duration::from_secs(60);
 /// change places: one large session that never stands still would else keep the others of its key on the disk until its time limit.
 /// Each change writes what the one that goes has in memory to the disk, so not more often than this.
 pub const TURN_MS: u64 = 5_000;
+/// A turn is for one that is small beside the one that goes: it has at most this part of what that one holds. Two large ones that both
+/// never end would else write each other to the disk and read it back at every turn (8 GiB for two of 512 MiB in 40 s each, 10 times
+/// what main wrote), and neither would be done sooner for it. So one large one still waits for another, as before.
+pub const SMALL: u64 = 4;
 
 /// Milliseconds on a clock that only goes forward, since the first time somebody asked. For `Seen::since`.
 pub fn now_ms() -> u64 {
@@ -89,6 +93,8 @@ pub struct Seen {
     pub wanted: bool,
     /// Since when (`now_ms`) it goes on, or stands still with something to do: when it last changed between the two, or began to want.
     pub since: u64,
+    /// KiB of it on the disk.
+    pub away: u64,
 }
 /// One that does nothing, the one unused for longest first.
 pub fn idle(all: &[Seen]) -> Option<usize> {
@@ -133,12 +139,13 @@ pub fn next(all: &[Seen], ok: impl Fn(usize) -> bool) -> Option<usize> {
 }
 /// A turn: (who gets it, who goes to the disk for it). The one that stood still longest, held with something to do, for `TURN_MS` at
 /// least, and the one that has gone on longest since it last stood still, also for `TURN_MS` at least, that works and has much in memory
-/// that can go. None while one of them is not that far. So two that both never end change places once in a turn, and each goes on half
-/// of the time; one that only needs a moment goes on, is done, and the other comes back.
+/// that can go, `SMALL` times what the other has on the disk at least. None while one of them is not that far. So one that only needs a
+/// moment beside a large one that never ends goes on, is done, and the large one comes back. Two large ones don't change places.
 pub fn turn(all: &[Seen], now: u64) -> Option<(usize, usize)> {
     let long = |s: &Seen| now.saturating_sub(s.since) >= TURN_MS;
     let starved = next(all, |_| true).filter(|&i| long(&all[i]))?;
-    let gives = |s: &Seen| s.busy && !s.held && !s.waits && !s.stays && !s.copied && s.kib >= FEW && long(s);
+    let small = all[starved].away.max(FEW).saturating_mul(SMALL);
+    let gives = |s: &Seen| s.busy && !s.held && !s.waits && !s.stays && !s.copied && s.kib >= small && long(s);
     let goes = all.iter().enumerate().filter(|&(i, s)| i != starved && gives(s));
     goes.min_by_key(|(_, s)| (s.since, s.born)).map(|(i, _)| (starved, i))
 }
@@ -273,12 +280,13 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
         (Some(i), Some(d)) if Instant::now() >= again.get() => away(&cells[i], d),
         _ => p.nap(Duration::from_millis(10)),
     };
-    // One that stood still for a turn gets it, if it doesn't fit as it is: the one that went on longest goes to the disk.
-    let give_turn = |cells: &[Arc<Machine>], all: &[Seen], level: &crate::room::Level| -> bool {
+    // One that stood still for a turn gets it, if it can't come back as it is but can once the one that went on longest is on the disk.
+    let give_turn = |cells: &[Arc<Machine>], all: &[Seen]| -> bool {
         let Some(((i, j), d)) = turn(all, now_ms()).zip(dir.as_ref()).filter(|_| !no_turn && Instant::now() >= again.get()) else {
             return false;
         };
-        if level.fits(cells[i].away_kib.load(Relaxed), false) {
+        let (n, kib) = (cells[i].number, all[i].away);
+        if hub.comes_back(n, kib, false, None) || !hub.comes_back(n, kib, false, Some((cells[j].number, all[j].kib))) {
             return false;
         }
         away(&cells[j], d);
@@ -344,7 +352,7 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
                 away(&cells[i], d);
                 continue;
             }
-            if give_turn(&cells, &all, &level) {
+            if give_turn(&cells, &all) {
                 continue;
             }
             // Nobody can make room but by ending. One at a time, and only if somebody needs it. A disk may have room again soon, and others on
@@ -390,9 +398,10 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
         let next = next(&all, |i| !slow(&i));
         let alone = !all.iter().any(Seen::counts);
         match next {
+            // Only if it can go on then, or it stands still again at once.
             Some(i)
-                if level.fits(cells[i].away_kib.load(Relaxed), alone)
-                    || alone && level.ours_with(cells[i].away_kib.load(Relaxed)) && rest(&all).is_none() =>
+                if hub.comes_back(cells[i].number, all[i].away, alone, None)
+                    || alone && level.ours_with(all[i].away) && rest(&all).is_none() =>
             {
                 starves = None;
                 p.back.fetch_add(fetch(hub, &cells[i], GO) as _, Relaxed);
@@ -409,7 +418,7 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
                 continue;
             }
             _ => {
-                if !give_turn(&cells, &all, &level) {
+                if !give_turn(&cells, &all) {
                     make(&cells, &all);
                 }
                 continue;
@@ -522,7 +531,7 @@ fn disk_room(hub: &Hub, dir: &Path) -> std::io::Result<u64> {
 mod tests {
     use super::*;
     fn m(born: u64, kib: u64, busy: bool, held: bool) -> Seen {
-        Seen { born: (born, 0), used: born, kib, busy, held, waits: false, stays: false, copied: false, wanted: false, since: 0 }
+        Seen { born: (born, 0), used: born, kib, busy, held, waits: false, stays: false, copied: false, wanted: false, since: 0, away: 0 }
     }
     const BIG: u64 = 1 << 20;
     #[test]
@@ -588,6 +597,10 @@ mod tests {
         // Nobody held with something to do: no turn.
         assert_eq!(turn(&[runs(1, 0), Seen { wanted: false, ..held(2, 0) }], 2 * T), None);
         assert_eq!(turn(&[], 2 * T), None);
+        // Only one that is small beside the one that goes: two large ones don't change places.
+        assert_eq!(turn(&[runs(1, 0), Seen { away: BIG / SMALL, ..held(2, 0) }], 2 * T), Some((1, 0)));
+        assert_eq!(turn(&[runs(1, 0), Seen { away: BIG / SMALL + 1, ..held(2, 0) }], 2 * T), None);
+        assert_eq!(turn(&[Seen { kib: FEW * SMALL - 1, ..runs(1, 0) }, held(2, 0)], 2 * T), None, "nor a small one for a smaller one");
         // Held ones come back in the order they stood still, not by age: else the one sent away for a turn would come back at once.
         let all = [held(1, 900), held(2, 100), Seen { wanted: false, ..held(3, 0) }];
         assert_eq!(next(&all, |_| true), Some(1));
