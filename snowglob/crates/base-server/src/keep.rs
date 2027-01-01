@@ -331,6 +331,15 @@ fn share_of(cell: &Cell) -> u64 {
     u64::from(cell.number)
 }
 
+fn checkpoint_head(cell: &Cell, lsn: u64) -> Vec<u8> {
+    let mut e = Enc::default();
+    e.s(state()).u(lsn).s(&cell.name).u(cell.template.id).u(cell.created_ns);
+    cell.limits.encode(&mut e);
+    e.s(cell.share.key_id());
+    Access::encode(cell.access.as_deref(), &mut e);
+    e.0
+}
+
 impl Files {
     fn append(&self, cell: &Cell, body: &[u8]) -> u64 {
         // Before the lock that a checkpoint waits for: who waits for its share holds up nobody else. The turn ends after the place.
@@ -353,7 +362,19 @@ impl Files {
         let must = ck.last.is_empty();
         // A program that runs on would use up what is left for deletions.
         let full = self.wal.full().filter(|_| !must);
-        let fits = |pages: usize| {
+        let mut head = Enc(vec![rec::IMAGE]);
+        head.u(cell.sid).u(0);
+        let checkpoint_head_len = checkpoint_head(cell, u64::MAX).len();
+        let fits = |pages: usize, meta: usize| {
+            let logged = meta.saturating_add(head.0.len());
+            let checkpoint = meta.saturating_add(checkpoint_head_len).saturating_add(wal::HEADER);
+            if wal::too_large(logged) || wal::too_large(checkpoint) {
+                return Err(format!(
+                    "this session's state needs {} bytes in one record; the limit is {} MiB, so nothing was stored",
+                    logged.max(checkpoint),
+                    wal::MAX_RECORD >> 20
+                ));
+            }
             if let Some(why) = full {
                 return Err(why);
             }
@@ -371,8 +392,7 @@ impl Files {
             };
             let (mut lsn, mut last) = (0, vec![]);
             for r in recs {
-                let mut e = Enc(vec![rec::IMAGE]);
-                e.u(cell.sid).u(0);
+                let mut e = Enc(head.0.clone());
                 e.0.extend_from_slice(&r);
                 lsn = self.wal.place((), &e.0);
                 self.wal.placed(share_of(cell), lsn, e.0.len() as u64);
@@ -430,12 +450,7 @@ impl Files {
             return Err(io::Error::other("a newer state in the log names pages that have no number any more"));
         }
         let base = cell.template.vm();
-        let mut e = Enc::default();
-        e.s(state()).u(lsn).s(&cell.name).u(cell.template.id).u(cell.created_ns);
-        cell.limits.encode(&mut e);
-        e.s(cell.share.key_id());
-        Access::encode(cell.access.as_deref(), &mut e);
-        let head = e.0;
+        let head = checkpoint_head(cell, lsn);
         let enc = |o: &mut Vec<u8>, s: &mut dyn crate::vm::PageSink| {
             o.extend_from_slice(&head);
             core.encode(base, o, s);
@@ -1007,7 +1022,7 @@ fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Re
 /// What a machine that was just read holds. Among the pages read are some that it has no more.
 fn count(cell: &Cell, core: &Core, ck: &mut CkState) {
     let r = ck.pager.encode_if(
-        |pages| {
+        |pages, _| {
             cell.share.set(pages as u64 * PAGE);
             Ok(())
         },

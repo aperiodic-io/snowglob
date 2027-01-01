@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use snowglob_flake::{Frame, PAGE_SIZE};
 
-use crate::wal::{create_private, frame, unframe, HEADER};
+use crate::wal::{create_private, frame, too_large, unframe, HEADER, MAX_RECORD};
 use snowglob_fs::{PageSink, PageSource};
 
 const PAGES: u8 = b'P';
@@ -72,17 +72,17 @@ impl Pager {
     pub fn encode(&mut self, all: bool, enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink)) -> Records {
         self.records(all, false, enc)
     }
-    /// The same if `fits` agrees to so many pages, or nothing has happened.
+    /// The same if `fits` agrees to so many pages and metadata bytes, or nothing has happened.
     pub fn encode_if(
         &mut self,
-        fits: impl FnOnce(usize) -> Result<(), String>,
+        fits: impl FnOnce(usize, usize) -> Result<(), String>,
         enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink),
     ) -> Result<Records, String> {
         let mut meta = vec![COMMIT];
         let mut s = Sink { old: &self.ids, new: HashMap::new(), next: &mut self.next, out: vec![], all: false };
         enc(&mut meta, &mut s);
         let (new, out) = (s.new, s.out);
-        fits(new.len())?;
+        fits(new.len(), meta.len())?;
         self.ids = new;
         Ok(bodies(out, meta))
     }
@@ -163,6 +163,10 @@ impl Iterator for Records {
 }
 fn bodies(pages: Vec<(u64, Frame)>, meta: Vec<u8>) -> Records {
     Records { pages: pages.into_iter(), meta: Some(meta) }
+}
+fn unframe_checkpoint(b: &[u8], pos: u64) -> Option<&[u8]> {
+    let body = unframe(b, pos)?;
+    (body.len().saturating_add(HEADER) <= MAX_RECORD).then_some(body)
 }
 /// Take in one record; returns the metadata if it was a commit.
 pub fn absorb<'a>(body: &'a [u8], pages: &mut Pages) -> Option<&'a [u8]> {
@@ -324,12 +328,12 @@ pub mod disk {
             let mut h = [0; HEADER];
             f.read_exact_at(&mut h, at)?;
             let len = HEADER as u64 + u32::from_le_bytes(h[..4].try_into().unwrap()) as u64;
-            if len > size - at || len > crate::wal::MAX_RECORD as u64 {
+            if len > size - at || len > MAX_RECORD as u64 {
                 break;
             }
             b.resize(len as usize, 0);
             f.read_exact_at(&mut b, at)?;
-            let Some(body) = unframe(&b, at) else { break };
+            let Some(body) = unframe_checkpoint(&b, at) else { break };
             match body[0] {
                 COMMIT => (meta, good) = (Some(body[1..].to_vec()), ids.len()),
                 PAGES => {
@@ -365,10 +369,10 @@ pub fn meta(path: &Path) -> Option<Vec<u8>> {
     let mut h = [0; HEADER + 1];
     while f.read_exact_at(&mut h, at).is_ok() {
         let size = HEADER + u32::from_le_bytes(h[..4].try_into().unwrap()) as usize;
-        if h[HEADER] == COMMIT && size <= 256 << 20 && size as u64 <= all - at {
+        if h[HEADER] == COMMIT && size <= MAX_RECORD && size as u64 <= all - at {
             let mut b = vec![0; size];
             f.read_exact_at(&mut b, at).ok()?;
-            last = Some(unframe(&b, at)?[1..].to_vec());
+            last = Some(unframe_checkpoint(&b, at)?[1..].to_vec());
         }
         at += size as u64;
     }
@@ -405,8 +409,18 @@ impl ImageFile {
         let f = self.f.as_ref().ok_or_else(|| io::Error::other("a file that was read is never appended to"))?;
         let mut buf = Vec::new();
         for r in recs {
+            let r = r.as_ref();
+            if r.is_empty() || too_large(r.len().saturating_add(HEADER)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "a checkpoint record of {} bytes cannot be read back; with its header, at most {MAX_RECORD} bytes are allowed",
+                        r.len()
+                    ),
+                ));
+            }
             let at = self.len + buf.len() as u64;
-            frame(&mut buf, at, r.as_ref());
+            frame(&mut buf, at, r);
             if buf.len() > 4 << 20 {
                 f.write_all_at(&buf, self.len)?;
                 self.len += buf.len() as u64;
@@ -446,7 +460,7 @@ impl ImageFile {
         (&f).read_to_end(&mut b)?;
         let (mut at, mut end, mut meta) = (0, 0, None);
         let (mut pages, mut pending) = (Pages::default(), Pages::default());
-        while let Some(body) = unframe(&b[at..], at as u64) {
+        while let Some(body) = unframe_checkpoint(&b[at..], at as u64) {
             at += HEADER + body.len();
             if let Some(m) = absorb(body, &mut pending) {
                 pages.0.extend(pending.0.drain());
@@ -464,6 +478,32 @@ impl ImageFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_checkpoint_record_that_cannot_be_read_is_refused() {
+        let p = std::env::temp_dir().join(format!("snowglob-img-record-limit-{}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let mut f = ImageFile::create(&p).unwrap();
+        let empty = f.append([b""]);
+        let body = vec![COMMIT; crate::wal::MAX_RECORD];
+        let large = f.append([&body]);
+        let len = f.len();
+        drop(f);
+        let mut bytes = vec![];
+        frame(&mut bytes, 0, &body);
+        std::fs::write(&p, bytes).unwrap();
+        let loaded = ImageFile::load(&p);
+        let metadata = meta(&p);
+        #[cfg(feature = "native")]
+        let cold = disk::read(&p, |_| None);
+        std::fs::remove_file(&p).unwrap();
+        assert!(empty.is_err(), "an empty record was written");
+        assert!(large.is_err(), "a record beyond the reader's limit was written");
+        assert_eq!(len, 0, "a refused record changed the file");
+        assert!(loaded.is_err(), "the in-memory reader accepted the record");
+        assert!(metadata.is_none(), "the metadata reader accepted the record");
+        #[cfg(feature = "native")]
+        assert!(cold.is_err(), "the on-disk reader accepted the record");
+    }
     /// A checkpoint is frozen, the session goes back to an older state, that is logged, and only then is the file written.
     #[test]
     fn a_late_checkpoint_has_what_the_log_relies_on() {
