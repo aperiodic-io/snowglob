@@ -2,7 +2,7 @@
 
 A copy (`fork`, `undo`, `checkout`) continues programs in the middle of their work. A program that keeps a random number generator in its own memory
 then draws **the same** keys, tokens and ids in every copy, and nobody notices: not the server, and usually not the program. One that uses Rust's
-`rand` is an example. [HTTP_API.md](HTTP_API.md#data-plane-v1) lists what we have tried.
+`rand` is an example. [HTTP_API.md](HTTP_API.md#random-numbers-in-copies) lists what we have tried.
 
 ## What works for every program
 

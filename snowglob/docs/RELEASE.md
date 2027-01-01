@@ -93,7 +93,8 @@ Everything else is built and tried here; these are decisions or need an account.
 1. A **signing key**, and a place where its public half can be found.
 2. **Where to get it**: a download page, a container registry, package sites for `snowglob-sdk` and `snowglob-mcp` (Python) and `snowglob-sdk` (npm). The names
    there have not been checked.
-3. An address for **reports of security holes** and for questions.
+3. Whether reports of security holes stay with GitHub's private vulnerability reporting, which [SECURITY.md](../../SECURITY.md) names and which is on,
+   and questions with the issues.
 
 ## Open before a release
 The list of December 2026 was made with the engines for RISC-V. `scripts/check.sh full` as a whole has not been run since they are gone.
