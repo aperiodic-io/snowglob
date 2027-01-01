@@ -349,14 +349,19 @@ impl Files {
         let mut ck = lock(&cell.ck);
         let base = cell.template.vm();
         let _g = self.order.read().unwrap_or_else(|e| e.into_inner());
+        // The state before is needed for a checkpoint if this one does not fit. Without one there is no way but to take it.
+        let must = ck.last.is_empty();
         // A program that runs on would use up what is left for deletions.
-        let full = self.wal.full();
+        let full = self.wal.full().filter(|_| !must);
         let fits = |pages: usize| {
             if let Some(why) = full {
                 return Err(why);
             }
             let n = pages as u64 * PAGE;
-            cell.share.take(n)
+            cell.share.take(n).or_else(|why| {
+                cell.share.set(if must { n } else { return Err(why) });
+                Ok(())
+            })
         };
         // A refusal is no failure: the numbers of the pages of the state before must stay, for `again`.
         let logged = ck.pager.storing(|p| {
