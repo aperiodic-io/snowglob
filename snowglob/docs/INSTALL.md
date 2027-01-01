@@ -25,8 +25,9 @@ cd snowglob-*-x86_64-linux
 ./snowglob serve --console                                    # --console: the web console too, not only the API
 ```
 
-The first start fetches `python:3.12-alpine` from Docker Hub and shows an API key on a terminal; with a pipe or a file as
-stdout (the journal, `docker logs`) it writes the key to `initial-keys` in the data directory, mode 0600, and prints the path.
+The first start fetches `python:3.12-alpine` from Docker Hub and shows an admin token and an API key on a terminal. With a
+pipe or a file as stdout (the journal, `docker logs`, `> log`) it shows neither: it writes them to `initial-keys` in the data
+directory, mode 0600 and owned by the user of the server, and prints that path. Delete the file once you have kept the keys.
 Wait for `template default is ready`. No access to Docker Hub? See [Images](#images). Then, in a second terminal:
 
 <!-- try: first -->
@@ -82,8 +83,10 @@ On Debian and Ubuntu:
 ```sh
 sudo apt-get install ./snowglob-*-x86_64-linux.deb
 sudo systemctl enable --now snowglob
-sudo journalctl -u snowglob -o cat                            # whether the template is ready; the first keys are in /var/lib/snowglob/initial-keys (mode 0600)
+sudo journalctl -u snowglob -o cat                            # whether the template is ready; no keys in it
 ```
+
+The first keys are in `/var/lib/snowglob/initial-keys` (mode 0600, user `snowglob`): `sudo cat` it, and delete it once they are kept.
 
 Elsewhere, from the unpacked archive:
 
@@ -114,7 +117,8 @@ Options go into `sudo systemctl edit snowglob`. Clear `ExecStart=` first, then g
 docker load -i snowglob-*-x86_64-linux.image.tar
 docker run -d --name snowglob --read-only --cap-drop ALL --security-opt no-new-privileges \
     -v snowglob:/data -p 127.0.0.1:8787:8787 snowglob:0.1.0
-docker logs snowglob                                          # whether the template is ready; the first keys are in /data/initial-keys (mode 0600)
+docker logs snowglob                                          # whether the template is ready; no keys in it
+docker cp snowglob:/data/initial-keys - | tar -xO             # the first keys (mode 0600, uid 65532): the image has no cat
 ```
 
 The image holds the static program, its licences and SBOM, and nothing else; it runs as uid 65532. A bind-mounted
@@ -122,7 +126,8 @@ The image holds the static program, its licences and SBOM, and nothing else; it 
 
 **Keys printed by an earlier version:** before this version, the first start printed the admin token and the API key to
 stdout, which the journal, `docker logs` and any pipe keep. On an install started by an earlier version, replace those
-keys: `snowglob keys list` names them, `snowglob keys revoke ID` ends one, and `snowglob keys add LABEL` makes a new one.
+keys: `snowglob keys list` names them (`admin` and `first run`), `snowglob keys revoke ID` ends one, `snowglob keys admin LABEL`
+makes a new admin token and `snowglob keys manager LABEL` a new key that may manage, as the first one could.
 
 ## Machines that may reach the internet
 
