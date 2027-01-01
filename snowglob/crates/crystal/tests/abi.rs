@@ -459,6 +459,30 @@ fn clone3_attacks() {
 fn clone3_threads_and_namespaces() {
     against_linux("clone3more")
 }
+/// A thread made with `CLONE_THREAD|CLONE_VFORK` makes its maker wait until the thread ends or execs, as on Linux.
+/// A process child of vfork that execs lets its maker go at the exec, though its number still names a live thread.
+#[test]
+fn a_thread_with_vfork_makes_its_maker_wait() {
+    against_linux("vforkthread")
+}
+/// A machine saved while a vfork parent is blocked resumes with the wait in place: the child ends, the maker reads the flag it wrote.
+#[test]
+fn a_stored_machine_resumes_a_vfork_wait() {
+    let Some(bin) = build("vforkthread") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    while !m.processes().is_empty() && saved < 3000 {
+        out.extend(run_for(&mut cpu, &mut m, 3_000_000));
+        if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+            m.advance_to(t);
+        }
+        (m, saved) = (reload(&m), saved + 1);
+    }
+    out.extend(text(m.events()));
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "vforkthread after {saved} saves");
+}
 /// At the limit of mappings a split is refused as on Linux, and a copy that loses its marked areas still comes to be: half made,
 /// its memory went back, so nothing could show that it leaked (K6 of the first outside review), and the copy failed.
 #[test]

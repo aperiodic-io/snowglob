@@ -893,6 +893,7 @@ impl Machine {
         let exit_cwd = if spawned { self.fscs.get(fsc).and_then(|c| self.path_seen(c.cwd, c.root).ok()).map(|p| p.0) } else { None };
         self.drop_fdt(fdt, pid);
         self.reap_task(tid, status);
+        self.wake(Chan::Vfork(tid));
         self.drop_fsc(fsc);
         self.pi_exit(tid);
         let Some(p) = self.procs.get_mut(pid) else { return };

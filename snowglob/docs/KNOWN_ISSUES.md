@@ -339,7 +339,6 @@ Reproduce: `crates/crystal/tests/guest/sigio.c` compares what is done with Linux
 ## Differences from Linux that nothing says (26 December 2026, commit not recorded)
 
 * A socket buffer larger than the default is reported as set and gives the stream no more room.
-* A thread made with `CLONE_VFORK` as well does not make its maker wait.
 * `TCP_CORK` does not hold data back, and there is no `TIME_WAIT`: a port is free at once.
 
 Reproduce: not written down.
@@ -398,8 +397,6 @@ could not find `examples/fakeserve` and the other programs they start. With the 
 |---|---|---|
 | fork, `crates/base-server` | A fork after a command takes about 510 ms with a 1.6 GB Debian image (33,000 files), 19 ms with Alpine. Branching into two took 88 to 130 ms on an older server, now 440 to 570. Investigated (issue #174): the fork path stores a fork-point template through `Template::store`, which encodes the snapshot's VM against the base template's VM (`Fs::encode_pages` and `Mm::enc` both take the base and write only what differs). The tree store's `fork_point` keeps a second guard in its own `Sink`; the files store relies on the VM's delta encoding alone. Only the code was read: not run, as the project could not be built there. The cause with numbers is still not stated. | commit 24d0464 |
 | files written by an agent | Python runs the **old** code if a `.py` file changes to another text of the same length within one second (27 of 30 tries, natively too): `.pyc` files are checked by whole seconds and size. Fast edits hit this; `write_file` could delete the matching `.pyc` | worker "agent" |
-answer. The same test passed in the next whole run (on 3b4eb6f), and three times alone. It is in `snowglob-dome` now
-(`stub::tests`, crates/dome/src/stub.rs). The cause was the test: its child puts a socket on
 
 `python/kernel.patch` (keeping a started Python as an image inside the machine) is not applied on purpose: it changes the format of saved state, and the
 architecture is not settled.
