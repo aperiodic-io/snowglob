@@ -617,6 +617,9 @@ mod tests {
         let mut c = full;
         c.add(&full);
         assert_eq!((c.waits, c.turns, c.faults, c.peak, c.io), (u64::MAX, u64::MAX, u64::MAX, 1, [u64::MAX; 4]));
+        // A fault of a process loaded with its count at the end stopped the machine (issue 252).
+        c.fault();
+        assert_eq!(c.faults, u64::MAX);
     }
     #[test]
     fn a_waiting_call_keeps_its_files_after_a_load() {
