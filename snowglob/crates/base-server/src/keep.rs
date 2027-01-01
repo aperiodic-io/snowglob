@@ -1231,9 +1231,10 @@ mod tests {
             assert_eq!(wal.cut(), if full { 0 } else { 5 }, "room: {}", !full);
         }
     }
-    /// How long another key waits at most for an acknowledgement while `sessions` sessions of one key write faster than the disk,
-    /// and how many MiB they wrote. On a disk of 100 MB/s besides the real one, which is the host's and shared with other tests.
-    fn another_key_waits(sessions: usize) -> (std::time::Duration, u64) {
+    /// How much at most had to become durable before another key's record while `sessions` sessions of one key write faster than the
+    /// disk, how long its slowest acknowledgement took, and how many MiB they wrote. On a disk of 100 MB/s besides the real one, which is
+    /// the host's and shared with other tests.
+    fn another_key_waits(sessions: usize) -> (u64, std::time::Duration, u64) {
         use crate::vm::{fake::Fake, Slot};
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
         use std::time::{Duration, Instant};
@@ -1281,10 +1282,13 @@ mod tests {
             .collect();
         std::thread::sleep(Duration::from_millis(300));
         let other = cell("other", "j");
-        let mut slowest = Duration::ZERO;
+        let (mut ahead, mut slowest) = (0, Duration::ZERO);
         for _ in 0..30 {
             let t = Instant::now();
             let lsn = files.append(&other, b"small");
+            // Read after the record was placed: what was durable before it may have become so meanwhile, and a thread put off between
+            // the two would count a batch that was never ahead of it. So this may count less than was ahead, but never more.
+            ahead = ahead.max(lsn.saturating_sub(wal.durable()));
             assert!(files.commit(lsn));
             slowest = slowest.max(t.elapsed());
             std::thread::sleep(Duration::from_millis(20));
@@ -1293,26 +1297,26 @@ mod tests {
         let flooded: u64 = floods.into_iter().map(|f| f.join().unwrap()).sum();
         wal.stop();
         std::fs::remove_dir_all(&dir).unwrap();
-        (slowest, flooded)
+        (ahead, slowest, flooded)
     }
     /// One key's share of the log's buffer is one, however many sessions it has: ten sessions of one key that write faster than the
     /// disk hold up another key's acknowledgements no more than one would. Review 3's finding on the share per session (29 December 2026).
-    /// One session is measured before and after the ten, on the same disk: the bound is the disk's, not a number of milliseconds, which
-    /// a runner's disk shared with other tests didn't keep (1.24 s, 29 December 2026). Each is the lower of two runs, as noise on a shared
-    /// disk only adds: with the higher one of one session the bound grew on a runner until the control's ten shares were within it
-    /// (30 December 2026).
+    /// Counted in bytes, not time, as the log's own test of floods is (wal.rs, FLOOD_AHEAD): what may be ahead of another key's record is
+    /// one key's share (8 MiB) and one of its records, and a batch of as much that the disk writes at the moment, whatever the disk does.
+    /// Timed against one session on the same disk, the test failed on runners whose disk stalled: 0.8 to 1.1 s for ten sessions against
+    /// about 0.5 s allowed, with nothing wrong (issue 316, 1 January 2027). A share for each session lets ten of them fill the buffer.
     #[test]
     fn many_sessions_of_one_key_hold_up_another_key_no_more_than_one() {
-        use std::time::Duration;
-        let (before, _) = another_key_waits(1);
-        let (ten_a, flooded) = another_key_waits(10);
-        let (ten_b, _) = another_key_waits(10);
-        let (after, _) = another_key_waits(1);
-        let (one, ten) = (before.min(after), ten_a.min(ten_b));
-        println!("the other key's slowest acknowledgement: {ten:?} while ten sessions of one key flooded {flooded} MiB, {one:?} with one");
+        // A key's share and one record, twice, and 1 MiB for the framing of the records: 19 MiB. Here 9 MiB and less were counted, with
+        // a share for each session 40 MiB and more (1 January 2027).
+        const ONE_TURN: u64 = 2 * ((8 << 20) + (1 << 20)) + (1 << 20);
+        let (ahead, slowest, flooded) = another_key_waits(10);
+        println!(
+            "the other key's slowest acknowledgement: {slowest:?}, after {} KiB ahead of it, while ten sessions of one key flooded {flooded} MiB",
+            ahead >> 10
+        );
         assert!(flooded > 100, "the control: it flooded, {flooded} MiB");
-        // Twice what one session costs, and 100 ms for the scheduler. A share for each session would cost ten.
-        assert!(ten < one * 2 + Duration::from_millis(100), "another key waited {ten:?} for an acknowledgement, {one:?} with one session");
+        assert!(ahead <= ONE_TURN, "another key waited for {} KiB ahead of it, {slowest:?}", ahead >> 10);
     }
     /// The control of the test above: with a share for each session (PK_SHAREOFSESSION=1), the sessions of one key together hold up
     /// another key, and it notices.
