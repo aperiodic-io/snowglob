@@ -1289,6 +1289,19 @@ fn udp_v4mapped() {
 fn refused_connect_port() {
     against_linux("refused_connect_port")
 }
+/// A server that stops listening and calls out with the same socket, or the other way round (issue #278). `listen_then_connect.txt`
+/// is what Linux 6.8.0 and 7.0.0 (Ubuntu's kernels) said, the same in both. Some hosts run a kernel that was changed to refuse both turns
+/// with EINVAL (seen with 6.18.44; the source of that version has no such check): there we keep to what the others say.
+#[test]
+fn listen_then_connect() {
+    let said = include_str!("guest/listen_then_connect.txt");
+    let refused = |l: &str| match l.split_once("listen: ") {
+        Some((turn, _)) if l.starts_with("connected") => format!("{turn}listen: EINVAL"),
+        _ => format!("{}: EINVAL", l.split(": ").next().unwrap()),
+    };
+    let new_old: Vec<_> = said.lines().filter(|l| !l.contains("; bind: ")).map(|l| (refused(l), l)).collect();
+    against_linux_but("listen_then_connect", &new_old.iter().map(|(n, o)| (n.as_str(), *o)).collect::<Vec<_>>())
+}
 
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.
 #[test]

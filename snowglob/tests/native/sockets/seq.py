@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """seq.py SEED COUNT [-j N] [-k KIND] [-m MAX]: random sequences of socket calls, natively and in snowglob, compared; differences are shrunk to the shortest sequence that still shows them.
 seq.py -f FILE: the sequences of a file, both outputs side by side. PK: the program under test, ROOT: a root with bin/seq, NSRUN: the native runner. SEQ_LATE=1, a control: snowglob always gives the answer that Linux gives rarely (see `either`). Differences allowed for a reason: `allowed`."""
-import argparse, collections, os, pathlib, random, re, subprocess, sys, tempfile, time
+import argparse, collections, errno, functools, os, pathlib, random, re, socket, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 S = pathlib.Path(os.environ.get("WORK", "/tmp/snowglob-sockets")); H = pathlib.Path(__file__).resolve().parent
 PK = os.environ.get("PK", str(H.parent.parent.parent / "target/release/pk")); ROOT = os.environ.get("ROOT", str(S / "root")); NSRUN = os.environ.get("NSRUN", str(S / "nsrun"))
@@ -108,6 +108,12 @@ def run(seqs, cpu=0, sides=("native", "snowglob"), secs=60):
     for f in d.iterdir(): f.unlink()
     d.rmdir(); return out
 def differ(a, b): return next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), None if len(a) == len(b) else min(len(a), len(b)))
+@functools.cache
+def one_way():
+    """Does this host refuse connect on a socket that has listened? Linux doesn't (6.8.0 and 7.0.0 tried, 6.18 by its source), but a 6.18.44 of a cloud machine did (#278). `main` says it aloud; elsewhere nothing is allowed for it."""
+    with socket.socket() as l, socket.socket() as s:
+        l.bind(("127.0.0.1", 0)); l.listen(); s.listen(); s.shutdown(socket.SHUT_RDWR); no = s.connect_ex(l.getsockname()) == errno.EINVAL
+    return no
 def allowed(seq, a, b, i):
     """Why this difference is no fault, or None."""
     if i >= min(len(a), len(b)): return None
@@ -132,7 +138,9 @@ def allowed(seq, a, b, i):
     if op == "connect" and "EINPROGRESS" in x and "EINPROGRESS" in y and not re.search(rf" {x.split()[1]}:201d", x) and re.search(rf" {x.split()[1]}:201d", y): return "self-connection"
     if op == "connect" and "ECONNABORTED" in x and "ECONNREFUSED" in y and x.split()[2:4] == ["10", x.split()[1]]: return "self-connection"
     if any(l.startswith("bg connect") for l in a[:i + 1]) and re.search(r":4\b", x) and re.search(r":14\b", y): return "self-connection"
-    if op == "connect" and " -> 0 |" in x and "ECONNREFUSED" in y and re.search(rf" {x.split()[1]}:4", x) and re.search(rf" {x.split()[1]}:14", y): return "self-connection"
+    if op == "connect" and " -> 0 |" in x and "ECONNREFUSED" in y and re.search(rf" {x.split()[1]}:(4|2005)\b", x) and re.search(rf" {x.split()[1]}:14", y): return "self-connection"
+    # A host whose kernel was changed to refuse what Linux allows (`one_way`): it can't be the reference there.
+    if y.split(" |")[0].split()[-1] != "EINVAL" and " -> EINVAL" in x and op in ("connect", "listen") and any(l.startswith({"connect": "listen", "listen": "connect"}[op]) for l in a[:i]) and one_way(): return "this host's kernel"
     # Nothing asked for of a TCP socket without data: whether a signal or the time ends it first.
     if op == "recv" and x.split()[3] == "0" and "EINTR" in y: return "nothing asked for"
     # How many messages a queue holds when somebody reads while it is filled depends on who runs first.
@@ -236,6 +244,7 @@ def main():
     for x in bad: groups.setdefault(key(x[2], x[3]), []).append(x)
     # A sequence with an allowed difference is compared up to there only.
     print("allowed: " + ", ".join(f"{k} {n}" for k, n in WHY.most_common()))
+    if n := WHY["this host's kernel"]: print(f"NOT JUDGED from there on, {n} sequences: this host's kernel refuses connect after listen, or listen after connect, which Linux doesn't")
     with ThreadPoolExecutor(a.j) as e:
         todo = sorted(groups.items(), key=lambda g: -len(g[1]))[:a.m]
         for (k, g), r in zip(todo, e.map(lambda t: shrink(*min(t[1][1], key=lambda x: x[4])[:2], cpu=t[0] % a.j), enumerate(todo))):
