@@ -4,27 +4,27 @@ listen 0 0 -> 0 | 0:0
 name 0 0 -> 0 0.0.0.0:e0 | 0:0
 shutdown 0 2 -> 0 | 0:14
 name 0 0 -> 0 0.0.0.0:e0 | 0:14
-connect 0 0 0 -> EINVAL | 0:14
-name 0 0 -> 0 0.0.0.0:e0 | 0:14
-listen 0 0 -> 0 | 0:0
-shutdown 0 0 -> 0 | 0:14
-connect 0 0 0 -> EINVAL | 0:14
-connect 0 8 0 -> 0 | 0:14
-connect 0 0 0 -> EINVAL | 0:14
+connect 0 0 0 -> EINPROGRESS | 0:201d
+name 0 0 -> 0 127.0.0.1:e1 | 0:201d
+listen 0 0 -> EINVAL | 0:201d
+shutdown 0 0 -> ENOTCONN | 0:201d
+connect 0 0 0 -> EINVAL | 0:201d
+connect 0 8 0 -> 0 | 0:1c
+connect 0 0 0 -> EINPROGRESS | 0:201d
 #1
 sock 0 2 1 1 -> 0 | 0:14
 bind 0 0 0 -> 0 | 0:14
 listen 0 0 -> 0 | 0:0
 shutdown 0 2 -> 0 | 0:14
-connect 0 0 1 -> EINVAL | 0:14
-connect 0 0 1 -> EINVAL | 0:14
+connect 0 0 1 -> EINPROGRESS | 0:201d
+connect 0 0 1 -> ECONNREFUSED | 0:14
 #2
 sock 0 2 1 1 -> 0 | 0:14
 bind 0 0 0 -> 0 | 0:14
 listen 0 0 -> 0 | 0:0
 connect 0 8 0 -> 0 | 0:14
 name 0 0 -> 0 127.0.0.1:p0 | 0:14
-connect 0 0 1 -> EINVAL | 0:14
+connect 0 0 1 -> EINPROGRESS | 0:201d
 #3
 sock 0 2 1 1 -> 0 | 0:14
 connect 0 0 0 -> EINPROGRESS | 0:201d
@@ -92,8 +92,8 @@ listen 0 1 -> 0 | 0:0
 sock 1 2 1 0 -> 0 | 0:0 1:14
 connect 1 0 0 -> 0 | 0:1 1:4
 connect 1 8 0 -> 0 | 0:1 1:1c
-listen 1 0 -> EINVAL | 0:1 1:1c
-connect 1 0 0 -> 0 | 0:1 1:4
+listen 1 0 -> 0 | 0:1 1:0
+connect 1 0 0 -> EISCONN | 0:1 1:0
 #14
 pair 0 1 5 1 -> 0 | 0:4 1:4
 set 1 3 1 -> 0 | 0:4 1:4
@@ -151,7 +151,7 @@ sock 1 2 1 1 -> 0 | 0:0 1:14
 connect 1 10 0 -> EINPROGRESS | 0:1 1:4
 accept 0 2 1 -> 0 127.0.0.1:e0 | 0:0 1:4 2:4
 connect 2 8 0 -> 0 | 0:0 1:201d 2:1c
-listen 2 -1 -> EINVAL | 0:0 1:201d 2:1c
+listen 2 -1 -> 0 | 0:0 1:201d 2:0
 #22
 sock 0 2 1 1 -> 0 | 0:14
 listen 0 1 -> 0 | 0:0
@@ -175,7 +175,7 @@ sock 1 2 1 0 -> 0 | 0:0 1:14
 connect 1 10 0 -> 0 | 0:1 1:4
 accept 0 2 1 -> 0 127.0.0.1:e0 | 0:0 1:4 2:4
 connect 2 8 0 -> 0 | 0:0 1:201d 2:1c
-listen 2 -1 -> EINVAL | 0:0 1:201d 2:1c
+listen 2 -1 -> 0 | 0:0 1:201d 2:0
 #25
 sock 1 2 2 1 -> 0 | 1:4
 send 1 0 10 1 3 0 0 -> EOPNOTSUPP | 1:4
@@ -1401,7 +1401,7 @@ epwait 3 -> 0 | 0:1 1:4
 shutdown 0 2 -> 0 | 0:14 1:201d
 set 1 3 0 -> 0 | 0:14 1:201d
 bg recv 6 3 100 0 -> at once | 0:14 1:201d
-connect 0 0 0 -> EINVAL | 0:14 1:201d
+connect 0 0 1 -> ECONNREFUSED | 0:14 1:201d
 ep 1 1 0x80002003 -> 0 | 0:14 1:201d
 join -> back: EBADF | 0:14 1:201d
 bind 1 0 2 -> 0 | 0:14 1:201d
@@ -2654,11 +2654,11 @@ drain 5 4 -> EBADF 0 | 0:1 1:4
 recv 0 3 2000 0 5 -> ENOTCONN | 0:1 1:4
 shutdown 0 0 -> 0 | 0:14 1:201d
 send 1 7 100 0 -1 0 100 -> ECONNRESET | 0:14 1:2015
-connect 0 0 2 -> EINVAL | 0:14 1:2015
-recv 4 3 100 64 -1 -> EBADF | 0:14 1:2015
-send 0 0 3000 0 -1 0 0 -> EPIPE SIGPIPE | 0:14 1:2015
-send 1 5 1000 0 -1 0 3 -> EPIPE SIGPIPE | 0:14 1:2015
-epwait 0 -> 0 | 0:14 1:2015
+connect 0 0 2 -> EINPROGRESS | 0:201d 1:2015
+recv 4 3 100 64 -1 -> EBADF | 0:201d 1:2015
+send 0 0 3000 0 -1 0 0 -> ECONNREFUSED | 0:2015 1:2015
+send 1 5 1000 0 -1 0 3 -> EPIPE SIGPIPE | 0:2015 1:2015
+epwait 0 -> 0 | 0:2015 1:2015
 #163
 sock 0 2 2 1 -> 0 | 0:4
 sock 1 2 2 1 -> 0 | 0:4 1:4
