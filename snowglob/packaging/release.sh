@@ -150,7 +150,8 @@ sums "$dist"
 if [ $verify = 1 ]; then
     sums "$again/dist"
     for f in "${files[@]}" MANIFEST.json SHA256SUMS; do
-        cmp "$dist/$f" "$again/dist/$f" || die "$f is not reproducible"
+        # Nothing is left that looks like a release.
+        cmp "$dist/$f" "$again/dist/$f" || { cd "$SNOWGLOB"; rm -rf "$dist"; die "$f is not reproducible"; }
     done
     echo "release: $targets is reproducible"
 fi

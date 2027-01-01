@@ -4,12 +4,15 @@ release says and refuses, in seconds and without a toolchain. Needs git, gcc wit
 
     python3 -I packaging/release-test.py
 """
+import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import time
+import tomllib
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -142,6 +145,8 @@ class Release(unittest.TestCase):
         r = self.release("--verify")
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertRegex(r.stderr, rf"{artifact} is not reproducible")
+        # Nothing is left that looks like a release.
+        self.assertFalse(os.path.exists(os.path.join(self.root, "target/dist")))
 
     def test_verify_notices_the_sbom(self):
         self.verify_notices("inventory", r"\.sbom\.cdx\.json|\.tar\.gz")
@@ -236,12 +241,17 @@ LIST = "- one tests/one.rs case # started by another\nnot-here scripts/gone.py #
 class Verdict(unittest.TestCase):
     """release-tests.py: what a release expects of the logs of its tests."""
 
-    def check(self, passed=("a", "b"), ignored=None, extra=()):
+    def check(self, passed=("a", "b"), ignored=None, extra=(), manifest=""):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
+        # A copy of the script, so that the crates it looks at are those of the made-up tree.
+        script = os.path.join(tmp, "scripts/release-tests.py")
+        os.makedirs(os.path.dirname(script))
+        shutil.copy(os.path.join(ROOT, "scripts/release-tests.py"), script)
+        write(os.path.join(tmp, "crates/c/Cargo.toml"), '[package]\nname = "c"\n' + manifest)
         write(os.path.join(tmp, "list"), LIST)
         write(os.path.join(tmp, "log"), log(("one", "tests/one.rs", list(passed), ignored or {}), extra=extra))
-        r = subprocess.run(["python3", "-I", os.path.join(ROOT, "scripts/release-tests.py"), "check", os.path.join(tmp, "list"), os.path.join(tmp, "log")],
+        r = subprocess.run(["python3", "-I", script, "check", os.path.join(tmp, "list"), os.path.join(tmp, "log")],
                            text=True, capture_output=True)
         return r.returncode, r.stdout + r.stderr
 
@@ -269,6 +279,41 @@ class Verdict(unittest.TestCase):
 
     def test_a_test_that_is_not_in_the_list(self):
         self.refused("passed, but is not in the list (list): one tests/one.rs new", passed=("a", "b", "new"))
+
+
+    # A test target that cargo builds only with a feature is not built, and not missed, unless somebody names it.
+    def test_a_target_with_required_features_that_the_list_lacks(self):
+        gated = '[[test]]\nname = "gated"\nrequired-features = ["tape"]\n'
+        self.refused("no test of the target gated tests/gated.rs of c is in the list", manifest=gated)
+        self.assertEqual(self.check(manifest='[[test]]\nname = "one"\nrequired-features = ["tape"]\n'), (0, ""))
+
+
+def cargo_tests():
+    """Each `cargo test` that check.sh runs, continuation lines joined."""
+    with open(os.path.join(ROOT, "scripts/check.sh")) as f:
+        lines = f.read().replace("\\\n", " ").split("\n")
+    return [c for line in lines if not line.lstrip().startswith(("#", "echo ")) for c in re.findall(r'(?<![`"\w])cargo test [^|&;]*', line)]
+
+
+class Steps(unittest.TestCase):
+    """What the steps of check.sh must do so that the verdict sees every test."""
+
+    def test_every_cargo_test_names_what_passed(self):
+        commands = cargo_tests()
+        self.assertGreater(len(commands), 20)
+        self.assertEqual([c for c in commands if "--show-output" not in c and '"${r[@]}"' not in c], [])
+
+    def test_every_target_with_required_features_has_a_step(self):
+        found = 0
+        for manifest in glob.glob(os.path.join(ROOT, "crates/*/Cargo.toml")):
+            with open(manifest, "rb") as f:
+                m = tomllib.load(f)
+            for t in m.get("test", []):
+                for feature in t.get("required-features", []):
+                    found += 1
+                    self.assertTrue([c for c in cargo_tests() if re.search(rf"-p {m['package']['name']} .*--features \S*\b{feature}\b.* --test {t['name']}\b", c)],
+                                    f"no step of check.sh runs the test target {t['name']} with {feature}")
+        self.assertGreater(found, 0)
 
 
 # The steps of check.sh run this in place of cargo.

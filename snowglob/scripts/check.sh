@@ -133,7 +133,7 @@ unit() {
 book() {
     ! has flake || cargo test --locked -j "$J" -p snowglob-flake --features hostile --test book -- --show-output || return 1
     # The controls of the checks of what the image helper answers, which hear their switch only with the feature.
-    ! has mold || cargo test --locked -j "$J" -p snowglob-mold --features hostile --test helper_control
+    ! has mold || cargo test --locked -j "$J" -p snowglob-mold --features hostile --test helper_control -- --show-output
 }
 licences() {
     cargo deny --version > /dev/null 2>&1 || { echo "cargo-deny is not installed: cargo install --locked cargo-deny"; return $SKIPPED; }
@@ -159,6 +159,10 @@ tests() {
     cargo test --locked -j "$J" --release "${of[@]}" --no-fail-fast -- --show-output --test-threads="$J" || rc=1
     book || rc=1
     return $rc
+}
+# The loss of power at every point of the tree store's writes: cargo builds it only with its feature, so no other step does.
+power() {
+    ! has storage || cargo test --locked -j "$J" --release -p snowglob-storage --features tape,native --test power -- --show-output
 }
 # Tests that need something from outside, mostly images: "ignored" in the step above, run here.
 images() {
@@ -219,7 +223,7 @@ controls() {
     # which `--test` doesn't build.
     cargo build "${how[@]}" -p snowglob-base-server --features hostile --examples || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --test fair --test mapped --test copies --test review3_shared --test server_crash --test server_store --test server_stops \
-        --test server_access --test server_backtrace --test server_walls --test server_errors "${r[@]}" --exact \
+        --test server_access --test server_backtrace --test server_walls --test server_errors --test review4_outlives_control "${r[@]}" --exact \
         other_orders_are_late_or_unfair other_limits_hold_and_without_them_it_is_noticed a_kernel_that_writes_to_shared_pages_is_noticed \
         a_copy_beside_a_turn_ends_the_machine review3_a_copy_that_leaves_rights_to_write_through_shared_mappings_is_noticed \
         review3_rights_left_to_waiting_processes_at_a_copy_are_noticed \
@@ -231,7 +235,7 @@ controls() {
         opening_a_whole_long_log_is_noticed a_log_that_changes_between_recovery_reads_is_refused \
         share::a_refused_first_state_without_one_before_it_is_noticed \
         a_panic_behind_the_walls_prints_named_frames a_server_that_does_not_know_what_it_was_started_with_does_not_start \
-        internal_errors_share_the_envelope || rc=1
+        internal_errors_share_the_envelope without_its_walls_a_process_of_the_helper_runs_on || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
         outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed tmpl::tests::tuning_through_a_link_is_noticed \
         keep::tests::a_share_for_each_session_is_noticed front::tests::a_front_that_reads_the_tenants_data_is_noticed \
@@ -342,7 +346,8 @@ else
     step filters-planted 2 filters filters_planted
     step tests "$cores" surface tests
     step images "$cores" tests images
-    step controls "$cores" images controls
+    step power "$cores" images power
+    step controls "$cores" power controls
     step release "$cores" controls release
     step x86_64-musl "$cores" release x86_musl
     step fuzz "$cores" x86_64-musl fuzz

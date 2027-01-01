@@ -25,6 +25,17 @@ KNOWN = re.compile(r"^fails\b|known (issue|failure|bug)", re.I)
 SKIPPED = re.compile(r"^\s*(skipped|SKIPPED)[ :]")
 
 
+def gated():
+    """(package, features, target, source) of each test target that cargo builds only with features."""
+    out = []
+    for manifest in sorted(glob.glob(os.path.join(ROOT, "crates/*/Cargo.toml"))):
+        with open(manifest, "rb") as f:
+            m = tomllib.load(f)
+        out += [(m["package"]["name"], t["required-features"], t["name"], t.get("path", f"tests/{t['name']}.rs"))
+                for t in m.get("test", []) if t.get("required-features")]
+    return out
+
+
 def read_list(path):
     want, left_out, other = set(), {}, []
     with open(path) as f:
@@ -78,6 +89,9 @@ def check(list_path, logs):
         bad.append("no test passed in any log")
     if not want:
         bad.append(f"{list_path} lists no test")
+    for package, features, target, source in gated():
+        if not any(t.startswith(f"{target} {source} ") for t in want | set(left_out)):
+            bad.append(f"no test of the target {target} {source} of {package} is in the list: it is built with {','.join(features)} only")
     bad += [f"expected, and did not pass (not run, ignored, renamed or matched by nothing): {t}" for t in sorted(want - passed)]
     for t, why in sorted(ignored.items()):
         if t in passed:
@@ -91,13 +105,15 @@ def check(list_path, logs):
 
 
 def names_in_tree():
-    """`TARGET SOURCE NAME` of every test, ignored ones too: of the workspace, and of each crate built with the feature hostile."""
+    """`TARGET SOURCE NAME` of every test, ignored ones too: of the workspace, of each crate built with the feature hostile,
+    and of each target that needs features."""
     builds = [["--workspace"]]
     for manifest in sorted(glob.glob(os.path.join(ROOT, "crates/*/Cargo.toml"))):
         with open(manifest, "rb") as f:
             m = tomllib.load(f)
         if "hostile" in m.get("features", {}):
             builds.append(["-p", m["package"]["name"], "--features", "hostile", "--target-dir", "target/hostile"])
+    builds += [["-p", package, "--features", ",".join(features), "--test", target] for package, features, target, _ in gated()]
     names = set()
     for build in builds:
         cmd = ["cargo", "test", "--locked", "--release", "--no-run", *build]

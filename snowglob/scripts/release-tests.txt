@@ -338,6 +338,15 @@ patience tests/patience.rs review3_who_wants_the_page_a_guest_waits_for_does_not
 patience tests/patience.rs without_room_the_guest_gives_up_and_knows_why
 pdeath tests/pdeath.rs a_set_uid_exec_clears_the_parent_death_signal
 pool tests/pool.rs a_pool_has_no_more_threads_than_it_serves_at_once
+power tests/power.rs a_start_names_its_log_in_super_before_it_proves_it
+power tests/power.rs a_start_writes_super_again_before_it_writes_over_the_log_before
+power tests/power.rs a_store_is_made_whole_or_not_at_all
+power tests/power.rs control_a_missing_flush_is_noticed
+power tests/power.rs control_trust_after_a_failure_is_noticed
+power tests/power.rs everything_of_a_small_store_is_damaged
+power tests/power.rs nor_if_writes_fail
+power tests/power.rs nothing_acknowledged_is_lost
+power tests/power.rs one_thing_is_damaged_as_well
 props tests/props.rs a_fork_point_frozen_again_after_a_restart_still_reads_its_copies
 props tests/props.rs clone_is_a_snapshot
 props tests/props.rs corrupt_input_is_an_error
