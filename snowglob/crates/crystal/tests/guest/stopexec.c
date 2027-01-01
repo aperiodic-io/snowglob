@@ -27,7 +27,9 @@ static void *work(void *a) {
 int main(int argc, char **argv) {
   if (argc > 1) {
     int k = atoi(argv[1]);
-    if (k == 0) return 0;
+    // Twelve programs at least, and more until the test has saved often enough and made /stop.
+    if (k == 0 && access("/stop", F_OK) == 0) return 0;
+    if (k == 0) k = 12;
     static char b[16];
     snprintf(b, sizeof b, "%d", k - 1);
     left = b;

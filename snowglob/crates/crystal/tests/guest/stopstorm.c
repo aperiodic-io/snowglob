@@ -44,7 +44,8 @@ int main(void) {
     _exit(0);
   }
   int failed = 0;
-  for (int i = 0; i < ROUNDS; i++) {
+  // At least ROUNDS, and on until the test has saved often enough and made /stop.
+  for (int i = 0; i < ROUNDS || access("/stop", F_OK); i++) {
     if (kill(child, SIGSTOP) || kill(child, SIGCONT)) {
       failed = 1;
       break;

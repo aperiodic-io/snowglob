@@ -1462,7 +1462,10 @@ fn save_and_restore_during_quick_stops() {
     let mut rnd = Rnd(seed());
     for name in ["stopstorm", "stopwake", "stopexec"] {
         let Some(bin) = build(name) else { return };
-        let mut plain = Vm::new(machine(&bin));
+        // The guests go on until /stop is there: here from the start, below once saved often enough, whatever the speed of the host.
+        let mut plain = machine(&bin);
+        put_file(plain.fs_mut(), "/stop", b"", 0o644);
+        let mut plain = Vm::new(plain);
         assert_eq!(plain.exec(spawn(&["/t"])), 0, "{name}");
         let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), vec![], 0);
         m.spawn(spawn(&["/t"])).unwrap();
@@ -1476,6 +1479,9 @@ fn save_and_restore_during_quick_stops() {
                 assert!(image(&n) == image(&m), "{name}: re-encoding differs after {saved} saves");
                 m = n;
                 saved += 1;
+                if saved == 3000 {
+                    put_file(m.fs_mut(), "/stop", b"", 0o644);
+                }
             }
         }
         out.extend(text(m.events()));
