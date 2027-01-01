@@ -16,7 +16,7 @@ impl Api {
             Templates::DeleteDefault => fail(403, "the built-in template cannot be deleted"),
             Templates::Delete(n) => {
                 let name = n.to_string();
-                if self.on_clerk(move |h| h.delete_template(&name))? {
+                if self.on_clerk(move |h| h.delete_template(&name))?? {
                     Ok((200, obj! {"deleted" => n}))
                 } else {
                     fail(404, format!("no template named '{n}'"))

@@ -378,11 +378,19 @@ impl Api {
         }
     }
     /// Run on the thread that may use the file system, and wait.
-    fn on_clerk<T: Send + 'static>(&self, f: impl FnOnce(&Arc<Hub>) -> T + Send + 'static) -> T {
-        let ch = Arc::new(Chan::default());
-        let c2 = ch.clone();
-        self.hub.defer(move |h| c2.send(f(h)));
-        ch.recv(Duration::from_secs(60)).expect("clerk is running")
+    fn on_clerk<T: Send + 'static>(&self, f: impl FnOnce(&Arc<Hub>) -> T + Send + 'static) -> Result<T, Fail> {
+        self.on_clerk_for(f, Duration::from_secs(60))
+    }
+    fn on_clerk_for<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Arc<Hub>) -> T + Send + 'static,
+        timeout: Duration,
+    ) -> Result<T, Fail> {
+        let (tx, rx) = mpsc::channel();
+        self.hub.defer(move |h| {
+            let _ = tx.send(f(h));
+        });
+        rx.recv_timeout(timeout).map_err(|_| (503, "the clerk did not answer".into()))
     }
 }
 
@@ -479,6 +487,16 @@ mod tests {
             assert!(r.is_ok());
         });
     }
+    #[test]
+    fn a_failed_clerk_task_does_not_panic_its_caller() {
+        let (a, _) = served();
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            a.on_clerk_for(|_| -> () { panic!("planted clerk failure") }, Duration::from_millis(10))
+        }));
+        assert!(answer.is_ok(), "the clerk's panic reached its caller");
+        assert_eq!(answer.unwrap().unwrap_err().0, 503);
+    }
+
     /// A server without files whose template is the scripted machine, and a key of it.
     fn served() -> (Arc<Api>, Arc<Key>) {
         use crate::vm::{fake::Fake, Slot, Vm};
