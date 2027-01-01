@@ -10,4 +10,5 @@ On top of it, for assistants:
 * A run that didn't happen is "not run", with the reason, never "passed".
 * Run programs that may crash with `ulimit -c 0`.
 * The DCO sign-off (CONTRIBUTING.md, "Sign-off") is preferred, not an absolute requirement: no check enforces it, since pull
-  requests are squashed into main. A missing `Signed-off-by` is no reason to hold back, rewrite or refuse a commit.
+  requests are squashed into main. A missing `Signed-off-by` is no reason to hold back, rewrite or refuse a commit,
+  and a review doesn't look at sign-offs or at commit signatures.
