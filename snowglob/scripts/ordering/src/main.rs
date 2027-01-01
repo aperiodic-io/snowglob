@@ -7,9 +7,11 @@
 //!   the bit once no page is cold;
 //! * watchdog.rs: an offset stored before the bit of its CPU (`measure`), and read after it (`known`, `table`); and that the host is
 //!   skewed (`SKEWED`), stored before such a bit and read after the bits (`Go::load` in native.rs: `table`, then `mode`);
-//! * the clock page between `Go::load`, which writes the mode and the offset, a fence, then the bit, and the guest's reader in
+//! * the clock page between `Go::load`, which writes the mode and the offset, then the bit with Release, and the guest's reader in
 //!   crates/crystal/src/vdso/amd64.c, which reads the mode, the bit and the offset, then the mode again. Its loads are amd64's, each
-//!   of which acquires.
+//!   of which acquires;
+//! * the same page with two lanes writing it at once, one with an older table than the other (`Go::load` runs without the
+//!   machine's lock): what decides how the guest reads may only grow.
 //!
 //! Keep the orderings here equal to those in the sources; scripts/ordering.sh compares them.
 use loom::cell::UnsafeCell;
@@ -221,15 +223,15 @@ fn mode_with_offset(o: Skew) {
     t.join().unwrap();
 }
 
-/// The clock page: whether `Go::load` puts a fence between the mode and offset and the bit, and whether the guest reads the bit inside
+/// The clock page: whether `Go::load` sets the bit with Release after the mode and offset, and whether the guest reads the bit inside
 /// its loop, before it reads the mode again, or after the loop, as it did.
 #[derive(Clone, Copy)]
 struct Page {
-    fence: bool,
+    release: bool,
     bit_in_loop: bool,
 }
 impl Page {
-    const NOW: Page = Page { fence: true, bit_in_loop: true };
+    const NOW: Page = Page { release: true, bit_in_loop: true };
 }
 /// A lane writes mode 2 and the bit of a CPU with an offset while a guest on another lane reads the clock: it must not take the new
 /// bit with mode 1.
@@ -238,13 +240,10 @@ fn guest_reads_the_page(o: Page) {
     let t = {
         let (mode, bit, off) = (mode.clone(), bit.clone(), off.clone());
         thread::spawn(move || {
-            // Plain stores in `Go::load`; amd64 would keep them in order, arm64 only with the fence.
-            mode.store(2, Relaxed);
+            // In `Go::load`: amd64 would keep these in order, arm64 only with the Release.
+            mode.fetch_max(2, Relaxed);
             off.store(-5, Relaxed);
-            if o.fence {
-                loom::sync::atomic::fence(Release);
-            }
-            bit.store(1, Relaxed);
+            bit.fetch_or(1, if o.release { Release } else { Relaxed });
         })
     };
     let read_bit = || {
@@ -263,6 +262,55 @@ fn guest_reads_the_page(o: Page) {
         assert_eq!(m, 2, "the guest took a new bit with the old mode");
     }
     t.join().unwrap();
+}
+
+/// One lane's `Go::load` of the clock page, with the table and mode it read: the words as plain stores, as before, or only growing.
+fn write_page(p: &[Arc<AtomicU64>; 3], off: &AtomicI64, (n, bits, mode, offset): (u64, u64, u64, i64), grow: bool) {
+    let [p_mode, p_bits, p_num] = p;
+    if grow {
+        p_mode.fetch_max(mode, Relaxed);
+        if p_num.load(Relaxed) < n {
+            if bits & 1 != 0 {
+                off.store(offset, Relaxed);
+            }
+            p_bits.fetch_or(bits, Release);
+            p_num.fetch_max(n, Relaxed);
+        }
+    } else {
+        p_mode.store(mode, Relaxed);
+        if p_num.load(Relaxed) != n {
+            off.store(offset, Relaxed);
+            loom::sync::atomic::fence(Release);
+            p_bits.store(bits, Relaxed);
+            p_num.store(n, Relaxed);
+        }
+    }
+}
+/// Two lanes write lane 0's page at once: one read the table before a CPU with an offset was measured (number 1, mode 1), the other
+/// after (number 2, mode 2, its bit and offset). A guest reads as vdso/amd64.c does. It must never take the bit with mode 1.
+fn two_writers(grow: bool) {
+    // As the page was after an earlier load with the old table.
+    let p = [Arc::new(AtomicU64::new(1)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0))];
+    let off = Arc::new(AtomicI64::new(0));
+    let lane = |t: (u64, u64, u64, i64)| {
+        let (p, off) = (p.clone(), off.clone());
+        thread::spawn(move || write_page(&p, &off, t, grow))
+    };
+    let (old, new) = (lane((1, 0, 1, 0)), lane((2, 1, 2, -5)));
+    let [mode, bit, _] = &p;
+    let (m, b, v) = loop {
+        let m = mode.load(Acquire);
+        let b = bit.load(Acquire);
+        let v = if b & 1 != 0 { off.load(Acquire) } else { 0 };
+        if mode.load(Acquire) == m {
+            break (m, b, v);
+        }
+    };
+    if b & 1 != 0 && v != 0 {
+        assert_eq!(m, 2, "two writers: new bit with the old mode");
+    }
+    old.join().unwrap();
+    new.join().unwrap();
 }
 
 fn main() {
@@ -317,10 +365,12 @@ fn main() {
             "the old mode",
         ),
         (
-            "page: no fence before the bit",
-            Box::new(|| loom::model(|| guest_reads_the_page(Page { fence: false, ..Page::NOW }))),
+            "page: the bit without Release",
+            Box::new(|| loom::model(|| guest_reads_the_page(Page { release: false, ..Page::NOW }))),
             "the old mode",
         ),
+        ("native.rs: two lanes, the page only grows", Box::new(|| bounded(|| two_writers(true))), ""),
+        ("page: two lanes with plain stores, as before", Box::new(|| bounded(|| two_writers(false))), "new bit with the old mode"),
     ];
     // A failing model may abort, so each variant gets its own process.
     if let Some(i) = std::env::args().nth(1) {
@@ -338,6 +388,13 @@ fn main() {
         }
         println!("ordering: {name}: {}", if caught_by.is_empty() { "sound under the C11 memory model" } else { "caught" });
     }
+}
+/// Three threads with a loop between them: every interleaving with at most 3 preemptions, as loom suggests for models of this size
+/// (unbounded, it did not end in ten minutes). Every reordering that the C11 model allows is still tried within them.
+fn bounded(f: fn()) {
+    let mut b = loom::model::Builder::new();
+    b.preemption_bound = Some(3);
+    b.check(f);
 }
 /// Both models of slab.rs.
 fn run_slab(o: Orders) {

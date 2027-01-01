@@ -419,26 +419,31 @@ impl Go {
         let page = unsafe { &(*self.stub.lanes[0].get()).ctl };
         // The table before the mode: a CPU whose bit is in it has its offset, and the mode says whether to take that off (`measure`).
         let (n, known, off) = table();
-        for (o, v) in [(256, t0), (264, self.zero), (272, per), (280, mode())] {
+        for (o, v) in [(256, t0), (264, self.zero), (272, per)] {
             page.set(o, v);
         }
+        // Lanes write this page without the machine's lock, and one may have read an older table than another that wrote already.
+        // So what decides how the guest reads only grows: the mode (it does in `mode`, as `SKEWED` is never taken back), the bits
+        // and the table's number. An older writer can't put mode 1 back beside a newer one's bit with its offset. The guest may
+        // write these words too, and then harms only its own clock, as before.
+        page.atomic(280).fetch_max(mode(), Relaxed);
         // Which CPUs were measured, and their offsets: written again only when they changed. Other lanes of the machine may run and
-        // read them meanwhile (vdso/amd64.c reads a CPU's bit, then its offset): the offsets go first, and a bit only after them.
-        if page.word(288) != n {
-            for (c, o) in off.iter().enumerate() {
+        // read them meanwhile (vdso/amd64.c reads the mode, a CPU's bit, its offset, then the mode again).
+        if page.word(288) < n {
+            // Only offsets of CPUs in this table: they never change once measured, while another CPU's may be newer on the page.
+            for (c, o) in off.iter().enumerate().filter(|(c, _)| known[c / 64] >> (c % 64) & 1 != 0) {
                 page.set(1024 + 8 * c, o.load(Relaxed) as u64);
             }
             // PK_SKEW: how far each CPU's counter is behind, as the guest sees it; 0 in the product.
             for c in 0..56 {
                 page.set(576 + 8 * c, lags(c));
             }
-            // The mode and the offsets before the bits also on a CPU that reorders stores (these are plain stores to a page of the
-            // guest); a bit seen without its offset, or with the mode before, would move the clock by that offset.
-            std::sync::atomic::fence(Release);
+            // Release: the mode and the offsets before the bits, also on a CPU that reorders stores; a bit seen without its offset,
+            // or with the mode before, would move the clock by that offset. Pairs with the guest's loads in that order.
             for (i, k) in known.iter().enumerate() {
-                page.set(512 + 8 * i, *k);
+                page.atomic(512 + 8 * i).fetch_or(*k, Release);
             }
-            page.set(288, n);
+            page.atomic(288).fetch_max(n, Relaxed);
         }
         true
     }
