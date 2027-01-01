@@ -350,13 +350,15 @@ fn counts_ok(m: &Machine) -> bool {
     let short = |v: &[u32]| v.iter().all(|&n| n < 1 << 30);
     let sem = |v: i32, least: i32| (least..=crate::sysv::SEM_MAX).contains(&v);
     let runs = |v: &[(u32, u32, u32)]| v.iter().all(|r| r.0.checked_add(r.2).is_some() && r.1.checked_add(r.2).is_some());
+    // The most pages an address space held: no more than it can map. `getrusage` tells it in KiB.
+    let peak = |c: &Count| c.peak <= snowglob_flurry::VA_LIMIT >> 12;
     long(&[m.icount, m.time_base, m.slice_start, m.next_conn, m.next_query, m.syscalls])
         // They are counted in pages and in bytes.
         && m.mem_limit < 1 << 50
         && m.out_bytes < 1 << 50
         && m.eventfds.iter().all(|(_, e)| e.notes.as_ref().is_none_or(|n| n.last <= i32::MAX as u32))
-        && m.tasks.iter().all(|(_, t)| long(&[t.cpu, t.done & !crate::kern::BUSY]))
-        && m.procs.iter().all(|(_, p)| long(&[p.cpu, p.child_cpu, p.started]) && (-20..=19).contains(&p.nice) && p.threads.iter().all(|&t| m.tasks.get(t).is_none_or(|t| (-20..=19).contains(&t.nice))) && p.sem_undo.iter().all(|u| sem(u.2, -crate::sysv::SEM_MAX)))
+        && m.tasks.iter().all(|(_, t)| long(&[t.cpu, t.done & !crate::kern::BUSY]) && peak(&t.count))
+        && m.procs.iter().all(|(_, p)| long(&[p.cpu, p.child_cpu, p.started]) && peak(&p.count) && peak(&p.child_count) && (-20..=19).contains(&p.nice) && p.threads.iter().all(|&t| m.tasks.get(t).is_none_or(|t| (-20..=19).contains(&t.nice))) && p.sem_undo.iter().all(|u| sem(u.2, -crate::sysv::SEM_MAX)))
         && m.sems.iter().all(|(_, s)| s.sems.iter().all(|v| sem(v.0, 0)))
         && m.locks.iter().all(|l| l.start < l.end)
         && m.users.iter().all(|(_, n)| short(&[n.level]) && runs(&n.uid) && runs(&n.gid))
@@ -737,6 +739,12 @@ mod tests {
         let t = &mut m.tasks.get_mut(a).unwrap().trace;
         (t.by, t.halt.sig) = (by(a, b), sig);
     }
+    /// A process whose count of pages at most is one more than it can map.
+    fn most(m: &mut Machine, count: fn(&mut Proc) -> &mut crate::state::Count) {
+        traced(m, |_, _| 0, 0);
+        let p = m.procs.iter().next().unwrap().0;
+        count(m.procs.get_mut(p).unwrap()).peak = (VA_LIMIT >> 12) + 1;
+    }
     /// The same, and the tracer gave it `sig` to go on with.
     fn given(m: &mut Machine, sig: i32) {
         traced(m, |_, b| b, 0);
@@ -879,6 +887,17 @@ mod tests {
             ("process 1 of a namespace is one that may come", with(|m| _ = m.pidns.insert(ns(2, 300)))),
             ("more memory than there can be", with(|m| m.mem_limit = 1 << 52)),
             ("a count at its end", with(|m| m.pipes.get_mut(0).unwrap().rgen = u64::MAX)),
+            // `getrusage` multiplied it by 4 and stopped (issue 252).
+            ("more pages at most than a process can map", with(|m| most(m, |p| &mut p.count))),
+            ("more pages at most than a reaped child could map", with(|m| most(m, |p| &mut p.child_count))),
+            (
+                "more pages at most than a thread's process can map",
+                with(|m| {
+                    traced(m, |_, _| 0, 0);
+                    let t = m.tasks.iter().next().unwrap().0;
+                    m.tasks.get_mut(t).unwrap().count.peak = (VA_LIMIT >> 12) + 1;
+                }),
+            ),
             ("a mapping past the end of its file", mm(|m| m.vmas_mut()[0].off = i64::MAX as u64 & !4095)),
             ("a page above all mappings", mm(|m| m.add_page(VA_LIMIT >> 12, Frame::zeroed()))),
             ("a page far above", mm(|m| m.add_page(snowglob_flurry::mem::MAX_PAGES - 1, Frame::zeroed()))),
@@ -896,6 +915,11 @@ mod tests {
         // Not everything is refused.
         assert!(with(|m| traced(m, |_, b| b, 19)) && with(|m| traced(m, |_, _| 0, 0)));
         assert!(with(|m| _ = m.pidns.insert(ns(1, 0))) && with(|m| m.files.get_mut(0).unwrap().refs = 2));
+        assert!(with(|m| {
+            traced(m, |_, _| 0, 0);
+            let p = m.procs.iter().next().unwrap().0;
+            m.procs.get_mut(p).unwrap().child_count.peak = VA_LIMIT >> 12;
+        }));
         assert!(with(|m| m.next_pid = 32767) && kind(FileKind::ProcFile(P::TaskFile(1, 1, PID_FILES.len() as u8 - 1))));
         assert!(with(|m| {
             let f = m.files.get_mut(0).unwrap();
