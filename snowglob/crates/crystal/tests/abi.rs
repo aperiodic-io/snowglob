@@ -2254,6 +2254,12 @@ fn epoll_nested() {
 fn epoll_et_nested() {
     against_linux("epoll_et_nested")
 }
+/// Issue #218: what is news to the outer set, as on Linux, also through one and two sets between: an event on an item of the
+/// inner set that its interest takes, not a read, nor another ready item in place of the first.
+#[test]
+fn epoll_et_nested_news() {
+    against_linux("epoll_et_nested_news")
+}
 /// Issue #218, in a machine stored and read back between the writes: the outer set still reports each new event.
 #[test]
 fn epoll_et_nested_restored() {

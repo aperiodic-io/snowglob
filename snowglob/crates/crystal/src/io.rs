@@ -25,8 +25,10 @@ const EP_PATHS: [u32; EP_NESTS as usize + 1] = [u32::MAX, 500, 100, 50, 10];
 /// each is looked at once.
 #[derive(Default)]
 pub struct Walk {
-    /// Sets, whether they are ready, and the generations of their ready items, for EPOLLET on a set watching a set.
-    ready: BTreeMap<u32, (bool, u64, u64)>,
+    /// Sets, whether they are ready, and their news (see `ep_news`) where it was asked for.
+    ready: BTreeMap<u32, (bool, Option<u64>)>,
+    /// Whether the file now looked at is watched with EPOLLET, so that a set must say its news.
+    news: bool,
     /// Sets, and files with whether writing is waited for, whose channels are noted.
     sets: BTreeSet<u32>,
     files: BTreeSet<(u32, bool)>,
@@ -1240,30 +1242,36 @@ impl K<'_> {
                 (rd | wr, 0, 0)
             }),
             FileKind::Epoll(e) => {
-                let known = walk.ready.get(&e).copied();
-                let (ready, rgen, wgen) = known.unwrap_or_else(|| {
+                // Looked at once, or twice when its news is asked for after a look that didn't need it.
+                let known = walk.ready.get(&e).copied().filter(|k| k.1.is_some() || !walk.news);
+                let (ready, news) = known.unwrap_or_else(|| {
                     // Said before the look, so that not even a circle would be followed.
-                    walk.ready.insert(e, (false, 0, 0));
-                    let (mut ready, mut rgen, mut wgen) = (false, 0u64, 0u64);
+                    walk.ready.insert(e, (false, Some(0)));
+                    let (mut ready, mut news) = (false, walk.news.then_some(0u64));
+                    let asked = walk.news;
                     if depth <= EP_NESTS {
                         if let Some(v) = self.m.epolls.get(e) {
                             for i in v.iter() {
                                 walk.looked = walk.looked.saturating_add(1);
+                                // An item with EPOLLET needs the news of what it watches, to see whether there is any.
+                                walk.news = asked || i.events & ET != 0;
                                 let (m, r, w) = self.poll_file(i.file, depth.saturating_add(1), walk);
-                                if ep_ready(i, m, r, w) != 0 {
-                                    ready = true;
-                                    // News on any item is news on the set: an outer set watching this one with EPOLLET
-                                    // must see each, so the generations of all ready items make the set's own.
-                                    rgen = rgen.wrapping_add(r);
-                                    wgen = wgen.wrapping_add(w);
+                                ready |= ep_ready(i, m, r, w) != 0;
+                                // News on any item is news on the set: then each is looked at, else up to the first ready.
+                                match &mut news {
+                                    Some(n) => *n = n.wrapping_add(ep_news(i, r, w)),
+                                    None if ready => break,
+                                    None => {}
                                 }
                             }
+                            walk.news = asked;
                         }
                     }
-                    walk.ready.insert(e, (ready, rgen, wgen));
-                    (ready, rgen, wgen)
+                    walk.ready.insert(e, (ready, news));
+                    (ready, news)
                 });
-                (if ready { RD } else { 0 }, rgen, wgen)
+                let news = news.unwrap_or(0);
+                (if ready { RD } else { 0 }, news, news)
             }
             FileKind::Tty(t) => self.tty_poll(t, false),
             FileKind::Ptm(t) => self.tty_poll(t, true),
@@ -1668,6 +1676,7 @@ impl K<'_> {
         let mut walk = Walk::default();
         for i in 0..n {
             let Some(it) = self.m.epolls.get(e).and_then(|v| v.get(i)) else { break };
+            walk.news = it.events & ET != 0;
             let (m, r, w) = self.poll_file(it.file, 1, &mut walk);
             let ev = ep_ready(it, m, r, w);
             if ev != 0 {
@@ -2128,6 +2137,28 @@ fn ep_ready(i: &EpItem, m: u32, rgen: u64, wgen: u64) -> u32 {
     } else {
         0
     }
+}
+
+/// What an item of a set adds to the set's own generation, which an outer set watching it with EPOLLET compares. On Linux
+/// that set is told of each event on an item that the item's interest takes (`ep_poll_callback`), so the generations of the
+/// file that the interest takes count, with the file: another item as often written, or a ready item read empty, is no news.
+/// An item added or taken away changes it too, where Linux says nothing (docs/KNOWN_ISSUES.md).
+fn ep_news(i: &EpItem, rgen: u64, wgen: u64) -> u64 {
+    // Errors and hang-ups, which every item takes, move the generation of the side they end.
+    let armed = i.events & 0x0fff_ffff & !(ERR | HUP);
+    let (reads, writes) = (armed & !(WR | WRBAND) != 0, armed & (WR | WRBAND) != 0);
+    // An item that waits for neither side but its end hears of both, rather than miss the end; one disarmed after
+    // EPOLLONESHOT hears of nothing, as on Linux.
+    let both = !reads && !writes && i.events & 0x0fff_ffff != 0;
+    let r = if reads || both { rgen } else { 0 };
+    let w = if writes || both { wgen } else { 0 };
+    // A mix, so that different files' generations summed don't cancel out (splitmix64's finish).
+    let mix = |mut x: u64| {
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    };
+    mix(mix(mix(u64::from(i.file)) ^ r) ^ w)
 }
 
 impl Machine {

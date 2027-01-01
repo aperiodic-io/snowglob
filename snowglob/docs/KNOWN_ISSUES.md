@@ -57,6 +57,15 @@ threads is refused with `EINVAL`: they belong to a process here.
   quarter is used up and the socket already holds a message, the cookie is dropped and the thread is not started. Linux makes
   `mq_notify` wait instead while the socket's receive buffer is full.
 
+## An edge-triggered set watching a set hears of a change to that set's list (1 January 2027, issue #218, open)
+
+An outer set that watches an inner one with `EPOLLET` is told once more when an item is added to the inner set or taken out of it
+while the inner set has something ready, with no event on any file; Linux says nothing then (it does when the added item is ready
+itself). A program that reads until `EAGAIN` sees one more wake-up and nothing to read. To reproduce: an inner set holds a pipe
+with a byte in it, the outer set watches it with `EPOLLET` and reports it once; add a second, empty pipe to the inner set, or take it
+out again: `epoll_wait` on the outer set gives 1, Linux 0. The outer set compares a sum of its items' generations, which a list that
+changes changes too (`ep_news` in `crates/crystal/src/io.rs`).
+
 ## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
 
 Found by review. A pidfd, and the folder `/proc/PID` itself, stay those of their process once it has been reaped. A file or folder below it
