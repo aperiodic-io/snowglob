@@ -203,7 +203,7 @@ controls() {
     ! has base-edge || cargo test "${how[@]}" -p snowglob-base-edge --features hostile --lib "${r[@]}" --exact \
         front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --lib "${r[@]}" --exact \
-        config::tests::without_merging_the_ranges_it_is_noticed || rc=1
+        config::tests::without_merging_the_ranges_it_is_noticed http::tests::proxy_destinations_are_checked_individually || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --test registry "${r[@]}" --exact \
         answering_any_challenge_is_noticed || rc=1
     has base-server || return $rc

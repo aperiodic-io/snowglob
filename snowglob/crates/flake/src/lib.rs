@@ -8,6 +8,7 @@
 //! `PageMap::own_ptr` may be written only until the map is next cloned or modified. Anyone who
 //! clones a map must first drop cached writable translations into it.
 
+mod addr;
 mod arena;
 #[cfg(feature = "hostile")]
 pub mod book;
@@ -17,6 +18,7 @@ pub mod held;
 mod map;
 pub mod raw;
 mod slab;
+pub use addr::own_addresses;
 pub use arena::{arena_base, arena_stats, prefault, resident, Frame, Unread, ARENA_BYTES};
 #[cfg(feature = "native")]
 pub use arena::{

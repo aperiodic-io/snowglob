@@ -247,6 +247,16 @@ fn network_policy() {
 }
 
 #[test]
+fn a_listed_registry_still_pulls() {
+    let (st, _) = image(&layers(), json!({}));
+    let (host, log) = serve(move |r| lookup(&st, &r.path));
+    let mut req = request(&host);
+    req.net.registries = Some(vec![host.clone()]);
+    pull(&req).unwrap();
+    assert!(!log.lock().unwrap().is_empty());
+}
+
+#[test]
 fn missing_platform_lists_alternatives() {
     let (st, _) = image(&layers(), json!({}));
     let (host, _) = serve(move |r| lookup(&st, &r.path));
