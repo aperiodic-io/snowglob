@@ -368,7 +368,8 @@ impl Files {
         self.log_state(cell, core, false).expect("there is a state before it")
     }
     /// Page-delta logging: the whole machine as metadata plus the pages that changed. `first`: it is the state the session was made
-    /// with, which is taken whatever it needs. None: this one is refused, and there is no state before it yet; nothing has happened.
+    /// with, which is taken whatever its share, but not beyond the record limit. None: this one is refused, and there is no state before
+    /// it yet but the one it was made with; nothing has happened (for `first`: but that it is forgotten).
     fn log_state(&self, cell: &Cell, core: &Core, first: bool) -> Option<u64> {
         // Before the locks that a checkpoint waits for, `cell.ck` and `order`: who waits for its share holds up nobody else
         // (who_waits_for_its_share_holds_up_no_checkpoint). The turn ends after the place.
@@ -427,7 +428,14 @@ impl Files {
                 (ck.last, ck.over, ck.made) = (last, false, None);
                 lsn
             }
-            Ok(Err(_)) if none && !planted => return None,
+            // The state it was made with is over the record limit itself (a copy of a fork point near it, with a longer head): there is
+            // nothing to fall back to, and the state after it is refused as any other.
+            Ok(Err(_)) if first => {
+                ck.made = None;
+                return None;
+            }
+            // Only where the state it was made with can take its place: without one, a state over the record limit is refused as any other.
+            Ok(Err(_)) if none && ck.made.is_some() && !planted => return None,
             Ok(Err(why)) => {
                 cell.share.refused(why);
                 ck.over = true;
@@ -1613,6 +1621,64 @@ mod tests {
             let is = lock(&cell.core).s.vm.read_file("/f", 1 << 20).unwrap();
             assert_eq!((is[0], is[4096]), (1, 2), "{fails} failed before");
             std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+    /// A state over the record limit is refused with a position that says so (`OVER`), also where no state stands before it: after a
+    /// checkpoint that failed, and when the state the session was made with, which it falls back to, is itself over the limit (a copy
+    /// of a fork point near it). With #261's fallback both panicked ("there is a state before it"): the machine crashed, and without a
+    /// history its session ended.
+    #[test]
+    fn a_state_over_the_record_limit_is_refused_without_a_state_before() {
+        use crate::vm::{fake::Fake, Slot};
+        for case in ["a failed checkpoint", "a made state over the limit"] {
+            let dir = std::env::temp_dir().join(format!("snowglob-over-limit-{}-{}", std::process::id(), case.len()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+            let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+            let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+            let mut vm = Fake::that_keeps_pages();
+            if case == "a made state over the limit" {
+                crate::vm::Vm::place(&mut vm, &"y".repeat(wal::MAX_RECORD), b"").unwrap();
+            }
+            hub.add_template(Template::from_vm("default", Box::new(vm), vec![], "/")).unwrap();
+            let t = hub.template("default").map_err(|e| e.1).unwrap();
+            let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
+            let wal = Arc::new(fake::Log::default());
+            let files = Files {
+                dir: dir.clone(),
+                wal: wal.clone(),
+                segment_bytes: 1 << 20,
+                ckpt: Mutex::new(mpsc::channel().0),
+                frozen: Mutex::default(),
+                gone: Mutex::default(),
+                order: RwLock::default(),
+                lost: Mutex::default(),
+                lost_max: 16,
+            };
+            if case == "a failed checkpoint" {
+                let told = {
+                    let mut core = lock(&cell.core);
+                    core.s.vm.place("/f", &[1; 4096]).unwrap();
+                    files.mark(&cell, &core, 0)
+                };
+                assert!(files.commit(told));
+                // The planted fault: the disk refuses the file of a checkpoint once, and the pages of the state before have no numbers.
+                let tmp = dir.join(files::unfinished(cell.sid));
+                std::fs::create_dir(&tmp).unwrap();
+                let (frozen, at) = (lock(&cell.core).freeze(), wal.end());
+                assert!(files.write_checkpoint(&cell, &frozen, at, false).is_err(), "the control: the checkpoint failed");
+                std::fs::remove_dir(&tmp).unwrap();
+                assert!(lock(&cell.ck).made.is_none());
+            } else {
+                lock(&cell.ck).made = Some(crate::session::Made { env: vec![], wall: 1, seed: Some([1; 32]) });
+            }
+            lock(&cell.core).s.vm.place(&"x".repeat(wal::MAX_RECORD), b"").unwrap();
+            let lsn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| files.mark(&cell, &lock(&cell.core), 0)));
+            std::fs::remove_dir_all(dir).unwrap();
+            let lsn = lsn.unwrap_or_else(|_| panic!("{case}: the state over the limit crashed the machine"));
+            assert!(files.lost(lsn), "{case}: a state over the limit was given a position");
+            assert!(cell.share.why().is_some_and(|w| w.contains("MiB")), "{case}: nobody is told why");
         }
     }
     /// A machine whose state grew too large for a file without being marked: its checkpoint is refused before the pager changes, so the
