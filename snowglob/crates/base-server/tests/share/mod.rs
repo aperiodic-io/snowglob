@@ -274,3 +274,41 @@ fn a_full_session_does_not_hold_the_log() {
     // What it held after its last checkpoint counts as before.
     assert!(put(c, "big", "more", 1 << 20).1.contains("this session holds"));
 }
+/// The first state of a session can be beyond its share too (the first point of #209). Whether it is taken or refused, the session
+/// may not hold the log for ever because of it, or its neighbours' records would fill the disk; and what was acknowledged stays.
+/// Refusing it while nothing of the session was stored yet left a checkpoint with no state to fall back on, and 194 MiB of log
+/// (a review of #231).
+#[test]
+fn a_first_state_beyond_the_share_does_not_hold_the_log() {
+    let mut s = server("share-first", "delta", 4, 0);
+    if s.mode == "tree" {
+        return does_not_apply("a tree has no such log");
+    }
+    let c = &mut s.client();
+    exec(c, "good", "append /work/f x").unwrap();
+    // Made by the command itself, as in the report: its first state holds 6 MiB, in one request of at most 8.
+    let first = exec(c, "big", &format!("write /work/x {}", "x".repeat(6 << 20)));
+    if let Err(e) = &first {
+        assert!(e.to_string().starts_with("507") && e.to_string().contains("this session needs"), "{e}");
+    }
+    let log = |s: &Server| sizes(&s.dir).iter().filter(|f| f.0.starts_with("wal-0")).map(|f| f.1).sum::<u64>() >> 20;
+    for _ in 0..60 {
+        assert_eq!(put(c, "good", "same", 1 << 20).0, 200);
+    }
+    let t0 = Instant::now();
+    while log(&s) > 8 {
+        assert!(t0.elapsed() < Duration::from_secs(8), "{} MiB of log: {:?}", log(&s), sizes(&s.dir));
+        // Checkpoints are asked for as the log goes on.
+        exec(c, "good", "append /work/f x").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    s.crash();
+    start(&mut s, 4, 0);
+    let c = &mut s.client();
+    match first {
+        // Read without a command: with the state taken, the next command gets the 507 of the report.
+        Ok(_) => assert!(stored_kib(c, "big") >= 6 * KIB, "it was acknowledged: {}", stored_kib(c, "big")),
+        Err(_) => assert_eq!(c.call("GET", "/v1/sessions/big/files?path=x", b"").unwrap().0, 404, "it was refused"),
+    }
+    assert_eq!(exec(c, "good", "cat /work/f").unwrap().0, 0);
+}
