@@ -1415,6 +1415,33 @@ fn save_and_restore_anywhere() {
         assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "{name}");
     }
 }
+
+#[test]
+fn save_and_restore_during_quick_stops() {
+    let Some(bin) = build("stopstorm") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    assert_eq!(plain.exec(spawn(&["/t"])), 0);
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), vec![], 0);
+    let mut rnd = Rnd(seed());
+    m.spawn(spawn(&["/t"])).unwrap();
+    let begun = std::time::Instant::now();
+    while !m.processes().is_empty() {
+        assert!(begun.elapsed() < 2 * PATIENCE, "stopstorm hangs after {saved} saves");
+        let ns = if saved < 3000 { 20_000 + rnd.next() % 1_500_000 } else { 50_000_000 };
+        out.extend(run_for(&mut cpu, &mut m, ns));
+        if saved < 3000 {
+            let n = reload(&m);
+            assert!(image(&n) == image(&m), "stopstorm: re-encoding differs after {saved} saves");
+            m = n;
+            saved += 1;
+        }
+    }
+    out.extend(text(m.events()));
+    println!("stopstorm: saved {saved} times");
+    assert_eq!(saved, 3000);
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out));
+}
+
 #[test]
 fn delta_encoding_and_forks() {
     let Some(bin) = build("procs") else { return };

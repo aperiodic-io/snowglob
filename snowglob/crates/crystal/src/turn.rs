@@ -179,6 +179,7 @@ impl K<'_> {
                 if cur != 0 && self.m.tasks.get(cur).is_some() {
                     // Not to the front if it was too long: it would get a new slice, and nobody else would ever run.
                     if park {
+                        self.m.runq.retain(|t| *t != cur);
                         self.m.runq.push_front(cur)
                     } else {
                         self.m.line_up(cur, crate::queue::Why::Again)
@@ -198,6 +199,7 @@ impl K<'_> {
                     self.unload();
                     // Its slice may be over just now, and nobody else would remember it.
                     if full && self.m.tasks.get(cur).is_some() {
+                        self.m.runq.retain(|t| *t != cur);
                         self.m.runq.push_front(cur);
                     }
                     return false;
