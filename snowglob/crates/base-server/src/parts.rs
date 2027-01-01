@@ -90,7 +90,11 @@ pub fn join(meta: &[u8], pages: &mut HashMap<u64, Frame>) -> Option<(Vec<u8>, Pa
     while !d.0.is_empty() {
         let step = d.u()?;
         id = id.wrapping_add((step >> 1) ^ (step & 1).wrapping_neg());
-        let p = pages.get(&id)?.bytes().get(..d.n()?).filter(|p| !p.is_empty())?;
+        let mut page = [0; PAGE_SIZE];
+        if !pages.get(&id)?.peek(&mut page) {
+            return None;
+        }
+        let p = page.get(..d.n()?).filter(|p| !p.is_empty())?;
         // Of a page that is named again and again, no more than there is to be.
         if out.len() + p.len() > len {
             return None;

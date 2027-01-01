@@ -71,7 +71,7 @@ mod tests {
                 super::clear(p.add(2100), 100);
             }
             let f: Frame = shared.get(7).unwrap().copy().unwrap();
-            assert_eq!(f.bytes()[499], 0);
+            assert_eq!(unsafe { f.bytes() }[499], 0);
             // Shared with a copy: writing moves the page, and the guest still writes the old one.
             assert_ne!(m.own_ptr(7).unwrap(), p);
             assert_eq!(shared.get(7).unwrap().ptr(), p);

@@ -207,4 +207,32 @@ mod tests {
         // Control: no filter, so the probe applies the lock and reaches its own exit(0).
         assert_eq!(run(0, 0, None), 0, "control: the probe did not complete without a filter");
     }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn memset_returns_the_original_destination() {
+        let _s = serial();
+        use std::os::fd::AsRawFd;
+        let run = |elf: &[u8]| -> i32 {
+            unsafe {
+                let bin = memfd("memset probe", elf.len());
+                cvt(libc::pwrite(bin.as_raw_fd(), elf.as_ptr().cast(), elf.len(), 0) as i64, "write memset probe");
+                let (argv, envp) = ([c"probe".as_ptr(), std::ptr::null()], [std::ptr::null::<i8>()]);
+                let pid = cvt(libc::fork() as i64, "fork") as i32;
+                if pid == 0 {
+                    libc::alarm(300);
+                    libc::syscall(libc::SYS_execveat, bin.as_raw_fd(), c"".as_ptr(), argv.as_ptr(), envp.as_ptr(), libc::AT_EMPTY_PATH);
+                    libc::_exit(99);
+                }
+                let st = crate::testwait::wait_pid(pid, "the memset probe", crate::testwait::DEADLINE);
+                libc::WEXITSTATUS(st)
+            }
+        };
+        assert_eq!(
+            run(include_bytes!(concat!(env!("OUT_DIR"), "/stub_memset_probe_control.elf"))),
+            42,
+            "the control did not plant the bad return"
+        );
+        assert_eq!(run(include_bytes!(concat!(env!("OUT_DIR"), "/stub_memset_probe.elf"))), 0, "memset returned the advanced pointer");
+    }
 }

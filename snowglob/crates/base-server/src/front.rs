@@ -449,7 +449,7 @@ pub(crate) fn ourselves() -> Vec<PathBuf> {
 }
 pub(crate) fn confine_front(root: &Path, lax: bool) -> io::Result<()> {
     // Its servers are older, so it can't end them: it has no call for that anyway.
-    crate::sandbox::only_our_own();
+    let _ = crate::sandbox::only_our_own()?;
     // It looks for keys there and writes nothing. Only there: a tenant's keys are apart from its data (`keys_of`).
     // The control of a test (PK_FRONTDATA=1): the whole of the tenants' directories, data and all, as before.
     let keys = match snowglob_flake::switch("PK_FRONTDATA").is_ok() {
@@ -474,7 +474,8 @@ pub fn run(
     network: Option<PathBuf>,
 ) -> io::Result<()> {
     crate::serve::prepare();
-    if sandbox.is_some() && !crate::check::signals_stay_at_home() {
+    // The real confinement below reports a policy error; this probe only chooses the older-kernel warning.
+    if sandbox.is_some() && !crate::check::signals_stay_at_home().unwrap_or(false) {
         eprintln!("snowglob: {}", crate::check::NO_SCOPE);
     }
     std::fs::create_dir_all(root.join("tenants"))?;
@@ -971,7 +972,7 @@ mod tests {
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let to = listener.local_addr().unwrap();
-        let locked = snowglob_net::walls::version();
+        let locked = snowglob_net::walls::version().unwrap();
         let mut wrong = vec![];
         // What is asked, from which version of Landlock on it is forbidden, what does it, and what is right for the front and for the starter.
         type Try<'a> = &'a dyn Fn() -> bool;

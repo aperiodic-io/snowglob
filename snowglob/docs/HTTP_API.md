@@ -1,8 +1,31 @@
 # HTTP API
 
+The API of `snowglob serve`, on `http://127.0.0.1:8787` unless you say otherwise. Python and TypeScript have a client: [SDK.md](SDK.md).
+
+A machine is called a *session* here. Make one, run a command in it, copy it while it runs, delete it:
+
+```sh
+H="Authorization: Bearer $SNOWGLOB_API_KEY" U=http://127.0.0.1:8787/v1/sessions
+curl -s -H "$H" $U -d '{"session_id":"a"}'
+curl -s -H "$H" $U/a/exec -d '{"command":"echo hello > f; cat f"}'
+curl -s -H "$H" $U/a/fork -d '{"session_id":"b"}'
+curl -s -H "$H" -X DELETE $U/a
+```
+
+| Looking for | Section |
+|---|---|
+| a status code and what to do about it | [Error responses](#error-responses) |
+| every operation under `/v1` | [Data plane](#data-plane-v1) |
+| what survives a crash | [What a crash can take back](#what-a-crash-can-take-back) |
+| limits, and what happens at each | [Limits](#limits) |
+| what a fork copies, timers, stream events, the times in a result | [How sessions behave](#how-sessions-behave) |
+| keys and tokens that repeat in copies | [Random numbers in copies](#random-numbers-in-copies) |
+| the console's API, tenants, the Unix socket | [Console](#console-apiconsole), [Several tenants](#several-tenants), [Unix socket](#unix-socket) |
+
 All bodies are JSON unless stated.
 A body has to be valid JSON (RFC 8259) of at most 64 levels: numbers such as `01`, `1.` or `1e999` and half a surrogate pair (`"\ud83d"`, which Python's `json.dumps` writes for
 a name that is not UTF-8) are refused with 400. If a name comes twice in an object, the last one counts.
+
 ## Error responses
 
 Every HTTP error, including one made by the HTTP parser, the front or the connection door, has status >= 400, `Content-Type: application/json`, a correct `Content-Length`, and the same envelope, `E`:
@@ -29,6 +52,8 @@ Framing, front and door refusals, and a 421, close the connection; other errors 
 | 507 | a storage or resource limit | E | none |
 
 A 429 can mean too many requests of a key, or a session that crashed more than three times in a row and rests: `crashes` and `rests_for_s` (or null) of a session say so. A 503 can be retried after its delay. A command that ran and failed is instead a 200 response with its `Result`, not an HTTP error.
+
+## Authentication
 
 Authenticate with `Authorization: Bearer <api key>`. Console pages may instead use the `snowglob_session`
 cookie set by `POST /api/console/login`; requests that use it to change something must carry an `Origin`
@@ -99,6 +124,8 @@ loopback without a password.
 copies of the machine that it throws away, to warm shared file pages and host caches before similar client work.
 The shell and Python always get some samples. This happens again in the background after a restart, because those
 host caches are not stored.
+
+## Random numbers in copies
 
 Forks have their own random numbers, and so has a session after `undo` and `checkout`: what it drew in the time that was taken back
 may be known outside and does not come again. Only `exact` forks repeat everything; they answer `shared_secrets: true`.
@@ -233,6 +260,11 @@ them, and once for the key that wrote them. Sessions made on the server's comman
   acknowledged. The first command of a session is no exception: if what it leaves is too much, the session is kept as it was made.
 * Sessions of others, and of other keys, go on. `GET /v1/disk` says who holds what. A server started with a higher limit gives it to existing sessions too.
 
+**The size of a state** (`--store files`). What a machine holds besides the pages of its memory and files (its processes and descriptors, and what its
+programs left unread in pipes, sockets and message queues) is stored in one record of at most 256 MiB, with the session's own details. A larger one is not
+stored, whatever the share: commands get 507 with `this could not be stored` and the size, as beyond the share. The machine goes on in memory and is stored
+again once its state is smaller; after a crash it is as it was last acknowledged. Sessions of others go on.
+
 **Expiry.** A session is deleted, like by `DELETE`, once it has not been used for `expires_after_s` seconds (an integer from 1 to 31,536,000, otherwise 400; null or
 missing: never). Everything that resets `idle_secs` is use: a command, file access, `branch`, `checkout`, `undo`, being forked, a connection to a service. While a command
 runs or a client is connected, it does not expire. Reading `status`, `checkpoints`, `services` or the session itself is not use. The setting is made at creation, has
@@ -242,6 +274,8 @@ One second of CPU time is a billion guest instructions, so that the limit means 
 does not give its time back. `GET .../status` shows `limits`, and `instructions` used so far. Processes running in the
 background without clients do not keep a session from expiring. Replies to creating and forking, and the session itself, have
 `expires_after_s`, null without one.
+
+## How sessions behave
 
 A timeout or an interrupt ends everything the command started, also processes that left its process group or lost
 their parent. What earlier commands left running is not touched. An interrupt sends SIGINT first and SIGKILL after
@@ -329,9 +363,9 @@ itself as soon as it can write again; nobody has to restart it.
 Only with `snowglob serve --console`. Without it every path here, the sign-in included, and the console's pages answer 404, as paths that
 don't exist; `/v1` is the same either way.
 
-First run prints an admin token (also stored hashed); `snowglob keys admin LABEL` makes another. There is no external sign-in.
+The first start makes an admin token (also stored hashed) and shows it on a terminal, or writes it to `initial-keys` in the data directory (mode 0600) when stdout is not one; `snowglob keys admin LABEL` makes another. There is no external sign-in.
 
-A key **may manage** its tenant, or not. One that may signs in here, sees the tenant's keys, and builds and deletes templates; making and revoking keys also needs the admin token. Admin tokens may. So may the API key that the server prints at its first start. Other keys may only if they were made so: `"manage": true` in `POST keys`, or `snowglob keys manager LABEL`; `snowglob keys add LABEL` and `POST keys` without it make keys that may not, which do everything else as before (sessions, commands, files, the list of templates) and get 403 here and for template changes. Keys in a key file from before this existed may, until the operator writes `"manage": false` into their entry.
+A key **may manage** its tenant, or not. One that may signs in here, sees the tenant's keys, and builds and deletes templates; making and revoking keys also needs the admin token. Admin tokens may. So may the API key that the server makes at its first start. Other keys may only if they were made so: `"manage": true` in `POST keys`, or `snowglob keys manager LABEL`; `snowglob keys add LABEL` and `POST keys` without it make keys that may not, which do everything else as before (sessions, commands, files, the list of templates) and get 403 here and for template changes. Keys in a key file from before this existed may, until the operator writes `"manage": false` into their entry.
 
 | method and path | body | reply |
 |---|---|---|

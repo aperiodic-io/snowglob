@@ -136,7 +136,7 @@ pub fn restrict(
         Err(e) => return Err(io::Error::new(e.kind(), format!("could not shut the descriptors inherited across the start: {e}"))),
     }
     // Asked before the walls go up, after which the call is not allowed: the same version that the rules below are made for.
-    let v = snowglob_dome::walls::version();
+    let v = snowglob_dome::walls::version()?;
     // Every helper that needs the default handler has been started. Drain and change the handler
     // before the filter goes up: waitpid is not one of the confined server's calls.
     if matches!(role, crate::sandbox::Role::Server | crate::sandbox::Role::Front) {
@@ -300,15 +300,40 @@ fn socket_rights(socket: Option<&std::path::Path>) -> Vec<PathBuf> {
     }
 }
 
+/// Write the first keys to `path`: a new file of mode 0600 under a temporary name, never one that was there nor a link, then
+/// renamed over `path`.
+fn write_keys(path: &std::path::Path, data: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension("tmp");
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let write = || {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        crate::wal::sync_dir(path.parent().unwrap_or(std::path::Path::new(".")))
+    };
+    write().inspect_err(|_| _ = std::fs::remove_file(&tmp))
+}
+
 /// Run the API server until a termination signal.
 pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: impl FnOnce(&Arc<Hub>)) -> io::Result<()> {
     prepare();
     snowglob_glint::hook();
+    // Asked before the walls go up: the filter of system calls answers the isatty probe with ENOTTY, so after
+    // `confine` a terminal would look like a pipe and the first keys would never be shown on one.
+    use std::io::IsTerminal;
+    let stdout_is_terminal = std::io::stdout().is_terminal();
     // SAFETY: the front passes the link as descriptor 3, and nothing has touched it yet.
     let link = o.worker.is_some().then(|| unsafe { std::os::unix::net::UnixStream::from_raw_fd(3) });
     if let Some(l) = &link {
         // SAFETY: a plain call on a descriptor we own. No program that we start may hold it.
-        unsafe { libc::fcntl(l.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        if unsafe { libc::fcntl(l.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
         let mut tag = [0; crate::front::TAG];
         io::Read::read_exact(&mut &*l, &mut tag)?;
         cfg.tag = String::from_utf8_lossy(&tag).into_owned();
@@ -342,7 +367,7 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         reap_children();
     }
     let auth = Auth::open(cfg.data.as_deref(), o.worker.as_deref().unwrap_or("local"), o.limits)?;
-    let first = auth.all().is_empty().then(|| {
+    let first = auth.first_start().then(|| {
         let a = auth.add("admin", true, None).0;
         // The operator's own, for everything that a newcomer does: also templates and the console.
         let k = auth.add_with("first run", false, true, None).0;
@@ -352,6 +377,30 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     if first.is_some() {
         auth.save()?;
     }
+    // Keys go to a terminal only: a pipe or a file (the journal, `docker logs`) is read by others and kept. Elsewhere they go
+    // to a file of this user's alone, written now, beside the key set, so that a start that fails below doesn't lose them.
+    // Written whole under another name and renamed: a reader never sees half of it. Whatever lies under either name is
+    // replaced, not reused: the temporary one is removed and made anew (O_EXCL, O_NOFOLLOW), so it is always a file of
+    // mode 0600 and never a link, and the rename replaces `initial-keys` itself, a link too. The control of the test
+    // (PK_KEYSINPIPE=1) takes the check away, as before.
+    let shown = stdout_is_terminal || snowglob_flake::switch("PK_KEYSINPIPE").is_ok();
+    let keys_file = match (&first, cfg.data.as_deref()) {
+        (Some((a, k)), Some(d)) if !shown => {
+            let path = d.join("initial-keys");
+            let text = format!("admin token (console sign-in): {a}\nAPI key: {k}\nDelete this file once they are kept elsewhere.\n");
+            write_keys(&path, text.as_bytes()).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "the first keys were made but cannot be written to {}: {e}. 'snowglob keys admin LABEL' and 'snowglob keys manager LABEL' make others",
+                        path.display()
+                    ),
+                )
+            })?;
+            Some(path)
+        }
+        _ => None,
+    };
     let hub = Hub::open(cfg, auth, make, kind)?;
     let rec = lock(&hub.recovered).clone();
     if rec.sessions > 0 {
@@ -388,7 +437,18 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         println!("listening on http://{}", l.local_addr()?);
     }
     match first {
-        Some((a, k)) => println!("admin token (console sign-in): {a}\nAPI key: {k}\nThese are shown once."),
+        Some((a, k)) => {
+            if shown {
+                println!("admin token (console sign-in): {a}\nAPI key: {k}\nThese are shown once.");
+            } else if let Some(path) = &keys_file {
+                println!(
+                    "admin token and API key: in {} (mode 0600, only this user; delete it once read); 'snowglob keys add LABEL' makes a new one",
+                    path.display()
+                );
+            } else {
+                println!("admin token and API key were made but not shown: stdout is not a terminal and there is no data directory. Restart with --data DIR; 'snowglob keys add LABEL' then makes a new one.");
+            }
+        }
         None if l.is_some() => println!("keys as before; 'snowglob keys add LABEL' makes a new one"),
         None => {}
     }
@@ -467,7 +527,7 @@ mod tests {
             assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
             return;
         }
-        if snowglob_net::walls::version() < 1 {
+        if snowglob_net::walls::version().unwrap() < 1 {
             eprintln!("NOT RUN: serve.rs: the_server_may_not_write_where_its_socket_is: this host has no Landlock");
             return;
         }

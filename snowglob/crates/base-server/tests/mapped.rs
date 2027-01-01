@@ -130,7 +130,7 @@ fn one() {
     let m = machine(&way);
     let many = std::env::var("MANY").ok().and_then(|n| n.parse().ok()).unwrap_or(12);
     let mut more: Vec<_> =
-        (1..if way == "lone" { many } else { 1 }).map(|_| Smp::new(snowglob_flake::at_rest(|| m.clone()), cpus, None)).collect();
+        (1..if way == "lone" { many } else { 1 }).map(|_| Smp::new(unsafe { snowglob_flake::at_rest(|| m.clone()) }, cpus, None)).collect();
     let s = Smp::new(m, cpus, None);
     let mut kept = vec![];
     let (t, before, mut most, mut count, mut own) = (Instant::now(), taken(), [0; 3], 0, 0);
@@ -193,7 +193,7 @@ fn one() {
             s.freeze();
             let mut m = s.with(|m, _| m.clone());
             s.thaw();
-            snowglob_flake::at_rest(|| m.expect_return());
+            unsafe { snowglob_flake::at_rest(|| m.expect_return()) };
             kept.push(m);
         }
         // While nothing changes: the count before and after must be the same.

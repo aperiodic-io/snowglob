@@ -452,10 +452,11 @@ fn send(hub: &Arc<Hub>, cell: &Arc<Machine>, dir: &Path) -> std::io::Result<()> 
     let before = crate::room::processes() as u64;
     // Its slice ends first, in 4 ms or little more. One that takes longer is passed over: we have to see to the others too.
     let t = Instant::now();
+    // SAFETY: acquiring the core lock waits for `drive` to park the guest; the storage layer holds every listed frame.
     let r = loop {
         match cell.core.try_lock() {
-            Ok(mut core) => break core.leave(hub, cell, dir),
-            Err(TryLockError::Poisoned(p)) => break p.into_inner().leave(hub, cell, dir),
+            Ok(mut core) => break unsafe { core.leave(hub, cell, dir) },
+            Err(TryLockError::Poisoned(p)) => break unsafe { p.into_inner().leave(hub, cell, dir) },
             Err(_) if t.elapsed() < SLOW => std::thread::sleep(Duration::from_micros(200)),
             Err(_) => {
                 if !held {
@@ -503,7 +504,8 @@ fn fetch(hub: &Arc<Hub>, cell: &Arc<Machine>, o: u8) -> bool {
             }
         }
     };
-    core.come_back(hub, cell);
+    // SAFETY: this lock is acquired only between guest turns, and the storage layer holds every listed frame.
+    unsafe { core.come_back(hub, cell) };
     cell.order(o);
     drop(core);
     // Whoever drives it finds out by himself what there is to do.

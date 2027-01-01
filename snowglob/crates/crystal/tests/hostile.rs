@@ -67,7 +67,7 @@ fn bombs() {
     put_file(&mut fs, "/t", &bin, 0o755);
     put_file(&mut fs, "/tmp/.keep", b"", 0o600);
     let base = Machine::new(fs, Config { mem_limit_frames: LIMIT / 4096, max_procs: 64, ..config() });
-    let mut vm = Vm::new(snowglob_flake::at_rest(|| base.clone()));
+    let mut vm = Vm::new(unsafe { snowglob_flake::at_rest(|| base.clone()) });
     vm.exec(spawn(&["/t"]));
     let names = String::from_utf8(std::mem::take(&mut vm.out)).unwrap();
     let only = std::env::var("BOMB").ok();
@@ -83,7 +83,7 @@ fn bombs() {
     });
     let mut bad = vec![];
     for name in names.lines().filter(|n| only.as_deref().is_none_or(|o| o == *n)) {
-        vm.m = snowglob_flake::at_rest(|| base.clone());
+        vm.m = unsafe { snowglob_flake::at_rest(|| base.clone()) };
         // SAFETY: gives free memory back, so that the next bomb is measured from the bottom.
         #[cfg(target_env = "gnu")]
         unsafe {

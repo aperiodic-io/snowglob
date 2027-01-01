@@ -14,7 +14,7 @@ fn main() -> std::io::Result<()> {
         return snowglob_base_server::front::run(data.into(), listen, 256, vec![], Some(false), None);
     }
     snowglob_base_server::serve::prepare();
-    snowglob_base_server::vm::prepare();
+    snowglob_base_server::vm::prepare()?;
     let durability = match a.get(3).map(String::as_str) {
         _ if worker.is_some() => Durability::Delta,
         Some("delta" | "acked" | "tree") => Durability::Delta,
@@ -70,13 +70,15 @@ fn main() -> std::io::Result<()> {
             let env = vec![("PATH".to_string(), "/bin".to_string())];
             let w = Input::Spawn { argv: vec!["python3".into()], env: env.clone(), cwd: "/work".into(), user: (0, 0, vec![]), stdin: true };
             let pid = vm.apply(&w);
-            let mut t = Template::from_vm(name, Box::new(vm), env, "/work");
+            // SAFETY: the scripted fake has no guest CPUs.
+            let mut t = unsafe { Template::from_vm(name, Box::new(vm), env, "/work") };
             (t.python, t.rpc) = (Some("python3".into()), Some(pid as u32));
             if std::env::var_os("FAKE_LARGE").is_some() {
                 t.disk_kib = (snowglob_base_server::image::IN_MEMORY >> 10) + 1;
             }
             // It says so itself, and tries again when a machine is wanted.
-            let _ = hub.add_template(t);
+            // SAFETY: the scripted fake has no guest CPUs.
+            let _ = unsafe { hub.add_template(t) };
         }
     })
 }

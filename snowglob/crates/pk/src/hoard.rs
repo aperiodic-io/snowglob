@@ -34,7 +34,7 @@ pub fn main(root: &str, n: usize, secs: u64, kinds: &[String]) {
     let base = image_of(root, (LIMIT << 8) as usize, procs);
     let mut bad = 0;
     for k in kinds {
-        let (s, t) = smp(crate::twin(&base), n);
+        let (s, t) = smp(unsafe { crate::twin(&base) }, n);
         // The host's kernel gives back what the last run took with a delay.
         let mut before = taken();
         for _ in 0..20 {

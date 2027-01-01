@@ -57,9 +57,6 @@ impl System for Machine {
     fn time_base(&self) -> u64 {
         self.time_base
     }
-    fn clock_word(&mut self) -> Option<*mut u64> {
-        Machine::clock_word(self)
-    }
     fn now(&self) -> u64 {
         Machine::now(self)
     }
@@ -145,7 +142,7 @@ impl K<'_> {
         match exit {
             None => {
                 if let Some(p) = self.m.procs.get_mut(pid) {
-                    p.count.faults += 1;
+                    p.count.fault();
                 }
             }
             Some(Exit::Deadline) => {}

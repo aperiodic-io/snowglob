@@ -864,8 +864,11 @@ impl Fs {
         Ok(page)
     }
     /// The same, for files that no guest has mapped.
-    pub fn page_mut(&mut self, ino: Ino, idx: u64) -> Result<&mut [u8; PAGE_SIZE], Errno> {
-        // SAFETY: a live page of this file system alone, and `self` stays borrowed.
+    ///
+    /// # Safety
+    /// No guest or other thread may read or write the page while the returned slice is in use.
+    pub unsafe fn page_mut(&mut self, ino: Ino, idx: u64) -> Result<&mut [u8; PAGE_SIZE], Errno> {
+        // SAFETY: a live page of this file system alone, and `self` stays borrowed; the caller keeps other readers and writers away.
         self.page_ptr(ino, idx).map(|p| unsafe { &mut *p.cast() })
     }
     /// Nobody is interested in earlier moves any more.
@@ -977,12 +980,15 @@ impl Fs {
     }
     /// Seal as a template: fold everything into the shared base layer, store identical pages once
     /// and turn zero pages into holes. Clone the result to boot from it.
+    /// The caller must have declared the machine at rest; otherwise `may_copy` refuses the read.
     pub fn freeze(&mut self) {
         self.freeze_except(&Default::default());
     }
     /// `freeze`, but the pages of the files in `keep` stay the frames they are, zero pages too. Database pages are in shared memory and
     /// in a file: merging them would scatter memory that was just laid out.
+    /// The caller must have declared the machine at rest; otherwise `may_copy` refuses the read.
     pub fn freeze_except(&mut self, keep: &std::collections::BTreeSet<Ino>) {
+        snowglob_flake::may_copy();
         let first = self.base.is_none();
         let mut seen: HashMap<u64, Frame> = HashMap::new();
         let mut freed = vec![];
@@ -1009,8 +1015,9 @@ impl Fs {
                     if first && f.seems_cold() {
                         return;
                     }
-                    let h = codec::hash(f.bytes());
-                    if merge && h == codec::ZERO_PAGE && f.bytes() == &[0; PAGE_SIZE] {
+                    // SAFETY: `may_copy` above refuses a machine whose guests may write these pages.
+                    let h = unsafe { codec::hash(f.bytes()) };
+                    if merge && h == codec::ZERO_PAGE && unsafe { f.bytes() } == &[0; PAGE_SIZE] {
                         edits.push((idx, None));
                         return;
                     }
@@ -1022,7 +1029,7 @@ impl Fs {
                             e.insert(f.clone());
                         }
                         MapEntry::Occupied(e) => {
-                            if e.get().index() != f.index() && e.get().bytes() == f.bytes() {
+                            if e.get().index() != f.index() && unsafe { e.get().bytes() } == unsafe { f.bytes() } {
                                 edits.push((idx, Some(e.get().clone())));
                             }
                         }
@@ -1279,7 +1286,7 @@ mod tests {
         for i in 0..4 * Moved::MAX as u64 {
             m.note([(7, i)]);
             if i % 100 == 0 {
-                kept.push(snowglob_flake::at_rest(|| m.clone()));
+                kept.push(unsafe { snowglob_flake::at_rest(|| m.clone()) });
                 kept.drain(..kept.len().saturating_sub(64));
             }
         }

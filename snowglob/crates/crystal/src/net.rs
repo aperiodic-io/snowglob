@@ -32,7 +32,8 @@ pub const MSG_COST: usize = 640;
 const NOBUFS: Errno = Errno(105);
 /// Messages that wait in an AF_UNIX datagram socket before senders have to wait: net.unix.max_dgram_qlen, and one.
 const QLEN: usize = 11;
-/// What a socket may have under way by default.
+/// What a socket may have under way by default, and the most that `SO_SNDBUF` and `SO_RCVBUF` take before they double it: Linux's
+/// net.core.wmem_max and rmem_max as they are by default.
 pub const SNDBUF: usize = 212_992;
 pub struct Recv {
     pub n: usize,
@@ -342,7 +343,8 @@ impl Machine {
     fn queue_full(&self, id: u32, to: u32) -> bool {
         self.socks.get(to).is_some_and(|q| id != to && q.peer != Peer::Sock(id) && q.rq.len() >= QLEN)
     }
-    /// What fits in the stream from `s` to `q`. Smaller buffers than ours are respected, larger ones not given.
+    /// What fits in the stream from `s` to `q`. A size that was set is given, up to twice `SNDBUF` as on Linux; without one, ours
+    /// (`buf_cap`). Either way no more than the machine's share for queues allows (`queue_room`), whose bytes count as its memory.
     fn capacity(&self, s: &Sock, q: &Sock) -> usize {
         let cap = self.buf_cap();
         let room = match (s.opt(1, 7), q.opt(1, 8)) {
@@ -352,7 +354,8 @@ impl Machine {
             (Some(_), _) if s.family == UNIX => s.sndbuf(),
             (a, b) => a.map_or(16384, |_| s.sndbuf()) + b.map_or(cap, |_| q.rcvbuf()),
         };
-        let (room, held) = (cap.min(room), q.held());
+        let held = q.held();
+        let room = if s.opt(1, 7).is_some() || q.opt(1, 8).is_some() { room } else { cap.min(room) };
         held + self.queue_room(room.saturating_sub(held), held)
     }
     /// The send buffer of an AF_UNIX message socket. With very many sockets it shrinks, except for a single message.
@@ -1721,6 +1724,10 @@ impl K<'_> {
         Ok(h)
     }
     pub fn sys_sendmsg(&mut self, fd: u64, msg: u64, flags: u64) -> Res {
+        self.sendmsg(fd, msg, flags, &mut 0)
+    }
+    /// `len`: how many bytes the message has, once that is known.
+    fn sendmsg(&mut self, fd: u64, msg: u64, flags: u64, len: &mut usize) -> Res {
         let (id, nb) = self.sock(fd)?;
         let h = self.msghdr(msg)?;
         // Longer names are cut here, unlike in sendto.
@@ -1729,6 +1736,7 @@ impl K<'_> {
             self.cpu.icount += self.m.socks.len() as u64 / 2;
         }
         let iov = self.iov(h[2], h[3] as u32 as u64)?;
+        *len = iov.len();
         // Only AF_UNIX sends wait with anything from the control message. Linux reads it, and takes its files, once.
         let unix = self.s(id)?.family == UNIX;
         let kept = if unix && self.resumed { self.task_mut().sending.take() } else { None };
@@ -1822,20 +1830,62 @@ impl K<'_> {
         self.put_u32(msg.wrapping_add(48), mflags)?;
         Ok(r.n as u64)
     }
-    /// sendmmsg and recvmmsg. Blocks only for the first message.
+    /// sendmmsg and recvmmsg. Each message is a call of its own, which begins with nothing that the one before left behind: its
+    /// bytes done, its time limit, a control message kept for the next try. sendmmsg waits for every message, as Linux does, and
+    /// stops after one that went in part; `Task::mmsg` says how many went before the one that waits. recvmmsg waits only for the
+    /// first.
     pub fn sys_mmsg(&mut self, fd: u64, vec: u64, n: u64, flags: u64, send: bool) -> Res {
-        let mut done = 0;
-        for i in 0..(n as u32 as u64).min(1024) {
+        let n = (n as u32 as u64).min(1024);
+        // Stored with the machine: no further than the call goes.
+        let first = if self.resumed { (self.task().mmsg as u64).min(n) } else { 0 };
+        let mut done = first;
+        for i in first..n {
             let at = vec.wrapping_add(i * 64);
-            let fl = flags & !0x10000 | if i > 0 { MSG_DONTWAIT } else { 0 };
-            let r = if send { self.sys_sendmsg(fd, at, fl) } else { self.sys_recvmsg(fd, at, fl) };
+            if i > first {
+                (self.done, self.until, self.resumed) = (0, None, false);
+            }
+            let mut len = 0;
+            let r = if send {
+                self.sendmsg(fd, at, flags & !0x10000, &mut len)
+            } else {
+                self.sys_recvmsg(fd, at, flags & !0x10000 | if i > 0 { MSG_DONTWAIT } else { 0 })
+            };
+            let r = r.and_then(|k| self.put_u32(at.wrapping_add(56), k as u32).map(|_| k));
             match r {
-                Ok(k) => self.put_u32(at.wrapping_add(56), k as u32)?,
+                Err(e @ (BLOCK | MORE)) => {
+                    self.task_mut().mmsg = i as u32;
+                    return Err(e);
+                }
                 Err(e) if done == 0 => return Err(e),
                 Err(_) => break,
+                Ok(k) => {
+                    done += 1;
+                    if send && (k as usize) < len {
+                        break;
+                    }
+                }
             }
-            done += 1;
         }
         Ok(done)
+    }
+    /// A signal ends a sendmmsg or recvmmsg that waits after `went` messages and `done` bytes of the next one: how many messages
+    /// the caller is told of. Linux never begins such a call again, once something went. `a`: the call's arguments.
+    pub fn mmsg_interrupted(&mut self, a: [u64; 6], went: u32, done: u64, send: bool) -> u64 {
+        let went = (went as u64).min((a[2] as u32 as u64).min(1024));
+        if done == 0 {
+            return went;
+        }
+        let at = a[1].wrapping_add(went.wrapping_mul(64));
+        let k = if send {
+            done
+        } else {
+            // MSG_WAITALL that has a part: the caller is told from whom, and that nothing else came along.
+            self.done = done;
+            let r = self.sys_recvmsg(a[0], at, a[3] & !0x10000 | MSG_DONTWAIT);
+            self.done = 0;
+            r.unwrap_or(done)
+        };
+        let _ = self.put_u32(at.wrapping_add(56), k as u32);
+        went.saturating_add(1)
     }
 }

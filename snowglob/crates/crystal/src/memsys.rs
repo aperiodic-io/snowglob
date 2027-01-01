@@ -155,6 +155,7 @@ impl K<'_> {
         } else {
             None
         };
+        let atime_of = file.as_ref().filter(|f| f.kind == FileKind::Reg).map(|f| (f.ino, f.m, f.flags));
         if len == 0 {
             return Err(Errno::EINVAL);
         }
@@ -273,6 +274,11 @@ impl K<'_> {
             r?;
         } else {
             self.map(v)?;
+        }
+        if let Some((ino, m, fflags)) = atime_of {
+            if fflags & crate::vfs::O_NOATIME == 0 {
+                self.update_atime(ino, m);
+            }
         }
         if lock {
             match self.lock_range(start, start + len, true, true) {

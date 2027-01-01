@@ -55,10 +55,18 @@ __attribute__((constructor)) static void start(void) {
   rootlen = strlen(root), notes = m, t = (void *)m;
 }
 static int ours(const char *p) { return t && !strncmp(p, root, rootlen) && (p[rootlen] == '/' || !p[rootlen]); }
+// Whether the name has t->name in it. A `#` at its end stands for one hex digit: "new-#" is new-1f and neither new-wal nor new-reserve.
+static int named(const char *name) {
+  size_t n = strnlen(t->name, sizeof t->name);
+  if (!n || t->name[n - 1] != '#') return !!strstr(name, t->name);
+  for (const char *p = name; *p; p++)
+    if (!strncmp(p, t->name, n - 1) && p[n - 1] && strchr("0123456789abcdef", p[n - 1])) return 1;
+  return 0;
+}
 // Whether this call is one of those that fail now. `modes`: the ways in which it can.
 static int fails(int kind, const char *name, unsigned modes) {
   uint64_t m = __atomic_load_n(&t->mode, __ATOMIC_ACQUIRE);
-  if (!m || !(modes >> m & 1) || (t->kind && t->kind != kind) || !strstr(name, t->name)) return 0;
+  if (!m || !(modes >> m & 1) || (t->kind && t->kind != kind) || !named(name)) return 0;
   uint64_t n = __atomic_add_fetch(&t->seen, 1, __ATOMIC_SEQ_CST);
   if (n < t->first || n - t->first >= t->count) return 0;
   __atomic_add_fetch(&t->failed, 1, __ATOMIC_SEQ_CST);

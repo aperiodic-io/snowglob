@@ -224,9 +224,11 @@ fn there(i: u32, from: &dyn Source) {
     forget(i);
     READ.fetch_add(1, Relaxed);
 }
-/// Frames whose contents are at `from` now, as `first` and those after it: their memory goes, and they count on nobody. The caller
-/// holds every reference to them, nobody has them mapped, and nobody looks at them meanwhile.
-pub fn send(v: &[u32], from: &Arc<dyn Source>, first: u64) {
+/// Frames whose contents are at `from` now, as `first` and those after it: their memory goes, and they count on nobody.
+///
+/// # Safety
+/// The caller holds every reference to these frames, nobody has them mapped, and nobody reads or writes them meanwhile.
+pub unsafe fn send(v: &[u32], from: &Arc<dyn Source>, first: u64) {
     let mut v: Vec<(u32, u64)> = v.iter().copied().zip(first..).filter(|&(i, _)| !is(i)).collect();
     v.sort_unstable();
     let idx: Vec<u32> = v.iter().map(|x| x.0).collect();
@@ -340,11 +342,11 @@ mod tests {
         }
         let v = Frame::cold(&(Arc::new(Bad(AtomicU32::new(0))) as Arc<dyn Source>), &[1, 2]);
         for _ in 0..2 {
-            assert!(v[0].read() == Err(Unread) && v[0].is_cold().is_some());
+            assert!(unsafe { v[0].read() } == Err(Unread) && v[0].is_cold().is_some());
             // Whoever doesn't ask gets no zeroes either.
-            assert!(std::panic::catch_unwind(|| v[1].bytes()[0]).is_err());
+            assert!(std::panic::catch_unwind(|| unsafe { v[1].bytes() }[0]).is_err());
         }
-        assert!(v[0].bytes().iter().all(|&b| b == 3) && v[0].is_cold().is_none());
+        assert!(unsafe { v[0].bytes() }.iter().all(|&b| b == 3) && v[0].is_cold().is_none());
     }
     /// New cold frames between old ones that are still cold.
     #[test]
@@ -358,13 +360,13 @@ mod tests {
             have.retain(|(k, f)| {
                 n += 1;
                 if n % 5 == 0 {
-                    assert!(f.bytes().chunks(8).all(|c| c == (k * 3 + 1).to_le_bytes()), "page {k}");
+                    assert!(unsafe { f.bytes() }.chunks(8).all(|c| c == (k * 3 + 1).to_le_bytes()), "page {k}");
                 }
                 n % 3 != 0
             });
         }
         assert!(have.iter().filter(|x| x.1.seems_cold()).all(|(k, f)| f.is_cold().unwrap().1 == *k));
-        assert!(have.iter().all(|(k, f)| f.bytes().chunks(8).all(|c| c == (k * 3 + 1).to_le_bytes())));
+        assert!(have.iter().all(|(k, f)| unsafe { f.bytes() }.chunks(8).all(|c| c == (k * 3 + 1).to_le_bytes())));
         assert!(have.iter().all(|x| !x.1.seems_cold()));
     }
     /// Read once, whoever looks first; not at all if nobody looks; never shows what was in the memory before.
@@ -386,7 +388,7 @@ mod tests {
                 let v = &v;
                 s.spawn(move || {
                     for k in (0..2000).map(|i| (i * 7 + t) % 2000).filter(|k| k % 5 != 0) {
-                        assert!(v[k].bytes().chunks(8).all(|c| c == (k as u64 * 3 + 1).to_le_bytes()), "page {k}");
+                        assert!(unsafe { v[k].bytes() }.chunks(8).all(|c| c == (k as u64 * 3 + 1).to_le_bytes()), "page {k}");
                     }
                 });
             }
@@ -396,13 +398,13 @@ mod tests {
         }
         assert!(v.iter().filter(|f| f.is_cold().is_some()).count() == 400);
         let mut w = v[5].clone();
-        w.make_mut()[0] = 9;
-        assert_eq!((v[5].bytes()[0], w.bytes()[0]), (16, 9));
+        unsafe { w.make_mut()[0] = 9 };
+        assert_eq!((unsafe { v[5].bytes() }[0], unsafe { w.bytes() }[0]), (16, 9));
         drop((v, w));
-        assert!(dirt.iter().all(|f| f.bytes() == &[7; PAGE_SIZE]));
+        assert!(dirt.iter().all(|f| unsafe { f.bytes() } == &[7; PAGE_SIZE]));
         // Given up unread and used again: ordinary frames.
         let v: Vec<_> = (0..4000).map(|_| Frame::zeroed()).collect();
-        assert!(v.iter().all(|f| !f.seems_cold() && f.bytes() == &[0; PAGE_SIZE]));
+        assert!(v.iter().all(|f| !f.seems_cold() && unsafe { f.bytes() } == &[0; PAGE_SIZE]));
     }
     /// A source that crashes loses its page and nothing else: neither the thread that looks nor the machines whose pages lie nearby.
     #[test]
@@ -419,10 +421,10 @@ mod tests {
         let from: Arc<dyn Source> = Arc::new(Bad);
         let v = Frame::cold(&from, &(0..64 * SHARDS as u64).map(|i| if i < 64 { 3 } else { 5 }).collect::<Vec<_>>());
         for f in &v[..64] {
-            assert!(f.read().is_err() && f.is_cold().is_some());
+            assert!(unsafe { f.read() }.is_err() && f.is_cold().is_some());
         }
         // Every part, whichever of them the first 64 lie in.
-        assert!(v[64..].iter().all(|f| f.bytes().iter().all(|&b| b == 1)));
+        assert!(v[64..].iter().all(|f| unsafe { f.bytes() }.iter().all(|&b| b == 1)));
     }
     /// A disk that takes long for one page holds up who wants that page, and nobody else: neither those whose pages lie beside it nor any other
     /// machine. And it is asked once, however many want the page.
@@ -445,14 +447,14 @@ mod tests {
         let v = Frame::cold(&from, &(0..200).collect::<Vec<_>>());
         std::thread::scope(|t| {
             for _ in 0..3 {
-                t.spawn(|| assert!(v[0].bytes().iter().all(|&b| b == 1)));
+                t.spawn(|| assert!(unsafe { v[0].bytes() }.iter().all(|&b| b == 1)));
             }
             while slow.0.load(SeqCst) == 0 {
                 std::thread::yield_now();
             }
             let begin = Instant::now();
             for (i, f) in v.iter().enumerate().skip(1) {
-                assert_eq!(f.bytes()[9], i as u8 + 1);
+                assert_eq!(unsafe { f.bytes() }[9], i as u8 + 1);
             }
             // Those that go need not wait either.
             drop(Frame::cold(&from, &[7; 100]));
