@@ -417,12 +417,13 @@ impl Go {
         let (t0, per) = scale();
         // SAFETY: `ctl` never changes.
         let page = unsafe { &(*self.stub.lanes[0].get()).ctl };
+        // The table before the mode: a CPU whose bit is in it has its offset, and the mode says whether to take that off (`measure`).
+        let (n, known, off) = table();
         for (o, v) in [(256, t0), (264, self.zero), (272, per), (280, mode())] {
             page.set(o, v);
         }
         // Which CPUs were measured, and their offsets: written again only when they changed. Other lanes of the machine may run and
         // read them meanwhile (vdso/amd64.c reads a CPU's bit, then its offset): the offsets go first, and a bit only after them.
-        let (n, known, off) = table();
         if page.word(288) != n {
             for (c, o) in off.iter().enumerate() {
                 page.set(1024 + 8 * c, o.load(Relaxed) as u64);
@@ -431,8 +432,8 @@ impl Go {
             for c in 0..56 {
                 page.set(576 + 8 * c, lags(c));
             }
-            // The offsets before the bits also on a CPU that reorders stores (these are plain stores to a page of the guest, which
-            // reads them in the other order); a bit seen without its offset would move the clock by that offset.
+            // The mode and the offsets before the bits also on a CPU that reorders stores (these are plain stores to a page of the
+            // guest); a bit seen without its offset, or with the mode before, would move the clock by that offset.
             std::sync::atomic::fence(Release);
             for (i, k) in known.iter().enumerate() {
                 page.set(512 + 8 * i, *k);

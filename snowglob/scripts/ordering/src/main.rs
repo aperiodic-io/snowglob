@@ -5,11 +5,12 @@
 //! * slab.rs: `incref`, `unique` before writing in place, `decref`, reuse through the shared free list;
 //! * cold.rs: a page read in by one thread (`warm`, then `forget`) and looked at by another through `is`, the fast way that skips
 //!   the bit once no page is cold;
-//! * watchdog.rs: an offset stored before the bit of its CPU (`measure`), and read after it (`known`, `table`).
+//! * watchdog.rs: an offset stored before the bit of its CPU (`measure`), and read after it (`known`, `table`); and that the host is
+//!   skewed (`SKEWED`), stored before such a bit and read after the bits (`Go::load` in native.rs: `table`, then `mode`).
 //!
 //! Keep the orderings here equal to those in the sources; scripts/ordering.sh compares them.
 use loom::cell::UnsafeCell;
-use loom::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering, Ordering::*};
+use loom::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering, Ordering::*};
 use loom::sync::{Arc, Mutex};
 use loom::thread;
 
@@ -175,6 +176,48 @@ fn offset_after_bit(o: Table) {
     t.join().unwrap();
 }
 
+/// watchdog.rs and native.rs: in which order `measure` stores `SKEWED` and the bit of a CPU with an offset, and in which order
+/// `Go::load` reads them.
+#[derive(Clone, Copy)]
+struct Skew {
+    /// `measure` stores `SKEWED` before the bit.
+    skewed_first: bool,
+    /// `Go::load` reads the bits (`table`) before `SKEWED` (`mode`).
+    table_first: bool,
+}
+impl Skew {
+    const WATCHDOG_RS: Skew = Skew { skewed_first: true, table_first: true };
+}
+/// A CPU whose counter is behind joins the mask and is measured while a lane writes the clock page: a page with its bit and offset
+/// must say mode 2, which takes the offset off. With mode 1 the guest takes the counter as it is, and its clock goes back later.
+fn mode_with_offset(o: Skew) {
+    let (known, off, skewed) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicI64::new(0)), Arc::new(AtomicBool::new(false)));
+    let t = {
+        let (known, off, skewed) = (known.clone(), off.clone(), skewed.clone());
+        thread::spawn(move || {
+            off.store(-5, Relaxed);
+            if o.skewed_first {
+                skewed.store(true, Relaxed);
+            }
+            known.fetch_or(1, Release);
+            if !o.skewed_first {
+                skewed.store(true, Relaxed);
+            }
+        })
+    };
+    let (bits, mode2) = if o.table_first {
+        let bits = known.load(Acquire);
+        (bits, skewed.load(Relaxed))
+    } else {
+        let mode2 = skewed.load(Relaxed);
+        (known.load(Acquire), mode2)
+    };
+    if bits & 1 != 0 && off.load(Relaxed) != 0 {
+        assert!(mode2, "mode 1 with a non-zero offset");
+    }
+    t.join().unwrap();
+}
+
 fn main() {
     /// Each model with the orderings of the source, and with each weaker one that it must catch, and the word it is caught by.
     type Run = Box<dyn Fn()>;
@@ -203,6 +246,22 @@ fn main() {
             "table: relaxed look",
             Box::new(|| loom::model(|| offset_after_bit(Table { look: Relaxed, ..Table::WATCHDOG_RS }))),
             "its offset is not there",
+        ),
+        ("native.rs: table, then mode", Box::new(|| loom::model(|| mode_with_offset(Skew::WATCHDOG_RS))), ""),
+        (
+            "mode: skewed after the bit, as before",
+            Box::new(|| loom::model(|| mode_with_offset(Skew { skewed_first: false, table_first: false }))),
+            "mode 1 with a non-zero offset",
+        ),
+        (
+            "mode: skewed after the bit",
+            Box::new(|| loom::model(|| mode_with_offset(Skew { skewed_first: false, ..Skew::WATCHDOG_RS }))),
+            "mode 1 with a non-zero offset",
+        ),
+        (
+            "mode: mode before the table",
+            Box::new(|| loom::model(|| mode_with_offset(Skew { table_first: false, ..Skew::WATCHDOG_RS }))),
+            "mode 1 with a non-zero offset",
         ),
     ];
     // A failing model may abort, so each variant gets its own process.

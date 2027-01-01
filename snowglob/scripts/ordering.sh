@@ -15,5 +15,19 @@ has flake/src/cold.rs 'COLD.load(Acquire) != 0 && bits()[i as usize / 64].load(A
     'bits()[i as usize / 64].fetch_and(!(1 << (i % 64)), Release);' 'COLD.fetch_sub(1, Release);'
 has flurry/src/watchdog.rs 'KNOWN[c / 64].fetch_or(1 << (c % 64), Release);' 'KNOWN[c / 64].load(Acquire) & 1 << (c % 64)' \
     'std::array::from_fn(|i| KNOWN[i].load(Acquire))'
+# These lines in this order, each after the one before.
+in_order() {
+    local src=$SNOWGLOB/crates/$1; shift
+    python3 -I - "$src" "$@" <<'PY' || { echo "ordering: $src no longer has these lines in this order: $*: update the model"; exit 1; }
+import sys
+lines, at = [l.strip() for l in open(sys.argv[1])], 0
+for want in sys.argv[2:]:
+    at = next((i + 1 for i in range(at, len(lines)) if want in lines[i]), None)
+    if at is None:
+        sys.exit(1)
+PY
+}
+in_order flurry/src/watchdog.rs 'OFF[c].store(off, Relaxed);' 'SKEWED.store(true, Relaxed);' 'KNOWN[c / 64].fetch_or(1 << (c % 64), Release);'
+in_order flurry/src/native.rs 'let (n, known, off) = table();' '(280, mode())' 'std::sync::atomic::fence(Release);' 'page.set(512 + 8 * i, *k);'
 cd "$SNOWGLOB/scripts/ordering"
 cargo run -q --release --target-dir "$SNOWGLOB/target/ordering"
