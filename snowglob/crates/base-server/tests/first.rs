@@ -95,6 +95,30 @@ fn a_mistyped_option_is_named() {
     let o = Command::new("timeout").arg("5").arg(SNOWGLOB).arg("--help").output().unwrap();
     assert!(String::from_utf8_lossy(&o.stdout).contains("keys (add LABEL | manager LABEL | admin LABEL | list | revoke ID)"), "{o:?}");
 }
+/// `snowglob serve > log` is told once that its log is reopened append-only, not by each process of the server (#209).
+#[test]
+fn the_start_tells_once_what_became_of_the_log() {
+    let dir = place("log");
+    let log = dir.join("log");
+    let to = || std::fs::File::options().create(true).append(true).open(&log).unwrap();
+    let mut c = Command::new(SNOWGLOB);
+    c.args(["serve", "--image", "127.0.0.1:1/x:1", "--listen", "127.0.0.1:0", "--data"]).arg(dir.join("data"));
+    let c = c.env_remove("SNOWGLOB_ENGINE").stdout(to()).stderr(to()).spawn().unwrap();
+    let _stop = Server(c, channel().1, String::new());
+    // The server starts after its image helpers, and says this last: by then both have locked themselves.
+    let t0 = Instant::now();
+    let said = loop {
+        let said = std::fs::read_to_string(&log).unwrap();
+        if said.contains("template default failed") {
+            break said;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "{said}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(said.matches("before locking").count(), 1, "{said}");
+    assert!(said.contains("reopened append-only [1, 2]"), "{said}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
 #[test]
 fn a_client_without_a_key_or_with_a_bad_name() {
     let o = exec(&["true"], None);
