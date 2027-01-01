@@ -997,7 +997,9 @@ mod tests {
         if !alone_here("the_image_helper_keeps_to_its_own") {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("snowglob-helper-walls-{}", std::process::id()));
+        // Under /tmp directly, not `temp_dir()`: the helper runs as NOBODY and must traverse every parent. A TMPDIR under
+        // a directory only root may enter (mode 0700) would keep it out before any wall is tested.
+        let dir = Path::new("/tmp").join(format!("snowglob-helper-walls-{}", std::process::id()));
         let unpack = dir.join("unpack");
         let other = dir.join("other");
         std::fs::create_dir_all(&unpack).unwrap();

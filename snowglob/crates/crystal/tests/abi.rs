@@ -858,9 +858,8 @@ fn a_memfd_that_cannot_run_is_noticed() {
     assert_eq!(run(false), (true, false), "without the fault");
     assert_eq!(run(true), (false, true), "with it");
 }
-/// What isn't stored: a memfd's own descriptor may run it (above), but the mark that says so stays out of a stored machine, so that an
-/// older version with the same data line reads it as it is. After a store a memfd made before it can't run while that descriptor is
-/// open (ETXTBSY), as before the change; one made after can. The machine is stored at the program's sleep, its first wait for time.
+/// A memfd's own descriptor may run it, also after a store: the mark that says so is stored with the machine. The machine is stored
+/// at the program's sleep, its first wait for time.
 #[test]
 fn a_memfd_made_before_a_store() {
     let Some(bin) = build("memfdstore") else { return };
@@ -889,7 +888,7 @@ fn a_memfd_made_before_a_store() {
         String::from_utf8_lossy(&out).into_owned()
     };
     assert_eq!(run(false), "F_GETFL 100002; exit 3\n", "not stored");
-    assert_eq!(run(true), "F_GETFL 100002; exec ETXTBSY; exit 9\n", "stored at the sleep");
+    assert_eq!(run(true), "F_GETFL 100002; exit 3\n", "stored at the sleep");
 }
 /// At the limit of queued signals one that is only thrown away is accepted, as Linux, which drops it before it counts.
 #[test]
