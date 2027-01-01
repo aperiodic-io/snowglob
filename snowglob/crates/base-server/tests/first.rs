@@ -131,6 +131,35 @@ fn the_start_says_what_runs_and_how_the_template_ended() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What lies beside the keys file under its temporary name is not used: a file left there at 0644 would keep its mode through
+/// the rename, and a link would be written through.
+#[test]
+fn a_file_left_under_the_temporary_name_is_not_used() {
+    use std::os::unix::fs::PermissionsExt;
+    for how in ["file", "link"] {
+        let dir = place(&format!("tmp-{how}"));
+        let (tmp, victim) = (dir.join("initial-keys.tmp"), dir.join("victim"));
+        std::fs::write(&victim, "victim\n").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if how == "file" {
+            std::fs::copy(&victim, &tmp).unwrap();
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        } else {
+            std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+        }
+        let mut s = Server::start(&dir, "127.0.0.1:0");
+        s.says(&["open files"], 10);
+        let keys_file = dir.join("initial-keys");
+        let meta = std::fs::symlink_metadata(&keys_file).unwrap_or_else(|e| panic!("{how}: no keys file ({e}): {}", s.2));
+        assert!(meta.file_type().is_file(), "{how}: the keys file is not a plain file");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{how}: the keys file is not mode 0600");
+        first_keys(&std::fs::read_to_string(&keys_file).unwrap());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "victim\n", "{how}: written through the link");
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// The admin token and the API key in what the first start wrote, both there: a search for them can find them.
 fn first_keys(held: &str) -> Vec<String> {
     let find = |p: &str| held.lines().find_map(|l| l.strip_prefix(p)).unwrap_or_else(|| panic!("no {p:?} in {held}")).trim().to_string();

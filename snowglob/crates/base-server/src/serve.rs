@@ -297,6 +297,25 @@ fn socket_rights(socket: Option<&std::path::Path>) -> Vec<PathBuf> {
     }
 }
 
+/// Write the first keys to `path`: a new file of mode 0600 under a temporary name, never one that was there nor a link, then
+/// renamed over `path`.
+fn write_keys(path: &std::path::Path, data: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension("tmp");
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let write = || {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        crate::wal::sync_dir(path.parent().unwrap_or(std::path::Path::new(".")))
+    };
+    write().inspect_err(|_| _ = std::fs::remove_file(&tmp))
+}
+
 /// Run the API server until a termination signal.
 pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: impl FnOnce(&Arc<Hub>)) -> io::Result<()> {
     prepare();
@@ -355,14 +374,24 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     }
     // Keys go to a terminal only: a pipe or a file (the journal, `docker logs`) is read by others and kept. Elsewhere they go
     // to a file of this user's alone, written now, beside the key set, so that a start that fails below doesn't lose them.
-    // Written whole under another name and renamed: a reader never sees half of it, and a file left there with another mode
-    // is replaced, not reused. The control of the test (PK_KEYSINPIPE=1) takes the check away, as before.
+    // Written whole under another name and renamed: a reader never sees half of it. Whatever lies under either name is
+    // replaced, not reused: the temporary one is removed and made anew (O_EXCL, O_NOFOLLOW), so it is always a file of
+    // mode 0600 and never a link, and the rename replaces `initial-keys` itself, a link too. The control of the test
+    // (PK_KEYSINPIPE=1) takes the check away, as before.
     let shown = stdout_is_terminal || snowglob_flake::switch("PK_KEYSINPIPE").is_ok();
     let keys_file = match (&first, cfg.data.as_deref()) {
         (Some((a, k)), Some(d)) if !shown => {
             let path = d.join("initial-keys");
             let text = format!("admin token (console sign-in): {a}\nAPI key: {k}\nDelete this file once they are kept elsewhere.\n");
-            crate::wal::write_atomic(&path, text.as_bytes())?;
+            write_keys(&path, text.as_bytes()).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "the first keys were made but cannot be written to {}: {e}. 'snowglob keys admin LABEL' and 'snowglob keys manager LABEL' make others",
+                        path.display()
+                    ),
+                )
+            })?;
             Some(path)
         }
         _ => None,
