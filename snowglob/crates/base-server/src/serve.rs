@@ -305,7 +305,9 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     let link = o.worker.is_some().then(|| unsafe { std::os::unix::net::UnixStream::from_raw_fd(3) });
     if let Some(l) = &link {
         // SAFETY: a plain call on a descriptor we own. No program that we start may hold it.
-        unsafe { libc::fcntl(l.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        if unsafe { libc::fcntl(l.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
         let mut tag = [0; crate::front::TAG];
         io::Read::read_exact(&mut &*l, &mut tag)?;
         cfg.tag = String::from_utf8_lossy(&tag).into_owned();
