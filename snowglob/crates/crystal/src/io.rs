@@ -1815,7 +1815,12 @@ impl K<'_> {
             4 => {
                 // O_ASYNC is not among them: only the file's `fasync` changes it, and a kind without one keeps it as it is.
                 const SET: u32 = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME;
-                if (arg as u32 ^ f.flags) & O_ASYNC != 0 {
+                let had = f.flags;
+                // As at open: only for who may act as the owner. Looked at before anything changes.
+                if arg as u32 & !had & O_NOATIME != 0 && !self.cred().owns(&self.stat_file(id)?.0) {
+                    return Err(Errno::EPERM);
+                }
+                if (arg as u32 ^ had) & O_ASYNC != 0 {
                     match self.fasync(fd, id, arg as u32 & O_ASYNC != 0) {
                         Err(Errno::ENOTTY) => {}
                         r => r?,

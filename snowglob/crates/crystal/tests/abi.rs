@@ -788,6 +788,11 @@ fn fallocate_reserves_blocks() {
 fn atime_moves_only_where_linux_moves_it() {
     against_linux("atime_flags")
 }
+/// Issue #280: `fcntl(F_SETFL, O_NOATIME)` is for the owner alone, as `open` with it is, and a refused call changes nothing.
+#[test]
+fn only_the_owner_sets_noatime_later() {
+    against_linux("setfl_noatime")
+}
 /// Pipes, sockets and memfds are on no mount of the guest, and get no mount id of one.
 #[test]
 fn statx_gives_no_mount_id_that_is_not_the_files() {
