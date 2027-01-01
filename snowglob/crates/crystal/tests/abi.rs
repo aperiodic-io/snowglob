@@ -1554,11 +1554,22 @@ fn seed() -> u64 {
     s
 }
 
+/// Small mappings that the pool of the native engine gave out (crates/dome/stub/pool.h), taken away or replaced in every way a
+/// program can: one, a piece of one, two at once, from below the lowest, in a child, beside threads. What is left is what Linux leaves.
+#[test]
+fn small_mappings_are_taken_away_as_in_linux() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let before = snowglob_flurry::host::STATS.pools.load(Relaxed);
+    against_linux("poolunmap");
+    // Each step takes a pool away; without one the program would show nothing of it.
+    let pools = snowglob_flurry::host::STATS.pools.load(Relaxed) - before;
+    assert!(pools >= 10, "only {pools} pools were taken away");
+}
 /// A program doesn't notice that its machine is stopped, saved and read back again and again, at any moment.
 #[test]
 fn save_and_restore_anywhere() {
     let mut rnd = Rnd(seed());
-    for name in ["signals", "procs", "pipes"] {
+    for name in ["signals", "procs", "pipes", "poolunmap"] {
         let Some(bin) = build(name) else { return };
         let mut plain = Vm::new(machine(&bin));
         plain.exec(spawn(&["/t"]));
