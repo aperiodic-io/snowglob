@@ -4,8 +4,9 @@
 //! of these ways, depending on what into.
 //!
 //! One look at a character reads at most `LONGEST` bytes, its layers included. What it can't read to its end may stand for anything,
-//! so it stops the answer too (`Leak::Unread`). Escapes that may go on one into the next where the bytes end, as a long `%%%%` cut
-//! by the end of a piece, wait for more, as far as a bound, and then stop it too.
+//! so it stops the answer too (`Leak::Unread`). Where the bytes end, only what bytes to come can still change waits for them: what
+//! may be the start of the key, and escapes that begin less than two looks before. What was read is kept, so that the next piece goes on
+//! from there: bytes that come one by one cost no more for a long key or after a long text.
 //!
 //! No list of these is complete. Base64 of the key, for one, is not found, nor a key that is shown in two answers.
 use zeroize::Zeroizing;
@@ -22,16 +23,40 @@ pub enum Leak {
 /// The longest way to write one character that is looked at, in bytes, its layers included. Real ones have at most a dozen.
 const LONGEST: usize = 64;
 
-/// Bytes that could be the start of a key.
+/// What bytes to come can change: a position this far from the end is read the same whatever follows. What is read there ends within
+/// one look; whether something goes on past that look depends on what begins within it, and those end within one look more.
+const SETTLED: usize = 2 * LONGEST;
+
+/// Bytes that could be the start of a key, and how far they were read.
 #[derive(Default)]
 pub struct Search {
+    /// What waits begins at `from`; what is before it has gone on, and is dropped when it is half of all.
     held: Vec<u8>,
+    from: usize,
+    table: Table,
+    waits: Vec<Wait>,
+}
+/// From `start` on, the first `k` characters of this needle can be read as far as `p`. What is read at `p` may still change, or `p` is
+/// the end of the bytes. Those of one start and needle are next to each other, by `k`.
+struct Wait {
+    start: usize,
+    needle: usize,
+    k: usize,
+    p: usize,
 }
 impl Search {
     /// Take bytes; returns those that belong to no key.
     pub fn push(&mut self, needles: &[Zeroizing<Vec<u8>>], data: &[u8]) -> Result<Vec<u8>, Leak> {
-        let mut b = std::mem::take(&mut self.held);
-        b.extend_from_slice(data);
+        let r = self.take(needles, data);
+        if r.is_err() {
+            *self = Search::default();
+        }
+        r
+    }
+    fn take(&mut self, needles: &[Zeroizing<Vec<u8>>], data: &[u8]) -> Result<Vec<u8>, Leak> {
+        let old = self.held.len();
+        self.held.extend_from_slice(data);
+        let (b, n) = (&self.held[..], self.held.len());
         // Almost everything ends here: a byte that is or begins neither the key's first character nor, after that, its second.
         let mut may = [[false; 256]; 2];
         for n in needles {
@@ -43,30 +68,49 @@ impl Search {
             let (c, next) = (b[i], b.get(i + 1));
             may[0][c as usize] && (short || lead(c) || next.is_none_or(|n| may[1][*n as usize]))
         };
-        let t = Table::of(&b)?;
-        // Keep back only what may still turn into the key, so that streams are not delayed.
-        let mut keep = b.len();
-        for i in (0..b.len()).filter(|i| first(*i)) {
-            for n in needles {
-                match t.at(i, n)? {
-                    Found::All => return Err(Leak::Key),
-                    Found::Start => keep = keep.min(i),
-                    Found::No => {}
+        self.table.fill(b, old)?;
+        // What waited goes on from where it stopped, and each new byte may be a start.
+        let (waited, mut waits) = (std::mem::take(&mut self.waits), vec![]);
+        for w in waited.chunk_by(|a, b| (a.start, a.needle) == (b.start, b.needle)) {
+            if self.table.walk(b, &needles[w[0].needle], w, &mut waits) {
+                return Err(Leak::Key);
+            }
+        }
+        for i in (old..n).filter(|i| first(*i)) {
+            for (needle, text) in needles.iter().enumerate().filter(|(_, text)| self.table.may_begin(b, i, text[0])) {
+                if self.table.walk(b, text, &[Wait { start: i, needle, k: 0, p: i }], &mut waits) {
+                    return Err(Leak::Key);
                 }
             }
         }
-        drop(t);
-        // What waits is bounded: escapes that may go on one into the other, as `%%%%`, wait only so long.
-        let most = LONGEST * needles.iter().map(|n| n.len()).max().unwrap_or(0).max(LONGEST);
-        if b.len() - keep > most {
+        // Keep back only what may still turn into the key, so that streams are not delayed.
+        let keep = waits.iter().map(|w| w.start).min().unwrap_or(n);
+        self.waits = waits;
+        // What waits is bounded by itself: one look for each character of the key, and what is not settled. Checked all the same.
+        let most = LONGEST * needles.iter().map(|n| n.len()).max().unwrap_or(0) + SETTLED;
+        if n - keep > most {
             return Err(Leak::Unread);
         }
-        self.held = b.split_off(keep);
-        Ok(b)
+        Ok(self.pass(keep))
+    }
+    /// The bytes before `keep` go on. What stays is moved only when it is the smaller part, so that each byte pays for one move.
+    fn pass(&mut self, keep: usize) -> Vec<u8> {
+        if 2 * keep < self.held.len() {
+            return self.held[std::mem::replace(&mut self.from, keep)..keep].to_vec();
+        }
+        let rest = self.held.split_off(keep);
+        let mut out = std::mem::replace(&mut self.held, rest);
+        out.drain(..std::mem::take(&mut self.from));
+        self.table.forget(keep);
+        for w in &mut self.waits {
+            (w.start, w.p) = (w.start - keep, w.p - keep);
+        }
+        out
     }
     /// Nothing follows.
     pub fn end(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.held)
+        let mut s = std::mem::take(self);
+        s.held.split_off(s.from)
     }
 }
 
@@ -80,14 +124,6 @@ const OPEN: u8 = 1;
 /// From a position on, an escape goes on past what one look reads.
 const UNREAD: u8 = 2;
 
-#[derive(PartialEq)]
-enum Found {
-    All,
-    /// As far as the bytes go.
-    Start,
-    No,
-}
-
 /// What each position of some bytes may be read as: its byte, and each character that an escape from there stands for, with the
 /// position after it.
 ///
@@ -96,26 +132,36 @@ enum Found {
 /// `%25%32%46`). So the parts are not read from the bytes but from what may be read there, which is known already: it ends
 /// further on, and the table is filled from the end. One look from a position reads at most `LONGEST` bytes; what it can't read
 /// to its end is marked, `OPEN` where the bytes end there, `UNREAD` where the look does.
-struct Table<'a> {
-    b: &'a [u8],
-    /// For each position that holds a `LEADS`, its readings in `reads`, from and to. Any other position is read as its byte.
-    /// Both empty if there is none.
+///
+/// When more bytes come, only the positions that were not settled are read again.
+#[derive(Default)]
+struct Table {
+    /// For each position that holds a `LEADS`, its readings, from and to: in `reads` if it is settled, otherwise in `near`. Any
+    /// other position is read as its byte. All empty if there is none.
     span: Vec<(u32, u32)>,
-    reads: Vec<(u8, u32)>,
+    /// Each character, and how many bytes it takes.
+    reads: Vec<(u8, u8)>,
+    near: Vec<(u8, u8)>,
+    /// `OPEN` or nothing; nothing for what is settled.
     flag: Vec<u8>,
+    /// The positions before this one are settled.
+    settled: usize,
 }
-impl<'a> Table<'a> {
-    /// `Unread` at the first position with an escape that one look can't read to its end: each is looked at as a start.
-    fn of(b: &'a [u8]) -> Result<Table<'a>, Leak> {
-        let mut t = Table { b, span: vec![], reads: vec![], flag: vec![] };
-        if !b.iter().any(|c| lead(*c)) {
-            return Ok(t);
+impl Table {
+    /// Read `b`, of which the first `old` bytes were here before. `Unread` at the first position with an escape that one look can't
+    /// read to its end: each is looked at as a start.
+    fn fill(&mut self, b: &[u8], old: usize) -> Result<(), Leak> {
+        let (t, n) = (self, b.len());
+        let again = std::mem::replace(&mut t.settled, (n + 1).saturating_sub(SETTLED));
+        if t.span.is_empty() && !b[old..].iter().any(|c| lead(*c)) {
+            return Ok(());
         }
-        let n = b.len();
         let planted = planted();
-        (t.span, t.flag) = (vec![(0, 0); n], vec![0; n]);
+        t.span.resize(n, (0, 0));
+        t.flag.resize(n, 0);
+        t.near.clear();
         let (mut mine, mut seen, mut todo) = (vec![], vec![], vec![]);
-        for p in (0..n).rev().filter(|p| lead(b[*p])) {
+        for p in (again..n).rev().filter(|p| lead(b[*p])) {
             let limit = (p + LONGEST).min(n);
             // What the end of the bytes cuts may go on; what the end of the look cuts may stand for anything.
             let cut = match (limit == n, planted) {
@@ -181,7 +227,7 @@ impl<'a> Table<'a> {
                         }
                         // Where an escape from there may still go on, this one may too: it waits for the bytes that tell.
                         flag |= t.flag[q] & OPEN;
-                        t.each(q, |c, end| {
+                        t.each(b, q, |c, end| {
                             if c == b'\\' && end <= run {
                                 return;
                             }
@@ -204,49 +250,88 @@ impl<'a> Table<'a> {
             if flag & UNREAD != 0 {
                 return Err(Leak::Unread);
             }
-            t.span[p] = (t.reads.len() as u32, (t.reads.len() + mine.len()) as u32);
-            t.reads.extend_from_slice(&mine);
-            t.flag[p] = flag;
+            let settled = p < t.settled;
+            let reads = if settled { &mut t.reads } else { &mut t.near };
+            let from = reads.len() as u32;
+            reads.extend(mine.iter().map(|(c, end)| (*c, (*end as usize - p) as u8)));
+            t.span[p] = (from, reads.len() as u32);
+            t.flag[p] = if settled { 0 } else { flag };
         }
-        Ok(t)
+        Ok(())
     }
     /// Calls `f` with each character that may be read at `q`, and the position after it.
-    fn each(&self, q: usize, mut f: impl FnMut(u8, usize)) {
+    fn each(&self, b: &[u8], q: usize, mut f: impl FnMut(u8, usize)) {
+        let reads = if q < self.settled { &self.reads } else { &self.near };
         match self.span.get(q) {
-            Some(&(a, z)) if z > a => self.reads[a as usize..z as usize].iter().for_each(|(c, e)| f(*c, *e as usize)),
-            _ => f(self.b[q], q + 1),
+            Some(&(a, z)) if z > a => reads[a as usize..z as usize].iter().for_each(|(c, len)| f(*c, q + *len as usize)),
+            _ => f(b[q], q + 1),
         }
     }
-    /// Whether the bytes from `i` on begin with `needle`.
-    fn at(&self, i: usize, needle: &[u8]) -> Result<Found, Leak> {
-        // A `%` may stand for itself or begin `%25`, so there can be several places to go on from.
-        let (mut places, mut start) = (vec![i], false);
-        for want in needle {
-            let mut next = vec![];
-            for p in places {
-                #[cfg(test)]
-                tests::WAYS.with(|w| w.set(w.get() + 1));
-                if p == self.b.len() {
-                    start = true;
-                    continue;
+    /// Whether `c` may be read at `p`, now or once more bytes are there. Most starts end here.
+    fn may_begin(&self, b: &[u8], p: usize, c: u8) -> bool {
+        let mut may = self.flag.get(p).is_some_and(|f| f & OPEN != 0);
+        self.each(b, p, |x, _| may |= x == c);
+        #[cfg(test)]
+        tests::WAYS.with(|w| w.set(w.get() + !may as u64)); // else `walk` counts it
+        may
+    }
+    /// The first `n` positions are gone.
+    fn forget(&mut self, n: usize) {
+        self.settled = self.settled.saturating_sub(n);
+        if n >= self.span.len() {
+            *self = Table { settled: self.settled, ..Table::default() };
+            return;
+        }
+        (self.span, self.flag) = (self.span.split_off(n), self.flag.split_off(n));
+        let all = std::mem::take(&mut self.reads);
+        // What is not settled is read again before anybody looks.
+        for (a, z) in &mut self.span[..self.settled] {
+            let from = self.reads.len() as u32;
+            self.reads.extend_from_slice(&all[*a as usize..*z as usize]);
+            (*a, *z) = (from, self.reads.len() as u32);
+        }
+    }
+    /// Go on with one start of one needle from each of `from`. Whether all of the needle is there; if not, `waits` gets what bytes
+    /// to come may go on from.
+    fn walk(&self, b: &[u8], needle: &[u8], mut from: &[Wait], waits: &mut Vec<Wait>) -> bool {
+        // A `%` may stand for itself or begin `%25`, so there can be several places to go on from. Each with whether it stays one:
+        // what is read where an escape is open may be read otherwise once more bytes are there, so that is read again from there.
+        let mut places: Vec<(usize, bool)> = vec![];
+        while let Some(&Wait { start, needle: which, mut k, .. }) = from.first() {
+            loop {
+                let here = from.iter().take_while(|w| w.k == k).count();
+                from[..here].iter().for_each(|w| place(&mut places, w.p, true));
+                from = &from[here..];
+                if places.is_empty() {
+                    break;
                 }
-                let f = self.flag.get(p).copied().unwrap_or(0);
-                if f & UNREAD != 0 {
-                    return Err(Leak::Unread);
-                }
-                start |= f & OPEN != 0;
-                self.each(p, |c, e| {
-                    if c == *want && !next.contains(&e) {
-                        next.push(e);
+                let Some(want) = needle.get(k) else { return true };
+                let mut next = vec![];
+                for (p, stays) in places {
+                    #[cfg(test)]
+                    tests::WAYS.with(|w| w.set(w.get() + 1));
+                    let open = p == b.len() || self.flag.get(p).is_some_and(|f| f & OPEN != 0);
+                    if open && stays {
+                        waits.push(Wait { start, needle: which, k, p });
                     }
-                });
-            }
-            places = next;
-            if places.is_empty() {
-                return Ok(if start { Found::Start } else { Found::No });
+                    if p < b.len() {
+                        self.each(b, p, |c, end| {
+                            if c == *want {
+                                place(&mut next, end, stays && !open);
+                            }
+                        });
+                    }
+                }
+                (places, k) = (next, k + 1);
             }
         }
-        Ok(Found::All)
+        false
+    }
+}
+fn place(places: &mut Vec<(usize, bool)>, p: usize, stays: bool) {
+    match places.iter_mut().find(|x| x.0 == p) {
+        Some(x) => x.1 |= stays,
+        None => places.push((p, stays)),
     }
 }
 fn add(mine: &mut Vec<(u8, u32)>, r: (u8, u32)) {
@@ -399,8 +484,10 @@ mod tests {
     use super::*;
 
     /// Whether `b` begins with `needle`.
-    fn at(b: &[u8], needle: &[u8]) -> Result<Found, Leak> {
-        Table::of(b)?.at(0, needle)
+    fn at(b: &[u8], needle: &[u8]) -> Result<bool, Leak> {
+        let mut t = Table::default();
+        t.fill(b, 0)?;
+        Ok(t.walk(b, needle, &[Wait { start: 0, needle: 0, k: 0, p: 0 }], &mut vec![]))
     }
 
     /// Any text around any writing of any key, in any pieces: found if it is there, and otherwise nothing is changed.
@@ -453,7 +540,7 @@ mod tests {
             // What passed holds nothing of it.
             // Or what couldn't be read to its end, which may be the key, did not pass.
             if leak {
-                let from = (0..text.len()).find(|i| at(&text[*i..], &key) == Ok(Found::All)).unwrap_or(text.len());
+                let from = (0..text.len()).find(|i| at(&text[*i..], &key) == Ok(true)).unwrap_or(text.len());
                 assert!(out.len() <= from && text.starts_with(&out), "a part of the key passed");
             }
             if !leak {
@@ -713,7 +800,7 @@ mod tests {
             let step = 1 + rnd(80);
             let mut s = Search::default();
             assert!(text.as_bytes().chunks(step).any(|c| s.push(&needles, c).is_err()), "{key:?} in {text:.200} in steps of {step}");
-            if (0..text.len()).any(|i| at(&text.as_bytes()[i..], &key) == Ok(Found::All)) {
+            if (0..text.len()).any(|i| at(&text.as_bytes()[i..], &key) == Ok(true)) {
                 read += 1;
             } else {
                 cut += 1;
@@ -721,6 +808,150 @@ mod tests {
         }
         // Many are read, the others too long for one look.
         assert!(read > 1000 && cut > 100, "{read} read, {cut} cut");
+    }
+    /// A server that sends its answer byte by byte has each byte read again only as long as what follows can change it: the work for
+    /// one piece has a bound that neither the length of the key nor what already waits changes. Counted as in `no_text_takes_long`.
+    /// Found in a review: each piece had all that waits read again from the start, up to 64 bytes for each byte of the key.
+    #[test]
+    fn tiny_pieces_cost_no_more_for_a_long_key() {
+        let mut missed = vec![];
+        for len in [40, 1000] {
+            let key: Vec<u8> = b"sk-Secret/Token+0123456789".iter().copied().cycle().take(len).collect();
+            let needles = [Zeroizing::new(key.clone())];
+            // Runs of escapes that may go on one into the next, and the key itself but for its end, which waits as a whole: as it is,
+            // and each character as long as one look reads.
+            let most = key[..len - 1].iter().map(|c| format!("&#{c:060};")).collect::<String>().into_bytes();
+            for (text, bound) in [
+                (b"%".repeat(6000), 300),
+                (b"%25".repeat(2000), 300),
+                (b"&#37;".repeat(1200), 400),
+                (b"%5c%25%26#37;\\u005c\\\\".repeat(300), 600),
+                (key[..len - 1].to_vec(), 300),
+                (most, 300),
+            ] {
+                let mut s = Search::default();
+                WAYS.with(|w| w.set(0));
+                READS.with(|w| w.set(0));
+                let stopped = text.chunks(1).any(|c| s.push(&needles, c).is_err());
+                let each = (WAYS.with(|w| w.get()) + READS.with(|w| w.get())) as usize / text.len();
+                if stopped || each > bound {
+                    let name = String::from_utf8_lossy(&text[..20]).into_owned();
+                    missed.push(format!("key of {len}, {name}: {each} steps for each byte, at most {bound}; stopped: {stopped}"));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "{}", missed.join("\n"));
+    }
+    /// What is kept from one piece for the next loses no match: the key in each way of writing, also far into a run of escapes, cut in
+    /// two at every boundary and sent byte by byte.
+    #[test]
+    fn a_key_cut_at_any_boundary_is_found() {
+        let needles = [Zeroizing::new(b"s%/k2".to_vec())];
+        let ways: [fn(u8) -> String; 8] = [
+            |c| (c as char).to_string(),
+            |c| format!("%{c:02x}"),
+            |c| format!("%2525{c:02X}"),
+            |c| format!("\\\\u{c:04x}"),
+            |c| format!("&#{c:060};"),
+            |c| format!("&amp;#x{c:x};"),
+            |c| format!("%26%23{c}%3B"),
+            |c| format!("%5Cu%7B{c:x}%7D"),
+        ];
+        // What the end of a piece seems to be, and is not once more is there, is no match: `&#37` is `%`, `&#370` is nothing.
+        let (other, mut s) = ([Zeroizing::new(b"%0z".to_vec())], Search::default());
+        let out = [&b"x &#37"[..], b"0z y"].map(|c| s.push(&other, c).unwrap()).concat();
+        assert_eq!([out, s.end()].concat(), b"x &#370z y");
+        for before in ["", "%", "x", "&", "\\u005c "] {
+            for way in ways {
+                let key: String = needles[0].iter().map(|c| way(*c)).collect();
+                let text = before.repeat(300) + " " + &key + " y";
+                let text = text.as_bytes();
+                // One piece passes up to the key: then it is the key that is found, not what is before it.
+                let start = text.len() - key.len() - 2;
+                let passes = |pieces: &[&[u8]]| {
+                    let mut s = Search::default();
+                    pieces.iter().all(|c| s.push(&needles, c).is_ok())
+                };
+                assert!(passes(&[&text[..start]]) && !passes(&[text]), "{before}, {key}");
+                for cut in 0..=text.len() {
+                    assert!(!passes(&[&text[..cut], &text[cut..]]), "{before}, {key}, cut at {cut}");
+                }
+                assert!(!passes(&text.chunks(1).collect::<Vec<_>>()), "{before}, {key}, byte by byte");
+            }
+        }
+    }
+    /// Any text, long enough that much of it is settled, in any pieces: stopped at the first piece at whose end the same bytes in one
+    /// piece are, and otherwise not changed.
+    #[test]
+    fn pieces_are_read_as_the_whole() {
+        let mut x = 0x6a09e667f3bcc909u64;
+        let mut rnd = move |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        const PARTS: &[&str] = &[
+            "%",
+            "%",
+            "%25",
+            "%2",
+            "2",
+            "5",
+            "%5c",
+            "\\",
+            "\\u005c",
+            "u",
+            "0",
+            "&",
+            "&amp;",
+            "&#37;",
+            "&#",
+            "37",
+            ";",
+            "#",
+            "%3",
+            "%32",
+            "%35",
+            "x",
+            "\\u{",
+            "}",
+            "a",
+            "%%%%%%%%%%%%%%%%",
+            "&#000000000000000000000000000000",
+            "\\\\\\\\\\\\\\",
+        ];
+        let (mut stopped, mut passed) = (0, 0);
+        for _ in 0..3000 {
+            // Few different parts in one text, so that they go on one into the other.
+            let some: Vec<&str> = (0..1 + rnd(4)).map(|_| PARTS[rnd(PARTS.len())]).collect();
+            let text: String =
+                (0..60 + rnd(200)).map(|_| if rnd(20) == 0 { PARTS[rnd(PARTS.len())] } else { some[rnd(some.len())] }).collect();
+            let at = rnd(text.len());
+            let key = text.as_bytes()[at..].iter().copied().take(2 + rnd(6)).chain(*b"%2").collect::<Vec<_>>();
+            let needles = [Zeroizing::new(key)];
+            let most = [1, 7, 70, 300][rnd(4)];
+            let (mut s, mut out, mut end, mut leak) = (Search::default(), vec![], 0, false);
+            while end < text.len() && !leak {
+                let from = end;
+                end = (end + 1 + rnd(most)).min(text.len());
+                match s.push(&needles, &text.as_bytes()[from..end]) {
+                    Ok(o) => out.extend(o),
+                    Err(_) => leak = true,
+                }
+                // The whole is asked at each end where that is cheap, and always at the last.
+                if leak || end == text.len() || most > 7 || rnd(20) == 0 {
+                    let whole = Search::default().push(&needles, &text.as_bytes()[..end]).is_err();
+                    assert_eq!(leak, whole, "{:?} in {text} up to {end}", String::from_utf8_lossy(&needles[0]));
+                }
+            }
+            if !leak {
+                out.extend(s.end());
+                assert_eq!(out, text.as_bytes());
+            }
+            *(if leak { &mut stopped } else { &mut passed }) += 1;
+        }
+        assert!(stopped > 500 && passed > 500, "{stopped} stopped, {passed} passed");
     }
     /// The control of `long_runs_and_mixed_layers_hide_nothing`, with each half of the search taken away (PK_ONELOOK): with what
     /// the end of the look cuts taken for nothing (`1`), long runs let the key pass; with the rest of an escape read from its bytes
