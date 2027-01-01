@@ -125,8 +125,8 @@ pub fn restrict(
     // 0/1/2 (an operator's `snowglob serve > log`) is reopened append-only, not closed.
     match crate::sandbox::Started::at_start().and_then(|at| crate::sandbox::shut_strays(writable, at)) {
         // A starter is forked from the server or the front with the same descriptors, and that one says the same of them for both (#209):
-        // the starter says only what it shut beyond the standard streams, or could not shut.
-        Ok(s) if matches!(role, crate::sandbox::Role::Helpers | crate::sandbox::Role::Starter) && s.closed == 0 && s.left.is_empty() => {}
+        // neither has its walls yet, so what one could not reopen the other couldn't either. The starter says only what it closed.
+        Ok(s) if matches!(role, crate::sandbox::Role::Helpers | crate::sandbox::Role::Starter) && s.closed == 0 => {}
         Ok(s) if s.closed > 0 || !s.appended.is_empty() || !s.left.is_empty() => eprintln!(
             "snowglob: before locking, closed {} inherited file descriptor(s) outside the data directory; reopened append-only {:?}; left {:?}",
             s.closed, s.appended, s.left
