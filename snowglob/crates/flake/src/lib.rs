@@ -11,25 +11,20 @@
 mod arena;
 #[cfg(feature = "hostile")]
 pub mod book;
-#[cfg(feature = "native")]
 mod cost;
 pub mod held;
 mod map;
 pub mod raw;
 mod slab;
 pub use arena::{arena_base, arena_stats, prefault, resident, Frame, Unread, ARENA_BYTES};
-#[cfg(feature = "native")]
 pub use arena::{
     arena_fd, cold, frame_of, frame_ptr, held,
     limbo::{abandon, at_rest, end_limbo, in_limbo, leave_limbo, limbo, may_copy, seen_to, working, Kept, Said},
     on_excess, spare, torn, trim, trim_all,
 };
-#[cfg(feature = "native")]
 pub use cost::{costs, Cost};
-#[cfg(feature = "native")]
 pub use map::only_in;
 pub use map::{give_back_nodes, node_stats, PageMap, MAX_PAGES};
-#[cfg(feature = "native")]
 pub use slab::bits::{count_on, counted_on, net, net_add, Counted};
 pub const PAGE_SIZE: usize = 4096;
 

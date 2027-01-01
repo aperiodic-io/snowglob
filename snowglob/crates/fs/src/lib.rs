@@ -221,9 +221,7 @@ impl Moved {
 impl Fs {
     fn note_moved(&mut self, ino: Ino, page: u64) {
         // Only the native engine maps pages elsewhere and has to follow them one by one.
-        if cfg!(feature = "native") {
-            self.moved.note([(ino, page)]);
-        }
+        self.moved.note([(ino, page)]);
     }
     /// Pages replaced or removed since position `at`, as runs of pages of a file: see `moved_pages`.
     /// `None` if that is no longer known: any page of any file.
@@ -793,7 +791,6 @@ impl Fs {
     }
     /// Would `page_mut` give the page that is there now, because no copy of this file system has it as well? The map of the file alone
     /// can't tell: a copy shares the whole file at first.
-    #[cfg(feature = "native")]
     pub fn page_alone(&self, ino: Ino, idx: u64) -> bool {
         matches!(self.delta.alone(ino), Some(Slot::Live(i)) if Arc::strong_count(i) == 1 && i.file().is_some_and(|m| m.is_owned(idx)))
     }
@@ -1056,9 +1053,7 @@ impl Fs {
         self.base = Some(Arc::new(Base::new(inodes)));
         self.delta = Radix::default();
         self.epoch += 1;
-        if cfg!(feature = "native") {
-            self.moved.note(gone);
-        }
+        self.moved.note(gone);
     }
 
     /// Inodes that differ from the older snapshot `old`, ascending. The cost follows the amount of

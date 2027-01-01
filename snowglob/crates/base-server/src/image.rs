@@ -2,7 +2,6 @@
 //! unpacked, behind the trait of `snowglob_mold`.
 pub use snowglob_storage::image::*;
 
-#[cfg(feature = "native")]
 pub mod disk {
     use std::io;
     use std::path::Path;

@@ -58,10 +58,7 @@ const GUEST: &[c_long] = &[
 ];
 /// For pages of large images, which are read when somebody first looks at them (`image::disk`): from files that are open already, and
 /// `read` is allowed on those anyway.
-#[cfg(feature = "native")]
 const COLD: &[c_long] = &[SYS_pread64];
-#[cfg(not(feature = "native"))]
-const COLD: &[c_long] = &[];
 const PROCESS: &[c_long] = &[
     SYS_openat,
     SYS_mkdirat,

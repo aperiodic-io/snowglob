@@ -49,7 +49,6 @@ impl K<'_> {
         if hit.len() == 1 && hit[0].start < s && hit[0].end > e {
             self.one_more_mapping()?;
         }
-        #[cfg(feature = "native")]
         self.claim(s, e)?;
         let hit = self.mm().overlapping(s, e).to_vec();
         self.touch(&hit);
@@ -176,7 +175,6 @@ impl K<'_> {
         if !(1..=3).contains(&ty) {
             return Err(Errno::EINVAL);
         }
-        #[cfg(feature = "native")]
         if addr == 0 && prot == 3 && flags == 2 | MAP_ANON && len <= snowglob_flurry::hands::POOL_MOST * 4096 && self.small_mmap()? {
             return Err(crate::kern::DONE);
         }
@@ -234,7 +232,7 @@ impl K<'_> {
         } else if ty == 3 {
             return Err(Errno::EINVAL);
         }
-        if !self.m.alias_ok(v.ino, v.shared(), prot) || (!cfg!(feature = "native") && v.shared() && prot & (WR | X) == WR | X) {
+        if !self.m.alias_ok(v.ino, v.shared(), prot) {
             return Err(Errno::EACCES);
         }
         self.may_map(len, prot & WR != 0 && !v.shared())?;
@@ -309,7 +307,6 @@ impl K<'_> {
         }
         Ok(())
     }
-    #[cfg(feature = "native")]
     /// Of a process whose memory is limited, every mapping is counted here: no pool.
     pub fn limits_changed(&mut self) -> Result<(), Errno> {
         if self.limited().is_some() && self.mm().pool != 0 {
@@ -360,7 +357,6 @@ impl K<'_> {
         if s == e {
             return Ok(0);
         }
-        #[cfg(feature = "native")]
         self.claim(s, e)?;
         self.mm().lock(s, e, on)?;
         if on && make {
@@ -417,7 +413,6 @@ impl K<'_> {
             return Err(Errno::EINVAL);
         }
         let (s, e) = range(va, len).map_err(|_| Errno::EINVAL)?;
-        #[cfg(feature = "native")]
         if self.small_munmap(s, e) {
             return Err(crate::kern::DONE);
         }
@@ -441,19 +436,8 @@ impl K<'_> {
         if prot >> 24 != 0 && (prot >> 24 != 1 || self.mm().overlapping(s, e).first().is_some_and(|v| v.flags & STACK == 0)) {
             return Err(Errno::EINVAL);
         }
-        #[cfg(feature = "native")]
         self.claim(s, e)?;
         let prot = prot as u8 & 7;
-        for v in self.mm().overlapping(s, e).to_vec() {
-            // The rest of this mapping does not count against its own change.
-            if !cfg!(feature = "native") && v.ino != 0 && v.prot != prot && (prot & X != 0 || (v.shared() && prot & WR != 0)) {
-                let both = v.shared() && prot & (WR | X) == WR | X;
-                let clash = both || !self.alias_ok_except(v.ino, v.shared(), prot, (s, e));
-                if clash {
-                    return Err(Errno::EACCES);
-                }
-            }
-        }
         self.m.xinos = None;
         self.one_more_mapping()?;
         let r = self.mm().protect(s, e, prot);
@@ -466,17 +450,6 @@ impl K<'_> {
             r.map(|_| 0)
         }
     }
-    /// `alias_ok`, ignoring what `[s, e)` of this address space maps now.
-    fn alias_ok_except(&self, ino: Ino, shared: bool, prot: u8, (s, e): (u64, u64)) -> bool {
-        let (x, w) = (prot & X != 0, shared && prot & WR != 0);
-        let mine = self.proc().mm;
-        self.m.mms.iter().all(|(id, mm)| {
-            mm.vmas().iter().filter(|v| v.ino == ino && !(id == mine && v.start >= s && v.end <= e)).all(|v| {
-                let (vx, vw) = (v.prot & X != 0, v.shared() && v.prot & WR != 0);
-                !(x && vw) && !(w && vx)
-            })
-        })
-    }
     pub fn sys_mremap(&mut self, old: u64, osz: u64, nsz: u64, flags: u64, to: u64) -> Res {
         if old & 0xfff != 0 || nsz == 0 || flags & !3 != 0 || flags & 3 == 2 {
             return Err(Errno::EINVAL);
@@ -487,7 +460,6 @@ impl K<'_> {
             return Err(Errno::EINVAL);
         }
         let oend = old.checked_add(osz).filter(|&e| e <= VA_LIMIT).ok_or(Errno::EFAULT)?;
-        #[cfg(feature = "native")]
         self.claim(old, oend.max(old + 1))?;
         let v = *self.mm().find(old).ok_or(Errno::EFAULT)?;
         if osz == 0 {
@@ -590,7 +562,6 @@ impl K<'_> {
             return Ok(0);
         }
         let (s, e) = range(va, len)?;
-        #[cfg(feature = "native")]
         if matches!(advice, 4 | 8..=11 | 24) {
             self.claim(s, e)?;
         }

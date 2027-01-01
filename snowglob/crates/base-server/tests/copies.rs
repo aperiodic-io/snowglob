@@ -1,7 +1,6 @@
 //! A machine and its copies share every page until one of them writes to it. When our kernel writes for a guest (`read` into its memory), it goes
 //! by its own table of pages, not by the mappings of the process: this looks at that way. On 27 December 2026 a planted fault there (each page
 //! that was read may be written to) went past all tests that copy machines; only `reads` noticed, which forks processes.
-#![cfg(feature = "native")]
 use snowglob_crystal::smp::Smp;
 use snowglob_crystal::*;
 use snowglob_flurry::host as native;

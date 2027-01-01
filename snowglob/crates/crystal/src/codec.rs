@@ -146,7 +146,7 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
     }
     let mms = crate::util::Table::from_raw(slots, Codec::dec(&mut r)?)?;
     let mem_used = mms.iter().map(|m: (u32, &Mm)| m.1.charged).sum();
-    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, #[cfg(feature = "native")] kept: Default::default(), swept: 0, over: Default::default(), xinos: None, pinos: None, generator: Default::default(), #[cfg(feature = "native")] hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), clock_ino: 0, watched: Default::default(), drawn: None, #[cfg(feature = "native")] busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
+    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, kept: Default::default(), swept: 0, over: Default::default(), xinos: None, pinos: None, generator: Default::default(), hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), clock_ino: 0, watched: Default::default(), drawn: None, busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
     let mut m = fields!(get);
     // What limits a queue is what it says it holds.
     if m.socks.iter().any(|(_, s)| s.rq_bytes != s.rq.iter().map(|q| q.data.len() + crate::net::MSG_COST).sum::<usize>())
@@ -159,10 +159,7 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
         return None;
     }
     // The control of `pk damage`.
-    #[cfg(feature = "native")]
     let credulous = *CREDULOUS.get_or_init(|| snowglob_flurry::mem::switch("PK_CREDULOUS").is_ok());
-    #[cfg(not(feature = "native"))]
-    let credulous = false;
     if !credulous && !sane(&m) {
         return None;
     }
@@ -192,7 +189,6 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
     m.count_tables();
     m.share_memory();
     // It holds them from now on, whether it ever runs or not.
-    #[cfg(feature = "native")]
     m.count_kept();
     Some(m)
 }
@@ -254,7 +250,6 @@ impl Machine {
     }
 }
 
-#[cfg(feature = "native")]
 static CREDULOUS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// The one look at a whole machine that was read: what no running kernel can have made is refused, whatever would become of it.
@@ -287,17 +282,6 @@ fn sane(m: &Machine) -> bool {
     };
     if !m.nets.iter().all(|(id, n)| n.sane(id)) {
         return false;
-    }
-    // No file is mapped executable here and shared writable there; see `alias_ok`.
-    let (mut code, mut data) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
-    for v in m.mms.iter().flat_map(|m| m.1.vmas()) {
-        let w = v.shared() && v.prot & crate::mm::WR != 0;
-        if v.prot & crate::mm::X != 0 {
-            code.insert((v.ino, w));
-        }
-        if w {
-            data.insert(v.ino);
-        }
     }
     // Mappings refer to files that exist, and address spaces know how many processes use them.
     let users = |id: u32| m.procs.iter().filter(|p| p.1.exit.is_none() && p.1.mm == id).count();
@@ -333,7 +317,6 @@ fn sane(m: &Machine) -> bool {
         // Kernel-internal codes must not come back as a socket's error.
         && m.socks.iter().all(|(id, s)| (0..=crate::net::ERRNO_MAX).contains(&s.err)
             && !matches!(s.peer, Peer::Dialing(c) if !m.conns.contains(&(c, id))))
-        && (cfg!(feature = "native") || !code.iter().any(|&(ino, w)| w || (ino != 0 && data.contains(&ino))))
         // They run without a look at each instruction.
         && m.tasks.iter().all(|t| t.1.filters.iter().all(|f| crate::filter::valid(f)))
         && m.tasks.iter().all(|t| t.1.name.len() == 16 && !t.1.pending.q.iter().any(|s| !(1..=64).contains(&s.sig)))
@@ -670,7 +653,6 @@ mod tests {
         }));
     }
     /// A machine read from disk holds its queues and tables before it has run, and they count from then on.
-    #[cfg(feature = "native")]
     #[test]
     fn what_a_loaded_machine_keeps_counts_before_it_runs() {
         assert!(with(|m| {
@@ -776,10 +758,8 @@ mod tests {
     /// What no running kernel can have made is refused, whatever would become of it. Each of these was accepted once.
     #[test]
     fn what_we_cannot_have_made_is_refused() {
-        #[cfg(feature = "native")]
         let ns = |next, init| crate::nspace::PidNs { parent: 0, level: 1, user: 0, serial: 9, init, dead: false, next, map: vec![] };
         let mm = |f: fn(&mut Mm)| with(|m| f(m.mms.get_mut(0).unwrap()));
-        #[cfg_attr(not(feature = "native"), allow(unused_mut))]
         let mut all = vec![
             ("a file of /proc/PID past the end", kind(FileKind::ProcFile(P::PidFile(1, PID_FILES.len() as u8)))),
             ("a file of /proc/PID/task past the end", kind(FileKind::ProcFile(P::TaskFile(1, 1, PID_FILES.len() as u8)))),
@@ -937,13 +917,11 @@ mod tests {
             ("a page above all mappings", mm(|m| m.add_page(VA_LIMIT >> 12, Frame::zeroed()))),
             ("a page far above", mm(|m| m.add_page(snowglob_flurry::mem::MAX_PAGES - 1, Frame::zeroed()))),
         ];
-        #[cfg(feature = "native")]
         all.extend([
             ("a pool over the end", mm(|m| m.pool = crate::mm::MMAP_TOP - 4096)),
             ("a pool where nothing is mapped", mm(|m| m.pool = 2 << 30)),
             ("a pool although calls are filtered", mm(|m| (m.pool, m.filtered) = (1 << 30, true))),
         ]);
-        #[cfg(feature = "native")]
         assert!(mm(|m| m.pool = 1 << 30));
         let bad: Vec<&str> = all.iter().filter(|a| a.1).map(|a| a.0).collect();
         assert!(bad.is_empty(), "accepted: {bad:#?}");

@@ -219,12 +219,8 @@ pub struct SigAction {
     pub handler: u64,
     pub flags: u64,
     pub mask: u64,
-    #[cfg(feature = "native")]
     pub restorer: u64,
 }
-#[cfg(not(feature = "native"))]
-codec!(struct SigAction { handler, flags, mask });
-#[cfg(feature = "native")]
 codec!(struct SigAction { handler, flags, mask, restorer });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

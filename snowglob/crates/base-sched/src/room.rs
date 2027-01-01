@@ -18,31 +18,15 @@ use crate::lock;
 
 /// Pages in use, and on whom they are counted: frames, and what the host spends on the processes that run guests. With the software
 /// engine only all together, which counts everything on everybody.
-#[cfg(feature = "native")]
 pub fn held(number: u16) -> (usize, usize, usize) {
     let (f, c) = (snowglob_flake::held(number), snowglob_flake::costs(number));
     (f.0 + c.0, f.1 + c.1, f.2 + c.2)
 }
 /// What the host spends on those processes, KiB, by our count.
 pub fn processes() -> usize {
-    #[cfg(feature = "native")]
-    return snowglob_flake::costs(0).0 * 4;
-    #[cfg(not(feature = "native"))]
-    0
+    snowglob_flake::costs(0).0 * 4
 }
-#[cfg(feature = "native")]
 pub use snowglob_flake::{count_on, net};
-#[cfg(not(feature = "native"))]
-pub fn held(_: u16) -> (usize, usize, usize) {
-    let n = snowglob_flake::arena_stats().0;
-    (n, n, 0)
-}
-#[cfg(not(feature = "native"))]
-pub fn net() -> i64 {
-    snowglob_flake::arena_stats().0 as i64
-}
-#[cfg(not(feature = "native"))]
-pub fn count_on(_: u16) {}
 
 /// Free frames that keep their memory for the next machine, for which `snowglob_flake::on_excess` sets the limit, and some that come before
 /// they are given back. In no list above, and once for each server. KiB.
@@ -363,7 +347,6 @@ impl Room {
         let t = std::thread::Builder::new().name("room".into()).spawn(move || loop {
             let frames = held(0).0 as u64 * 4;
             r.look(frames);
-            #[cfg(feature = "native")]
             snowglob_flake::cold::set_most((r.may_read(most(), snowglob_flake::resident() as u64 * 4, processes() as u64) / 4) as usize);
             let often = r.asked.swap(false, Relaxed);
             std::thread::park_timeout(if often { FRESH } else { Duration::from_secs(1) });

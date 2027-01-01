@@ -1,7 +1,6 @@
 //! A machine runs on while a copy of it is stored: what is stored is one moment all the same. The server stores checkpoints
 //! that way. Nothing but the references to the page frames keeps the guest from writing into them; the control stores by number
 //! only and must fail.
-#![cfg(feature = "native")]
 use snowglob_base_server::image::{ImageFile, Pager};
 use snowglob_base_server::vm::PageSink;
 use snowglob_crystal::*;

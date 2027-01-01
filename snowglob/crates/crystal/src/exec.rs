@@ -290,14 +290,14 @@ impl Machine {
             pc = l.entry.wrapping_add(base);
         }
         // In a recording of the native engine time is what the guest did: only our kernel may tell it.
-        let page = !cfg!(feature = "native") || snowglob_flurry::mem::switch("NK_REPLAY").is_err();
+        let page = snowglob_flurry::mem::switch("NK_REPLAY").is_err();
         if page {
             for (at, prot) in [(VVAR_VA, R), (VDSO_VA, R | X)] {
                 mm.insert(Vma { start: at, end: at + PAGE, ino: 0, off: 0, shm: 0, prot, flags: VDSO }, &mut self.fs)?;
             }
             mm.show(VDSO_VA >> 12, vdso().clone());
             // Without it (no memory for its page), the vDSO asks our kernel: vvar says so.
-            if let Some((ino, new)) = if cfg!(feature = "native") { self.clock_file() } else { None } {
+            if let Some((ino, new)) = self.clock_file() {
                 let v = Vma { start: CLOCK_VA, end: CLOCK_VA + PAGE, ino, off: 0, shm: 0, prot: R | WR, flags: SHARED | MAYWRITE | VDSO };
                 let done = mm.insert(v, &mut self.fs);
                 // From here on the mapping holds a new one.
@@ -497,7 +497,6 @@ impl K<'_> {
                 t.tid = pid;
                 self.m.tasks.insert(pid, t);
                 self.m.cur = pid;
-                #[cfg(feature = "native")]
                 self.m.clocks.renamed(tid, pid);
                 // SIGCONT may have queued it while it ran here. The leader's own place went when it was reaped above.
                 self.m.runq.iter_mut().filter(|q| **q == tid).for_each(|q| *q = pid);
@@ -595,7 +594,6 @@ impl K<'_> {
         regs!(self) = Default::default();
         crate::arch::start(&mut regs!(self), img.pc, img.sp);
         self.use_mm(id);
-        #[cfg(feature = "native")]
         self.foresee(id);
         let tr = self.task().trace;
         if tr.by != 0 && tr.opts & 1 << crate::ptrace::EXEC != 0 {

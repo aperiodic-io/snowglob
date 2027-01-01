@@ -17,12 +17,9 @@ pub enum Why {
 }
 /// A turn costs at least this, ns. Time stands still while we answer calls, so threads that only wake each other would
 /// never pay for anything, and always be first.
-#[cfg(feature = "native")]
 const TURN: u64 = 10_000;
 /// Who is behind by less than this doesn't pass.
-#[cfg(feature = "native")]
 const NEAR: u64 = kern::SLICE / 2;
-#[cfg(feature = "native")]
 #[derive(Clone, Copy, Default)]
 struct Clock {
     ns: u64,
@@ -32,18 +29,14 @@ struct Clock {
 /// Not part of the state: a machine from storage begins with equal clocks.
 #[derive(Clone, Default)]
 pub struct Clocks {
-    #[cfg(feature = "native")]
     of: std::collections::HashMap<u32, Clock, std::hash::BuildHasherDefault<ByNumber>>,
     /// The clock of whoever was behind the most when it got a CPU. Never goes back.
-    #[cfg(feature = "native")]
     now: u64,
 }
 /// Our own numbers of threads, which no guest chooses, need no hash that withstands an attack. Two or three of them are looked
 /// up for each thread that wakes, with the kernel's lock held.
-#[cfg(feature = "native")]
 #[derive(Default)]
 struct ByNumber(u64);
-#[cfg(feature = "native")]
 impl std::hash::Hasher for ByNumber {
     fn write(&mut self, _: &[u8]) {
         unreachable!("only u32")
@@ -55,15 +48,6 @@ impl std::hash::Hasher for ByNumber {
         self.0
     }
 }
-#[cfg(not(feature = "native"))]
-impl Machine {
-    pub(crate) fn line_up(&mut self, tid: u32, _: Why) {
-        // As in the other engine: SIGCONT may have queued it while it was on the CPU.
-        self.runq.retain(|t| *t != tid);
-        self.runq.push_back(tid);
-    }
-}
-#[cfg(feature = "native")]
 impl Clocks {
     pub fn ran(&mut self, tid: u32, ns: u64) {
         self.of.entry(tid).or_default().ns += ns.max(TURN);
@@ -84,7 +68,6 @@ impl Clocks {
         self.of.get(&tid).copied().unwrap_or_default()
     }
 }
-#[cfg(feature = "native")]
 impl Machine {
     pub(crate) fn line_up(&mut self, tid: u32, why: Why) {
         // SIGCONT queues whoever was stopped, also a thread still on a CPU. Before its turn comes, that CPU may queue it again, or it
@@ -116,7 +99,6 @@ impl Machine {
     }
 }
 /// For the controls of the tests. PK_FIFO=1: in turn, as it was. 2: whoever woke is first, always, until it sleeps again.
-#[cfg(feature = "native")]
 fn old() -> u8 {
     static N: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *N.get_or_init(|| snowglob_flurry::mem::switch("PK_FIFO").ok().and_then(|v| v.parse().ok()).unwrap_or(0))

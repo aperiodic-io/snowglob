@@ -6,11 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = ["native"]
-# Always on; the name stays until the switches in the code are gone.
-native = ["snowglob-flake/native", "snowglob-base-sched/native", "snowglob-flurry/native", "snowglob-fs/native", "snowglob-crystal/native", "snowglob-storage/native", "snowglob-dome/native"]
 # For tests only: switches that take protections away (`snowglob_flake::switch`), for controls. Never in a program that is given to anybody.
-hostile = ["native", "snowglob-crystal/hostile", "snowglob-dome/hostile"]
+hostile = ["snowglob-crystal/hostile", "snowglob-dome/hostile"]
 
 [dependencies]
 snowglob-glint.workspace = true

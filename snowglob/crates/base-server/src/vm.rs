@@ -103,16 +103,7 @@ pub struct Usage {
 }
 
 /// Pages of a machine that are in a file.
-#[cfg(feature = "native")]
 pub use snowglob_flurry::host::Away;
-#[cfg(not(feature = "native"))]
-pub enum Away {}
-#[cfg(not(feature = "native"))]
-impl Away {
-    pub fn pages(&self) -> usize {
-        match *self {}
-    }
-}
 
 /// Host-only access to a machine.
 pub trait Vm: Send + Sync {
@@ -458,20 +449,16 @@ impl Vm for Real {
         // SAFETY: the caller upholds this method's rest contract.
         unsafe { snowglob_flake::at_rest(|| self.0.branch_point()) }
     }
-    #[cfg(feature = "native")]
     fn tables_kib(&self) -> u64 {
         self.0.tables() >> 10
     }
-    #[cfg(feature = "native")]
     fn own_kib(&self) -> u64 {
         self.0.own_pages() as u64 * 4
     }
-    #[cfg(feature = "native")]
     unsafe fn send_away(&mut self, dir: &std::path::Path, held: &[u32]) -> Option<(Away, std::io::Result<()>)> {
         // SAFETY: the caller upholds the rest contract; `only_mine` selects frames no other machine holds.
         Some(unsafe { snowglob_flake::at_rest(|| self.0.send_away(dir, held)) })
     }
-    #[cfg(feature = "native")]
     unsafe fn fetch_back(&mut self, a: Away, held: &[u32]) {
         // SAFETY: the caller upholds the rest contract and holds the listed frames.
         unsafe { snowglob_flake::at_rest(|| self.0.fetch_back(a, held)) }
@@ -890,7 +877,7 @@ pub mod fake {
     }
 }
 
-#[cfg(all(test, feature = "native"))]
+#[cfg(test)]
 mod tests {
     use snowglob_crystal::{Config, Io, Machine, Spawn};
     /// A machine gets the time before every slice. If that counted as copying it, everything it may write would be protected again each time: with

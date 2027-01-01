@@ -385,7 +385,6 @@ pub trait Reach {
         Ok(word(self, va, Access::Read)?.load(SeqCst))
     }
     /// A whole page of such words, to be written to as well.
-    #[cfg(feature = "native")]
     fn words(&mut self, page: u64) -> Result<&[std::sync::atomic::AtomicU64; 512], Errno> {
         // SAFETY: a live page, exclusive to this machine; whoever else writes to it does so atomically, too.
         Ok(unsafe { &*self::page(self, page, Access::Write)?.cast() })

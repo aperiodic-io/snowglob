@@ -15,10 +15,8 @@ pub enum Limit {
     /// Address of a `timespec`, 0 for none.
     Timespec(u64),
     /// Address of a `timeval`, 0 for none: `select`.
-    #[cfg(feature = "native")]
     Timeval(u64),
     /// Less than nothing for none: `poll`.
-    #[cfg(feature = "native")]
     Millis(i32),
 }
 
@@ -59,9 +57,7 @@ impl K<'_> {
         let _ = match l {
             Limit::Timespec(0) => return,
             Limit::Timespec(at) => self.put_ts(at, left),
-            #[cfg(feature = "native")]
             Limit::Timeval(0) | Limit::Millis(_) => return,
-            #[cfg(feature = "native")]
             Limit::Timeval(at) => self.put_tv(at, left),
         };
     }
@@ -70,9 +66,7 @@ impl K<'_> {
         let d = match l {
             Limit::Timespec(0) => return Ok(None),
             Limit::Timespec(at) => self.get_ts(at)?,
-            #[cfg(feature = "native")]
             Limit::Timeval(0) => return Ok(None),
-            #[cfg(feature = "native")]
             Limit::Timeval(at) => {
                 // `select` alone lets the microseconds be more than a second, and takes whole seconds off that are less than nothing.
                 let (s, u) = (self.get_u64(at)? as i64, self.get_u64(at.wrapping_add(8))? as i64);
@@ -82,7 +76,6 @@ impl K<'_> {
                 }
                 (s as u64).saturating_mul(S).saturating_add(u as u64 * 1000)
             }
-            #[cfg(feature = "native")]
             Limit::Millis(ms) => return Ok(self.ms_timeout(ms)),
         };
         Ok(Some(self.now().saturating_add(d)))

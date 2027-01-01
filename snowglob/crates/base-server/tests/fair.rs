@@ -1,6 +1,5 @@
 //! Who gets the CPUs when there are not enough? A thread that woke up must be quick, and nobody may live on that: see
 //! crystal/src/queue.rs. Each case runs in a kernel process of its own.
-#![cfg(feature = "native")]
 #[path = "../../not_run.rs"]
 mod not_run;
 use snowglob_crystal::smp::Smp;

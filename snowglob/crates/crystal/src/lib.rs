@@ -5,7 +5,6 @@
 //!
 //! All that touches memory or the host is `snowglob-flurry`; what may be used of it: its CONTRACT.md.
 #![forbid(unsafe_code)]
-#[cfg(feature = "native")]
 #[path = "amd64.rs"]
 mod arch;
 mod caps;
@@ -31,7 +30,6 @@ mod netlink;
 mod nspace;
 mod openssl;
 mod pipe;
-#[cfg(feature = "native")]
 mod pool;
 mod ports;
 mod proc;
@@ -42,7 +40,6 @@ mod queues;
 mod seal;
 mod signal;
 /// The CPUs of a machine of ours.
-#[cfg(feature = "native")]
 pub mod smp {
     pub use snowglob_flurry::smp::*;
     pub type Smp = snowglob_flurry::smp::Smp<crate::Machine>;
@@ -187,8 +184,6 @@ pub struct Usage {
 
 pub use kern::Machine;
 pub use net::{GUEST_IP, RESOLVER};
-#[cfg(feature = "native")]
-#[cfg(feature = "native")]
 /// The CPUs of a worker thread, for machines of ours.
 pub type Cpus = snowglob_flurry::smp::Cpus<Machine>;
 pub use smp::{ncpu, Run};
@@ -302,7 +297,6 @@ impl Machine {
             drawn: None,
             on: Default::default(),
             attn: false,
-            #[cfg(feature = "native")]
             busy: 0,
             cur: 0,
             halting: Vec::new(),
@@ -322,13 +316,11 @@ impl Machine {
             next_shm: 0,
             xinos: None,
             pinos: None,
-            #[cfg(feature = "native")]
             hints: Default::default(),
             freed: 0,
             mem_used: 0,
             swept: 0,
             tables: 0,
-            #[cfg(feature = "native")]
             kept: Default::default(),
             syscalls: 0,
             out: Vec::new(),
@@ -532,7 +524,6 @@ impl Machine {
         }
     }
     /// Processor time of all CPUs for this guest, ns, in this value of the machine and those it was copied from.
-    #[cfg(feature = "native")]
     pub fn busy(&self) -> u64 {
         self.busy
     }
@@ -598,12 +589,10 @@ impl Machine {
     }
     /// How many pages it has that `send_away` would take, about: memory of its processes and what it wrote to files. The cost follows the
     /// number of files.
-    #[cfg(feature = "native")]
     pub fn own_pages(&self) -> usize {
         self.usage().mem_frames + self.fs.own_frames()
     }
     /// Bytes that the host spends on page tables for it, beside its memory. They go with `send_away`.
-    #[cfg(feature = "native")]
     pub fn tables(&self) -> u64 {
         self.tlb.tables()
     }

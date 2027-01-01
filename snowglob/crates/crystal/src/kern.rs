@@ -1,8 +1,6 @@
 //! The machine value, the scheduler, wait queues and object lifetimes.
 use crate::queue::Why;
 use std::collections::VecDeque;
-#[cfg(not(feature = "native"))]
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 
 use snowglob_flurry::hands::{Hands, Lent};
@@ -19,19 +17,7 @@ use crate::state::*;
 use crate::util::{Map, Rng, Table, Weighed, WeighedMap};
 use crate::{trace, ConnId, Event, Pid};
 
-/// Preemption quantum in instructions, measured on the machine's own clock.
-#[cfg(not(feature = "native"))]
-pub const SLICE: u64 = 200_000;
-/// Kernel work is charged to `icount` too, so that a budget bounds host time and time passes in
-/// system call loops. In instructions: per system call, per signal, and per 2^shift bytes copied.
-#[cfg(not(feature = "native"))]
-mod cost {
-    pub const SYS_COST: u64 = 100;
-    pub const SIGNAL_COST: u64 = 500;
-    pub const COPY_SHIFT: u32 = 4;
-}
 /// Time is the host's cycle counter and nothing else, so that the clock page and our kernel agree to the ns.
-#[cfg(feature = "native")]
 mod cost {
     pub const SLICE: u64 = 2_000_000;
     pub const SYS_COST: u64 = 0;
@@ -40,10 +26,6 @@ mod cost {
 }
 pub use crate::smp::{GONE, OUT_MAX};
 pub use cost::*;
-/// Per page of memory or file given back. It pays for the page's allocation too, which cannot be
-/// charged when it happens: that is at a page fault, and which accesses fault depends on slicing.
-#[cfg(not(feature = "native"))]
-pub const PAGE_COST: u64 = 32;
 /// Machine-wide bound on open file descriptions, pipes and sockets.
 pub const MAX_FILES: usize = 16384;
 /// The numbers that one call names and may wait with; no call that waits names more than a few. What a sendmsg passes on is
@@ -135,13 +117,11 @@ type Nameless = std::sync::Arc<Vec<((Ino, Ino), (Vec<u8>, Vec<u8>))>>;
 
 /// What our kernel keeps on the host for a machine, counted as the processes that run its programs are (`snowglob_flurry::mem::Cost`): on
 /// the key whose machine the thread works for, in pages, until the machine goes. A copy of the machine holds as much again.
-#[cfg(feature = "native")]
 #[derive(Default)]
 pub(crate) struct Kept {
     cost: snowglob_flurry::mem::Cost,
     bytes: u64,
 }
-#[cfg(feature = "native")]
 impl Kept {
     fn set(&mut self, bytes: u64) {
         self.bytes = bytes;
@@ -149,7 +129,6 @@ impl Kept {
         self.cost.set(bytes);
     }
 }
-#[cfg(feature = "native")]
 impl Clone for Kept {
     fn clone(&self) -> Kept {
         let mut k = Kept::default();
@@ -234,7 +213,6 @@ pub struct Machine {
     pub(crate) futexes: Vec<FutexWait>,
     pub(crate) runq: VecDeque<u32>,
     /// Who of them is first. Not part of the state.
-    #[cfg_attr(not(feature = "native"), allow(dead_code))]
     pub(crate) clocks: crate::queue::Clocks,
     /// The file of the page at `CLOCK_VA`, 0 while no process maps it. Not stored: a copy finds it in a process that maps it.
     pub(crate) clock_ino: Ino,
@@ -249,12 +227,10 @@ pub struct Machine {
     /// Bytes of long lists of groups and long texts of processes, see `count_tables`. Made from the processes, so not part of a snapshot.
     pub(crate) tables: usize,
     /// The queues and tables as the one account of who holds how much memory has them, see `count_kept`. Not part of the state.
-    #[cfg(feature = "native")]
     pub(crate) kept: Kept,
     /// Something changed that a CPU in guest code may have to know: see `K::flush`. Not part of the state.
     pub(crate) attn: bool,
     /// Processor time of all CPUs, ours included, ns. Not part of the state.
-    #[cfg(feature = "native")]
     pub(crate) busy: u64,
     /// What each CPU runs in guest code: thread or 0, and when its slice began. Not part of the state.
     /// One list, as every switch writes it: two would be two lines of the cache that go from CPU to CPU.
@@ -289,7 +265,6 @@ pub struct Machine {
     /// Files mapped private, which may hold copies of their pages, and by which address space, in order; None until asked for. A
     /// cache kept up to date: a pair may stay while that space maps the file shared only.
     pub(crate) pinos: Option<Arc<Vec<(Ino, u32)>>>,
-    #[cfg(feature = "native")]
     /// See `guess`.
     pub(crate) hints: crate::guess::Hints,
     /// Pages given back since the main loop last charged for them. Always 0 between runs.
@@ -309,16 +284,9 @@ pub struct Machine {
 
 /// The registers of the running thread. The compiled engine works on those in the `Cpu`; with confined processes they are
 /// beside it, and change places with those of the next thread, so nothing is copied under the lock.
-#[cfg(feature = "native")]
 macro_rules! regs {
     ($k:expr) => {
         (*$k.regs)
-    };
-}
-#[cfg(not(feature = "native"))]
-macro_rules! regs {
-    ($k:expr) => {
-        $k.cpu.regs
     };
 }
 pub(crate) use regs;
@@ -327,7 +295,6 @@ pub(crate) use regs;
 pub struct K<'a> {
     pub m: &'a mut Machine,
     pub cpu: Hands<'a>,
-    #[cfg(feature = "native")]
     pub regs: &'a mut Box<snowglob_flurry::Regs>,
     /// Scratch state of the system call being handled.
     pub chans: Vec<Chan>,
@@ -545,11 +512,6 @@ impl Machine {
         let n = (now - t.at) / t.every + 1;
         t.at = t.at.saturating_add(n.saturating_mul(t.every));
         n
-    }
-    /// Everything `fire_timers` looks at.
-    #[cfg(not(feature = "native"))]
-    fn timers_len(&self) -> usize {
-        self.tasks.len() + self.timerfds.len() + self.procs.iter().map(|(_, p)| 1 + p.timers.len()).sum::<usize>()
     }
     pub fn fire_timers(&mut self, now: u64) {
         let due: Vec<u32> =
@@ -868,7 +830,6 @@ impl Machine {
     }
     /// Remove a thread that will not run again.
     fn reap_task(&mut self, tid: u32, status: i32) {
-        #[cfg(feature = "native")]
         {
             self.attn = true;
             self.clocks.gone(tid);
@@ -1174,13 +1135,9 @@ impl Machine {
 
     /// The rule that keeps translated code honest: no file is mapped executable anywhere in the
     /// machine while it is also mapped shared and writable.
-    pub fn alias_ok(&self, ino: Ino, shared: bool, prot: u8) -> bool {
-        let (x, w) = (prot & crate::mm::X != 0, shared && prot & crate::mm::WR != 0);
+    pub fn alias_ok(&self, _ino: Ino, _shared: bool, _prot: u8) -> bool {
         // Native code has no translation to keep honest.
-        cfg!(feature = "native")
-            || ino == 0
-            || !(x || w)
-            || !(x && w) && self.mms.iter().map(|m| m.1.maps_as(ino)).all(|(mx, mw)| !(x && mw) && !(w && mx))
+        true
     }
     /// The address spaces that map `ino` private. Some may map it shared only, but none that maps it private is missing.
     pub(crate) fn maps_private(&mut self, ino: Ino) -> Vec<u32> {
@@ -1251,7 +1208,6 @@ impl Machine {
             .saturating_sub(self.mem_files().saturating_add(self.mem_queues()).saturating_add(self.mem_tables()))
     }
     /// Tells the account what the queues and tables take now. After every run, on the thread that ran it.
-    #[cfg(feature = "native")]
     pub(crate) fn count_kept(&mut self) {
         let pages = self.mem_queues().saturating_add(self.mem_tables());
         self.kept.set((pages as u64).saturating_mul(4096));
@@ -1326,7 +1282,6 @@ impl Machine {
     /// Another CPU may have to know: a signal, a thread that ended. See `K::flush` in `smp`.
     #[inline]
     pub fn look(&mut self) {
-        #[cfg(feature = "native")]
         {
             self.attn = true;
         }
@@ -1378,7 +1333,6 @@ impl Reach for K<'_> {
     }
 }
 
-#[cfg(feature = "native")]
 impl K<'_> {
     /// Point the CPU at an address space.
     #[inline]
@@ -1484,8 +1438,8 @@ impl K<'_> {
     fn asked_by_openssl(&mut self) -> Option<bool> {
         // The caller of libc's getpid: its return address is on top of the stack, or in `ra`.
         let x = &regs!(self).x;
-        let (ra, sp) = (x[1], x[2]);
-        let ra = if cfg!(feature = "native") { self.get_u64(sp).ok()? } else { ra };
+        let sp = x[2];
+        let ra = self.get_u64(sp).ok()?;
         let v = *self.m.mms.get(self.m.procs.get(self.pid())?.mm)?.find(ra)?;
         if v.ino == 0 {
             return None;
@@ -1498,7 +1452,7 @@ impl K<'_> {
         let at = ra - v.start + v.off;
         let fs = &self.m.fs;
         let places = self.m.generator.get(file, &|off, b| fs.read_at(v.ino, off, b).unwrap_or(0))?.clone();
-        let word = if cfg!(feature = "native") { self.get_u64(ra.wrapping_sub(8)).ok() } else { None };
+        let word = self.get_u64(ra.wrapping_sub(8)).ok();
         Some(crate::openssl::asks(&places, at, word.map(|w| w.to_le_bytes()[3..].try_into().unwrap())))
     }
     #[inline]
@@ -1631,10 +1585,7 @@ impl K<'_> {
     /// Save the CPU into the current task and leave the CPU without one.
     /// As `getcpu` says.
     pub fn cpu_id(&self) -> u32 {
-        #[cfg(feature = "native")]
-        return self.vcpu as u32;
-        #[cfg(not(feature = "native"))]
-        0
+        self.vcpu as u32
     }
     pub fn unload(&mut self) {
         if self.m.cur != 0 {
@@ -1676,7 +1627,6 @@ impl K<'_> {
         if self.cpu.icount >= self.m.load_at {
             self.m.sample_load(self.cpu.icount, used);
         }
-        #[cfg(feature = "native")]
         self.m.clocks.ran(self.m.cur, used);
     }
     /// Give the CPU to the next runnable task. False when there is none.
@@ -1684,17 +1634,12 @@ impl K<'_> {
         if self.m.cur != 0 {
             let cur = self.m.cur;
             let here = self.may_run_here(cur);
-            #[cfg(feature = "native")]
             let first = {
                 self.account();
                 self.m.slice_start = self.cpu.icount;
                 self.m.still_first(cur)
             };
-            #[cfg(not(feature = "native"))]
-            let first = self.m.runq.is_empty();
             if first && here {
-                #[cfg(not(feature = "native"))]
-                self.account();
                 self.m.slice_start = self.cpu.icount;
                 self.m.slice_end = self.cpu.icount + SLICE;
                 return true;
@@ -1716,11 +1661,9 @@ impl K<'_> {
             if t.run != Run::Ready || t.trace.halt.sig != 0 {
                 continue;
             }
-            #[cfg(feature = "native")]
             if self.m.on.iter().any(|o| o.0 == tid) {
                 continue;
             }
-            #[cfg(feature = "native")]
             self.m.clocks.picked(tid);
             std::mem::swap(&mut regs!(self), &mut t.regs);
             self.use_mm(p.mm);
