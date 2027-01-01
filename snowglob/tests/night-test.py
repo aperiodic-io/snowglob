@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "night.yml"
+CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 CHOWN = 'sudo chown -R "$(id -u):$(id -g)" target'
 SCORE = "echo 0 > /proc/self/oom_score_adj"
 REAL_DATA = "${{ runner.temp }}/real-data"
@@ -53,6 +54,14 @@ def problems(text):
     return out
 
 
+def ci_problems(text):
+    selections = re.findall(r"scripts/check\.sh fast --only ([^\s\\]+)", text)
+    needed = {"night", "native-runner"}
+    if not any(needed <= set(s.split(",")) for s in selections):
+        return ["ci: lint does not run night and native-runner"]
+    return []
+
+
 def remove_last(text, needle):
     head, found, tail = text.rpartition(needle)
     return head + tail if found else text
@@ -72,14 +81,14 @@ def controls(text):
 def main(argv):
     text = WORKFLOW.read_text()
     if not argv:
-        bad = problems(text)
+        bad = problems(text) + ci_problems(CI_WORKFLOW.read_text())
         for p in bad:
             print(f"FAIL  {p}")
         print("ALL AS EXPECTED" if not bad else f"{len(bad)} FAILED")
         return bool(bad)
     if argv != ["--plant"]:
         sys.exit("usage: night-test.py [--plant]")
-    bad = problems(text)
+    bad = problems(text) + ci_problems(CI_WORKFLOW.read_text())
     if bad:
         print("NOT RUN: the tree itself has problems")
         return 1
@@ -88,6 +97,10 @@ def main(argv):
         found = problems(planted)
         print(f"{'ok   ' if found else 'WRONG'} {name}: {found[0] if found else 'not found'}")
         wrong += not found
+    planted_ci = CI_WORKFLOW.read_text().replace(",night,native-runner", "", 1)
+    found = ci_problems(planted_ci)
+    print(f"{'ok   ' if found else 'WRONG'} ci lint: {found[0] if found else 'not found'}")
+    wrong += not found
     print("ALL FOUND" if not wrong else f"{wrong} NOT FOUND")
     return bool(wrong)
 
