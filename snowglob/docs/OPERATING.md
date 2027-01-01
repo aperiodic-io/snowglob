@@ -178,6 +178,7 @@ All of these take `--data DATA` and run as the same user as the server:
 
 ### Who can do what
 
+* Tenants and `--demo` separate who sees what. They don't make it a place for strangers' code: 1.0 claims isolation for your own code only ([LIMITS.md](LIMITS.md#whose-code)).
 * Whoever has a key can use, copy and delete every machine of the server. For teams that must not see each other use `--multi` and
   `snowglob keys add LABEL --tenant TEAM`: each gets a process and a directory of its own.
 * A published port of a machine is open to everybody who reaches the address in `--expose` (127.0.0.1 unless you set it).

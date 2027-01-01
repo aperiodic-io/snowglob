@@ -130,6 +130,6 @@ In `examples/` of the archive, `sdk/examples/` of a clone. Each reads `SNOWGLOB_
 |---|---|
 | `agent.py` | Tool loop with a scripted model: bash, write_file, undo |
 | `explore.mjs` | Three candidate fixes, in parallel if the server can fork; keep the fastest that is right |
-| `untrusted.py` | Unknown code on throwaway machines, with limits on time, output and memory |
+| `untrusted.py` | Throwaway machines with limits on time, output and memory, tried with snippets that misbehave. Despite its name no advice to run strangers' code: [LIMITS.md](LIMITS.md#whose-code) |
 | `postgres_tests/` | A pytest suite in which each test gets a copy of a prepared, running Postgres |
 | `postgres.py`, `postgres.mjs` | Stock Postgres that sleeps between connections; take back a migration with `checkout`. Need `psycopg` and `pg`, and a real server |

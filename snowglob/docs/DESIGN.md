@@ -50,7 +50,7 @@ What each part is called and how a request passes through them: [NAMES.md](NAMES
    not used again.
 6. **Time and randomness** come from the kernel: guest time is the host's plus what the machine has slept, and randomness is a ChaCha stream
    in the machine, seeded anew in every copy.
-7. **Isolation.** The guest is hostile. No guest input may panic the host; panics in `Machine::run`
+7. **Isolation.** The code treats the guest as hostile. What 1.0 claims is less, isolation for your own code: [LIMITS.md](LIMITS.md#whose-code). No guest input may panic the host; panics in `Machine::run`
    are caught by the server and kill only that machine. All guest pointers go through checked copies.
    Resource limits (frames, processes, fds, inodes, pipe buffers) return `ENOMEM`/`EMFILE`/etc.
 

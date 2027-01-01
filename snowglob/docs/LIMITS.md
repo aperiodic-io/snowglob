@@ -7,7 +7,7 @@ that is not here, please tell us: that is what the beta is for.
 
 | | |
 |---|---|
-| Strangers' code | not yet: [Whose code](#whose-code) |
+| Strangers' code | no; 1.0 claims isolation for your own code only: [Whose code](#whose-code) |
 | Hosts | Linux on x86-64, tried on Intel only: [Hosts](#hosts) |
 | The network | off until you allow it, then HTTPS and TCP to the names you list: [Network](#network) |
 | A database under load | no: saving a commit is 9 to 16 times slower than in Docker: [Speed](#speed) |
@@ -16,7 +16,7 @@ that is not here, please tell us: that is what the beta is for.
 
 ## Whose code
 
-**Run your own code in it, not strangers'.** A program runs directly on the processor, inside a host process
+**Run your own code in it, not strangers'.** For now, 1.0 claims isolation for your own code only. A program runs directly on the processor, inside a host process
 that may do almost nothing (seccomp, Landlock) and is served by a kernel of our own. That stops mistakes and curious programs. But a
 single fault in the host's kernel, or one of ours, may let a hostile program out, and nobody outside has reviewed it.
 

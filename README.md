@@ -30,7 +30,7 @@ prepared
 
 ## What it is not
 
-* **Not for strangers' code yet.** A guest program is confined by seccomp, Landlock and a kernel of our own, but a single fault in the host's kernel or in ours may let a hostile program out, and nobody outside the project has reviewed it. Run your own code in it.
+* **Not for strangers' code.** For now, 1.0 claims isolation for your own code only. A guest program is confined by seccomp, Landlock and a kernel of our own, but a single fault in the host's kernel or in ours may let a hostile program out, and nobody outside the project has reviewed it. Run your own code in it.
 * **Not for a database under load.** Saving a commit takes 9 to 16 times as long as in Docker.
 * **Not for macOS, Windows or ARM,** and so far tried on Intel processors only.
 * **Not on the network by default.** `pip install` and `git clone` fail in a machine until [you allow the hosts they need](snowglob/docs/INSTALL.md#machines-that-may-reach-the-internet).

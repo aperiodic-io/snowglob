@@ -5,7 +5,7 @@ From nothing to a first command in a machine, then snowglob as a service or a co
 **You need** a Linux host with an x86-64 processor, a kernel with Landlock (5.13 or later; which ones we tried is in
 [LIMITS.md](LIMITS.md#hosts)), 2 GB of memory and a few GB of disk. No KVM, no root, no container engine. There is no version for ARM.
 
-**Whose code may run in it:** your own. For strangers' code read [LIMITS.md](LIMITS.md#whose-code) first.
+**Whose code may run in it:** your own, not strangers'. Why: [LIMITS.md](LIMITS.md#whose-code).
 
 | You want | go to |
 |---|---|
