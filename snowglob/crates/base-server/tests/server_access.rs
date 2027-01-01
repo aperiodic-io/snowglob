@@ -1360,9 +1360,22 @@ fn key_file_manage_type(mode: &'static str) {
     wait_for_key(&s, "the repaired file did not count", || sign_in_code(&s, &key) == 200);
 }
 
+fn remove_key_dir(root: &std::path::Path) {
+    let start = Instant::now();
+    loop {
+        match std::fs::remove_dir_all(root) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if start.elapsed() < Duration::from_secs(5) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("cannot remove {}: {e}", root.display()),
+        }
+    }
+}
 fn key_file_start(mode: &'static str, contents: &str, name: &str) {
     let root = std::env::temp_dir().join(format!("snowglob-e2e-key-empty-{name}-{mode}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    remove_key_dir(&root);
     let data = if mode == "multi" { snowglob_base_server::front::tenant_dir(&root, "local") } else { root.clone() };
     std::fs::create_dir_all(&data).unwrap();
     Auth::open(Some(&data), "local", LIMITS).unwrap();
@@ -1385,7 +1398,7 @@ fn key_file_start(mode: &'static str, contents: &str, name: &str) {
     let said = std::fs::read_to_string(&output).unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), contents.as_bytes(), "the start replaced the existing file with new keys: {said}");
     assert!(!said.contains("admin token"), "an existing file minted a first-run key: {said}");
-    std::fs::remove_dir_all(root).unwrap();
+    remove_key_dir(&root);
 }
 fn key_file_empty_start(mode: &'static str) {
     key_file_start(mode, "{}", "object");
