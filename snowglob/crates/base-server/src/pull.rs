@@ -127,11 +127,7 @@ pub fn start_with(program: &Path, dir: &Path, lax: bool) -> io::Result<()> {
             pid
         }
     };
-    let answer = ours.set_read_timeout(Some(READY)).and_then(|_| {
-        let mut ready = [0u8; 1];
-        ours.read_exact(&mut ready).map(|_| ready[0])
-    });
-    match answer {
+    match await_ready(&mut ours) {
         Ok(b'R') => {
             // A second caller keeps the first: one starter serves the whole server.
             let second = STARTER.set(Mutex::new(Some(ours))).is_err();
@@ -151,6 +147,16 @@ pub fn start_with(program: &Path, dir: &Path, lax: bool) -> io::Result<()> {
             Err(io::Error::new(e.kind(), format!("the process that starts image helpers did not start: {e}")))
         }
     }
+}
+
+/// The one byte the starter sends once it is confined, within `READY`. The link keeps no deadline after it: the answers of
+/// later pulls have their own, and one cut short by this one would leave its rest to be read as the next pull's answer.
+fn await_ready(link: &mut UnixStream) -> io::Result<u8> {
+    link.set_read_timeout(Some(READY))?;
+    let mut ready = [0u8; 1];
+    link.read_exact(&mut ready)?;
+    link.set_read_timeout(None)?;
+    Ok(ready[0])
 }
 
 /// Whether a helper can be started at all: without a data directory there is nowhere for one to
@@ -448,4 +454,17 @@ pub fn helper_main() -> i32 {
         }
     }
     snowglob_mold::helper::serve_job(&job, &mut link)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Control: without the last `set_read_timeout(None)` in `await_ready` the link keeps the deadline of the start.
+    #[test]
+    fn the_link_keeps_no_deadline_of_the_start() {
+        let (mut ours, mut theirs) = UnixStream::pair().unwrap();
+        theirs.write_all(b"R").unwrap();
+        assert_eq!(await_ready(&mut ours).unwrap(), b'R');
+        assert_eq!(ours.read_timeout().unwrap(), None, "the start's deadline stays on the link of every later pull");
+    }
 }

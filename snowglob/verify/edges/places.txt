@@ -154,6 +154,8 @@ dome/sandbox.rs | 1 | made by us: the starter's link to one helper (`pull::spawn
     let (ours, theirs) = UnixStream::pair()?;
 base-server/pull.rs | 1 | made by us: the starter's readiness link. The child writes one fixed byte only after confinement; the parent reads one byte within one deadline and refuses EOF, timeout, and every other answer
     let (mut ours, theirs) = UnixStream::pair()?;
+base-server/pull.rs | 1 | from the starter, once its walls are up: one byte, compared with `R` by `start_with`; another byte, the end of the link or the deadline stops the start
+    link.read_exact(&mut ready)?;
 base-server/pull.rs | 1 | from the starter of image helpers, which reads no image and no guest: a descriptor that becomes the link to a helper, or a text to print
     let (n, fd) = crate::front::recv(control, &mut b).ok_or_else(gone)?;
 base-server/util.rs | 1 | a queue between our own threads
