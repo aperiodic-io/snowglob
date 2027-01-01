@@ -340,6 +340,11 @@ fn a_netlink_type_beyond_the_last_is_refused() {
 fn errors_of_route_netlink_are_as_in_linux() {
     against_linux("nl_errors")
 }
+/// A change of a link that names nothing to change must not take lo down under the programs that use it.
+#[test]
+fn a_change_of_no_flag_by_netlink_leaves_lo_up() {
+    against_linux("nl_flags")
+}
 /// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
 /// a group there comes from the first address that isn't loopback's.
 #[test]

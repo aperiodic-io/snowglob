@@ -477,6 +477,10 @@ impl K<'_> {
                 if flags & REPLACE != 0 || l.0 != 1 || !attrs(&p[16..]).is_empty() || up & !1 != 0 || !matches!(change, 0 | 1 | u32::MAX) {
                     return Err(EOPNOTSUPP);
                 }
+                // Flags without a change are all of them; neither is nothing to do.
+                if up == 0 && change == 0 {
+                    return Ok(());
+                }
                 if let Some(n) = self.m.nets.get_mut(net) {
                     if net == 0 {
                         n.up = up & 1 != 0;
