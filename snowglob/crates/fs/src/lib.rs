@@ -996,16 +996,23 @@ impl Fs {
         let mut inodes: Vec<Inode> = Vec::new();
         for i in self.inodes() {
             let mut i = i.clone();
-            // Files still in the base were deduplicated before; they only feed the table.
+            // Files still in the base were deduplicated when it was made, and nothing in them has changed since: they go into the new base
+            // as they are. Walking their pages only to feed the table read every page of the image on each fork point that is sealed whole:
+            // a fork took 180 ms instead of 12 with a Debian image of 1 GB (p50, issue #174, scripts/fork-cost.py). A page written since that
+            // equals one of theirs stays a frame of its own.
             let fresh = self.delta.get(i.stat.ino).is_some();
+            if !fresh {
+                inodes.push(i);
+                continue;
+            }
             let merge = !keep.contains(&i.stat.ino);
             if let Body::File(m) = &mut i.body {
                 let mut edits = Vec::new();
                 m.for_each(0..MAX_PAGES, |idx, f| {
-                    // Still in the file of its template, which was merged before it was written. Looking at it would read it. Files that are
-                    // folded now have to be read: whether a page is a hole counts in `Fs::tag`, and must be the same after every start. Not
-                    // those of an image that is being made: this happens once, and what comes of it is stored. A large one would not fit.
-                    if (!fresh || first) && f.seems_cold() {
+                    // Files that are folded now have to be read: whether a page is a hole counts in `Fs::tag`, and must be the same after
+                    // every start. Not those of an image that is being made: this happens once, and what comes of it is stored. A large one
+                    // would not fit.
+                    if first && f.seems_cold() {
                         return;
                     }
                     // SAFETY: `may_copy` above refuses a machine whose guests may write these pages.
@@ -1028,22 +1035,20 @@ impl Fs {
                         }
                     }
                 });
-                if fresh {
-                    if !edits.is_empty() {
-                        gone.push((i.stat.ino, u64::MAX));
-                    }
-                    for (idx, f) in edits {
-                        match f {
-                            Some(f) => m.insert(idx, f),
-                            None => {
-                                m.remove(idx);
-                                i.stat.pages = i.stat.pages.saturating_sub(1);
-                                freed.push(i.stat.ino);
-                            }
+                if !edits.is_empty() {
+                    gone.push((i.stat.ino, u64::MAX));
+                }
+                for (idx, f) in edits {
+                    match f {
+                        Some(f) => m.insert(idx, f),
+                        None => {
+                            m.remove(idx);
+                            i.stat.pages = i.stat.pages.saturating_sub(1);
+                            freed.push(i.stat.ino);
                         }
                     }
-                    *m = m.freeze();
                 }
+                *m = m.freeze();
             }
             inodes.push(i);
         }

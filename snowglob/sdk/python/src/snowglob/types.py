@@ -21,6 +21,8 @@ class Result:
     exit_code: int = -1
     #: stdout and stderr, interleaved. Empty for streams, which deliver it piece by piece.
     output: str = ""
+    #: Set when the server cut the output to its limit; `output` holds the first part.
+    truncated: bool = False
     #: Set when the command did not run to its end, for example because of its time limit.
     error: Optional[str] = None
     cwd: str = "/"

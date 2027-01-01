@@ -66,7 +66,7 @@ gcc -O2 -static -w vfork.c -o /tmp/vfork -lpthread && docker cp -q /tmp/vfork xc
 gcc -O2 -static -w tick.c -o /tmp/tick -lpthread && docker cp -q /tmp/tick xcc:/usr/local/bin/tick
 for p in edges frames holds naps sleeper hoard mono futex wake once stuck steps spin hog victim fresh reads fixes notes gate; do gcc -O2 -static -w $p.c -o /tmp/$p -lpthread && docker cp -q /tmp/$p xcc:/usr/local/bin/$p; done
 gcc -O1 -static -w stack.c -o /tmp/stack && docker cp -q /tmp/stack xcc:/usr/local/bin/stack
-for p in xattr bloat bytes behind back punch; do gcc -O2 -static -w $p.c -o /tmp/$p && docker cp -q /tmp/$p xcc:/usr/local/bin/$p; done
+for p in xattr bloat bytes behind back punch handed; do gcc -O2 -static -w $p.c -o /tmp/$p && docker cp -q /tmp/$p xcc:/usr/local/bin/$p; done
 docker exec xcc mkdir -p /own; for p in own/*.c; do n=$(basename $p .c); gcc -O2 -static -w -Iown $p -o /tmp/own_$n -lpthread -lm && docker cp -q /tmp/own_$n xcc:/own/$n; done
 [ "$SUM" = "$(./current.sh sum)" ] || { echo "setup.sh: the sources changed while it ran" >&2; exit 1; }
 echo "$SUM" > /tmp/snowglob-guests; for c in xpy xcc xpg; do docker exec $c mkdir -p /usr/local/share; docker cp -q /tmp/snowglob-guests $c:/usr/local/share/snowglob-guests; done

@@ -82,6 +82,19 @@ fn every_command_answers_help() {
     assert!(!String::from_utf8_lossy(&o.stdout).contains("snowglob image load FILE"), "{o:?}");
     std::fs::remove_dir_all(d).unwrap();
 }
+/// A mistyped option is named, not taken for a missing command; and the help names every operation of `keys` (#209).
+#[test]
+fn a_mistyped_option_is_named() {
+    for (args, word) in [(&["exec", "--sessoin", "x", "true"][..], "--sessoin"), (&["exec", "--timeout=abc", "true"], "--timeout=abc")] {
+        let o = Command::new(SNOWGLOB).args(args).env_remove("SNOWGLOB_API_KEY").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.code() == Some(2) && said.contains(&format!("unexpected argument {word}")), "{args:?}: {o:?}");
+    }
+    let o = Command::new(SNOWGLOB).arg("exec").env_remove("SNOWGLOB_API_KEY").output().unwrap();
+    assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("missing command"), "{o:?}");
+    let o = Command::new("timeout").arg("5").arg(SNOWGLOB).arg("--help").output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stdout).contains("keys (add LABEL | manager LABEL | admin LABEL | list | revoke ID)"), "{o:?}");
+}
 #[test]
 fn a_client_without_a_key_or_with_a_bad_name() {
     let o = exec(&["true"], None);
