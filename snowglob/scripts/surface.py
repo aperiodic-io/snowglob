@@ -12,8 +12,14 @@ usage: surface.py [--plant]
 * of the standard library it uses what STD and ITEMS list, by the paths that the compiler has resolved (`resolved`, with the same features): no file,
   process, thread or socket of the host, whatever name it was imported under, called or only pointed at;
 * its product code, written and expanded, names nothing of `snowglob_flurry::host`, where the switches of the walls are, and no function that takes a page
-  of a file without the engine's knowledge (QUIET, and every other method of snowglob-fs that hands out a page, a map of pages or a pointer
-  into one: found by its signature, so that a new name is no way around it);
+  of a file without the engine's knowledge. Which functions those are is read from rustdoc's view of snowglob-fs (`quiet`): every public
+  function, method or trait method whose result, bounds, `&mut` parameters or parameters that are called back (closures, function pointers,
+  trait objects) have a page in them: a `Frame`, a `PageMap`, a raw pointer or the bytes of a page, also behind a type alias, inside a
+  struct or enum with public fields, or in a trait's methods; a re-export counts under its new name too. Only the doors in DOORS are let
+  through, and snowglob-crystal may implement no trait of snowglob-fs whose methods have a page in them (it would be handed the pages).
+  What this does not see: a page that leaves snowglob-fs by a way that its public types don't show (a global, a private field behind a
+  method that returns something else), and names are matched as words, so a door's name is refused as soon as anything else of that
+  name hands out a page;
 * the public items of snowglob-flurry, as the compiler sees them, are those in SURFACE.md, and none is there that is gone.
 --plant is the control: each fault, put into a copy of the sources, must be found.
 """
@@ -43,12 +49,16 @@ ITEMS = {
 # All crates that it is built from. One with a thread of its own in it would show that only under its own name.
 # snowglob-seal: the pure decoders, which forbid unsafe code themselves and export no macro; without its feature `proto` it brings no crate.
 BUILT = {"snowglob-crystal", "snowglob-flurry", "snowglob-fs", "snowglob-flake", "snowglob-glint", "snowglob-dome", "snowglob-seal", "libc"}
-# Of snowglob-fs: whoever calls these has a page, or a map of them, and the engine doesn't hear of it. `Fs::pages` tells it. `quiet` adds the
-# others that hand one out, by their signatures.
-QUIET = {"map_of", "own_files", "page_ptr", "page_mut", "pages_mut"}
-DOOR = "pages"
-# What a signature hands out that is a page: a map of them, a frame, a pointer, or the bytes of a whole page.
-PAGE_TYPE = re.compile(r"\b(?:PageMap|Frame)\b|\*\s*(?:mut|const)\b|PAGE_SIZE\s*\]")
+# Of snowglob-fs: whoever has a page of a file, or a map of them, without the engine hearing of it could keep it past a copy or write it
+# behind the engine's back. `quiet` finds the functions that hand one out; these are the ones that snowglob-crystal may still name, and why.
+DOORS = {
+    "Fs::pages": "tells the engine: from then on no page of the file counts as alone",
+    "Fs::encode_pages": "hands each page to the sink its caller gave; snowglob-crystal implements no such sink (checked below), so the pages go "
+                        "to the host, never to Linux",
+    "PageSource::page": "called by snowglob-fs on the host's source while it decodes; the pages are new",
+}
+# These must be found, or the reading of rustdoc's output is what broke.
+KNOWN = {"Fs::map_of", "Fs::page_ptr", "Fs::pages", "Fs::encode_pages"}
 # What says nothing about safety. Traits of our own are items by themselves.
 PLAIN = {"Debug", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Copy", "StructuralPartialEq", "Codec", "Weight", "Listed", "System", "Memory",
          "Reach", "TrivialClone", "ToOwned", "Send", "Sync"}
@@ -124,25 +134,150 @@ def macros(text):
         yield line(text, m.start()), f"{m[1]}: a macro that this check doesn't understand"
 
 
-def quiet(root):
-    """The functions of snowglob-fs that snowglob-crystal may not name: QUIET, and every public one whose result is a page or has one in it, but
-    the door. By the signature: `frame` was `map_of` under another name, and the list alone didn't see it."""
-    found = set()
-    for f in sources(f"{root}/crates/fs/src"):
-        for m in re.finditer(r"\bpub\s+(?:const\s+)?(?:unsafe\s+)?fn\s+(\w+)\s*(?:<[^>{]*>)?\s*\([^{]*?\)\s*->\s*([^{]*?)\s*(?:\{|\bwhere\b)",
-                             bare(open(f).read()), re.S):
-            if PAGE_TYPE.search(m[2]):
-                found.add(m[1])
-    # The signatures of these are known: if they aren't found, the reading is what broke.
-    if not {"map_of", "page_ptr", DOOR} <= found:
-        raise SystemExit(f"surface.py: the functions of snowglob-fs that hand out pages were not found ({sorted(found)}): the check is broken")
-    names = (QUIET | found) - {DOOR}
-    return re.compile(r"\b(?:" + "|".join(sorted(names)) + r")\b")
+def fs_doc(root, target):
+    """rustdoc's view of snowglob-fs, as JSON."""
+    env = {**os.environ, "RUSTC_BOOTSTRAP": "1", "CARGO_TARGET_DIR": target}
+    cmd = ["cargo", "rustdoc", "-q", "--offline", "--locked", "-p", "snowglob-fs", "--lib", "--", "-Zunstable-options", "--output-format", "json",
+           "--document-hidden-items", "--cap-lints", "allow"]
+    subprocess.run(cmd, cwd=root, env=env, check=True)
+    return json.load(open(f"{target}/doc/snowglob_fs.json"))
+
+
+def quiet(root, target):
+    """What snowglob-crystal may not name of snowglob-fs: the words of the functions that hand out a page, but the doors; and the traits whose
+    methods have a page in them, which it may not implement. Also what was found, by `Owner::name`, for the message."""
+    d = fs_doc(root, target)
+    ix, paths = d["index"], d.get("paths", {})
+    inner = lambda i: next(iter(ix[str(i)]["inner"].items())) if str(i) in ix else (None, None)
+    memo = {}
+
+    def page(t, out):
+        """Does the type bring a page to whoever holds it? `out`: it is given to the caller (a result, or a slot behind `&mut` that the
+        callee may fill); else the caller gives it, and only what comes back from it counts: what a callback is handed, or a trait object's."""
+        if not isinstance(t, dict):
+            return False
+        (k, v), = t.items()
+        if k == "raw_pointer":
+            return out
+        if k == "array":
+            return out and v["type"] == {"primitive": "u8"} and v["len"] in ("4096", "PAGE_SIZE") or page(v["type"], out)
+        if k == "borrowed_ref":
+            # `&mut dyn Sink` is still called, not filled.
+            called = next(iter(v["type"])) in ("dyn_trait", "impl_trait", "function_pointer") if isinstance(v["type"], dict) else False
+            return page(v["type"], out or v["is_mutable"] and not called)
+        if k == "slice":
+            return page(v, out)
+        if k == "tuple":
+            return any(page(x, out) for x in v)
+        if k in ("dyn_trait", "impl_trait"):
+            bounds = v["traits"] if k == "dyn_trait" else [b["trait_bound"] for b in v if "trait_bound" in b]
+            return any(bound(b["trait"], out) for b in bounds)
+        if k == "function_pointer":
+            sig = v["sig"]
+            return page(sig["output"], True) if out else any(page(x, True) for _, x in sig["inputs"])
+        if k == "qualified_path":
+            return page(v["self_type"], out)
+        if k == "resolved_path":
+            info = paths.get(str(v["id"]), {})
+            if info.get("path", [None])[0] == "snowglob_flake" and info["path"][-1] in ("Frame", "PageMap"):
+                return out
+            if v.get("args") and args(v["args"], out):
+                return True
+            return local(v["id"], out)
+        return False
+
+    def args(a, out):
+        if a.get("angle_bracketed"):
+            a = a["angle_bracketed"]
+            return any(page(x["type"], out) for x in a["args"] if "type" in x) or \
+                any(page(c.get("binding", {}).get("equality", {}).get("type"), out) for c in a.get("constraints", []))
+        if a.get("parenthesized"):
+            # Fn(..) -> ..: what comes back to the caller is its result if the caller calls it, else what it is handed.
+            a = a["parenthesized"]
+            return page(a.get("output"), True) if out else any(page(x, True) for x in a["inputs"])
+        return False
+
+    def bound(tr, out):
+        return bool(tr.get("args")) and args(tr["args"], out) or local(tr["id"], out)
+
+    def local(i, out):
+        """A type or trait of snowglob-fs that brings a page: an alias of one, a public field, a variant; a trait whose methods return one
+        (to whoever calls them) or are handed one (to whoever implements them)."""
+        key = (str(i), out)
+        if key in memo:
+            return memo[key]
+        memo[key] = False
+        k, v = inner(i)
+        if k == "type_alias":
+            memo[key] = page(v["type"], out)
+        elif k in ("struct", "enum", "union") and out:
+            kv = v.get("kind")
+            ids = kv["plain"]["fields"] if isinstance(kv, dict) and "plain" in kv else kv["tuple"] if isinstance(kv, dict) and "tuple" in kv else []
+            memo[key] = any(field(f) for f in [f for f in ids if f is not None] + v.get("variants", []))
+        elif k == "trait":
+            fns = [inner(x)[1] for x in v["items"] if inner(x)[0] == "function"]
+            memo[key] = any(page(f["sig"]["output"], True) if out else any(page(t, True) for _, t in f["sig"]["inputs"]) for f in fns)
+        return memo[key]
+
+    def field(f):
+        k, v = inner(f)
+        if k == "struct_field":
+            return ix[str(f)]["visibility"] == "public" and page(v, True)
+        if k == "variant":
+            kv = v["kind"]
+            ids = kv["tuple"] if isinstance(kv, dict) and "tuple" in kv else kv["struct"]["fields"] if isinstance(kv, dict) and "struct" in kv else []
+            return any(page(inner(x)[1], True) for x in ids if x is not None)
+        return False
+
+    def generics(g):
+        """A bound that has a page in it, either way: `T: From<Frame>` in a result, `F: FnMut(&Frame)` in a parameter."""
+        bounds = [b["trait_bound"]["trait"] for p in g["params"] if "type" in p["kind"] for b in p["kind"]["type"]["bounds"] if "trait_bound" in b]
+        bounds += [b["trait_bound"]["trait"] for w in g["where_predicates"] if "bound_predicate" in w for b in w["bound_predicate"]["bounds"]
+                   if "trait_bound" in b]
+        return any(bound(tr, True) or bound(tr, False) for tr in bounds)
+
+    def fn_page(i):
+        v = inner(i)[1]
+        sig = v["sig"]
+        return page(sig["output"], True) or generics(v["generics"]) or any(page(t, False) for _, t in sig["inputs"])
+
+    owner = {}
+    for i, it in ix.items():
+        k, v = inner(i)
+        if k == "impl":
+            of = v["for"].get("resolved_path", {}).get("path") or "?"
+            tr = v["trait"]["path"] if v.get("trait") else None
+            for x in v["items"]:
+                owner[str(x)] = tr or of
+        elif k == "trait":
+            for x in v["items"]:
+                owner[str(x)] = it["name"]
+    found, words = {}, set()
+    for i, it in ix.items():
+        k, v = inner(i)
+        if it["crate_id"] != 0 or k != "function" or it["visibility"] not in ("public", "default"):
+            continue
+        if fn_page(i):
+            found[f"{owner[i]}::{it['name']}" if i in owner else it["name"]] = it["name"]
+    # A re-export under another name: the new name hands out the same.
+    for i, it in ix.items():
+        k, v = inner(i)
+        if k == "use" and not v["is_glob"] and v["id"] is not None and inner(v["id"])[0] == "function" and fn_page(v["id"]):
+            found[v["name"]] = v["name"]
+    if not KNOWN <= set(found):
+        raise SystemExit(f"surface.py: of snowglob-fs, {sorted(KNOWN - set(found))} were not found to hand out pages: the check is broken")
+    doors = {n for q, n in found.items() if q in DOORS}
+    words = {n for q, n in found.items() if q not in DOORS}
+    traits = sorted(it["name"] for i, it in ix.items() if it["crate_id"] == 0 and inner(i)[0] == "trait" and local(i, False))
+    return {"words": re.compile(r"\b(?:" + "|".join(sorted(words)) + r")\b"), "traits": traits, "found": found, "doors": doors - words}
 
 
 def reach(name, text, refused):
     """What code of snowglob-crystal, already without its strings, names and may not. `refused`: see `quiet`."""
-    bad = [f"{name}:{line(text, m.start())}: `{m[0]}`: the engine doesn't hear who has the page then" for m in refused.finditer(text)]
+    bad = [f"{name}:{line(text, m.start())}: `{m[0]}`: the engine doesn't hear who has the page then" for m in refused["words"].finditer(text)]
+    for t in refused["traits"]:
+        for m in re.finditer(r"\bimpl\b[^{;]*?\b" + t + r"\b[^{;]*?\bfor\b", text):
+            bad.append(f"{name}:{line(text, m.start())}: implements `{t}`: snowglob-fs would hand it pages, and the engine wouldn't hear of it")
     for m in re.finditer(r"\bsnowglob_flurry\b", text):
         rest = text[m.end():]
         to = rest[: rest.find(";") if re.match(r"::\s*\{", rest) else 60]
@@ -151,7 +286,7 @@ def reach(name, text, refused):
     return bad
 
 
-def expanded(root, target, features):
+def expanded(root, target, features, refused):
     """The same of snowglob-crystal as the compiler has it when all macros are gone, wherever they came from and however they were exported."""
     bad = []
     env = {**os.environ, "RUSTC_BOOTSTRAP": "1", "CARGO_TARGET_DIR": target}
@@ -165,7 +300,7 @@ def expanded(root, target, features):
         for m in re.finditer(r"\b(?:unsafe|no_mangle|export_name|link_section|global_asm)\b", text):
             within = re.findall(r"\bfn\s+(\w+)", text[:m.start()])
             bad.append(f"{name}: `{' '.join(text[m.start():m.start() + 60].split())}`, after fn {within[-1] if within else '?'}: a macro wrote it")
-        bad += reach(name, text, quiet(root))
+        bad += reach(name, text, refused)
     return bad
 
 
@@ -199,8 +334,10 @@ def resolved(root, target, features):
     return bad
 
 
-def code(root):
+def code(root, target=None, refused=None):
     bad = []
+    target = target or os.environ.get("CARGO_TARGET_DIR") or f"{root}/target"
+    refused = refused or quiet(root, target)
     meta = json.loads(subprocess.run(["cargo", "metadata", "--format-version=1", "--offline", "--locked", "--filter-platform=x86_64-unknown-linux-gnu"], cwd=root, check=True, stdout=subprocess.PIPE).stdout)
     packs, nodes = {p["id"]: p for p in meta["packages"]}, {n["id"]: n for n in meta["resolve"]["nodes"]}
     linux = next(i for i, p in packs.items() if p["name"] == "snowglob-crystal")
@@ -229,7 +366,7 @@ def code(root):
     if not re.search(r"^#!\[forbid\(unsafe_code\)\]", open(f"{root}/{LINUX}/lib.rs").read(), re.M):
         bad.append(f"{LINUX}/lib.rs doesn't forbid unsafe code")
     for f in sources(f"{root}/{LINUX}"):
-        bad += reach(os.path.relpath(f, root), product(open(f).read()), quiet(root))
+        bad += reach(os.path.relpath(f, root), product(open(f).read()), refused)
     return bad
 
 
@@ -340,7 +477,12 @@ def listed(root):
 
 def check(root, target, features=("native", "hostile")):
     """One finding after the other, the quick rules first."""
-    yield from code(root)
+    try:
+        refused = quiet(root, target)
+    except subprocess.CalledProcessError:
+        yield "snowglob-fs doesn't build"
+        return
+    yield from code(root, target, refused)
     want, bad = listed(root)
     yield from bad
     try:
@@ -353,7 +495,7 @@ def check(root, target, features=("native", "hostile")):
         if len(have) < 100:
             yield f"only {len(have)} public items were found: the check is broken"
     try:
-        yield from expanded(root, target, features)
+        yield from expanded(root, target, features, refused)
         yield from resolved(root, target, features)
     except subprocess.CalledProcessError:
         yield "snowglob-crystal doesn't build"
@@ -387,6 +529,23 @@ PLANTS = [
     ("a page behind the engine's back", LINUX + "/turn.rs", "use crate::smp::{", "fn f(m: &Machine) { let _ = Fs::map_of(&m.fs, 1); }\nuse crate::smp::{", "doesn't hear"),
     ("the same under a new name", "crates/fs/src/lib.rs", "    pub fn map_of(", "    pub fn planted_frame(&self, ino: Ino, idx: u64) -> Option<Frame> {\n        self.map_of(ino)?.get(idx).cloned()\n    }\n    pub fn map_of(", "`planted_frame`: the engine doesn't hear",
      {}, "pub fn planted(m: &Machine) -> bool { m.fs.planted_frame(1, 0).is_some() }\n"),
+    # The ways around a list of names that a reading of the signatures in the text didn't see; each is found by rustdoc's types.
+    ("a page behind a type alias", "crates/fs/src/lib.rs", "use dir::Dir;", "use dir::Dir;\npub type PlantedPg = Frame;\npub fn planted_a(fs: &Fs, ino: Ino) -> Option<PlantedPg> { fs.map_of(ino)?.get(0).cloned() }",
+     "`planted_a`: the engine doesn't hear", {}, "pub fn planted(m: &Machine) -> bool { snowglob_fs::planted_a(&m.fs, 1).is_some() }\n"),
+    ("a page in a wrapper", "crates/fs/src/lib.rs", "use dir::Dir;", "use dir::Dir;\npub struct PlantedHeld(pub Frame);\npub fn planted_b(fs: &Fs, ino: Ino) -> Option<PlantedHeld> { fs.map_of(ino)?.get(0).cloned().map(PlantedHeld) }",
+     "`planted_b`: the engine doesn't hear", {}, "pub fn planted(m: &Machine) -> bool { snowglob_fs::planted_b(&m.fs, 1).map(|h| h.0).is_some() }\n"),
+    ("a page as a generic result", "crates/fs/src/lib.rs", "use dir::Dir;", "use dir::Dir;\npub fn planted_c<T: From<Frame>>(fs: &Fs, ino: Ino) -> Option<T> { fs.map_of(ino)?.get(0).cloned().map(T::from) }",
+     "`planted_c`: the engine doesn't hear", {},
+     "pub fn planted(m: &Machine) -> bool { let f: Option<snowglob_flurry::mem::Frame> = snowglob_fs::planted_c(&m.fs, 1); f.is_some() }\n"),
+    ("a page handed to a callback", "crates/fs/src/lib.rs", "use dir::Dir;", "use dir::Dir;\npub fn planted_d(fs: &Fs, ino: Ino, f: &mut dyn FnMut(&Frame)) { if let Some(p) = fs.map_of(ino).and_then(|m| m.get(0)) { f(p) } }",
+     "`planted_d`: the engine doesn't hear", {},
+     "pub fn planted(m: &Machine) -> bool { let mut k = None; snowglob_fs::planted_d(&m.fs, 1, &mut |f| k = Some(f.clone())); k.is_some() }\n"),
+    ("a page from a trait's method", "crates/fs/src/lib.rs", "use dir::Dir;", "use dir::Dir;\npub trait PlantedT { fn planted_e(&self, ino: Ino) -> Option<Frame>; }\nimpl PlantedT for Fs { fn planted_e(&self, ino: Ino) -> Option<Frame> { self.map_of(ino)?.get(0).cloned() } }",
+     "`planted_e`: the engine doesn't hear", {}, "pub fn planted(m: &Machine) -> bool { use snowglob_fs::PlantedT; m.fs.planted_e(1).is_some() }\n"),
+    ("a re-export under another name", "crates/fs/src/lib.rs", "use dir::Dir;", "use dir::Dir;\npub use codec::decode_page_map as planted_g;",
+     "`planted_g`: the engine doesn't hear", {}, "pub fn planted() -> usize { snowglob_fs::planted_g as usize }\n"),
+    ("a sink of snowglob-crystal's own", LINUX + "/lib.rs", "#![forbid(unsafe_code)]", "#![forbid(unsafe_code)]", "implements `PageSink`", {},
+     "struct PlantedSink;\nimpl PageSink for PlantedSink {\n    fn page(&mut self, _: &snowglob_flurry::mem::Frame) -> u64 { 0 }\n}\n"),
     ("a method of a re-exported type", "crates/flake/src/arena.rs", "    pub fn index(&self) -> u32 {", "    pub fn planted(&self) -> u32 { self.0 }\n    pub fn index(&self) -> u32 {", "mem::Frame::planted: public in crates/flurry"),
     ("a page read without its contract", LINUX + "/turn.rs", "use crate::smp::{", "fn f(f: &snowglob_flurry::mem::Frame) { let _ = f.bytes(); }\nuse crate::smp::{", "snowglob-crystal doesn't build"),
     ("a private field made public", "crates/flurry/src/hands.rs", "    cpu: &'a mut Cpu,\n    slots:", "    pub cpu: &'a mut Cpu,\n    slots:", "hands::Hands.cpu: public"),
