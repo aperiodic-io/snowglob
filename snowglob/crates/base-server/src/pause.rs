@@ -394,15 +394,15 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
             p.nap(Duration::from_millis(5));
             continue;
         }
-        // The one that stood still longest and has something to do.
-        let next = next(&all, |i| !slow(&i));
+        // The one that stood still longest and has something to do, and of all those the first that can go on once it is back: one that
+        // can't (the rule for keys holds it while others of its key are in memory) must not keep the others behind it on the disk, a small
+        // one of another key that would fit at once too. Turns, and trying all the same, are for the first alone.
         let alone = !all.iter().any(Seen::counts);
+        let ready = next(&all, |i| !slow(&i) && hub.comes_back(cells[i].number, all[i].away, alone, None));
+        let next = next(&all, |i| !slow(&i));
         match next {
-            // Only if it can go on then, or it stands still again at once.
-            Some(i)
-                if hub.comes_back(cells[i].number, all[i].away, alone, None)
-                    || alone && level.ours_with(all[i].away) && rest(&all).is_none() =>
-            {
+            Some(i) if ready.is_some() || alone && level.ours_with(all[i].away) && rest(&all).is_none() => {
+                let i = ready.unwrap_or(i);
                 starves = None;
                 p.back.fetch_add(fetch(hub, &cells[i], GO) as _, Relaxed);
                 hub.room.again();
