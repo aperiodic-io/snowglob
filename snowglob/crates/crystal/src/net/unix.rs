@@ -18,9 +18,10 @@ impl Machine {
 }
 
 impl K<'_> {
-    /// The sender's ids, if one of the two sockets of a stream wants them told.
+    /// The sender's ids, if one of the two sockets of a stream wants them told, or the receiving one is not accepted yet.
     pub(super) fn sender(&self, id: u32, to: u32) -> Result<Option<(u32, u32, u32)>, Errno> {
-        let asked = self.s(id)?.family == UNIX && (self.s(id)?.flag(1, 16) || self.s(to)?.flag(1, 16));
+        let t = self.s(to)?;
+        let asked = self.s(id)?.family == UNIX && (self.s(id)?.flag(1, 16) || t.flag(1, 16) || t.opt(PRIVATE, UNACCEPTED).is_some());
         Ok(asked.then(|| self.my_cred()))
     }
     /// Who is at the other end, as this process sees it.

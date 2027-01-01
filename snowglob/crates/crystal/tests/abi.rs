@@ -310,6 +310,13 @@ fn readv_says_what_a_descriptor_cant_do_first() {
 fn descriptors_without_room_for_their_numbers_are_not_given() {
     against_linux("rights_no_room")
 }
+/// A message sent to an AF_UNIX stream or seqpacket socket before it is accepted carries its sender, as Linux's `maybe_add_creds`
+/// adds it while the receiver has no socket of its own: SO_PASSCRED set after accept tells who sent it (issue 315, found by
+/// sockets/seq.py with seed 24367111).
+#[test]
+fn a_message_sent_before_accept_says_who_sent_it() {
+    against_linux("creds_before_accept")
+}
 /// A filter given to all threads by one with no_new_privs gives them no_new_privs too.
 #[test]
 fn a_filter_for_all_threads_gives_them_no_new_privs() {
