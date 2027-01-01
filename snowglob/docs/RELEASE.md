@@ -61,11 +61,15 @@ and left alone, by the new server as by older ones the other way round. The way 
 
 ## Making a release
 ```
-scripts/check.sh full
+scripts/check.sh release
 packaging/release.sh --verify            # artifacts in target/dist
 packaging/try.sh                         # installs them as their README says, and uses them
 packaging/update.sh OLD NEW              # for each version in use, with its snowglob
 ```
+`check.sh release` is `full` with nothing left out. It fails unless every test in `scripts/release-tests.txt` passed, and on an
+ignored known issue, a line "skipped", a test that is not in the list and an advisory database that is older than 30 days or could
+not be updated. After adding or renaming tests, `scripts/release-tests.py write scripts/release-tests.txt` writes the list anew.
+
 `release.sh` builds from an export of the commit, never from the working tree. The toolchain is pinned in
 `packaging/toolchain`, dependencies in `Cargo.lock`; build paths are mapped away and all times are the
 commit's, so the same commit gives the same bytes. `--verify` builds and packs twice in different directories

@@ -217,5 +217,110 @@ class Advisories(unittest.TestCase):
         self.assertEqual(self.run_it("--release", **nowhere).returncode, 1)
 
 
+def log(*targets, extra=()):
+    """What cargo prints for one run: (target, source, passed names, {ignored name: reason})."""
+    out = list(extra)
+    for target, source, passed, ignored in targets:
+        out += [f"     Running {'unittests ' if source.startswith('src/') else ''}{source} (target/release/deps/{target}-0123456789abcdef)", "",
+                f"running {len(passed) + len(ignored)} tests"]
+        out += [f"test {n} ... ok" for n in passed] + [f"test {n} ... ignored, {why}" for n, why in ignored.items()]
+        # --show-output: what the tests printed, then the names of those that passed.
+        out += ["", "successes:", "", "---- x stdout ----", "    not_a_name", "", "successes:"] + [f"    {n}" for n in passed]
+        out += ["", f"test result: ok. {len(passed)} passed; 0 failed; {len(ignored)} ignored", ""]
+    return "\n".join(out) + "\n"
+
+
+LIST = "- one tests/one.rs case # started by another\nnot-here scripts/gone.py # not in this tree\none tests/one.rs a\none tests/one.rs b\n"
+
+
+class Verdict(unittest.TestCase):
+    """release-tests.py: what a release expects of the logs of its tests."""
+
+    def check(self, passed=("a", "b"), ignored=None, extra=()):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        write(os.path.join(tmp, "list"), LIST)
+        write(os.path.join(tmp, "log"), log(("one", "tests/one.rs", list(passed), ignored or {}), extra=extra))
+        r = subprocess.run(["python3", "-I", os.path.join(ROOT, "scripts/release-tests.py"), "check", os.path.join(tmp, "list"), os.path.join(tmp, "log")],
+                           text=True, capture_output=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def refused(self, why, **run):
+        rc, out = self.check(**run)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(why, out)
+
+    def test_all_that_is_expected_passed(self):
+        self.assertEqual(self.check(ignored={"case": "one case, started by another"}), (0, ""))
+
+    def test_a_name_that_matched_nothing(self):
+        self.refused("expected, and did not pass (not run, ignored, renamed or matched by nothing): one tests/one.rs b", passed=("a",))
+        self.refused("no test passed", passed=())
+
+    def test_an_ignored_known_issue(self):
+        self.refused("ignored known issue: one tests/one.rs c: fails: see the notes", ignored={"c": "fails: see the notes"})
+        self.refused("ignored known issue: one tests/one.rs case", ignored={"case": "fails: see the notes"})
+
+    def test_a_test_that_is_ignored_and_not_left_out_on_purpose(self):
+        self.refused("ignored: one tests/one.rs c: needs a tool", ignored={"c": "needs a tool"})
+
+    def test_a_line_that_says_skipped(self):
+        self.refused("skipped: log: skipped: needs root", extra=("skipped: needs root",))
+
+    def test_a_test_that_is_not_in_the_list(self):
+        self.refused("passed, but is not in the list (list): one tests/one.rs new", passed=("a", "b", "new"))
+
+
+# The steps of check.sh run this in place of cargo.
+STEPS_CARGO = """#!/bin/sh
+[ "$1" = test ] && cat "$HOME/output"
+exit 0
+"""
+
+
+class CheckRelease(unittest.TestCase):
+    """check.sh release hands the logs of its steps to release-tests.py, and is strict about the advisories."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.root = os.path.join(self.tmp, "snowglob")
+        for real in ("scripts/check.sh", "scripts/lib.sh", "scripts/release-tests.py"):
+            with open(os.path.join(ROOT, real)) as f:
+                write(os.path.join(self.root, real), f.read(), 0o755)
+        write(os.path.join(self.root, "scripts/release-tests.txt"), LIST)
+        write(os.path.join(self.root, "packaging/advisories.sh"), '#!/bin/sh\necho "advisories $*"\n', 0o755)
+        write(os.path.join(self.tmp, "bin/cargo"), STEPS_CARGO, 0o755)
+        write(os.path.join(self.tmp, "bin/uname"), "#!/bin/sh\necho x86_64\n", 0o755)
+
+    def run_it(self, *args, passed=("a", "b")):
+        write(os.path.join(self.tmp, "output"), log(("one", "tests/one.rs", list(passed), {})))
+        env = {"PATH": os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"], "HOME": self.tmp}
+        r = subprocess.run([os.path.join(self.root, "scripts/check.sh"), *args], env=env, text=True, capture_output=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_the_logs_are_judged_and_a_step_left_out_is_no_release(self):
+        rc, out = self.run_it("release", "--only", "tests")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("steps were left out", out)
+        self.assertNotIn("did not pass", out)
+        rc, out = self.run_it("release", "--only", "tests", passed=("a",))
+        self.assertIn("did not pass (not run, ignored, renamed or matched by nothing): one tests/one.rs b", out)
+        # full stays as it was.
+        rc, out = self.run_it("full", "--only", "tests", passed=("a",))
+        self.assertEqual(rc, 0, out)
+
+    def test_the_advisories_are_strict(self):
+        for mode, said in (("release", "advisories --release"), ("full", "advisories ")):
+            self.run_it(mode, "--only", "advisories")
+            with open(os.path.join(self.root, "target/check/advisories.log")) as f:
+                self.assertEqual(f.read().splitlines()[-1], said)
+
+    def test_nothing_can_be_left_out_by_hand(self):
+        for option in (("--skip", "memory"), ("--crates", "none")):
+            rc, out = self.run_it("release", *option)
+            self.assertEqual(rc, 2, out)
+
+
 if __name__ == "__main__":
     unittest.main()

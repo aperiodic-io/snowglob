@@ -80,7 +80,8 @@ Checks run on your own machine first. GitHub Actions (`.github/workflows/ci.yml`
 | What | Command |
 |---|---|
 | Before every push: format, clippy, unit tests, links | `scripts/check.sh fast` (`scripts/install-hooks.sh` installs that hook and the commit-message check, `scripts/commit-msg.py`) |
-| Everything, before a release | `scripts/check.sh full` (`--list`, `--only A,B`, `--skip A,B`) |
+| Everything | `scripts/check.sh full` (`--list`, `--only A,B`, `--skip A,B`) |
+| Before a release: everything, nothing left out, every expected test passed | `scripts/check.sh release` ([RELEASE.md](snowglob/docs/RELEASE.md)) |
 | Server and kernel | `cargo build --release --workspace --bins --examples`, then `cargo test --release --workspace`. The 31 tests with real images: `SNOWGLOB_REAL_DATA=DIR` and `-- --include-ignored` for `--test real` |
 | The kernel's hostile, snapshot and program tests | `cargo build --release -p pk --features hostile`, then `tests/native/test.sh "" quick` (needs Docker; without `quick` everything, about 25 minutes) |
 | What a new user and an operator meet | `packaging/release.sh --quick`, then `packaging/try.sh` (needs Docker and root); `packaging/trouble.py target/release/snowglob`; `packaging/update.sh OLD NEW` |

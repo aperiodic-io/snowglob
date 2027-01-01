@@ -7,6 +7,8 @@
 #                                  restricted hosts, a full disk, memory taken by one customer, memory ordering,
 #                                  fuzz smoke, the page model, faults that the proofs must notice, the system call
 #                                  filters, a release installed by its own instructions, the performance gate
+#   scripts/check.sh release       what a release needs: all of full, with nothing left out; every test of scripts/release-tests.txt
+#                                  passed, no ignored known issue, no "skipped" line, current advisories (no --skip, --crates)
 #
 #   --only A,B    just these steps                         --jobs N   cores to use (default: all)
 #   --skip A,B    leave these out                          --list     names of the steps
@@ -40,17 +42,18 @@ fi
 mode=fast only='' skip='' list=0 crates=all cores=$(nproc)
 while [ $# -gt 0 ]; do
     case $1 in
-        fast | full) mode=$1 ;;
+        fast | full | release) mode=$1 ;;
         --only) only=$2; shift ;;
         --skip) skip=$2; shift ;;
         --jobs) cores=$2; shift ;;
         --crates) crates=$2; shift ;;
         --list) list=1 ;;
-        *) sed -n '2,22p' "$0" | cut -c3-; exit 2 ;;
+        *) sed -n '2,24p' "$0" | cut -c3-; exit 2 ;;
     esac
     shift
 done
 [ -n "$crates" ] || { echo "check: --crates needs names, all or none" >&2; exit 2; }
+if [ "$mode" = release ] && { [ -n "$skip" ] || [ "$crates" != all ]; }; then echo "check: a release leaves nothing out: no --skip, no --crates" >&2; exit 2; fi
 of=() left_crates=''
 if [ "$crates" = all ]; then
     of=(--workspace)
@@ -145,7 +148,7 @@ queue() {
 }
 advisories() {
     cargo deny --version > /dev/null 2>&1 || { echo "cargo-deny is not installed: cargo install --locked cargo-deny"; return $SKIPPED; }
-    packaging/advisories.sh
+    if [ "$mode" = release ]; then packaging/advisories.sh --release; else packaging/advisories.sh; fi
 }
 # As shipped: the kernel's and the server's tests measure times. They start the example programs, which cargo test doesn't build anew.
 # The book is looked at even if a test failed: the queue lets known faults pass.
@@ -183,6 +186,9 @@ controls() {
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         smp::tests::without_the_catch_a_crashed_machine_ends_the_timers follow::tests::a_frame_kept_that_is_somebody_elses_now_is_noticed \
         mm::tests::the_control_of_writing_ahead || rc=1
+    # Not controls, but only builds with the feature have them.
+    ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
+        profile::tests::each_stop_has_its_kind profile::tests::the_line_puts_the_costliest_first || rc=1
     ! has dome || cargo test "${how[@]}" -p snowglob-dome --features hostile --lib "${r[@]}" --exact \
         walls::tests::a_lock_that_stops_at_version_3_is_noticed walls::tests::a_line_that_claims_walls_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --test limit "${r[@]}" --exact writing_what_was_not_read_is_noticed || rc=1
@@ -362,6 +368,9 @@ for s in ${only//,/ } ${skip//,/ }; do
     grep -qxF -- "$s" < <(printf '%s\n' "${names[@]}") || { echo "check: no step '$s' in mode $mode (see --list)" >&2; exit 2; }
 done
 
+# In a release only the list of the expected tests says which files of tests may be missing: those that are not in this tree.
+[ "$mode" != release ] || skip=$(sed -n 's/^not-here \([^ ]*\).*/\1/p' scripts/release-tests.txt | sed 's:.*/::' | paste -sd, -)
+
 # ---- scheduler ---------------------------------------------------------------------------------
 declare -A state took index
 running=0 free=$cores failed=()
@@ -428,14 +437,14 @@ excused() { # file: does --skip name it?
 missing=0
 for n in "${names[@]}"; do
     case ${state[$n]} in
-        off) [ -z "$skip" ] || ! listed "$skip" "$n" || echo "step $n left out by --skip" ;;
+        off) [ -z "$skip" ] || [ "$mode" = release ] || ! listed "$skip" "$n" || echo "step $n left out by --skip" ;;
         SKIPPED)
             printf 'step %s NOT RUN: %s\n' "$n" "$(tail -n 1 "$logs/$n.log")"
             missing=$((missing + 1)) ;;
         ok | FAILED)
             while read -r c of file line; do
                 if excused "$file"; then
-                    echo "$n: $c $of $file $line (left out by --skip)"
+                    echo "$n: $c $of $file $line (left out on purpose)"
                 else
                     echo "$n: $c $of $file $line"
                     missing=$((missing + c))
@@ -453,12 +462,25 @@ for n in "${names[@]}"; do
 done
 echo "left out on purpose: $skips"
 [ -z "$left_crates" ] || echo "tests and controls only of what the change can break; not of$left_crates"
+refused=0
+if [ "$mode" = release ]; then
+    ran=() off=0
+    for n in "${names[@]}"; do
+        case ${state[$n]} in ok | FAILED) ran+=("$logs/$n.log") ;; off) off=$((off + 1)) ;; esac
+    done
+    python3 -I scripts/release-tests.py check scripts/release-tests.txt "${ran[@]}" || refused=1
+    [ $off = 0 ] || { echo "release: $off steps were left out"; refused=1; }
+fi
 if [ ${#failed[@]} -gt 0 ]; then
     echo "check $mode: FAILED (${failed[*]}) in $((SECONDS - began)) s"
     exit 1
 fi
-if [ $missing -gt 0 ] && [ "$mode" = full ]; then
-    echo "check full: FAILED, $missing NOT RUN (see above; --skip names what may be missing) in $((SECONDS - began)) s"
+if [ $missing -gt 0 ] && [ "$mode" != fast ]; then
+    echo "check $mode: FAILED, $missing NOT RUN (see above; --skip names what may be missing) in $((SECONDS - began)) s"
+    exit 1
+fi
+if [ $refused = 1 ]; then
+    echo "check release: FAILED (see the lines \"release:\" above) in $((SECONDS - began)) s"
     exit 1
 fi
 echo "check $mode: ok in $((SECONDS - began)) s"
