@@ -1789,11 +1789,21 @@ fn every_call_that_waits_ends() {
 /// (issue 282), and is still there when what it waits for comes.
 #[test]
 fn a_thread_asleep_in_any_call_is_never_refused() {
-    let Some(bin) = build("asleep_in_all") else { return };
+    never_refused("asleep_in_all", "end\n");
+}
+/// Killed while its threads stand still for a tracer, after some of their waits for a futex have ended: as on Linux, and never refused.
+#[test]
+fn killed_while_held_after_a_futex_wait() {
+    against_linux("killed_while_held");
+    never_refused("killed_while_held", "11: tracer 0, end 0\n");
+}
+/// Save and read a program after every turn: what it writes, to `last`, is what it writes without that.
+fn never_refused(name: &str, last: &str) {
+    let Some(bin) = build(name) else { return };
     let mut plain = Vm::new(machine(&bin));
     plain.exec(spawn(&["/t"]));
     let want = String::from_utf8_lossy(&plain.out);
-    assert!(want.ends_with("end\n"), "{want}");
+    assert!(want.ends_with(last), "{want}");
     let (mut cpu, mut rnd, mut saved, mut asleep) = (cpus(), Rnd(seed()), 0, 0);
     for run in 0..3 {
         let (mut m, mut out, mut idle) = (machine(&bin), vec![], 0);
