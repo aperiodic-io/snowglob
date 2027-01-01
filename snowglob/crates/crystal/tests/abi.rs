@@ -293,6 +293,12 @@ fn an_address_of_its_own_on_lo() {
 fn the_addresses_of_lo_are_as_in_linux() {
     against_linux("ifaddrs")
 }
+/// A route netlink request of a header alone, a list asked for or not: Linux does nothing with it but acknowledge it where that is
+/// asked for, and the engine goes on too.
+#[test]
+fn a_netlink_request_of_a_header_alone_is_answered_as_in_linux() {
+    against_linux("nl_header_only")
+}
 /// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
 /// a group there comes from the first address that isn't loopback's.
 #[test]
