@@ -739,6 +739,19 @@ mod tests {
         let t = &mut m.tasks.get_mut(a).unwrap().trace;
         (t.by, t.halt.sig) = (by(a, b), sig);
     }
+    /// A System V message queue with one message of 8 bytes, to which `f` does something.
+    fn msgq(m: &mut Machine, f: fn(&mut crate::sysv::MsgQ)) {
+        let mut q = crate::sysv::MsgQ {
+            perm: Default::default(),
+            msgs: [(1, vec![0; 8])].into(),
+            bytes: 8,
+            max: crate::sysv::MSG_BYTES,
+            times: (0, 0, 0),
+            pids: (0, 0),
+        };
+        f(&mut q);
+        m.msgqs.insert(q);
+    }
     /// A process whose count of pages at most is one more than it can map.
     fn most(m: &mut Machine, count: fn(&mut Proc) -> &mut crate::state::Count) {
         traced(m, |_, _| 0, 0);
@@ -887,6 +900,10 @@ mod tests {
             ("process 1 of a namespace is one that may come", with(|m| _ = m.pidns.insert(ns(2, 300)))),
             ("more memory than there can be", with(|m| m.mem_limit = 1 << 52)),
             ("a count at its end", with(|m| m.pipes.get_mut(0).unwrap().rgen = u64::MAX)),
+            // Its weight was added up while it was read, before anything looked at it, and stopped (issue 252).
+            ("a System V queue that holds fewer bytes than it says", with(|m| msgq(m, |q| q.bytes = usize::MAX))),
+            ("a System V queue with more room than msgctl gives", with(|m| msgq(m, |q| q.max = crate::sysv::MSG_BYTES + 1))),
+            ("a System V queue without room", with(|m| msgq(m, |q| q.max = 0))),
             // `getrusage` multiplied it by 4 and stopped (issue 252).
             ("more pages at most than a process can map", with(|m| most(m, |p| &mut p.count))),
             ("more pages at most than a reaped child could map", with(|m| most(m, |p| &mut p.child_count))),
@@ -915,6 +932,7 @@ mod tests {
         // Not everything is refused.
         assert!(with(|m| traced(m, |_, b| b, 19)) && with(|m| traced(m, |_, _| 0, 0)));
         assert!(with(|m| _ = m.pidns.insert(ns(1, 0))) && with(|m| m.files.get_mut(0).unwrap().refs = 2));
+        assert!(with(|m| msgq(m, |_| ())) && with(|m| msgq(m, |q| q.max = 1)));
         assert!(with(|m| {
             traced(m, |_, _| 0, 0);
             let p = m.procs.iter().next().unwrap().0;
