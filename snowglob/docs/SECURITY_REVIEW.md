@@ -48,7 +48,7 @@ HTTP client -> [front] -> broker (one per tenant): snowglob's kernel, safe Rust
 | `base-sched` | the scheduler of guests' turns |
 | `storage` | the durable store, its contract (`docs/STORAGE_CONTRACT.md`) and a model of the disk for tests |
 | `glint` | the server's log lines, with a limit |
-| `seal`, `scene`, `agent`, `pk` | sealed templates; prepared machines; the agent/CLI; process management and test programs |
+| `seal`, `agent`, `pk` | sealed templates; the agent/CLI; process management and test programs |
 
 **Three facts matter most.**
 

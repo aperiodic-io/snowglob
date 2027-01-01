@@ -17,7 +17,6 @@ SNOWGLOB = Path(__file__).resolve().parent.parent
 TESTS = {
     "snowglob-net": ["damage_never_gives_two_answers", "damaged_questions_get_no_foreign_address"],
     "snowglob-mold": ["damage_is_an_error_or_another_archive", "damaged_users_and_descriptions_do_no_harm"],
-    "snowglob-scene": ["damaged_rows_are_refused_or_read_inside", "a_damaged_step_is_no_step"],
     "snowglob-storage": ["damage_never_gives_another_machine", "a_damaged_log_is_a_beginning_or_an_error"],
 }
 FAULTS = [
@@ -30,9 +29,6 @@ FAULTS = [
     ("a header that must come in one piece", "mold/src/tar.rs", "            at += n;\n        }\n        if h.iter()", "            at += n;\n            break;\n        }\n        if h.iter()", 0),
     ("a record of a header longer than what is left", "mold/src/tar.rs", "len < sp + 3 || len > d.len() ||", "len < sp + 3 ||", 0),
     ("a user number that means: as it is", "mold/src/config.rs", ".filter(|&n| n != u32::MAX)", "", 1),
-    ("a value longer than the row", "scene/src/pg.rs", "let v = b.get(..n)?;", "let v = &b[..n];", 0),
-    ("sums of lengths that nobody checked", "scene/src/store.rs", "pages.checked_mul(8)?.checked_add(h.state_len as u64)?.checked_add(44 + len)?", "44 + len + pages * 8 + h.state_len as u64", 1),
-    ("a step whose checksum is not looked at", "scene/src/store.rs", "if sum[..] != fixed[12..44] {", "if false {", 1),
     ("the state before the damage", "storage/src/image.rs", "meta.filter(|_| end == b.len())", "meta", 0),
     ("a record of the log at another place", "storage/src/wal.rs", "(crc32c(crc32c(0, &pos.to_le_bytes()), body) == crc).then_some(body)", "Some(body)", 1),
 ]

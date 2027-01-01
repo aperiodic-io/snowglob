@@ -29,7 +29,6 @@ EXCUSED = {
     "glint": "writes lines of the log and takes nothing from anybody",
     "base-sched": "decides from what the server counted; it reads files of the host (/proc, control groups), no guest and no client",
     "storage": "files of our own; damaged ones are the storage tests'",
-    "scene": "a tool that prepares machines",
 }
 # In an excused crate of the product none of these may appear.
 WAYS_IN = re.compile(r"\blibc::(recv\w*|process_vm_readv|ptrace|socketpair|memfd_create)\b|\bMAP_SHARED\b|UnixStream|UnixDatagram|UnixListener")
