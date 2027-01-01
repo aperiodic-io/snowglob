@@ -9,6 +9,16 @@ The owner's decision of 30 December 2026: `--store tree` is outside of what [STO
 removed. The server says so at the start, and `--help` says it. Its entries below stay open; new work, such as fairness between tenants and limits of
 memory, is for `--store files` only. Test: `the_tree_store_says_it_is_experimental` in `crates/base-server/tests/server_store.rs`.
 
+## `connect` after `listen` and `shutdown` gives `EINVAL` (1 January 2027, branch of #257 at 71247e5 on main 0870aa1, open: #278)
+
+A TCP socket that was put to `listen` and then `shutdown` (`SHUT_RDWR`) can connect again on Linux: a non-blocking `connect` answers
+`EINPROGRESS`, or `0` when the connection is made at once. Our machine answers `EINVAL`. Linux 6.8 and 7.0 agree; seen in the night's
+native-full run 53135609967 (24 times `EINPROGRESS // EINVAL`, 2 times `0 // EINVAL` in 20,000 random sequences) and in CI run
+53140565773 (hostile, sockets: 3 and 1). To reproduce: the part `sockets` of `tests/native/test.sh` ("random sequences",
+`tests/native/sockets/seq.py`), or natively and in a machine: `s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0); listen(s, 5);
+shutdown(s, SHUT_RDWR); connect(s, <a listening port on 127.0.0.1>)`, bound first or not. Until it is repaired, `tests/native/runner.sh`
+leaves "random sequences" unjudged on the CI runners, and so hides any other difference found there.
+
 ## Differences from Linux that the upstream suites found (29 December 2026, main 4e64370, open)
 
 `tests/upstream/run.py` runs the same tests natively and in snowglob. Each case below passes natively and fails in snowglob. None of them answers
