@@ -34,8 +34,6 @@ a folder now stays while a live inode names it as its parent, as a dentry holds 
     `crates/crystal/tests/abi.rs`); what the upstream cases ask for beyond it is not yet identified.
   * `/proc/sys/fs/nr_open` takes at most 65536, the most descriptors a process may have here (`EINVAL` above); it starts there.
 * **A field or a signal differs:**
-  * **No atime moves on `mmap`, `sendfile`, `splice` or `copy_file_range`**, although the mounts say `relatime` (`read`
-    moves it): open-posix `mmap_13-1`.
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
 
@@ -92,7 +90,7 @@ and each is needed:
 * Landlock: "not implemented" (`--allow-no-landlock` would go without it).
 
 Also refused for want of them: the walls of `crates/dome` (its unit tests), the broker of `crates/net` (`tests/broker.rs`), and every test that
-starts a machine (`crates/base-server`, `crystal` but its unit tests, `scene`, `pk`, `flurry`). Reproduce: in a machine with snowglob's
+starts a machine (`crates/base-server`, `crystal` but its unit tests, `pk`, `flurry`). Reproduce: in a machine with snowglob's
 build, `target/debug/snowglob check`.
 
 ## `check.sh fast` fails at clippy on toolchains newer than the pinned one (27 December 2026, fc97ac4)

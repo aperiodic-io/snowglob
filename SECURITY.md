@@ -2,13 +2,17 @@
 
 ## Reporting a vulnerability
 
-Please report security vulnerabilities privately, through [GitHub's private vulnerability reporting](https://github.com/aperiodic-io/snowglob/security/advisories/new) of this repository, not in a public issue.
+Please report security vulnerabilities privately, through [GitHub's private vulnerability reporting](https://github.com/leader0-hq/snowglob/security/advisories/new) of this repository, not in a public issue.
 
 We answer within **5 working days**.
 
+## What 1.0 claims
+
+For now, 1.0 claims isolation for **your own code** only, not for strangers' code. Why, and what holds a program in: [LIMITS.md](snowglob/docs/LIMITS.md#whose-code).
+
 ## What is in scope
 
-snowglob runs Linux programs in small machines on one host. These are security boundaries we promise and want to hear about if they break:
+snowglob runs Linux programs in small machines on one host. These are the security boundaries, promised within that claim. We want to hear about it if one breaks, whoever wrote the program that breaks it:
 
 - **A guest reaching the host.** A program running inside a machine must not read, write or execute anything outside its machine: not the host's files, processes, network or kernel.
 - **One tenant reaching another under `--multi`.** With `--multi`, one server process serves several tenants, each in its own worker process. One tenant's guest must never see another tenant's data, sessions or keys.

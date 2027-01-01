@@ -1,6 +1,6 @@
 # The names of the parts
 
-The parts of snowglob (to be published as snowglob) have names, as gVisor's do (the Sentry, the Gofer). They come from one picture: a snow
+The parts of snowglob have names, as gVisor's do (the Sentry, the Gofer). They come from one picture: a snow
 globe, a small world under glass that nothing gets out of.
 
 The crates carry these names since 28 December 2026 (`snowglob-crystal` in `crates/crystal`, `snowglob_crystal::` in code). Reports and results from
@@ -14,9 +14,8 @@ a branch from before over.
 | **Flurry** | running the guest's code natively | `crates/flurry` (`engine`) | the motion inside the dome |
 | **Flake** | memory with cheap copies: a copy shares its pages until one side writes | `crates/flake` (`mem`) | no two flakes are alike, and all come from one shape |
 | **Seal** | every value that crosses the wall, checked in one place | `crates/seal` (`wire`) | the one checked opening, where the dome meets its base |
-| **Mold** | container images in, machines out | `crates/mold` (`oci`) | the shape that a scene is cast from |
+| **Mold** | container images in, machines out | `crates/mold` (`oci`) | the shape that a machine is cast from |
 | **Glint** | the one door for log lines that a guest or a client can cause | `crates/glint` (`say`) | the only light that gets out of the dome |
-| **Scene** | a prepared machine that new ones are copied from | `crates/scene` (`template`) ([TEMPLATES.md](TEMPLATES.md)) | the little world set up inside before the globe is sealed |
 | **Base** | everything on the host outside the dome: the front, the API and sessions, the scheduling | `crates/base-edge`, `crates/base-server`, `crates/base-sched` (`edge`, `server`, `sched`) | what the globe stands on, and the only way into it |
 
 These keep plain names: **storage** (`crates/storage`, [STORE.md](STORE.md)), files (`crates/fs`), the network (`crates/net`),
@@ -25,7 +24,7 @@ the SDKs, the console, and the operations **copy**, **snapshot** and **restore**
 ## A request, told in these names
 
 1. A client calls **Base** over HTTP. Its front checks who the client is and which tenant it belongs to.
-2. Base's scheduling picks a machine or starts one, from a **Scene** or from an image through **Mold**.
+2. Base's scheduling picks a machine or starts one, from a template or from an image through **Mold**.
 3. The machine runs inside its own **Dome**. There, **Flurry** runs the guest's code, **Crystal** answers its system calls, and
    its memory is a **Flake**, so a copy costs almost nothing until it writes.
 4. Every value that crosses between the dome and Base passes through **Seal** and is checked there once.

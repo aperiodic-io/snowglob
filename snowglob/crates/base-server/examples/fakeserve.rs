@@ -14,7 +14,7 @@ fn main() -> std::io::Result<()> {
         return snowglob_base_server::front::run(data.into(), listen, 256, vec![], Some(false), None);
     }
     snowglob_base_server::serve::prepare();
-    snowglob_base_server::vm::prepare();
+    snowglob_base_server::vm::prepare()?;
     let durability = match a.get(3).map(String::as_str) {
         _ if worker.is_some() => Durability::Delta,
         Some("delta" | "acked" | "tree") => Durability::Delta,

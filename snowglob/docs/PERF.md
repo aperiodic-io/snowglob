@@ -17,7 +17,7 @@ checked afterwards. Report p50, p99 and the minimum; a median alone hides stalls
 | commit, durable | one `fdatasync` (~100 us here), group committed | |
 | idle machine | <= 16 KiB beyond its dirtied pages | density |
 
-These are targets, not results. Results are summarised in the README.
+These are targets, not results. What was measured is in [LIMITS.md](LIMITS.md#speed).
 
 ## Rules
 1. Profile before optimising, and keep the profile with the result.

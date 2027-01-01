@@ -3,10 +3,33 @@
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+#[cfg(test)]
+static RESET_ON_FORK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+thread_local!(static POOL: std::cell::RefCell<([u8; 1024], usize)> = const { std::cell::RefCell::new(([0; 1024], 1024)) });
+
+extern "C" fn after_fork() {
+    #[cfg(test)]
+    if !RESET_ON_FORK.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    POOL.with_borrow_mut(|(pool, used)| {
+        pool.fill(0);
+        *used = pool.len();
+    });
+}
+
+extern "C" fn register_fork_handler() {
+    let r = unsafe { libc::pthread_atfork(None, None, Some(after_fork)) };
+    assert_eq!(r, 0, "pthread_atfork failed: {r}");
+}
+
+#[used]
+#[link_section = ".init_array"]
+static REGISTER_FORK_HANDLER: extern "C" fn() = register_fork_handler;
+
 pub fn random<const N: usize>() -> [u8; N] {
     // Every machine needs some, so fetch it in blocks: one system call per boot would show. Bytes
     // are erased once handed out.
-    thread_local!(static POOL: std::cell::RefCell<([u8; 1024], usize)> = const { std::cell::RefCell::new(([0; 1024], 1024)) });
     const { assert!(N <= 1024) };
     POOL.with_borrow_mut(|(pool, used)| {
         if *used + N > pool.len() {
@@ -107,12 +130,65 @@ pub fn spin_budget() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    static FORK_TEST: Mutex<()> = Mutex::new(());
+    struct ResetOnFork;
+    impl Drop for ResetOnFork {
+        fn drop(&mut self) {
+            RESET_ON_FORK.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     #[test]
     fn random_never_repeats() {
         let mut seen = std::collections::HashSet::new();
         for _ in 0..1000 {
             assert!(seen.insert(random::<24>()));
         }
+    }
+    fn fork_draw<const N: usize>(draw: fn() -> [u8; N], reset: bool) -> ([u8; N], [u8; N]) {
+        RESET_ON_FORK.store(reset, std::sync::atomic::Ordering::Relaxed);
+        let _reset = ResetOnFork;
+        let _ = draw();
+        unsafe {
+            let mut p = [0; 2];
+            assert_eq!(libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            let pid = libc::fork();
+            assert!(pid >= 0, "fork: {}", std::io::Error::last_os_error());
+            if pid == 0 {
+                libc::close(p[0]);
+                let child = draw();
+                let mut written = 0;
+                while written < N {
+                    let r = libc::write(p[1], child[written..].as_ptr().cast(), N - written);
+                    if r <= 0 {
+                        libc::_exit(90);
+                    }
+                    written += r as usize;
+                }
+                libc::_exit(0);
+            }
+            libc::close(p[1]);
+            let parent = draw();
+            let mut child = [0u8; N];
+            let mut read = 0;
+            while read < N {
+                let r = libc::read(p[0], child[read..].as_mut_ptr().cast(), N - read);
+                assert!(r > 0, "read from child: {}", std::io::Error::last_os_error());
+                read += r as usize;
+            }
+            libc::close(p[0]);
+            let mut st = 0;
+            assert_eq!(libc::waitpid(pid, &mut st, 0), pid);
+            assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0, "child status {st}");
+            (parent, child)
+        }
+    }
+    #[test]
+    fn random_pool_is_not_shared_after_fork() {
+        let _guard = lock(&FORK_TEST);
+        let (parent, child) = fork_draw(random::<32>, true);
+        assert_ne!(parent, child, "parent and child received the same random bytes");
+        let (parent, child) = fork_draw(random::<32>, false);
+        assert_eq!(parent, child, "the control did not reproduce the inherited pool");
     }
     #[test]
     fn hashes() {
