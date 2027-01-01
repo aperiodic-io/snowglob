@@ -23,7 +23,6 @@ To install or use snowglob, begin with the [README](../../README.md) of the repo
 | [DESIGN.md](DESIGN.md), [NAMES.md](NAMES.md) | how it works and why; the names of its parts |
 | [NETWORK_DESIGN.md](NETWORK_DESIGN.md) | the outbound network from the inside |
 | [STORAGE_CONTRACT.md](STORAGE_CONTRACT.md), [STORE.md](STORE.md) | what the default store promises; the experimental `--store tree` |
-| [TEMPLATES.md](TEMPLATES.md) | prepared machines from a file (`crates/scene`; the server doesn't use it yet) |
 | [PORTING.md](PORTING.md) | which hosts, and what the code assumes of them |
 | [HOSTING.md](HOSTING.md) | where the open project ends and a hosted service would begin |
 | [RELEASE.md](RELEASE.md) | versions, stored formats, making a release |
