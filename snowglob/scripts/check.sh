@@ -194,7 +194,8 @@ controls() {
         with_a_failed_pidfd_taken_for_done_it_is_noticed with_nothing_unmapped_at_the_limit_it_is_noticed \
         a_move_without_room_is_noticed ending_the_one_that_needs_the_page_is_noticed \
         a_hole_left_mapped_is_noticed the_edges_that_linux_answers_are_noticed \
-        an_answer_without_its_effect_is_noticed a_memfd_that_cannot_run_is_noticed a_wrong_word_on_hardlinks_is_noticed an_ignored_nice_limit_is_noticed capabilities_kept_after_a_drop_are_noticed || rc=1
+        an_answer_without_its_effect_is_noticed a_memfd_that_cannot_run_is_noticed a_wrong_word_on_hardlinks_is_noticed an_ignored_nice_limit_is_noticed capabilities_kept_after_a_drop_are_noticed \
+        with_anyone_told_by_sigio_it_is_noticed || rc=1
     ! has storage || cargo test "${how[@]}" -p snowglob-storage --features hostile --lib "${r[@]}" --exact \
         image::tests::without_the_sum_changed_files_are_read staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed wal::tests::a_reserve_that_is_not_given_back_is_noticed \
         wal::tests::a_flood_that_holds_up_others_is_noticed wal::tests::more_in_memory_than_was_given_is_noticed \
@@ -220,6 +221,7 @@ controls() {
         disk::each::a_loss_on_a_nearly_full_disk_is_found a_log_that_loses_its_number_is_noticed a_console_that_says_too_much_is_noticed \
         a_server_that_cuts_late_is_noticed acked_shows_what_was_synced_before_it_is_stored acked_reads_only_what_is_stored \
         opening_a_whole_long_log_is_noticed a_log_that_changes_between_recovery_reads_is_refused \
+        share::a_refused_first_state_without_one_before_it_is_noticed \
         a_panic_behind_the_walls_prints_named_frames a_server_that_does_not_know_what_it_was_started_with_does_not_start \
         internal_errors_share_the_envelope || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \

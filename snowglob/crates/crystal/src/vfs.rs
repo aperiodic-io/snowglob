@@ -1357,7 +1357,11 @@ impl K<'_> {
         }
         self.drop_suid(ino);
         let e = self.m.fs.epoch();
+        let was = self.m.fs.stat(ino)?.size;
         self.fsw().truncate(ino, size)?;
+        if size < was {
+            self.drop_copies_past(ino, size);
+        }
         self.sync_tlb(e);
         self.code_changed(ino);
         self.m.note(ino, MODIFY);

@@ -54,10 +54,11 @@ impl K<'_> {
         let hit = self.mm().overlapping(s, e).to_vec();
         self.touch(&hit);
         let shm: Vec<u32> = hit.iter().filter(|v| v.shm != 0).map(|v| v.shm - 1).collect();
-        self.m.mms.get_mut(id).ok_or(Errno::ENOMEM)?.remove(s, e, &mut self.m.fs)?;
+        let gone = self.m.mms.get_mut(id).ok_or(Errno::ENOMEM)?.remove(s, e, &mut self.m.fs)?;
         if self.m.xinos.is_some() {
             self.m.xinos = None;
         }
+        self.m.maps_no_more(id, &gone);
         self.flush_range(s, e);
         self.m.recharge(id);
         self.m.shm_detached(&shm);
@@ -67,6 +68,47 @@ impl K<'_> {
     fn touch(&mut self, v: &[Vma]) {
         for v in v.iter().filter(|v| v.ino != 0 && v.shm == 0 && v.shared() && v.prot & WR != 0) {
             let _ = self.fsw().utimens(v.ino, SetTime::Omit, SetTime::Now, &Cred::root());
+        }
+    }
+    /// `ino` was cut to `size`. As Linux (`truncate_pagecache`), the private copies of its pages wholly past the new end go from
+    /// every address space that maps it: an access there is then SIGBUS, as for a page never copied, and once the file grows
+    /// again the page is the file's (gVisor `MMapDeathTest.TruncateAfterCOWBreak`). The copy of the page that holds the end stays.
+    /// Other address spaces hear of it as of any page taken from them (`told`), the one that runs here at once.
+    pub(crate) fn drop_copies_past(&mut self, ino: Ino, size: u64) {
+        let first = size.div_ceil(PAGE);
+        let here = self.proc().mm;
+        // Not by every mapping of the machine: a cut of a file that nobody maps would cost that much.
+        let ids = self.m.maps_private(ino);
+        for id in ids {
+            let Some(mm) = self.m.mms.get(id) else { continue };
+            // Page ranges past the end, of private mappings of the file that hold a copy there, and whether code may be in them.
+            let cut: Vec<(u64, u64, bool)> = mm
+                .vmas()
+                .iter()
+                .filter(|v| v.ino == ino && !v.shared())
+                .filter_map(|v| {
+                    let skip = first.saturating_sub(v.off >> 12);
+                    let (s, e) = (v.start >> 12, v.end >> 12);
+                    (skip < e - s).then(|| (s + skip, e, v.prot & X != 0))
+                })
+                .filter(|&(s, e, _)| mm.first_page(s..e).is_some())
+                .collect();
+            if cut.is_empty() {
+                continue;
+            }
+            let Some(mm) = self.m.mms.get_mut(id) else { continue };
+            for &(s, e, x) in &cut {
+                mm.drop_pages(s..e);
+                if x {
+                    mm.code_changed();
+                }
+            }
+            if id == here {
+                for &(s, e, _) in &cut {
+                    self.cpu.forget(self.m, id, s << 12, e << 12);
+                }
+            }
+            self.m.recharge(id);
         }
     }
     fn flush_range(&mut self, s: u64, e: u64) {
@@ -89,6 +131,9 @@ impl K<'_> {
         }
         let mm = self.m.mms.get_mut(id).ok_or(Errno::ENOMEM)?;
         mm.insert(v, &mut self.m.fs)?;
+        if v.ino != 0 && !v.shared() {
+            self.m.maps_privately(id, &[v.ino]);
+        }
         self.m.recharge(id);
         Ok(())
     }

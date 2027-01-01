@@ -1,6 +1,6 @@
 # Known limits
 
-What snowglob cannot do yet, or does worse than what you use now. State of 25 December 2026, for the first private beta. If you meet one
+What snowglob cannot do yet, or does worse than what you use now. State of 25 December 2026. If you meet one
 that is not here, please tell us: that is what the beta is for.
 
 ## Whose code
@@ -17,7 +17,7 @@ single fault in the host's kernel, or one of ours, may let a hostile program out
   `--durability acked` 0.06 ms, at the cost of what a crash can take back ([HTTP_API.md](HTTP_API.md#what-a-crash-can-take-back)). A round
   trip without one took 0.05 ms (native 0.03), a new connection 0.34 to 0.50 ms (native 0.07 to 0.10; 1.4 to 1.9 ms until 29 December 2026), in either mode. One host with 4 CPUs, 29 December 2026,
   `bench/syncs.py` in the repository. Earlier, on another host, a round trip was 3.5 ms and a new connection 11 ms: not measured again there.
-* **A server outside that reads slowly stops the whole machine**, once 2 MiB wait for it.
+* **A server outside that reads slowly stops the whole machine**, once 4 MiB of a connection wait, or 8 MiB of all connections of the machine.
 * Copies, and a machine that goes back, lose their connections to outside; the server there sees a reset. The original keeps them.
 * From outside you reach the ports that programs in a machine listen on (TCP only). Within a machine localhost works. Machines don't reach each other.
 * `ping` does not work, not even to localhost.
@@ -52,7 +52,7 @@ real projects gave the right answers after repairs. What we know not to work:
 | | |
 |---|---|
 | Docker, Podman and other containers in a machine | no overlay file system, no FUSE |
-| Debuggers: `gdb`, `strace`, anything with `ptrace`; `perf`, eBPF | the calls are refused |
+| Debuggers: `gdb`, `strace`, anything with `ptrace`; `perf`, eBPF | tracing calls (`strace`) work; writes to registers or memory (`gdb` breakpoints) are refused; `perf`, eBPF are refused |
 | Virtual machines, GPUs, USB, `/dev/fuse`, `/dev/net/tun`, loop devices | there is no hardware |
 | `io_uring`, `userfaultfd`, Landlock, kernel keyrings | "not implemented"; most programs fall back to other ways |
 | systemd as the first process, kernel modules, changing most of `/proc/sys` | |

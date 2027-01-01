@@ -22,9 +22,11 @@ pub(crate) const HARD_MSGSIZEMAX: i64 = 16 << 20;
 pub(crate) const PRIO_MAX: u32 = 32768;
 /// struct mq_attr: eight longs, of which four are used.
 const ATTR_LEN: usize = 64;
-/// sigev_notify as the kernel reads it: 0 is a signal, 1 is none. 2, a thread made by the C library, is not supported.
+/// sigev_notify as the kernel reads it: 0 is a signal, 1 is none, 2 is a cookie sent to a netlink socket (SIGEV_THREAD,
+/// which glibc builds on one: the socket's number in sigev_signo, the cookie in sigev_value.sival_ptr).
 pub(crate) const SIGEV_SIGNAL: u32 = 0;
 pub(crate) const SIGEV_NONE: u32 = 1;
+pub(crate) const SIGEV_THREAD: u32 = 2;
 /// si_code of a notification from a message queue.
 const SI_MESGQ: i32 = -3;
 /// RLIMIT_MSGQUEUE.
@@ -73,7 +75,9 @@ impl PosixMsgQ {
             && (!self.unlinked || self.refs > 0)
             && match self.notify {
                 None => self.notify_pid == 0,
-                Some((sig, _, how)) => (0..=64).contains(&sig) && how <= SIGEV_NONE && self.notify_pid != 0,
+                Some(MqNotify::Signal(sig, _)) => (0..=64).contains(&sig) && self.notify_pid != 0,
+                Some(MqNotify::NoNotify) => self.notify_pid != 0,
+                Some(MqNotify::Thread(_, serial, _)) => serial != 0 && self.notify_pid != 0,
             }
     }
 }
@@ -83,6 +87,13 @@ impl Machine {
     pub(crate) fn mq_flush(&mut self, pid: Pid, file: u32) {
         let Some(&FileKind::PosixMsgQ(id)) = self.files.get(file).map(|f| &f.kind) else { return };
         if self.posix_msgqs.get(id).is_some_and(|q| q.notify_pid == pid) {
+            let thread = self.posix_msgqs.get(id).and_then(|q| match q.notify {
+                Some(MqNotify::Thread(sock, serial, cookie)) => Some((sock, serial, cookie)),
+                _ => None,
+            });
+            if let Some((sock, serial, cookie)) = thread {
+                self.mq_notify_socket(sock, serial, &cookie, 2);
+            }
             if let Some(q) = self.posix_msgqs.get_mut(id) {
                 (q.notify, q.notify_pid) = (None, 0);
             }
@@ -92,8 +103,11 @@ impl Machine {
     /// empty queue, and no signal comes, as on Linux.
     pub(crate) fn mq_exec(&mut self, pid: Pid) {
         for id in self.posix_msgqs.iter().filter(|q| q.1.notify_pid == pid).map(|q| q.0).collect::<Vec<_>>() {
-            if let Some(n) = self.posix_msgqs.get_mut(id).and_then(|q| q.notify.as_mut()) {
-                (n.0, n.1) = (0, 0);
+            if let Some(q) = self.posix_msgqs.get_mut(id) {
+                q.notify = q.notify.map(|n| match n {
+                    MqNotify::Signal(_, _) => MqNotify::Signal(0, 0),
+                    other => other,
+                });
             }
         }
     }
@@ -106,6 +120,26 @@ impl Machine {
         self.wake(Chan::MqR(id));
         self.wake(Chan::MqRecv(id));
         self.wake(Chan::MqW(id));
+    }
+    /// Send a cookie to a netlink socket, as Linux does for SIGEV_THREAD: the message goes into the socket's own queue,
+    /// with the last byte set to `status` (1: a message arrived, 2: the registration was removed). A socket gone or
+    /// reused since the registration is left alone.
+    pub(crate) fn mq_notify_socket(&mut self, sock: u32, serial: u64, cookie: &[u8; 32], status: u8) {
+        let Some(s) = self.socks.get(sock) else { return };
+        if s.serial != serial || s.family != crate::netlink::NETLINK {
+            return;
+        }
+        self.weigh();
+        if !self.message_fits(cookie.len(), self.socks.get(sock).map_or(0, |s| s.rq_bytes)) {
+            return;
+        }
+        let mut data = cookie.to_vec();
+        data[31] = status;
+        let s = self.socks.get_mut(sock).unwrap();
+        s.rq_bytes += data.len() + MSG_COST;
+        s.rq.push_back(Msg { data, from: Addr::None, files: vec![], cred: (0, 0, 0), way: Default::default(), owner: (0, 0) });
+        s.rgen += 1;
+        self.wake(Chan::SockR(sock));
     }
 }
 
@@ -312,10 +346,20 @@ impl K<'_> {
         let notify = if told && q.msgs.len() == 1 { q.notify.take().map(|n| (n, std::mem::take(&mut q.notify_pid))) } else { None };
         self.m.wake(Chan::MqR(id));
         self.m.wake(Chan::MqRecv(id));
-        if let Some(((sig, val, SIGEV_SIGNAL), pid)) = notify {
-            // Without a look at whether the sender may signal that process, as Linux: the process asked for it itself.
-            let (sender, uid) = (self.pid(), self.creds().ruid());
-            self.m.send_sig(pid, None, SigInfo { sig, code: SI_MESGQ, pid: sender, uid, val });
+        if let Some((n, pid)) = notify {
+            match n {
+                MqNotify::Signal(sig, val) => {
+                    // Without a look at whether the sender may signal that process, as Linux: the process asked for it itself.
+                    if sig != 0 {
+                        let (sender, uid) = (self.pid(), self.creds().ruid());
+                        self.m.send_sig(pid, None, SigInfo { sig, code: SI_MESGQ, pid: sender, uid, val });
+                    }
+                }
+                MqNotify::Thread(sock, serial, cookie) => {
+                    self.m.mq_notify_socket(sock, serial, &cookie, 1);
+                }
+                MqNotify::NoNotify => {}
+            }
         }
         Ok(0)
     }
@@ -360,8 +404,29 @@ impl K<'_> {
             let sig = i32::from_le_bytes(b[8..12].try_into().unwrap());
             let how = u32::from_le_bytes(b[12..16].try_into().unwrap());
             wanted = Some(match how {
-                SIGEV_SIGNAL if (0..=64).contains(&sig) => (sig, val, how),
-                SIGEV_NONE => (0, 0, how),
+                SIGEV_SIGNAL if (0..=64).contains(&sig) => MqNotify::Signal(sig, val),
+                SIGEV_NONE => MqNotify::NoNotify,
+                SIGEV_THREAD => {
+                    // glibc puts the number of a netlink socket in sigev_signo and a 32-byte cookie in sigev_value.sival_ptr.
+                    // Linux reads the cookie first: a bad one is EFAULT whatever the descriptor is.
+                    let mut cookie = [0u8; 32];
+                    self.get(val, &mut cookie)?;
+                    if sig < 0 {
+                        return Err(Errno::EBADF);
+                    }
+                    // An O_PATH descriptor is none to Linux's fdget: EBADF, not ENOTSOCK.
+                    self.not_path(sig as u64)?;
+                    let file = self.file(sig as u64)?.1;
+                    let FileKind::Sock(sock) = file.kind else { return Err(Errno::ENOTSOCK) };
+                    let serial = {
+                        let s = self.m.socks.get(sock).ok_or(Errno::EBADF)?;
+                        if s.family != crate::netlink::NETLINK {
+                            return Err(Errno::EINVAL);
+                        }
+                        s.serial
+                    };
+                    MqNotify::Thread(sock, serial, cookie)
+                }
                 _ => return Err(Errno::EINVAL),
             });
         }
@@ -371,6 +436,16 @@ impl K<'_> {
             None if !(taken && mine) => return Ok(0),
             Some(_) if taken => return Err(Errno::EBUSY),
             _ => {}
+        }
+        // Removing a SIGEV_THREAD registration tells the socket, as Linux does with NOTIFY_REMOVED.
+        if wanted.is_none() {
+            let thread = match q.notify {
+                Some(MqNotify::Thread(sock, serial, cookie)) => Some((sock, serial, cookie)),
+                _ => None,
+            };
+            if let Some((sock, serial, cookie)) = thread {
+                self.m.mq_notify_socket(sock, serial, &cookie, 2);
+            }
         }
         let pid = if wanted.is_some() { self.pid() } else { 0 };
         let q = self.m.posix_msgqs.get_mut(id).ok_or(Errno::EBADF)?;
@@ -402,7 +477,12 @@ impl K<'_> {
     /// What `read` of a queue's descriptor gives, as Linux's: what it holds and who is told about the next message.
     pub(crate) fn mq_status(&self, id: u32) -> Result<Vec<u8>, Errno> {
         let q = self.m.posix_msgqs.get(id).ok_or(Errno::EBADF)?;
-        let (how, sig) = q.notify.map_or((0, 0), |n| (n.2, if n.2 == SIGEV_SIGNAL { n.0 } else { 0 }));
+        let (how, sig) = match q.notify {
+            Some(MqNotify::Signal(sig, _)) => (SIGEV_SIGNAL, sig),
+            Some(MqNotify::NoNotify) => (SIGEV_NONE, 0),
+            Some(MqNotify::Thread(..)) => (SIGEV_THREAD, 0),
+            None => (0, 0),
+        };
         let pid = if q.notify.is_some() { self.vp(q.notify_pid) } else { 0 };
         let line = format!("QSIZE:{:<10} NOTIFY:{how:<5} SIGNO:{sig:<5} NOTIFY_PID:{pid:<6}\n", q.bytes);
         Ok(line.into_bytes())

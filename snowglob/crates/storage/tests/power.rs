@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use snowglob_storage::tree::{tape::*, *};
+#[path = "../../not_run.rs"]
+mod not_run;
 
 const KEYS: usize = 12;
 const NONE: u64 = u64::MAX;
@@ -853,9 +855,23 @@ fn control_trust_after_a_failure_is_noticed() {
 /// A start that leaves out the end of its log writes a new one over the log before. What it read in SUPER may be in no more than the cache of
 /// the disk, since the process before was killed while it wrote that. So it writes SUPER again first: else a loss of power leaves the old
 /// SUPER, which names a log that is no more. Found by arch/storage/search.py.
+///
+/// The second change has to reach the log before its contents end, with a mark that says so; only then is a `data` without them a disk that
+/// a loss of power can leave. Which comes first is a race, so the tape says how it went, and a round in which the contents ended first is
+/// tried again in a new store. If none goes the right way, the test says NOT RUN.
 #[test]
 fn a_start_writes_super_again_before_it_writes_over_the_log_before() {
-    let d = std::env::temp_dir().join(format!("snowglob-power-named-{}", std::process::id()));
+    const TRIES: u32 = 50;
+    for round in 1..=TRIES {
+        if a_start_over_a_record_without_contents(round) {
+            return;
+        }
+    }
+    not_run::not_run(&format!("in {TRIES} rounds the contents of the second change always ended before its batch was decided"));
+}
+/// One round of the test above: false if the contents ended before the batch that has the record was decided.
+fn a_start_over_a_record_without_contents(round: u32) -> bool {
+    let d = std::env::temp_dir().join(format!("snowglob-power-named-{}-{round}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let d = d.join("s");
@@ -871,8 +887,21 @@ fn a_start_writes_super_again_before_it_writes_over_the_log_before() {
     t.rest();
     let before: Vec<_> = ["data", "SUPER", "END"].map(|f| (f, std::fs::read(d.join(f)).unwrap())).into();
     assert!(before[1].1 != old, "the log was not switched");
+    start(&d);
     put(2, b"two");
+    let ev = stop(&d);
     drop(t);
+    // The mark of a batch is taken when it is decided or before, so contents that end after that are after the mark, too.
+    let decided = ev.iter().position(|e| matches!(e, Ev::Decided("records", _))).expect("the second change was decided");
+    let ended = ev.iter().position(|e| match e {
+        Ev::End(i) => matches!(&ev[*i], Ev::Begin { what: "contents", .. }),
+        _ => false,
+    });
+    if ended.is_none_or(|e| e < decided) {
+        eprintln!("round {round}: the contents ended before the batch was decided; again");
+        std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
+        return false;
+    }
     // The record of the last one arrived without its contents, and nobody was told.
     before.iter().for_each(|(f, b)| std::fs::write(d.join(f), b).unwrap());
     start(&d);
@@ -887,6 +916,7 @@ fn a_start_writes_super_again_before_it_writes_over_the_log_before() {
     });
     assert!(named, "it writes over the log before, and SUPER may still name that one");
     std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
+    true
 }
 /// A start that keeps its log settles it: the last batch again, then SUPER, then proofs up to the third batch. A third batch says that SUPER
 /// has named this log, and from then on it counts even if SUPER loses that. A proof before SUPER is durable would make a log count that
