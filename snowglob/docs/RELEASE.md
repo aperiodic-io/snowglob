@@ -84,11 +84,10 @@ compares. Anyone can check a published binary by running it on the commit in `MA
 ## What a release still needs from the owner
 Everything else is built and tried here; these are decisions or need an account.
 
-1. A **licence** for snowglob itself (below).
-2. A **signing key**, and a place where its public half can be found.
-3. **Where to get it**: a download page, a container registry, package sites for `snowglob-sdk` and `snowglob-mcp` (Python) and `snowglob-sdk` (npm). The names
+1. A **signing key**, and a place where its public half can be found.
+2. **Where to get it**: a download page, a container registry, package sites for `snowglob-sdk` and `snowglob-mcp` (Python) and `snowglob-sdk` (npm). The names
    there have not been checked.
-4. An address for **reports of security holes** and for questions.
+3. An address for **reports of security holes** and for questions.
 
 ## Open before a release
 The list of December 2026 was made with the engines for RISC-V. `scripts/check.sh full` as a whole has not been run since they are gone.
@@ -100,7 +99,7 @@ two crates, and any patch to them must be published. `THIRD-PARTY.txt` carries t
 text; `inventory.py` fails if a crate comes without one (texts missing from crates are in
 `packaging/licences/`). The console's fonts are under the OFL-1.1.
 
-snowglob itself has no licence file yet. The owner has to choose one before anything is published.
+snowglob itself is under Apache-2.0; see `LICENSE` and `NOTICE` at the root of the repository.
 
 `packaging/advisories.sh` matches `Cargo.lock` against a local copy of the RustSec database, so the list
 of dependencies is not sent anywhere.

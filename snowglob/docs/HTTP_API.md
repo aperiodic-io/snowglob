@@ -41,7 +41,7 @@ Unknown paths under `/api` and `/v1` give a JSON 404. Times end in `_us` or `_ns
 
 | method and path | body | reply |
 |---|---|---|
-| `GET /healthz` (no auth) | | `{ok, status:"ok", active_sessions, healthy_backends:1, total_backends:1, version, features:[name], storage}`. `storage` is null, or says why nothing can be stored at the moment, see [below](#when-the-disk-fails-or-is-full). `features` lists `expiry` and `strict_fields`; others are planned, see the end |
+| `GET /healthz` (no auth) | | `{ok, status:"ok", active_sessions, healthy_backends:1, total_backends:1, version, features:[name], storage}`. `storage` is null, or says why nothing can be stored at the moment, see [below](#when-the-disk-fails-or-is-full). `features` lists `expiry`, `strict_fields` and `fresh`; others are planned, see the end |
 | `POST /v1/sessions` | `{session_id?, template?, env?, expires_after_s?, limits?, network?}` | `{ok, session_id, cwd, template, fs_disk, created}` |
 | `GET /v1/sessions` | | `{ok, sessions:[Session]}`, and `not_usable_here:[{session_id, why}]` if the data directory has sessions made on another kind of processor. Their names stay taken: everything about them answers 409 with the reason. And `damaged:[name]` if there are any, see [below](#when-the-disk-fails-or-is-full) |
 | `GET /v1/sessions/:id` | | `{ok, session:Session}` |
@@ -230,7 +230,7 @@ them, and once for the key that wrote them. Sessions made on the server's comman
 
 * In the last fifth of a share `fork`, `branch`, uploads and new sessions get 507 with the reason. Commands still run, so that a session can delete files.
 * Beyond it nothing more is stored: commands get 507 with `this could not be stored`. The machine goes on in memory, and is stored again as soon as it needs less. After a crash it is as it was last
-  acknowledged.
+  acknowledged. The first command of a session is no exception: if what it leaves is too much, the session is kept as it was made.
 * Sessions of others, and of other keys, go on. `GET /v1/disk` says who holds what. A server started with a higher limit gives it to existing sessions too.
 
 **Expiry.** A session is deleted, like by `DELETE`, once it has not been used for `expires_after_s` seconds (an integer from 1 to 31,536,000, otherwise 400; null or

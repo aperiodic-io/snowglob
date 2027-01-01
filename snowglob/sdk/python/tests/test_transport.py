@@ -218,6 +218,13 @@ class Retries(Both):
                              [{"session_id": "m"}, {"command": "x", "timeout_ms": 30000}, {"session_id": "n"}, {"name": "t", "image": "i"}])
         self.both([created(), reply(body=result()), created("n"), reply(body={"ok": True, "template": {"name": "t", "image": "i", "status": "building"}})], f)
 
+    def test_a_cut_output_says_so(self):
+        async def f(c, s):
+            m = await c.machine(id="m")
+            self.assertEqual([(await m.exec(x)).truncated for x in "xy"], [True, False])
+        cut = {"ok": True, "cwd": "/work", "result": {"exit_code": 0, "output": "a", "truncated": True}}
+        self.both([created(), reply(body=cut), reply(body=result("b"))], f)
+
     def test_errors_that_are_not_json(self):
         async def f(c, s):
             with self.assertRaises(snowglob.ServerError) as e:

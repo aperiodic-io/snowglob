@@ -548,3 +548,44 @@ fn reserving_a_mapped_hole_is_told() {
     fs.reserve(f, 4096, 4 * 4096).unwrap();
     assert_eq!((fs.epoch(), fs.moved_len()), (epoch + 1, at + 1), "only what was a hole");
 }
+
+/// A fork point is sealed whole when many files changed (issue #174): it is stored as what differs from its template, then frozen, and its
+/// copies are stored as what differs from it. After a restart the fork point is read back from what was stored and frozen again; the copies
+/// must still be read against it, so the second freeze has to give the same filesystem as the first, holes and all. The files the copy did
+/// not touch, zero pages of the template included, stay as the template has them; zero pages written since become holes, and a page
+/// written twice is kept once.
+#[test]
+fn a_fork_point_frozen_again_after_a_restart_still_reads_its_copies() {
+    let c = root();
+    let mut template = Fs::new();
+    let mut files = vec![];
+    for i in 0..200 {
+        let ino = template.create(ROOT, format!("file{i}").as_bytes(), 0o644, &c).unwrap();
+        template.write_at(ino, 0, &[vec![i as u8 + 1; 4096], vec![0; 4096], vec![9; 4096]].concat()).unwrap();
+        files.push(ino);
+    }
+    template.freeze();
+    let mut session = snowglob_flake::at_rest(|| template.clone());
+    session.write_at(files[0], 4096, b"changed").unwrap();
+    let fresh = session.create(ROOT, b"fresh", 0o644, &c).unwrap();
+    session.write_at(fresh, 0, &[vec![0; 4096], vec![5; 4096], vec![5; 4096]].concat()).unwrap();
+    // Stored before it is sealed, as `Hub::fork_point` does.
+    let (mut stored, mut s0) = (vec![], Store(vec![]));
+    session.encode_pages(Some(&template), &mut stored, &mut s0);
+    let mut fork_point = session;
+    fork_point.freeze();
+    let frame = |fs: &Fs, ino, k| fs.pages(ino).unwrap().get(k).map(Frame::index);
+    assert_eq!((frame(&fork_point, fresh, 0), frame(&fork_point, fresh, 1)), (None, frame(&fork_point, fresh, 2)));
+    assert_eq!(frame(&fork_point, files[7], 0), frame(&template, files[7], 0), "a file of the template is not touched");
+    let mut copy = snowglob_flake::at_rest(|| fork_point.clone());
+    copy.write_at(files[3], 0, b"the copy's").unwrap();
+    let (mut ck, mut s1) = (vec![], Store(vec![]));
+    copy.encode_pages(Some(&fork_point), &mut ck, &mut s1);
+    // The restart.
+    let mut again = snowglob_flake::at_rest(|| Fs::decode_pages(Some(&template), &stored, &mut s0)).expect("the fork point decodes");
+    again.freeze();
+    assert_eq!(dump(&again), dump(&fork_point));
+    let back = snowglob_flake::at_rest(|| Fs::decode_pages(Some(&again), &ck, &mut s1)).expect("the copy decodes against it");
+    assert_eq!(dump(&back), dump(&copy));
+    assert_eq!(back.usage(), copy.usage());
+}
