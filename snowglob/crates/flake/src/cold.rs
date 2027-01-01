@@ -336,7 +336,15 @@ pub fn take_over(v: &[(Frame, u64)], to: &Arc<dyn Source>) -> usize {
             if left != 0 {
                 n += left.count_ones() as usize;
                 from.left.fetch_add(left.count_ones() as usize, SeqCst);
-                parts.push(Part { all, left, from: from.clone(), first });
+                let part = Part { all, left, from: from.clone(), first };
+                // The control of a test (PK_TAKEINTWO=1): a page leaves its old place under one lock and comes to its new one under
+                // another, and whoever looks in between finds it in neither.
+                if crate::switch("PK_TAKEINTWO").is_ok() {
+                    drop(s);
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    s = open(c[0].0);
+                }
+                s.entry(c[0].0 / 64).or_default().push(part);
             }
         }
         first += c.len();
@@ -449,7 +457,8 @@ mod tests {
                     while !done.load(SeqCst) {
                         x = (x * 7919 + 13) % all.len();
                         is(&all[x], x, "while it moves");
-                        if x % 5 == t {
+                        // A few only: the others stay cold, and move in every round while they are looked at.
+                        if x % 50 == t {
                             assert!(unsafe { all[x].read() }.is_ok());
                             is(&all[x], x, "once read");
                         }
@@ -467,6 +476,23 @@ mod tests {
             assert!(moved > 0, "the control: nothing moved");
         });
         all.iter().enumerate().for_each(|(i, f)| is(f, i, "at the end"));
+    }
+    /// The control of the test above: with a page taken from its old place and given its new one under two locks (PK_TAKEINTWO=1),
+    /// a reader in between finds it in neither, takes the frame's empty memory for the page, and the test fails.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_page_in_no_place_while_it_moves_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_TAKEINTWO", "1");
+            }
+            let out = c.args(["--exact", "arena::cold::tests::pages_taken_over_are_the_same_pages"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("while it moves") || text.contains("once read"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     use crate::Frame;
     use std::sync::{
