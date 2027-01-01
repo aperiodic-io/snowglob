@@ -507,6 +507,12 @@ def api(path, token, data=None):
         return json.load(r)
 
 
+def refspecs(p, pr):
+    """What is fetched to judge pull request `pr`, as the API describes it in `p`: main and its head. Main whatever base the
+    pull request names: the base can be changed after the status is posted, and the status stays on the head."""
+    return "+refs/heads/main:refs/review/base", f"+refs/pull/{pr}/head:refs/review/head"
+
+
 def ci(repo, pr, status=None):
     token = os.environ["GITHUB_TOKEN"]
     p = api(f"repos/{repo}/pulls/{pr}", token)
@@ -522,7 +528,7 @@ def ci(repo, pr, status=None):
     def fetch(sha):  # an old head, by its full hash: GitHub serves commits that no branch holds any more, until they are collected
         git(cwd, "fetch", "-q", "--no-tags", "origin", sha, ok=True)
     # The pull request's commits are only read here (diff, patch-id), never run: this runs main's script on main's checkout.
-    git(cwd, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{p['base']['ref']}:refs/review/base", f"+refs/pull/{pr}/head:refs/review/head")
+    git(cwd, "fetch", "-q", "--no-tags", "origin", *refspecs(p, pr))
     def ask(login):
         try:
             return api(f"repos/{repo}/collaborators/{urllib.parse.quote(login, safe='')}/permission", token)
@@ -589,6 +595,8 @@ def self_test():
         if got != want:
             bad.append(name)
             print("\n".join("      " + s for s in say))
+
+    check("a pull request into another branch is judged against main", refspecs({"base": {"ref": "x"}}, "7")[0], "+refs/heads/main:refs/review/base")
 
     # The workflow, as it is here, and planted faults in it.
     wf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.github/workflows/review.yml")
