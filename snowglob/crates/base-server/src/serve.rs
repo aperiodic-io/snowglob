@@ -667,6 +667,8 @@ mod tests {
         match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(s) => Some(s.rsplit_once(") ").expect("a process name in stat").1.split(' ').next().unwrap().to_string()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // Reaped between the open and the read: the file is there, and reading it says the process is gone.
+            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => None,
             Err(e) => panic!("cannot read /proc/{pid}/stat: {e}"),
         }
     }
