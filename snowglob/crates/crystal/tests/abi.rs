@@ -763,6 +763,18 @@ fn out_of_memory_ends_the_one_linux_chooses() {
         assert_eq!((status, String::from_utf8_lossy(&vm.out).into_owned()), (0, want.to_string()));
     }
 }
+/// The choice at the memory limit is the same on one CPU and on four: the test above in a process of its own for each,
+/// because the number of CPUs is fixed before the first machine starts.
+#[test]
+fn out_of_memory_choice_on_one_and_four_cpus() {
+    for cpus in ["1", "4"] {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.env("CPUS", cpus);
+        let out = c.args(["--exact", "out_of_memory_ends_the_one_linux_chooses"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && text.contains("1 passed"), "CPUS={cpus}: {text}");
+    }
+}
 /// Calls answered yes must have their effect, as on Linux: limits of processes, CPU time, locked memory and queued signals,
 /// MADV_DONTFORK, our own setgroups and uid_map, a socket filter. Before, only a prototype script compared them.
 #[test]
