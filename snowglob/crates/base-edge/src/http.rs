@@ -348,7 +348,8 @@ pub struct Conn<S> {
     bare: bool,
     sent: bool,
     chunked: bool,
-    /// How its client reads the reply to this request.
+    /// How its client reads the replies, those to requests that follow at once together. A connection that wanted nothing for a while
+    /// has waited at the door and is a new one here.
     pace: Pace,
     /// Requests answered on this connection.
     pub served: u64,
@@ -520,7 +521,6 @@ impl<S: Read + Write> Conn<S> {
         }
         self.bare = req.method == "HEAD";
         (self.keep, self.old, self.sent, self.chunked) = (req.keep, req.old, false, false);
-        self.pace = Pace::default();
         Ok(Some(req))
     }
     fn head(&mut self, status: u16, ctype: &str, extra: &[(&str, String)]) {

@@ -464,7 +464,7 @@ to the console does not. Closed idle connections are normal: open a new one.
 is disconnected. Only time in which the server has something to send and the client doesn't take it counts, and it is made up for by
 reading faster again, so a stream or a download may last as long as it likes if the client keeps up. `n` bytes can keep the server
 waiting for about `60 + n / 16384` seconds at most. This holds for replies, streams, published ports (from when output begins to wait until none
-does) and each answer on the Unix socket. A client that takes nothing at all is disconnected sooner from the HTTP API, after 20 s; after
+does) and answers on the Unix socket. Answers on one connection that follow each other at once count together. A client that takes nothing at all is disconnected sooner from the HTTP API, after 20 s; after
 60 s from a published port. An answer that was cut lacks its end (the rest of `Content-Length`, the last chunk, the `exit` event), the
 command of a stream is stopped as if the client had left, and on the Unix socket the session ends with the connection. The limits are fixed.
 

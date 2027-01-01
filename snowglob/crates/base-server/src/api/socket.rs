@@ -66,9 +66,33 @@ pub fn serve_socket(api: Arc<Api>, l: std::os::unix::net::UnixListener, max: usi
         });
     }
 }
+/// The client's end, and how it reads: the lock is for whole lines.
+struct Line {
+    s: UnixStream,
+    reads: Mutex<Reads>,
+}
+#[derive(Default)]
+struct Reads {
+    pace: Pace,
+    /// When the last answer was written.
+    last: Option<Instant>,
+}
+/// After so long without an answer that waits to be written, what its reader was behind is forgotten.
+const QUIET: Duration = Duration::from_secs(1);
+impl Line {
+    fn say(&self, j: &J) -> std::io::Result<()> {
+        let mut g = lock(&self.reads);
+        if g.last.is_some_and(|t| t.elapsed() > QUIET) {
+            g.pace = Pace::default();
+        }
+        let r = write(&self.s, format!("{j}\n").as_bytes(), &mut g.pace);
+        g.last = Some(Instant::now());
+        r
+    }
+}
 /// Write all of it. A client that reads too slowly loses its connection, and with it the session.
-fn write(s: &UnixStream, b: &[u8]) -> std::io::Result<()> {
-    let (mut pace, mut at) = (Pace::default(), 0);
+fn write(s: &UnixStream, b: &[u8], pace: &mut Pace) -> std::io::Result<()> {
+    let mut at = 0;
     while at < b.len() {
         let (t, rest) = (Instant::now(), &b[at..]);
         // SAFETY: the bytes are there.
@@ -97,20 +121,28 @@ fn write(s: &UnixStream, b: &[u8]) -> std::io::Result<()> {
 /// Does what a client asked for and answers; with `false` it only says that there is no thread for it.
 type Job = Box<dyn FnOnce(bool) + Send>;
 fn socket_session(api: &Arc<Api>, s: UnixStream, jobs: mpsc::Sender<Job>, all: &Arc<AtomicUsize>) -> std::io::Result<()> {
-    use std::io::{BufRead, BufReader};
-    // One descriptor: this thread may not make another. The lock is for whole lines.
-    let out = Arc::new((s, Mutex::new(())));
-    let say = |out: &(UnixStream, Mutex<()>), j: &J| {
-        let _one = lock(&out.1);
-        write(&out.0, format!("{j}\n").as_bytes())
-    };
+    // One descriptor: this thread may not make another.
+    let out = Arc::new(Line { s, reads: Mutex::default() });
     let cell = match api.create(Create::plain(), None) {
         Ok((c, _)) => c,
-        Err(e) => return say(&out, &obj! {"ready" => false, "error" => e.1}),
+        Err(e) => return out.say(&obj! {"ready" => false, "error" => e.1}),
     };
-    say(&out, &obj! {"ready" => true, "session_id" => cell.name.as_str(), "fs_disk" => J::Null})?;
+    let r = socket_requests(api, &cell, &out, jobs, all);
+    // However it ended: nobody else can reach it.
+    let _ = api.delete_session(&cell.name);
+    r
+}
+fn socket_requests(
+    api: &Arc<Api>,
+    cell: &Arc<Cell>,
+    out: &Arc<Line>,
+    jobs: mpsc::Sender<Job>,
+    all: &Arc<AtomicUsize>,
+) -> std::io::Result<()> {
+    use std::io::{BufRead, BufReader};
+    out.say(&obj! {"ready" => true, "session_id" => cell.name.as_str(), "fs_disk" => J::Null})?;
     let mine = Arc::new(AtomicUsize::new(0));
-    let mut r = BufReader::new(&out.0);
+    let mut r = BufReader::new(&out.s);
     loop {
         let mut line = Vec::new();
         if (&mut r).take(crate::http::MAX_BODY as u64).read_until(b'\n', &mut line)? == 0 {
@@ -118,16 +150,16 @@ fn socket_session(api: &Arc<Api>, s: UnixStream, jobs: mpsc::Sender<Job>, all: &
         }
         if line.len() == crate::http::MAX_BODY && !line.ends_with(b"\n") {
             // What follows would be taken for the next request.
-            say(&out, &obj! {"ok" => false, "error" => format!("a request is too long: at most {} bytes", crate::http::MAX_BODY)})?;
+            out.say(&obj! {"ok" => false, "error" => format!("a request is too long: at most {} bytes", crate::http::MAX_BODY)})?;
             break;
         }
         let Some(q) = door::socket::line(&line) else {
-            say(&out, &obj! {"ok" => false, "error" => "invalid JSON"})?;
+            out.say(&obj! {"ok" => false, "error" => "invalid JSON"})?;
             continue;
         };
         let ((own, before), (one, others)) = (Held::new(&mine), Held::new(all));
         if !(before < OPS[2] || before < OPS[0] && others < OPS[1] || q.interrupt() && before < OPS[0] + STOPS) {
-            say(&out, &obj! {"ok" => false, "error" => "too many requests at once", "id" => q.id().clone()})?;
+            out.say(&obj! {"ok" => false, "error" => "too many requests at once", "id" => q.id().clone()})?;
             continue;
         }
         // One thread per request, so that an interrupt can overtake the command it stops.
@@ -147,13 +179,12 @@ fn socket_session(api: &Arc<Api>, s: UnixStream, jobs: mpsc::Sender<Job>, all: &
                 Err(e) => obj! {"ok" => false, "error" => e.1},
             };
             j.push("id", id);
-            let _ = say(&out, &j);
+            let _ = out.say(&j);
         });
         if jobs.send(job).is_err() {
             break;
         }
     }
-    let _ = api.delete_session(&cell.name);
     Ok(())
 }
 fn socket_op(api: &Api, cell: &Arc<Cell>, op: SocketOp, t0: Instant) -> Result<J, Fail> {

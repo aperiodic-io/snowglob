@@ -63,6 +63,15 @@ fn much(s: &Server, name: &str, n: usize) -> String {
     assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
     vec!["cat /work/big"; n].join(";")
 }
+/// So many MiB for a reader at this rate: more than it takes while it is slow and the host's buffers hold, and not much more, since
+/// the rest has to be read as well.
+fn mib(rate: usize) -> usize {
+    if rate >= STEADY {
+        14
+    } else {
+        7
+    }
+}
 fn ends_with(b: &[u8], what: &str) -> bool {
     String::from_utf8_lossy(&b[b.len().saturating_sub(1000)..]).contains(what)
 }
@@ -84,11 +93,11 @@ fn who_reads_too_slowly_is_given_up_and_who_keeps_up_is_not() {
         (b.len(), b.len() > 7 << 20 && b.ends_with(b"}"))
     };
     let stream = |rate, name: &str| {
-        let cmd = much(&s, name, 24);
+        let cmd = much(&s, name, mib(rate));
         let t = post(&s, &format!("/v1/sessions/{name}/exec/stream"), &format!("{{\"command\":\"{cmd}\"}}"));
         narrow(&t);
         let b = read_at(t, rate);
-        (b.len(), b.len() > 24 << 20 && ends_with(&b, "\"type\":\"exit\"") && b.ends_with(b"0\r\n\r\n"))
+        (b.len(), b.len() > mib(rate) << 20 && ends_with(&b, "\"type\":\"exit\"") && b.ends_with(b"0\r\n\r\n"))
     };
     let port = |rate, name: &str| {
         exec(&mut s.client(), name, "serve 80").unwrap();
@@ -96,7 +105,7 @@ fn who_reads_too_slowly_is_given_up_and_who_keeps_up_is_not() {
         let mut t = TcpStream::connect(("127.0.0.1", at)).unwrap();
         t.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         narrow(&t);
-        let mut m = vec![b'x'; 16 << 20];
+        let mut m = vec![b'x'; mib(rate) << 20];
         m[..8].copy_from_slice(b"unsynced");
         *m.last_mut().unwrap() = b'\n';
         t.write_all(&m).unwrap();
@@ -160,4 +169,63 @@ fn who_reads_too_slowly_is_given_up_and_who_keeps_up_is_not() {
         assert!(wrong.is_empty(), "{wrong:#?}");
     });
     let _ = std::fs::remove_file(&sock);
+}
+
+/// Small answers on one connection that follow each other at once count together, as one large one does.
+#[test]
+fn many_small_replies_have_one_limit_together() {
+    const N: usize = 40_000;
+    let s = Server::new("readers-many", "delta");
+    exec(&mut s.client(), "one", "echo made").unwrap();
+    let t = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    t.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    narrow(&t);
+    let q = format!("GET /v1/sessions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n", s.key).repeat(N);
+    let mut w = t.try_clone().unwrap();
+    // It ends with the connection, or when everything is asked.
+    let ask = std::thread::spawn(move || _ = w.write_all(q.as_bytes()));
+    let b = read_at(t, TOO_SLOW);
+    ask.join().unwrap();
+    let n = String::from_utf8_lossy(&b).matches("HTTP/1.1 200").count();
+    eprintln!("{n} replies, {} bytes", b.len());
+    assert!(n > 100 && n < N, "{n} of {N} replies");
+}
+
+/// The same on the Unix socket, whose reading thread writes some answers itself: whoever is given up there takes the session along.
+#[test]
+fn a_client_of_the_socket_that_is_given_up_leaves_no_session() {
+    let sock = std::env::temp_dir().join(format!("snowglob-readers-gone-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&sock);
+    let s = Server::new_with("readers-gone", "delta", |c| _ = c.env("FAKE_SOCKET", &sock));
+    let there = |name: &str| s.client().call("GET", &format!("/v1/sessions/{name}"), b"").unwrap().0 == 200;
+    let all: Vec<_> = [None, Some(Duration::from_secs(2))]
+        .map(|every| {
+            let mut t = UnixStream::connect(&sock).unwrap();
+            let mut line = vec![];
+            while !line.ends_with(b"\n") {
+                let mut b = [0];
+                t.read_exact(&mut b).unwrap();
+                line.push(b[0]);
+            }
+            let name = J::parse(&line).unwrap().get("session_id").str().unwrap().to_string();
+            assert!(there(&name), "the control: a session that is there is seen");
+            let mut w = t.try_clone().unwrap();
+            std::thread::spawn(move || _ = w.write_all(&b"x\n".repeat(400_000)));
+            // One reads nothing, the other an answer every 2 s.
+            if let Some(d) = every {
+                let mut r = t.try_clone().unwrap();
+                std::thread::spawn(move || {
+                    while r.read(&mut [0; 36]).is_ok_and(|n| n > 0) {
+                        std::thread::sleep(d);
+                    }
+                });
+            }
+            (every, name, t)
+        })
+        .into();
+    std::thread::sleep(Duration::from_secs(80));
+    let left: Vec<_> = all.iter().filter(|(_, name, _)| there(name)).map(|(every, ..)| every).collect();
+    all.iter().for_each(|(_, _, t)| _ = t.shutdown(std::net::Shutdown::Both));
+    let _ = std::fs::remove_file(&sock);
+    assert!(left.is_empty(), "sessions left of those who read every {left:?}");
 }
