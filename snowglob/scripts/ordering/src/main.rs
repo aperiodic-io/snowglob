@@ -1,10 +1,15 @@
-//! Does `crates/flake/src/slab.rs` rely on x86's strong memory ordering? qemu on an x86-64 host cannot
-//! show that, because the host never reorders what an arm64 processor may. This runs the same protocol
-//! (`incref`, `unique` before writing in place, `decref`, reuse through the shared free list) through
-//! every interleaving and reordering the C11 model allows, and checks that weaker orderings are caught.
-//! Keep `Orders::SLAB` equal to the orderings in slab.rs; scripts/check.sh compares them.
+//! Do `crates/flake/src/slab.rs`, the cold pages of `crates/flake/src/cold.rs` and the table of measured CPUs in
+//! `crates/flurry/src/watchdog.rs` rely on x86's strong memory ordering? qemu on an x86-64 host cannot show that, because the host
+//! never reorders what an arm64 processor may. This runs each protocol through every interleaving and reordering the C11 model
+//! allows, and checks that weaker orderings are caught:
+//! * slab.rs: `incref`, `unique` before writing in place, `decref`, reuse through the shared free list;
+//! * cold.rs: a page read in by one thread (`warm`, then `forget`) and looked at by another through `is`, the fast way that skips
+//!   the bit once no page is cold;
+//! * watchdog.rs: an offset stored before the bit of its CPU (`measure`), and read after it (`known`, `table`).
+//!
+//! Keep the orderings here equal to those in the sources; scripts/ordering.sh compares them.
 use loom::cell::UnsafeCell;
-use loom::sync::atomic::{AtomicU32, Ordering, Ordering::*};
+use loom::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering, Ordering::*};
 use loom::sync::{Arc, Mutex};
 use loom::thread;
 
@@ -102,28 +107,123 @@ fn clone_and_reuse(o: Orders) {
     b.join().unwrap();
 }
 
+/// cold.rs: how many pages are cold, and one bit for the page.
+#[derive(Clone, Copy)]
+struct Cold {
+    /// `COLD` in `is`.
+    look: Ordering,
+    /// `COLD` in `forget`.
+    count_off: Ordering,
+}
+impl Cold {
+    const COLD_RS: Cold = Cold { look: Acquire, count_off: Release };
+}
+/// One thread reads the last cold page in; another, which holds the same frame, looks at it and reads it if it is not cold.
+fn last_cold_page(o: Cold) {
+    struct Page {
+        cold: AtomicUsize,
+        bit: AtomicU64,
+        bytes: UnsafeCell<u64>,
+    }
+    // SAFETY: that is what the model checks; loom reports any unsynchronised access to `bytes`.
+    unsafe impl Sync for Page {}
+    unsafe impl Send for Page {}
+    let p = Arc::new(Page { cold: AtomicUsize::new(1), bit: AtomicU64::new(1), bytes: UnsafeCell::new(0) });
+    let t = {
+        let p = p.clone();
+        thread::spawn(move || {
+            // `warm`: the contents, then `forget`.
+            // SAFETY: checked by loom.
+            p.bytes.with_mut(|b| unsafe { *b = 7 });
+            p.bit.fetch_and(!1, Release);
+            p.cold.fetch_sub(1, o.count_off);
+        })
+    };
+    // `is`; if cold, `warm` would take the locks, which the model leaves out.
+    if !(p.cold.load(o.look) != 0 && p.bit.load(Acquire) & 1 != 0) {
+        // SAFETY: checked by loom.
+        assert_eq!(p.bytes.with(|b| unsafe { *b }), 7, "a page that is no longer cold is read before its contents");
+    }
+    t.join().unwrap();
+}
+
+/// watchdog.rs: the bit of a measured CPU and its offset.
+#[derive(Clone, Copy)]
+struct Table {
+    /// `KNOWN` in `measure`.
+    set: Ordering,
+    /// `KNOWN` in `known` and `table`.
+    look: Ordering,
+}
+impl Table {
+    const WATCHDOG_RS: Table = Table { set: Release, look: Acquire };
+}
+/// One thread measures a CPU; another reads its offset once it finds the bit.
+fn offset_after_bit(o: Table) {
+    let known = Arc::new(AtomicU64::new(0));
+    let off = Arc::new(AtomicI64::new(0));
+    let t = {
+        let (known, off) = (known.clone(), off.clone());
+        thread::spawn(move || {
+            off.store(-5, Relaxed);
+            known.fetch_or(1, o.set);
+        })
+    };
+    if known.load(o.look) & 1 != 0 {
+        assert_eq!(off.load(Relaxed), -5, "a CPU is measured but its offset is not there");
+    }
+    t.join().unwrap();
+}
+
 fn main() {
-    let variants = [
-        ("slab.rs", Orders::SLAB),
-        ("relaxed uniqueness check", Orders { unique: Relaxed, ..Orders::SLAB }),
-        ("relaxed release", Orders { decref: Relaxed, ..Orders::SLAB }),
+    /// Each model with the orderings of the source, and with each weaker one that it must catch, and the word it is caught by.
+    type Run = Box<dyn Fn()>;
+    let variants: Vec<(&str, Run, &str)> = vec![
+        ("slab.rs", Box::new(|| run_slab(Orders::SLAB)), ""),
+        ("slab: relaxed uniqueness check", Box::new(|| run_slab(Orders { unique: Relaxed, ..Orders::SLAB })), "Causality violation"),
+        ("slab: relaxed release", Box::new(|| run_slab(Orders { decref: Relaxed, ..Orders::SLAB })), "Causality violation"),
+        ("cold.rs", Box::new(|| loom::model(|| last_cold_page(Cold::COLD_RS))), ""),
+        (
+            "cold: relaxed look at the count",
+            Box::new(|| loom::model(|| last_cold_page(Cold { look: Relaxed, ..Cold::COLD_RS }))),
+            "Causality violation",
+        ),
+        (
+            "cold: relaxed count off",
+            Box::new(|| loom::model(|| last_cold_page(Cold { count_off: Relaxed, ..Cold::COLD_RS }))),
+            "Causality violation",
+        ),
+        ("watchdog.rs", Box::new(|| loom::model(|| offset_after_bit(Table::WATCHDOG_RS))), ""),
+        (
+            "table: relaxed bit",
+            Box::new(|| loom::model(|| offset_after_bit(Table { set: Relaxed, ..Table::WATCHDOG_RS }))),
+            "its offset is not there",
+        ),
+        (
+            "table: relaxed look",
+            Box::new(|| loom::model(|| offset_after_bit(Table { look: Relaxed, ..Table::WATCHDOG_RS }))),
+            "its offset is not there",
+        ),
     ];
     // A failing model may abort, so each variant gets its own process.
     if let Some(i) = std::env::args().nth(1) {
-        let o = variants[i.parse::<usize>().unwrap()].1;
-        loom::model(move || two_owners(o));
-        loom::model(move || clone_and_reuse(o));
-        return;
+        return (variants[i.parse::<usize>().unwrap()].1)();
     }
-    for (i, (name, _)) in variants.iter().enumerate() {
+    for (i, (name, _, caught_by)) in variants.iter().enumerate() {
         let me = std::env::current_exe().unwrap();
         let r = std::process::Command::new(me).arg(i.to_string()).output().unwrap();
         let log = String::from_utf8_lossy(&r.stderr);
-        match i {
-            0 => assert!(r.status.success(), "slab.rs needs stronger memory ordering:\n{log}"),
+        if caught_by.is_empty() {
+            assert!(r.status.success(), "{name} needs stronger memory ordering:\n{log}");
+        } else {
             // The model must be able to fail, and for this reason.
-            _ => assert!(log.contains("Causality violation"), "the model misses a {name}: {log}"),
+            assert!(!r.status.success() && log.contains(caught_by), "the model misses a {name}: {log}");
         }
-        println!("ordering: {name}: {}", if i == 0 { "sound under the C11 memory model" } else { "caught" });
+        println!("ordering: {name}: {}", if caught_by.is_empty() { "sound under the C11 memory model" } else { "caught" });
     }
+}
+/// Both models of slab.rs.
+fn run_slab(o: Orders) {
+    loom::model(move || two_owners(o));
+    loom::model(move || clone_and_reuse(o));
 }

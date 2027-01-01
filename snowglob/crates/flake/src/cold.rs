@@ -136,7 +136,9 @@ pub fn seems(i: u32) -> bool {
 }
 #[inline]
 pub(super) fn is(i: u32) -> bool {
-    COLD.load(Relaxed) != 0 && bits()[i as usize / 64].load(Acquire) >> (i % 64) & 1 != 0
+    // Acquire, as the bit: with no cold frame left the bit is not looked at, and the page's contents must still be seen. Pairs with
+    // the Release in `forget`.
+    COLD.load(Acquire) != 0 && bits()[i as usize / 64].load(Acquire) >> (i % 64) & 1 != 0
 }
 fn find(s: &HashMap<u32, Vec<Part>>, i: u32) -> Option<Place> {
     s.get(&(i / 64))?.iter().find(|p| p.left >> (i % 64) & 1 != 0).map(|p| p.place(i % 64))
@@ -223,7 +225,8 @@ pub(super) fn forget(i: u32) {
     super::super::net_add(1);
     drop_one(&mut open(i), i);
     bits()[i as usize / 64].fetch_and(!(1 << (i % 64)), Release);
-    COLD.fetch_sub(1, Relaxed);
+    // Release: whoever reads 0 in `is` reads the page without the bit, and must see what `warm` wrote to it.
+    COLD.fetch_sub(1, Release);
     frames().away.fetch_sub(1, Relaxed);
 }
 /// Its contents are in memory now.

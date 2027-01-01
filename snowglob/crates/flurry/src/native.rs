@@ -420,18 +420,22 @@ impl Go {
         for (o, v) in [(256, t0), (264, self.zero), (272, per), (280, mode())] {
             page.set(o, v);
         }
-        // Which CPUs were measured, and their offsets: written again only when they changed.
+        // Which CPUs were measured, and their offsets: written again only when they changed. Other lanes of the machine may run and
+        // read them meanwhile (vdso/amd64.c reads a CPU's bit, then its offset): the offsets go first, and a bit only after them.
         let (n, known, off) = table();
         if page.word(288) != n {
-            for (i, k) in known.iter().enumerate() {
-                page.set(512 + 8 * i, *k);
-            }
             for (c, o) in off.iter().enumerate() {
                 page.set(1024 + 8 * c, o.load(Relaxed) as u64);
             }
             // PK_SKEW: how far each CPU's counter is behind, as the guest sees it; 0 in the product.
             for c in 0..56 {
                 page.set(576 + 8 * c, lags(c));
+            }
+            // The offsets before the bits also on a CPU that reorders stores (these are plain stores to a page of the guest, which
+            // reads them in the other order); a bit seen without its offset would move the clock by that offset.
+            std::sync::atomic::fence(Release);
+            for (i, k) in known.iter().enumerate() {
+                page.set(512 + 8 * i, *k);
             }
             page.set(288, n);
         }
