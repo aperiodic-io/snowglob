@@ -7,7 +7,7 @@ usage: surface.py [--plant]
 * crates/crystal forbids unsafe code, has no build script, depends on two crates and no others (DEPENDS), and is built from those in BUILT;
 * no macro that another crate exports to it has `unsafe` in it: the compiler takes that for the other crate's and lets it pass. In all crates
   that it depends on, however far away, and no such crate runs code in the compiler that could write one (EXPAND: those we looked at);
-* nor is any in snowglob-crystal when the compiler has replaced all macros by what they write (`expanded`, with the features `native` and `hostile`; code
+* nor is any in snowglob-crystal when the compiler has replaced all macros by what they write (`expanded`, with the feature `hostile`; code
   under another `cfg` is seen by the rule above only);
 * of the standard library it uses what STD and ITEMS list, by the paths that the compiler has resolved (`resolved`, with the same features): no file,
   process, thread or socket of the host, whatever name it was imported under, called or only pointed at;
@@ -480,7 +480,7 @@ def listed(root):
     return got, bad
 
 
-def check(root, target, features=("native", "hostile")):
+def check(root, target, features=("hostile",)):
     """One finding after the other, the quick rules first."""
     try:
         refused = quiet(root, target)
@@ -575,7 +575,7 @@ def plant():
         for n in re.findall(r'"([\w/-]+)"', re.search(r"members\s*=\s*\[(.*?)\]", open(f"{ROOT}/Cargo.toml").read(), re.S)[1]):
             if not os.path.exists(f"{copy}/{n}"):
                 shutil.copytree(f"{ROOT}/{n}", f"{copy}/{n}", ignore=keep)
-        run = lambda: check(copy, f"{t}/target", ("native",))
+        run = lambda: check(copy, f"{t}/target", ("hostile",))
         if left := list(run()):
             print("error: the copy without a fault:", *left[:5], sep="\n  ")
             return 1

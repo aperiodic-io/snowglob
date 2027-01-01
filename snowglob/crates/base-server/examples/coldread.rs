@@ -1,6 +1,5 @@
 //! What it costs to read the pages of an image from the disk, from the host's cache: `coldread DIR [MIB] [ROUNDS]`. One line per round: ns per page
 //! while they are written, while each is read in order, and in a random order. Compare the binaries of two commits, in turn.
-#[cfg(feature = "native")]
 fn main() {
     use snowglob_flake::PAGE_SIZE;
     use snowglob_mold::Spill;
@@ -30,5 +29,3 @@ fn main() {
         println!("write {} read {} random {}", wrote.as_nanos() / n as u128, look(1), look(7919));
     }
 }
-#[cfg(not(feature = "native"))]
-fn main() {}

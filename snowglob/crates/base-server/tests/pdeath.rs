@@ -4,7 +4,6 @@
 //! exit-signal bug. The guest (tests/pdeath/guest.c) plays it out; the kernel is right iff the root helper
 //! lives to print "alive". Native engine, one real guest, run in a child process so the engine's global
 //! state is its own.
-#![cfg(feature = "native")]
 use snowglob_crystal::smp::Smp;
 use snowglob_crystal::*;
 use snowglob_flurry::host as native;

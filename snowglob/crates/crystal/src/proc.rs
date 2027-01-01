@@ -411,7 +411,6 @@ impl K<'_> {
                 return Err(Errno::EAGAIN);
             }
         }
-        #[cfg(feature = "native")]
         if flags & CLONE_SETTLS != 0 && tls >= crate::arch::BASE_END {
             return Err(Errno::EPERM);
         }
@@ -1127,7 +1126,6 @@ impl K<'_> {
             }
         }
         if pid == self.pid() {
-            #[cfg(feature = "native")]
             self.limits_changed()?;
         }
         if old != 0 {

@@ -137,7 +137,7 @@ its slot, or store unseen machines before they are sent to the disk.
 never `SUPER` or `END`; at the cut a rewrite of the log was under way in 904, a write of `SUPER` in 284. Not known why it is more: `tree.rs` and
 `power.rs` changed since d69efc8 (among them 9f0268ff and 830af164), and the old run's number of rounds isn't written down. The test doesn't build on
 older main, so there is no comparison on main. `tree` isn't the default store. Reproduce, from `snowglob/`, about 6 minutes a seed:
-`POWER_ROUNDS=20 POWER_WRONG=1000000 POWER_SEED=1 cargo test --release -p snowglob-storage --features tape,native --test power -- --include-ignored one_thing_is_damaged_as_well`.
+`POWER_ROUNDS=20 POWER_WRONG=1000000 POWER_SEED=1 cargo test --release -p snowglob-storage --features tape --test power -- --include-ignored one_thing_is_damaged_as_well`.
 Next: the same on d69efc8, and between it and c4f9cabc by halves.
 
 ## The power-cut search counts what D2.1 excuses as wrong (27 December 2026, 5a369f5)

@@ -262,7 +262,6 @@ impl<T> Default for Table<T> {
 }
 impl<T: Clone + 'static> Table<T> {
     /// Objects that no copy of this table has too.
-    #[cfg(feature = "native")]
     pub(crate) fn own(&self) -> impl Iterator<Item = &T> {
         let alone = Arc::strong_count(&self.0) == 1;
         self.0.v.iter().flatten().filter(move |t| alone && Arc::strong_count(t) == 1).map(|t| &**t)

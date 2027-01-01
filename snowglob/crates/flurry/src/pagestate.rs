@@ -285,13 +285,7 @@ fn mine(m: &mut PageMap, idx: u64) -> Result<*mut u8, Unread> {
 /// Is the page there, and does nobody else have it? The engine that translates code never asks.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r ==> m.has_alone(idx)))]
 fn owned(m: &PageMap, idx: u64) -> bool {
-    #[cfg(feature = "native")]
-    return m.is_owned(idx);
-    #[cfg(not(feature = "native"))]
-    {
-        _ = (m, idx);
-        false
-    }
+    m.is_owned(idx)
 }
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == inside(m.pages(), s, e).len()))]
