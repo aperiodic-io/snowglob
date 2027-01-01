@@ -475,7 +475,10 @@ fn read_inner(dir: &Path, mut f: impl FnMut(u64, &[u8])) -> io::Result<Found> {
     // The control of a test (PK_WALID=missing, or damaged, which takes it for none): a log without its number is read as one that
     // never had one, as before.
     let lax = snowglob_flake::switch("PK_WALID").is_ok();
-    if id.is_none() && !lax && short(&dir.join(END_NAME)).is_ok_and(|b| !b.is_empty()) {
+    if id.is_none()
+        && !lax
+        && (short(&dir.join(END_NAME)).is_ok_and(|b| !b.is_empty()) || segs.values().any(|p| short(p).is_ok_and(|b| !b.is_empty())))
+    {
         return Err(missing());
     }
     let first = segs.keys().next().copied();
@@ -1525,6 +1528,54 @@ mod tests {
         let end = w.durable();
         w.stop();
         end
+    }
+    #[test]
+    fn a_log_with_bytes_and_no_number_is_refused() {
+        let d = tmp("number");
+        log(&d, &[&[1; 100]]);
+        let p = segments(&d).unwrap().into_values().next().unwrap();
+        let b = fs::read(&p).unwrap();
+        fs::write(&p, &b[..HEADER - 1]).unwrap();
+        fs::remove_file(d.join(ID_NAME)).unwrap();
+        fs::write(d.join(END_NAME), []).unwrap();
+        let snapshot =
+            |d: &Path| fs::read_dir(d).unwrap().flatten().map(|e| (e.file_name(), fs::read(e.path()).unwrap())).collect::<BTreeMap<_, _>>();
+        let before = snapshot(&d);
+        let start = |d: &Path| {
+            let end = scan(d, |_, _| ())?;
+            Wal::open(d, end, 1 << 20)
+        };
+        let e = match start(&d) {
+            Ok(w) => {
+                let id = read_id(&d).unwrap();
+                w.stop();
+                panic!("opened a log with bytes but no number, and gave it {id:?}");
+            }
+            Err(e) => e,
+        };
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        assert!(e.to_string().contains("wal-id") && e.to_string().contains("is missing"), "{e}");
+        assert_eq!(snapshot(&d), before, "a refused log was changed");
+        let new = tmp("number-new");
+        let w = start(&new).unwrap();
+        w.stop();
+        fs::remove_dir_all(new).unwrap();
+        fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn control_a_log_with_bytes_and_no_number_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_WALID", "missing");
+            }
+            let out = c.args(["--exact", "wal::tests::a_log_with_bytes_and_no_number_is_refused"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("opened a log with bytes but no number"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     fn change(d: &Path, pos: u64, f: impl FnOnce(&mut [u8])) {
         let (s, p) = segments(d).unwrap().range(..=pos).next_back().map(|s| (*s.0, s.1.clone())).unwrap();
