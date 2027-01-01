@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report security vulnerabilities privately, through [GitHub's private vulnerability reporting](https://github.com/aperiodic-io/snowglob/security/advisories/new) of this repository, not in a public issue.
+Please report security vulnerabilities privately, through [GitHub's private vulnerability reporting](https://github.com/leader0-hq/snowglob/security/advisories/new) of this repository, not in a public issue.
 
 We answer within **5 working days**.
 
