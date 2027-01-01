@@ -62,10 +62,11 @@ pub(crate) fn text_bytes(text: &[u8]) -> usize {
         0
     }
 }
-/// An epoll set has its first items for nothing too, and more are counted this many at a time.
+/// The items of an epoll set are counted this many at a time, from the first on: a set's few items for nothing, times the sets
+/// that the files of a machine allow, were more than a small machine has.
 pub(crate) const ITEM_STEP: usize = 64;
 pub(crate) fn epoll_bytes(items: usize) -> usize {
-    (items / ITEM_STEP).saturating_sub(1).saturating_mul(ITEM_STEP.saturating_mul(std::mem::size_of::<crate::state::EpItem>()))
+    items.div_ceil(ITEM_STEP).saturating_mul(ITEM_STEP.saturating_mul(std::mem::size_of::<crate::state::EpItem>()))
 }
 /// What the undo entries of a process take from the machine, beyond a few.
 pub(crate) fn undo_bytes(entries: usize) -> usize {
