@@ -375,7 +375,11 @@ fn wrong_sign_ins_hold_up_nobody() {
         }
     });
     slow.sort();
-    println!("{n} requests, {refused} refused, p50 {:?}, most {:?}", slow.get(slow.len() / 2), slow.last());
+    // For tests/sign_ins.py: a line it can read, and the same in words.
+    let ms = |d: Option<&Duration>| d.map_or(0.0, |d| d.as_secs_f64() * 1e3);
+    let (p50, p99, most) = (ms(slow.get(slow.len() / 2)), ms(slow.get(slow.len() * 99 / 100)), ms(slow.last()));
+    println!("SIGN_INS requests={n} refused={refused} p50_ms={p50:.1} p99_ms={p99:.1} most_ms={most:.1}");
+    println!("{n} requests, {refused} refused, p50 {p50:.1} ms, p99 {p99:.1} ms, most {most:.1} ms");
     assert!(n > 20 && refused == 0, "{refused} of {n} requests with a key were refused");
 }
 

@@ -456,6 +456,11 @@ There is room for 128 clients (fewer with few descriptors). Of one client 64 req
 beyond that the answer is `too many requests at once`. A request longer than 8 MiB ends the connection.
 
 ## Connections
+Up to 4096 new connections wait for the server to take them (fewer if `net.core.somaxconn` is lower). Requests without a valid key
+(none in the head, no `Authorization: Bearer` and no session cookie, or one that isn't valid), signing in to the console included,
+get at most half of the threads, and 503 beyond that, also behind another request on the same connection: the other half is for
+those with a key.
+
 A connection takes a thread only while a request runs. It must send a whole request, or its head if the body is over
 16 KiB, within 10 s, and may stay idle for 120 s. When there is no room for more, those without a valid key end first,
 from the address that has the most. When half of the threads are busy, requests without a valid key get 503; signing in
