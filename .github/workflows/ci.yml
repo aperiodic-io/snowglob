@@ -19,7 +19,7 @@ name: ci
 # on drafts): its other jobs are skipped. Marking it ready runs everything once, newer than the draft's skipped checks, and each
 # push to a ready pull request runs everything again.
 # A pull request that touches what users call (sdk/, mcp/, the console, testkit/) also runs clients, their own tests and
-# linters without a real server (the runs against one stay at night); it gates nothing, for it is not a required check.
+# linters without a real server (the runs against one stay at night); it gates through gate, the last job.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, closed]
@@ -447,13 +447,23 @@ jobs:
   # hold a pull request. dogfood is not here: it reports and doesn't gate.
   gate:
     needs: [scope, lint, clients, test, controls, hostile, newcomer]
-    if: ${{ always() && github.event.action != 'closed' }}
+    # Skipped counts as passed, so gate runs and fails wherever the jobs were left out for the pull request's state and not for
+    # its change: a draft, a closed one, one into another branch (its base can be changed later, and the result stays).
+    if: ${{ always() && !(github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.base.ref == 'main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every job passed or was left out
         working-directory: .
-        env: { NEEDS: "${{ toJSON(needs) }}" }
+        env:
+          NEEDS: "${{ toJSON(needs) }}"
+          EVENT: "${{ github.event_name }}"
+          ACTION: "${{ github.event.action }}"
+          DRAFT: "${{ github.event.pull_request.draft }}"
+          BASE_REF: "${{ github.event.pull_request.base.ref }}"
         run: |
+          if [ "$EVENT" = pull_request ] && { [ "$ACTION" = closed ] || [ "$DRAFT" = true ] || [ "$BASE_REF" != main ]; }; then
+            echo "gate: closed, a draft, or not into main: nothing was tested"; exit 1
+          fi
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null
