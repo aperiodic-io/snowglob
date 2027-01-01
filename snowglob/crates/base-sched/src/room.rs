@@ -124,6 +124,25 @@ pub fn judge_running(u: &Use, l: &Limits) -> Result<(), Full> {
     let small = u.own <= u.reserve.1.saturating_sub(u.reserve.0 / 4);
     judge(u, l).or_else(|f| if f == Full::Host && small { Ok(()) } else { Err(f) })
 }
+/// Whether one with `kib` on the disk may come back, `u` counted for its key as things are: there is room for it and some for the others
+/// (`Level::fits`), and once back and grown by what `fits` leaves the others, `judge_running` still lets it have more. Without the second
+/// one that came back stood still again at once: at the rule for keys (4 times what is left while another key has anything), with
+/// nobody of its key left in memory to make room. `gone`: so many KiB go to the disk first, of its own key (true) or of others.
+pub fn comes_back(u: &Use, l: &Limits, kib: u64, alone: bool, gone: Option<(bool, u64)>) -> bool {
+    let mut u = *u;
+    if let Some((own, g)) = gone {
+        u.all = u.all.saturating_sub(g);
+        let of = if own { &mut u.own } else { &mut u.others };
+        *of = of.saturating_sub(g);
+        u.host = u.host.map(|h| h.saturating_add(g));
+    }
+    if !level(&u, l).fits(kib, alone) {
+        return false;
+    }
+    let more = kib + if alone { 0 } else { l.all / 16 };
+    let back = Use { all: u.all + more, own: u.own + more, host: u.host.map(|h| h.saturating_sub(more)), ..u };
+    judge_running(&back, l).is_ok()
+}
 /// Who has to give something back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Blame {
@@ -446,6 +465,28 @@ mod tests {
             let (min, max) = (have.iter().min().unwrap(), have.iter().max().unwrap());
             assert!(max - min <= 8, "{have:?}");
         }
+    }
+    /// Numbers of the review of #238 (KiB, `--tenant-mib 700`): three machines of key A of 416 MiB each, of which two fit, and one of key B
+    /// of 88 MiB, all on the disk but for their last few pages. The memory for all had room for one of A, and it came back; then the rule
+    /// for keys held it at once, because B had 24 KiB, and nobody of A could make room. Now it stays on the disk, and one of A that
+    /// goes doesn't make room for another of A either. B's small one may come back for one of A, and one of A when it is alone.
+    #[test]
+    fn one_that_would_stand_still_at_once_stays_on_the_disk() {
+        let l = Limits { all: 700 * MIB, key: 0 };
+        let u = |all, own, others| Use { all, own, others, alone: false, host: None, reserve: (2 * MIB * MIB, 2 * MIB * MIB) };
+        let a = 416_485;
+        assert!(level(&u(194_312, 60, 24), &l).fits(a, false), "the memory for all has room for it");
+        assert!(!comes_back(&u(194_312, 60, 24), &l, a, false, None), "but its key would be held at once");
+        assert!(comes_back(&u(194_312, 60, 0), &l, a, false, None), "alone it may come back");
+        assert!(comes_back(&u(194_312, 60, 0), &l, a, true, None), "the same with nobody who counts");
+        // One of A in memory goes for another of A: no use. For B's small one: that fits.
+        let with_a = u(613_968, 416_100, 24);
+        assert!(!comes_back(&with_a, &l, a, false, Some((true, 416_000))));
+        assert!(comes_back(&u(613_968, 24, 416_100), &l, 90_112, false, Some((false, 416_000))));
+        assert!(!comes_back(&u(613_968, 24, 416_100), &l, 90_112, false, None), "not while A's is in memory");
+        // The host's reserve counts as before.
+        let short = Use { host: Some(100), ..u(194_312, 60, 0) };
+        assert!(!comes_back(&short, &l, a, false, None));
     }
     /// What `Hub::memory` added up before it became a function, and who is alone.
     #[test]

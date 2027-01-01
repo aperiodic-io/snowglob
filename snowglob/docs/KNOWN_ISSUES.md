@@ -310,17 +310,17 @@ waiting only begins to bite later. It was the slot of a worker: at 30 s all copi
 unseen, and storing them held all four slots (crates/base-sched/README.md). Repaired with 38ac5f7d: storing leaves one slot
 free. memory.py now runs 40 s and allows a neighbour 1 s; after the repair 471 to 618 ms, and 504 ms over 90 s.
 
-## A large session makes others wait as long as its command may run (open; measured on 27 December 2026, commit not recorded)
+## A large session makes another large one wait as long as its command may run (open; 1 January 2027, #238)
 
-When `--tenant-mib` is reached the oldest session that works goes on, and whoever needs more waits for it ([HTTP_API.md](HTTP_API.md)). If that one never ends, the
-others wait until its time limit, and whoever sends the command chooses that. Measured on 27 December 2026 on 4 CPUs with `--tenant-mib 700`: one session keeps writing
-to 512 MiB, others write a file of 90 MB each. With a limit of 15 s the first of them was ready after 16 s, with 40 s after 41 s. The same with a limit of 30 s and a neighbour
-who has another key: 31 s instead of 2. All answers were right. It is that way since machines wait for memory, and the thread that makes room is not what is slow.
-`--key-memory-mib` limits what one key can hold; not tried against this.
-
-This is within one tenant. With `--multi` another tenant isn't held up: beside one such session its rounds took 3 to 10 s, and 2 to 7 s without it. With two tenants who
-together wanted more than the host may give (`--memory-reserve-mib 8000` of 16 GB), a session of a third took at most 5.2 s in the rounds that were kept, and 1.6 to 1.9 s without them.
-If programs outside of snowglob take the host's memory, a session that needs more waits for a minute and is then ended, as documented.
+When `--tenant-mib` is reached, one that stood still for memory for 5 s gets a turn against the one that went on longest, but only if it has at most a quarter
+of what that one holds ([HTTP_API.md](HTTP_API.md)). So a small one beside a large session that never ends is done soon (#177): with `--tenant-mib 700`, one
+session that rewrites 512 MiB with a limit of 60 s, and one that writes a file of 90 MB after 5 s, the small one took 12.2 s (p50 of 5, 13.2 s the most) instead
+of 62.1 s (`crates/base-server/tests/turns.py`). Two large ones don't change places: each change would write one of them to the disk and read it back, 512 MiB
+every 5 s for as long as their limits allow, and neither would be done sooner (the first version of the turns wrote 8098 MiB for two limits of 40 s, main 863 MiB).
+So the second of two large ones still waits until the first one's time limit ends, and whoever sends the command chooses that. One that grew large only after
+it got its turn is not sent away again for the other. A machine on the disk comes back only if its key may have more once it is back: while another key has
+anything in memory, a key may hold at most 4 times what is left, so beside another key a large one can stay on the disk longer than the memory for all
+would need; after a minute with nobody else working it comes back all the same, as before.
 
 ## A socket whose connect was refused says it has a port, once under load (repaired; see below)
 

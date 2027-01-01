@@ -2,6 +2,7 @@
 //! names a directory to use; keep it to avoid downloading again. Without that the summary says "ignored" and not "ok".
 //! Its `blobs` is the cache that all tests share, and gets what each one downloaded: copied to another machine alone (`cp -r DIR/blobs`,
 //! without what the tests leave in it), it spares that machine the downloads.
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -1821,6 +1822,291 @@ fn one_that_cannot_come_back_holds_up_nobody() {
         let j = stuck.join().unwrap();
         assert_eq!(j.get("result").get("output").str(), Some("here\n"), "{j}");
     });
+}
+
+/// One large session that keeps working in the memory it holds must not make the others of its key wait as long as its command may
+/// run (issue #177). Measured on 27 December 2026 with `--tenant-mib 700`: one session keeps writing to 512 MiB, another writes a
+/// file of 90 MB, and that one was ready only when the large one's time limit ended. It stood on the disk all along: it was sent
+/// there to make room, and the large one never stood still. Now one that stood still for memory for a turn gets its own, and the
+/// one that went on longest is sent to the disk. What the large one wrote is still right after it comes back, and it goes on. The large
+/// one may run for 60 s. tests/turns.py, 5 rounds in turn on 16 CPUs that others used too (1 January 2027): the neighbour took 62 s
+/// (p50; 70 s the most) before, 12 s (29 s) with the turns, and the large one made as many passes in its time (its clock stands still
+/// while it is on the disk).
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn a_large_session_does_not_starve_its_neighbours() {
+    let (took, passes) = starving(false);
+    assert!(took < Duration::from_secs(35), "the neighbour waited for the large session's time limit: {took:?}");
+    assert!(passes >= 10, "the large session hardly went on: {passes} passes over its memory");
+}
+/// The control of the test above: PK_NOTURN=1 takes the turns away, and the neighbour waits for the large one's time limit again.
+#[test]
+#[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA: check.sh, step controls"]
+fn a_neighbour_starved_by_a_large_session_is_noticed() {
+    if !switches() {
+        return;
+    }
+    let (took, _) = starving(true);
+    assert!(took >= Duration::from_secs(45), "the control: the neighbour was ready after {took:?} without turns");
+}
+/// How long the neighbour took, and how many passes over its 512 MiB the large one made in its 60 s.
+fn starving(planted: bool) -> (Duration, u64) {
+    let Some(dir) = data(if planted { "starve-planted" } else { "starve" }) else { return (Duration::ZERO, 0) };
+    let (key, port) = (key(&dir), port());
+    let mut c = Command::new(SNOWGLOB);
+    if planted {
+        c.env("PK_NOTURN", "1");
+    }
+    let s = serve_by(c, &dir, port, &key, &["--tenant-mib", "700", "--memory-mib", "1024", "--durability", "off"]);
+    let run = |n: &str, cmd: &str, timeout_ms: u64| {
+        s.call(
+            "POST",
+            &format!("/{n}/exec"),
+            snowglob_base_server::obj! {"command" => cmd, "timeout_ms" => timeout_ms, "create_if_missing" => true},
+        )
+        .1
+    };
+    // It holds 512 MiB and writes to each page of it, pass after pass; after each pass every page holds the number of passes.
+    let large = "python3 -c \"
+b=bytearray(512<<20)
+n=len(b)//4096
+k=0
+print('full',flush=True)
+while True:
+  for i in range(0,len(b),4096): b[i]=(b[i]+1)&255
+  k+=1
+  if b[::4096]!=bytes([k&255])*n: print('BAD',k,flush=True); raise SystemExit(1)
+  print('pass',k,flush=True)
+\"";
+    std::thread::scope(|th| {
+        let big = th.spawn(|| run("large", large, 60_000));
+        // Until it holds its memory and works in it.
+        std::thread::sleep(Duration::from_secs(5));
+        let t = Instant::now();
+        let j = run("n0", "head -c 90000000 /dev/zero > /work/f; wc -c < /work/f", 120_000);
+        let took = t.elapsed();
+        assert_eq!(j.get("result").get("output").str(), Some("90000000\n"), "the neighbour: {j}");
+        let l = big.join().unwrap();
+        let out = l.get("result").get("output").str().unwrap_or("").to_string();
+        assert!(!out.contains("BAD"), "what the large session wrote changed: {out}");
+        assert_eq!(l.get("result").get("exit_code").u64(), Some(124), "the large session ends at its time limit: {l}");
+        let passes = out.lines().filter_map(|l| l.strip_prefix("pass ")?.parse::<u64>().ok()).max().unwrap_or(0);
+        eprintln!("STARVE planted={planted} neighbour_ms={} large_passes={passes}", took.as_millis());
+        (took, passes)
+    })
+}
+
+/// It holds MIB MiB and writes to each page of it, pass after pass; after each pass every page holds the number of passes, and /work/k too.
+const REWRITES: &str = "python3 -c \"
+b=bytearray(MIB<<20)
+n=len(b)//4096
+k=0
+while True:
+  for i in range(0,len(b),4096): b[i]=(b[i]+1)&255
+  k+=1
+  if b[::4096]!=bytes([k&255])*n: print('BAD',k,flush=True); raise SystemExit(1)
+  open('/work/k','w').write(str(k))
+  print('pass',k,flush=True)
+\"";
+/// A command in a session of its own thread, whose answer comes by `tx` with its name and when it came, or not at all: a server that
+/// hangs must fail the test, not hold it up.
+fn exec_apart(port: u16, key: &str, n: &str, cmd: &str, timeout_ms: u64, tx: &std::sync::mpsc::Sender<(String, J, Instant)>) {
+    let (key, n, cmd, tx) = (key.to_string(), n.to_string(), cmd.to_string(), tx.clone());
+    std::thread::spawn(move || {
+        let body = snowglob_base_server::obj! {"command" => cmd, "timeout_ms" => timeout_ms, "create_if_missing" => true};
+        let Ok(mut c) = Client::new(&format!("127.0.0.1:{port}"), &key) else { return };
+        if let Ok((_, b)) = c.call("POST", &format!("/v1/sessions/{n}/exec"), body.to_string().as_bytes()) {
+            let _ = tx.send((n, J::parse(&b).unwrap_or(J::Null), Instant::now()));
+        }
+    });
+}
+/// `n` answers by `by`, or the test fails with those that never came.
+fn answers(rx: &std::sync::mpsc::Receiver<(String, J, Instant)>, n: usize, by: Instant, what: &str) -> HashMap<String, (J, Instant)> {
+    let mut got = HashMap::new();
+    while got.len() < n {
+        match rx.recv_timeout(by.saturating_duration_since(Instant::now())) {
+            Ok((name, j, at)) => drop(got.insert(name, (j, at))),
+            Err(_) => panic!(
+                "{what}: only {} of {n} commands answered in time, the server hangs: {:?}",
+                got.len(),
+                got.keys().collect::<Vec<_>>()
+            ),
+        }
+    }
+    got
+}
+/// What a session of REWRITES says: the last pass, whether a page was wrong, the exit code.
+fn passes(j: &J) -> (u64, bool, Option<u64>) {
+    let out = j.get("result").get("output").str().unwrap_or("");
+    let p = out.lines().filter_map(|l| l.strip_prefix("pass ")?.parse::<u64>().ok()).max().unwrap_or(0);
+    (p, out.contains("BAD"), j.get("result").get("exit_code").u64())
+}
+/// Bytes that a process read from the disk and wrote to it.
+fn disk_io(pid: u32) -> (u64, u64) {
+    let t = std::fs::read_to_string(format!("/proc/{pid}/io")).unwrap_or_default();
+    let f = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.trim().parse().ok()).unwrap_or(0u64);
+    (f("read_bytes:"), f("write_bytes:"))
+}
+
+/// Three large sessions of one key that never end, where two of them fit, and a small one of another key. With the turns of the first
+/// version, one of the large ones came back from the disk when the memory for all had room for it, but then the rule for keys (one that
+/// has 4 times more than is left gets no more while another key has something) held it at once, and nobody of its key could make room:
+/// none of the three commands with a limit of 40 s returned in 420 s (review of #238, 4 of 4 runs). Each must end at its limit, with
+/// what it wrote right, and the small one must be done long before.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn three_large_sessions_and_a_neighbour_of_another_key_all_end() {
+    let Some(dir) = data("three-large") else { return };
+    let (a, b, port) = (key(&dir), key(&dir), port());
+    let s = serve_with(&dir, port, &a, &["--tenant-mib", "700", "--memory-mib", "1024", "--durability", "off"]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t = Instant::now();
+    for i in 0..3 {
+        exec_apart(port, &a, &format!("a{i}"), &REWRITES.replace("MIB", "400"), 40_000, &tx);
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    std::thread::sleep(Duration::from_secs(6));
+    let t_b = Instant::now();
+    exec_apart(port, &b, "b0", "head -c 90000000 /dev/zero > /work/f; wc -c < /work/f", 200_000, &tx);
+    // One after the other they need 3 times 40 s, and the time to come back from the disk.
+    let got = answers(&rx, 4, t + Duration::from_secs(300), "three large sessions and a neighbour");
+    let (j, at) = &got["b0"];
+    assert_eq!(j.get("result").get("output").str(), Some("90000000\n"), "the neighbour: {j}");
+    eprintln!("the neighbour of another key took {:?}", *at - t_b);
+    assert!(*at - t_b < Duration::from_secs(35), "the neighbour of another key waited {:?}", *at - t_b);
+    for i in 0..3 {
+        let (j, at) = &got[&format!("a{i}")];
+        let (p, bad, code) = passes(j);
+        eprintln!("a{i}: {p} passes, exit {code:?}, done after {:?}", *at - t);
+        assert!(!bad && code == Some(124), "a{i} must end at its limit with its memory right: {j}");
+    }
+    drop(s);
+}
+
+/// A large session is copied and gets a branch while another one stands on the disk beside it, and the one on the disk is deleted. With
+/// the turns of the first version the first one was ended (137, "no other machine could make room"), and the copy didn't answer a
+/// command with a limit of 20 s in 420 s (review of #238). The first one ends at its limit, nobody is ended for memory, and the copy
+/// (unless it was refused for memory, as main does at times) and the branch answer.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn a_copy_and_a_branch_beside_one_on_the_disk_answer() {
+    let Some(dir) = data("copy-beside-held") else { return };
+    let (key, port) = (key(&dir), port());
+    let s = serve_with(&dir, port, &key, &["--tenant-mib", "700", "--memory-mib", "1024", "--durability", "off"]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cmd = REWRITES.replace("MIB", "400");
+    exec_apart(port, &key, "l0", &cmd, 30_000, &tx);
+    std::thread::sleep(Duration::from_secs(3));
+    exec_apart(port, &key, "l1", &cmd, 30_000, &tx);
+    // Once one of them is on the disk, 12 s after the first began: a copy and a branch of the first, 7 s later the second is deleted.
+    let t = Instant::now();
+    let held = |after: u64| {
+        while t.elapsed() < Duration::from_secs(after) || on_the_disk(&s, &dir) < 300 && t.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    };
+    held(9);
+    let f = s.call("POST", "/l0/fork", snowglob_base_server::obj! {"session_id" => "c0"});
+    // A machine that doesn't answer in time may be asked again.
+    let mut b = s.call("POST", "/l0/branch", snowglob_base_server::obj! {"name" => "b0"});
+    for _ in 0..20 {
+        if b.0 != 503 {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        b = s.call("POST", "/l0/branch", snowglob_base_server::obj! {"name" => "b0"});
+    }
+    eprintln!("fork {} {}; branch {} {}; on the disk {} MiB", f.0, f.1, b.0, b.1, on_the_disk(&s, &dir));
+    held(16);
+    let d = s.call("DELETE", "/l1", J::Null);
+    eprintln!("delete l1: {} {}", d.0, d.1);
+    let got = answers(&rx, 2, Instant::now() + Duration::from_secs(150), "two large sessions");
+    let (p, bad, code) = passes(&got["l0"].0);
+    eprintln!("l0: {p} passes, exit {code:?}");
+    assert!(!bad && code == Some(124), "l0 must end at its limit: {}", got["l0"].0);
+    // The second one stood on the disk until it was deleted: nobody had to end it for memory.
+    let (_, bad, code) = passes(&got["l1"].0);
+    eprintln!("l1: exit {code:?}, {}", got["l1"].0.get("error"));
+    assert!(!bad && code != Some(137), "l1 was ended, not deleted: {}", got["l1"].0);
+    // A copy may be refused while the memory for all is used up (507, as documented): then there is none to ask.
+    assert!(f.0 == 200 || f.0 == 507, "the fork: {} {}", f.0, f.1);
+    for (n, cmd) in [("c0", "cat /work/k; echo"), ("l0", "cat /work/k; echo")].into_iter().filter(|(n, _)| f.0 == 200 || *n != "c0") {
+        exec_apart(port, &key, n, cmd, 20_000, &tx);
+        let (_, (j, _)) = answers(&rx, 1, Instant::now() + Duration::from_secs(60), n).into_iter().next().unwrap();
+        assert_eq!(j.get("result").get("exit_code").u64(), Some(0), "{n}: {j}");
+        eprintln!("{n}: {:?}", j.get("result").get("output").str());
+    }
+    let (st, j) = s.call("POST", "/l0/checkout", snowglob_base_server::obj! {"name" => "b0"});
+    assert_eq!(st, 200, "checkout of the branch: {j}");
+    assert_eq!((b.0, d.0), (200, 200), "the branch, the delete: {} {}", b.1, d.1);
+}
+
+/// Two large sessions that both never end, neither of them small beside the other: a turn would cost a write and a read of 512 MiB each
+/// time, and they would change places every 5 s for as long as their limits allow. With the turns of the first version the server wrote
+/// 8098 MiB for two limits of 40 s (main: 863 MiB), and took 32 % longer for the same work (review of #238). Nobody is helped by it:
+/// the second one may wait. Each still ends at its limit with its memory right; also while the first one that timed out is looked into
+/// (SNOWGLOB_DEBUG_TIMEOUTS, which these tests set), when the second one was ended (137) in 2 of 2 runs.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn two_large_sessions_that_never_end_do_not_wear_out_the_disk() {
+    let Some(dir) = data("two-large") else { return };
+    let (key, port) = (key(&dir), port());
+    let s = serve_with(&dir, port, &key, &["--tenant-mib", "700", "--memory-mib", "1024", "--durability", "off"]);
+    let (r0, w0) = disk_io(s.0.id());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t = Instant::now();
+    for i in 0..2 {
+        exec_apart(port, &key, &format!("l{i}"), &REWRITES.replace("MIB", "512"), 40_000, &tx);
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    let got = answers(&rx, 2, t + Duration::from_secs(240), "two large sessions");
+    let (r1, w1) = disk_io(s.0.id());
+    let (read, written) = ((r1 - r0) >> 20, (w1 - w0) >> 20);
+    let p: Vec<_> = (0..2).map(|i| passes(&got[&format!("l{i}")].0)).collect();
+    // For tests/turns.py, before the checks.
+    eprintln!("TWO wall_ms={} read_mib={read} written_mib={written} passes={}", t.elapsed().as_millis(), p[0].0 + p[1].0);
+    for (i, (n, bad, code)) in p.into_iter().enumerate() {
+        eprintln!("l{i}: {n} passes, exit {code:?}");
+        assert!(!bad && code == Some(124), "l{i} must end at its limit with its memory right: {}", got[&format!("l{i}")].0);
+    }
+    assert!(written <= 2048, "the server wrote {written} MiB for two sessions of 512 MiB (read {read} MiB)");
+}
+
+/// A small idle session of key B is on the disk, and is asked something, while two large ones of key A (400 MiB each, which don't both
+/// fit) and a busy one of B work. The first on the disk in line is one of A, which the rule for keys keeps there while the other one of A
+/// is in memory. On 1c9f36b only that first one was looked at, and B's small one waited behind it until A's command ended: 109 s (the
+/// second review of #238, 2 of 2; main 50 s, when B's busy one ended). Now the first in line that can go on comes back.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn a_small_one_of_another_key_does_not_wait_behind_a_large_one_on_the_disk() {
+    let Some(dir) = data("behind-large") else { return };
+    let (a, b, port) = (key(&dir), key(&dir), port());
+    let s = serve_with(&dir, port, &a, &["--tenant-mib", "700", "--memory-mib", "1024", "--durability", "off"]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    exec_apart(port, &b, "b1", "head -c 40000000 /dev/zero > /work/f; wc -c < /work/f", 60_000, &tx);
+    let got = answers(&rx, 1, Instant::now() + Duration::from_secs(60), "b1 first");
+    assert_eq!(got["b1"].0.get("result").get("output").str(), Some("40000000\n"), "{}", got["b1"].0);
+    let t = Instant::now();
+    exec_apart(port, &a, "a0", &REWRITES.replace("MIB", "400"), 60_000, &tx);
+    std::thread::sleep(Duration::from_secs(2));
+    exec_apart(port, &b, "b0", &REWRITES.replace("MIB", "60"), 60_000, &tx);
+    std::thread::sleep(Duration::from_secs(2));
+    exec_apart(port, &a, "a1", &REWRITES.replace("MIB", "400"), 60_000, &tx);
+    std::thread::sleep(Duration::from_secs(11));
+    eprintln!("on the disk before b1 is asked: {} MiB", on_the_disk(&s, &dir));
+    let asked = Instant::now();
+    exec_apart(port, &b, "b1", "wc -c < /work/f", 200_000, &tx);
+    let got = answers(&rx, 4, t + Duration::from_secs(400), "behind a large one");
+    for n in ["a0", "a1", "b0"] {
+        let (j, at) = &got[n];
+        let (p, bad, code) = passes(j);
+        eprintln!("{n}: {p} passes, exit {code:?}, done after {:?}", *at - t);
+        assert!(!bad, "{n}: {j}");
+    }
+    let (j, at) = &got["b1"];
+    eprintln!("b1 answered after {:?}", *at - asked);
+    assert_eq!(j.get("result").get("output").str(), Some("40000000\n"), "{j}");
+    assert!(*at - asked < Duration::from_secs(75), "b1 waited {:?} on the disk behind a large one", *at - asked);
 }
 
 /// Copies are made of machines whose pages are on the disk, go their own way, are asked and deleted in any order, their parents too: each has what it

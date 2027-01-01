@@ -631,6 +631,8 @@ pub struct Cell {
     wants: AtomicBool,
     /// What it has in a file.
     pub away_kib: AtomicU64,
+    /// When (`pause::now_ms`) it last began to go on, or to stand still with something to do, for the turns of `pause::turn`.
+    moved: AtomicU64,
 }
 
 /// The longest line that follows the end marker of an RPC: an exit code, a space and a working directory of at most PATH_MAX.
@@ -814,10 +816,13 @@ impl Cell {
             working: AtomicBool::new(false),
             wants: AtomicBool::new(false),
             away_kib: AtomicU64::new(0),
+            moved: AtomicU64::new(pause::now_ms()),
         })
     }
     pub fn order(&self, o: u8) {
-        self.hold.store(o, Release);
+        if pause::stands(self.hold.swap(o, AcqRel)) != pause::stands(o) {
+            self.moved.store(pause::now_ms(), Relaxed);
+        }
         self.stop.store(true, Relaxed);
     }
     fn held(&self) -> bool {
@@ -877,6 +882,9 @@ impl Cell {
             busy: busy && !self.lined(),
             held: hold == pause::HOLD,
             waits: hold == pause::WAIT,
+            wanted: self.wanted(),
+            since: self.moved.load(Relaxed),
+            away: self.away_kib.load(Relaxed),
         }
     }
     pub fn expired(&self, busy: bool) -> bool {
@@ -1113,6 +1121,7 @@ impl Core {
                 // SAFETY: `drive` holds the core lock between guest turns, and the storage layer holds the listed frames.
                 unsafe { self.come_back(hub, cell) };
                 cell.hold.store(pause::GO, Release);
+                cell.moved.store(pause::now_ms(), Relaxed);
             }
             let held = cell.held();
             while !held && self.fg.is_none() && self.ending.is_none() && !self.deleted && !self.ops.is_empty() && self.enter(hub, cell) {
@@ -1268,6 +1277,7 @@ impl Core {
         // Until others have made room it stands still, and takes no thread from those who may go on.
         if blame.waits && self.ending.is_none() && hub.waits() {
             if cell.hold.compare_exchange(pause::GO, pause::WAIT, AcqRel, Relaxed).is_ok() {
+                cell.moved.store(pause::now_ms(), Relaxed);
                 self.grown = 0;
                 self.since.get_or_insert_with(Instant::now);
                 self.for_memory.get_or_insert_with(|| hub.why(cell.number));
@@ -1356,7 +1366,11 @@ impl Core {
             cell.to_come(hub, more(&cell.aside), more(&cell.bound));
         }
         cell.working.store(work, Relaxed);
-        cell.wants.store(work || self.ticked || self.runnable && !self.parked, Relaxed);
+        let wants = work || self.ticked || self.runnable && !self.parked;
+        // One that stood still with nothing to do has waited for nobody: for its turn it stands still from now on.
+        if !cell.wants.swap(wants, Relaxed) && wants && cell.held() {
+            cell.moved.store(pause::now_ms(), Relaxed);
+        }
     }
     /// May its first request begin? If not it waits in line, and `pause::tend` says when.
     fn enter(&self, hub: &Hub, cell: &Cell) -> bool {
@@ -1616,7 +1630,9 @@ impl Core {
             // SAFETY: deadline checks run between guest turns while `drive` holds the core lock.
             let mut copy = unsafe { vm.dup() };
             let t = Instant::now();
-            while (t.elapsed().as_millis() as u64) < first {
+            // What the copy writes takes memory that nobody can send to the disk, and for which others that wait for memory would be ended:
+            // it stops when that is short.
+            while (t.elapsed().as_millis() as u64) < first && hub.blamed(cell.number).is_none() {
                 copy.apply(&Input::Advance(vm.now() + since_ns(t)));
                 if let Run::Idle { .. } = copy.run(slot, SLICE, &AtomicBool::new(false)) {
                     std::thread::sleep(Duration::from_millis(10));
