@@ -414,6 +414,8 @@ impl K<'_> {
                     if sig < 0 {
                         return Err(Errno::EBADF);
                     }
+                    // An O_PATH descriptor is none to Linux's fdget: EBADF, not ENOTSOCK.
+                    self.not_path(sig as u64)?;
                     let file = self.file(sig as u64)?.1;
                     let FileKind::Sock(sock) = file.kind else { return Err(Errno::ENOTSOCK) };
                     let serial = {

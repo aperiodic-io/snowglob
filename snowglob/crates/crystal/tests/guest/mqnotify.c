@@ -86,6 +86,23 @@ int main(void) {
         printf("descriptor %d, bad queue: ", i); P(RAWNOTIFY(9998, &raw));
     }
     close(pfd[0]); close(pfd[1]); close(uv[0]); close(uv[1]);
+    // Other kinds of descriptor: an O_PATH one is none (EBADF, as for the queue), the others are no socket.
+    struct sockaddr_un sun = {.sun_family = AF_UNIX, .sun_path = "/tmp/mqnotify.sock"};
+    unlink(sun.sun_path);
+    int bound = socket(AF_UNIX, SOCK_DGRAM, 0);
+    bind(bound, (struct sockaddr *)&sun, sizeof sun);
+    int kinds[] = {open("/", O_PATH), open("/proc/self/exe", O_PATH), open(sun.sun_path, O_PATH), epoll_create1(0),
+                   eventfd(0, 0), -1, open("/proc/self/exe", O_RDONLY)};
+    int closed = kinds[5] = dup(0);
+    close(closed);
+    const char *names[] = {"O_PATH of a folder", "O_PATH of a file", "O_PATH of a socket", "epoll", "eventfd", "closed", "a file"};
+    for (int i = 0; i < 7; i++) {
+        raw.sigev_signo = kinds[i];
+        printf("%s: ", names[i]); P(RAWNOTIFY(q, &raw));
+        printf("%s, as the queue: ", names[i]); P(RAWNOTIFY(kinds[i], 0));
+        if (kinds[i] != closed) close(kinds[i]);
+    }
+    close(bound); unlink(sun.sun_path);
     // Removing the registration sends the cookie with 2: by mq_notify(NULL), by the owner's close, by the owner's exit.
     for (int i = 0; i < 32; i++) cookie[i] = i + 1;
     raw.sigev_signo = nl;
