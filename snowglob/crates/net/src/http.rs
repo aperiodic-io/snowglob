@@ -249,10 +249,15 @@ pub enum BadResponse {
     Malformed,
     /// It may hold the key where we do not see it.
     Unseen,
+    /// It holds a way of writing too long to read to its end, which may stand for the key.
+    Unread,
 }
 impl From<Leak> for BadResponse {
-    fn from(_: Leak) -> BadResponse {
-        BadResponse::Leak
+    fn from(l: Leak) -> BadResponse {
+        match l {
+            Leak::Key => BadResponse::Leak,
+            Leak::Unread => BadResponse::Unread,
+        }
     }
 }
 

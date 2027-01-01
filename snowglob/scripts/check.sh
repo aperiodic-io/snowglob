@@ -225,6 +225,8 @@ controls() {
         with_the_pair_written_in_place_a_stop_between_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --test registry "${r[@]}" --exact \
         answering_any_challenge_is_noticed || rc=1
+    ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --lib "${r[@]}" --exact \
+        leak::tests::a_way_of_writing_read_only_in_part_is_noticed || rc=1
     has base-server || return $rc
     # Only these: the tests beside them are for the product, and the step `tests` runs them. server_crash starts fakeserve,
     # which `--test` doesn't build.
