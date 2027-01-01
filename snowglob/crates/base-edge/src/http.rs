@@ -211,6 +211,15 @@ pub fn whole(b: &[u8], seen: &mut usize) -> bool {
     }
 }
 
+/// The request that `b` begins with shows no key in its head: neither a bearer token nor a cookie. A sign-in carries its key in
+/// the body, which nobody has looked at yet, so it counts as one without a key, as does what can't be read. Whether a key is good
+/// isn't asked here: the door would wait for the key file with it (`Keys::lookup`), and everybody for the door.
+fn keyless(b: &[u8]) -> bool {
+    use crate::auth::{shown, signs_in, Shown};
+    let Ok(Some(h)) = parse_head(b, 0) else { return true };
+    signs_in(&h.req) || matches!(shown(&h.req), None | Some(Shown::Key("")))
+}
+
 /// The request that `b` begins with, for one who hands it on, and whether its whole body is there.
 pub fn first(b: &[u8]) -> Option<(Request, bool)> {
     let h = parse_head(b, 0).ok()??;
@@ -698,7 +707,8 @@ fn converse<S: Read + Write>(c: &mut Conn<S>, gate: Gate, handler: &(dyn Fn(Requ
     loop {
         match c.next(gate) {
             Ok(Some(req)) => {
-                // Half of the threads are for those with a key, and signing in is how one gets one.
+                // Half of the threads are for those with a key, and signing in is how one gets one: it has a place of the other half
+                // (`Pool::give`).
                 if !c.known && CROWDED.load(Relaxed) && !crate::auth::signs_in(&req) && gate(&req, c.served).is_err() {
                     c.keep = false;
                     return c.error(503, "too many requests at once");
@@ -730,12 +740,15 @@ pub struct Pool {
     /// More threads are wanted.
     more: Condvar,
     live: AtomicUsize,
+    /// Of them, those for clients that have shown no key (`keyless`). They may take only half of the places.
+    strangers: AtomicUsize,
     max: usize,
     door: OnceLock<Arc<Door>>,
 }
 #[derive(Default)]
 struct Queue {
-    clients: VecDeque<Client>,
+    /// And whether each counts among `strangers`.
+    clients: VecDeque<(Client, bool)>,
     idle: usize,
     wanted: usize,
     /// Threads that run or are to be started.
@@ -767,6 +780,7 @@ impl Pool {
             cv: Condvar::new(),
             more: Condvar::new(),
             live: AtomicUsize::new(0),
+            strangers: AtomicUsize::new(0),
             max,
             door: OnceLock::new(),
         });
@@ -790,7 +804,7 @@ impl Pool {
             }
         })?;
         let g = p.clone();
-        let _ = p.door.set(Door::open(waiting, start, move |c| g.give(c))?);
+        let _ = p.door.set(Door::open(waiting, start, move |c, b| g.give(c, b))?);
         Ok(p)
     }
     fn work(&self, run: &Run, strict: Strict) {
@@ -804,21 +818,35 @@ impl Pool {
                 q.idle -= 1;
                 q.clients.pop_front().unwrap()
             };
+            let (c, stranger) = c;
             let c = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(c, strict)));
+            if stranger {
+                self.strangers.fetch_sub(1, Relaxed);
+            }
             CROWDED.store((self.live.fetch_sub(1, Relaxed) - 1) * 2 > self.max, Relaxed);
             if let (Ok(Some(c)), Some(d)) = (c, self.door.get()) {
                 d.wait(c);
             }
         }
     }
-    fn give(&self, c: Client) {
-        if self.live.load(Relaxed) >= self.max {
+    /// A client with a whole request, which begins `b`.
+    fn give(&self, c: Client, b: &[u8]) {
+        // Half of the places are for those with a key. Whoever shows none, also to sign in, waits for a place of the other half:
+        // so many of them at once, however long each takes, leave the places of the others. The control of a test (PK_ANYPLACE=1):
+        // they may take any place, as before.
+        let stranger = !c.known && keyless(b);
+        let full = stranger && self.strangers.load(Relaxed) >= (self.max / 2).max(1) && snowglob_flake::switch("PK_ANYPLACE").is_err();
+        // Only this thread adds, so what it reads can only have become less.
+        if full || self.live.load(Relaxed) >= self.max {
             // It does not wait: one thread does this for everybody.
             return c.s.say(busy_reply());
         }
+        if stranger {
+            self.strangers.fetch_add(1, Relaxed);
+        }
         CROWDED.store((self.live.fetch_add(1, Relaxed) + 1) * 2 > self.max, Relaxed);
         let mut q = lock(&self.q);
-        q.clients.push_back(c);
+        q.clients.push_back((c, stranger));
         // With `max` threads, one of them comes back for it: no more clients than that are let in.
         if q.clients.len() > q.idle && q.threads < self.max {
             (q.wanted, q.threads) = (q.wanted + 1, q.threads + 1);
@@ -964,6 +992,100 @@ mod tests {
         };
         assert_eq!(early(start), 0);
         assert_eq!(early(slow), 40, "the control: threads that never say they have started must be seen");
+    }
+    /// Half of the places are for whoever has a key. Sign-ins show none in their head, and however long those that came first
+    /// take, a key holder who comes after them finds a place.
+    #[test]
+    fn sign_ins_leave_the_places_of_key_holders() {
+        // Alone in a process: it makes more than half of its threads busy, and others without a key would be refused meanwhile
+        // (`CROWDED` is one for all pools).
+        const ALONE: &str = "SNOWGLOB_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "http::tests::sign_ins_leave_the_places_of_key_holders", "--nocapture", "--test-threads=1"]);
+            let o = c.env(ALONE, "1").output().unwrap();
+            let text = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        const MAX: usize = 4;
+        let (held, open) = (Arc::new(AtomicUsize::new(0)), Arc::new((Mutex::new(false), Condvar::new())));
+        let (h, o) = (held.clone(), open.clone());
+        let gate = |r: &Request, _: u64| if r.header("authorization") == Some("Bearer yes") { Ok(()) } else { Err((401, "no".into())) };
+        let p = serve(MAX, 100, Default::default(), gate, move |r, c: &mut Conn<TcpStream>| {
+            if crate::auth::signs_in(&r) {
+                // Each stays until the end of the test, the longest a sign-in could take.
+                h.fetch_add(1, Relaxed);
+                let mut g = lock(&o.0);
+                while !*g {
+                    g = o.1.wait(g).unwrap_or_else(|e| e.into_inner());
+                }
+                return c.reply(401, "t", &[], b"no");
+            }
+            c.reply(200, "t", &[], b"yes")
+        })
+        .unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let send = |t: &str| {
+            let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            p.enter(Foreign::accept(&l).unwrap());
+            c.write_all(t.as_bytes()).unwrap();
+            c.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+            c
+        };
+        let body = "{\"token\":\"sg_guess\"}";
+        let sign_in =
+            format!("POST /api/console/login HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        // Each sign-in is either at work, or has its answer.
+        let (mut refused, mut waiting) = (0, vec![]);
+        for _ in 0..2 * MAX {
+            let (before, t) = (held.load(Relaxed), Instant::now());
+            let mut c = send(&sign_in);
+            loop {
+                assert!(t.elapsed() < Duration::from_secs(10), "a sign-in was neither worked on nor answered");
+                if held.load(Relaxed) > before {
+                    break waiting.push(c);
+                }
+                let mut o = String::new();
+                if c.read_to_string(&mut o).is_ok() || !o.is_empty() {
+                    assert!(o.starts_with("HTTP/1.1 503 "), "{o}");
+                    refused += 1;
+                    break;
+                }
+            }
+        }
+        let mut c = send("GET / HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer yes\r\nConnection: close\r\n\r\n");
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut o = String::new();
+        let _ = c.read_to_string(&mut o);
+        let took = held.load(Relaxed);
+        *lock(&open.0) = true;
+        open.1.notify_all();
+        for mut c in waiting {
+            c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut o = String::new();
+            let _ = c.read_to_string(&mut o);
+            assert!(o.starts_with("HTTP/1.1 401 "), "{o}");
+        }
+        println!("of {} sign-ins {took} were worked on and {refused} refused", 2 * MAX);
+        assert!(o.starts_with("HTTP/1.1 200 "), "a key holder was refused: {o}");
+        assert_eq!((took, refused), (MAX / 2, 2 * MAX - MAX / 2), "sign-ins took other places than half");
+    }
+    /// The control of the test above: with sign-ins let into any place (PK_ANYPLACE=1), as before, it notices.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn sign_ins_in_any_place_are_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_ANYPLACE", "1");
+            }
+            let out = c.args(["--exact", "http::tests::sign_ins_leave_the_places_of_key_holders"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("a key holder was refused"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     fn key(r: &Request, _: u64) -> Result<(), (u16, String)> {
         if r.header("authorization") == Some("yes") {
