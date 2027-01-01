@@ -191,7 +191,8 @@ acknowledged work; availability.
 | **server: libc, descriptors, processes, sandbox** | `base-server/src/{serve,front,net,run}.rs`, `dome/src/{sandbox,walls,zygote}.rs` | async-signal-safe between fork and exec; structures match the kernel ABI |
 | **store: buffers** | `storage/src/*` | owns its allocation; reserved before writing |
 
-Nothing here has run under Miri, a sanitizer or a race checker.
+Nothing here has run under Miri, a sanitizer or a race checker. Each site of these areas, with the invariant it rests on and where that
+is checked: [UNSAFE.md](UNSAFE.md); the boundaries and entry points: [THREAT_MODEL.md](THREAT_MODEL.md), [ATTACK_SURFACE.md](ATTACK_SURFACE.md).
 
 ## 5. Known weaknesses and open findings
 
