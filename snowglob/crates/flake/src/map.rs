@@ -371,14 +371,17 @@ impl PageMap {
     }
 
     /// Fold everything into a new immutable base layer. Do this once when sealing a template.
-    /// A map that already has a base keeps it and its delta: the delta tree is immutable already,
-    /// and folding it into a new base `Arc` would break `diff` against the old base, so a fork
-    /// point would be encoded whole instead of as what differs from its template (issue #174).
     pub fn freeze(&self) -> PageMap {
-        match &self.base {
-            None => PageMap { base: Some(Arc::new(self.delta.clone())), ..PageMap::new() },
-            Some(b) => PageMap { base: Some(b.clone()), delta: self.delta.clone(), own: self.own },
-        }
+        let tree = match &self.base {
+            None => self.delta.clone(),
+            Some(b) if self.delta.root == 0 => return PageMap { base: Some(b.clone()), ..PageMap::new() },
+            Some(_) => {
+                let mut flat = PageMap::new();
+                self.for_each(0..MAX_PAGES, |i, f| flat.insert(i, f.clone()));
+                std::mem::take(&mut flat.delta)
+            }
+        };
+        PageMap { base: Some(Arc::new(tree)), ..PageMap::new() }
     }
 }
 
@@ -483,33 +486,27 @@ mod tests {
         assert_eq!(b.diff(&a), Some(vec![5]));
     }
 
-    /// A fork point freezes the memory of a session that descends from a template. The freeze must
-    /// not fold the delta into a new base layer: the copy is encoded as what differs from the
-    /// template, and a new base `Arc` would make `diff` return `None`, so every page of a large
-    /// image would be written instead of only the changed ones (issue #174: a fork after a command
-    /// took about 510 ms with a 1.6 GB Debian image, 19 ms with Alpine).
+    /// What a copy of a fork point is charged for (`own_frames`, the memory limit and `own_kib`): only what it writes itself. The pages of
+    /// the fork point are shared by all its copies, as those of the template are; if each copy paid for them again, a session that used
+    /// most of its memory would leave its copies almost nothing.
     #[test]
-    fn a_frozen_copy_still_diffs_against_its_template() {
-        // The template: a map with a base layer, as after `seal_template`.
+    fn a_copy_of_a_fork_point_owns_only_what_it_writes() {
         let mut template = PageMap::new();
-        (0..1000u64).for_each(|i| template.get_mut(i * 4096)[0] = i as u8);
+        (0..100u64).for_each(|i| template.get_mut(i)[0] = i as u8);
         let template = template.freeze();
-        // A session cloned from it writes a few pages; they land in the delta.
         let mut session = template.clone();
-        session.get_mut(5 * 4096)[0] = 99;
-        session.get_mut(7 * 4096)[0] = 98;
-        // The fork point freezes the session's memory, as `branch_point` does.
-        let fork_point = session.freeze();
-        // Delta encoding against the template must still work: only the two written pages differ.
-        let d = fork_point.diff(&template);
-        assert_eq!(d, Some(vec![5 * 4096, 7 * 4096]), "a frozen copy must diff against its template, not return None");
-        // The control: a map with a genuinely different base still returns None.
-        let other = PageMap::new().freeze();
-        assert_eq!(fork_point.diff(&other), None);
-        // And the frozen copy reads back what was written.
-        assert_eq!(fork_point.get(5 * 4096).unwrap().bytes()[0], 99);
-        assert_eq!(fork_point.get(7 * 4096).unwrap().bytes()[0], 98);
-        assert_eq!(fork_point.get(0).unwrap().bytes()[0], 0);
+        (0..40u64).for_each(|i| session.get_mut(i)[0] = 200);
+        assert_eq!(session.own_frames(), 40);
+        let mut copy = session.freeze().clone();
+        assert_eq!(copy.own_frames(), 0, "a copy of a fork point pays for pages it shares with its siblings");
+        copy.get_mut(3)[0] = 1;
+        copy.get_mut(70)[0] = 1;
+        assert_eq!(copy.own_frames(), 2);
+        copy.remove(3);
+        copy.remove(5);
+        assert_eq!(copy.own_frames(), 1);
+        assert_eq!((copy.get(4).unwrap().bytes()[0], copy.get(70).unwrap().bytes()[0], copy.get(80).unwrap().bytes()[0]), (200, 1, 80));
+        assert!(copy.get(5).is_none());
     }
 
     /// Random operations against a plain-map model, across clones and freezes.
