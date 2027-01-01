@@ -491,9 +491,11 @@ mod tests {
         let w =
             crate::vm::Input::Spawn { argv: vec!["python3".into()], env: vec![], cwd: "/work".into(), user: (0, 0, vec![]), stdin: true };
         let pid = vm.apply(&w);
-        let mut t = Template::from_vm("default", Box::new(vm), vec![], "/work");
+        // SAFETY: the scripted fake has no guest CPUs.
+        let mut t = unsafe { Template::from_vm("default", Box::new(vm), vec![], "/work") };
         (t.python, t.rpc) = (Some("python3".into()), Some(pid as u32));
-        hub.add_template(t).unwrap();
+        // SAFETY: the scripted fake has no guest CPUs.
+        unsafe { hub.add_template(t) }.unwrap();
         (Api::new(hub).unwrap(), key)
     }
     /// What the console starts takes memory like anything else. On nobody's account it was outside of `--key-memory-mib`.

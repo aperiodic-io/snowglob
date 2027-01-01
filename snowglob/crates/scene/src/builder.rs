@@ -53,11 +53,12 @@ pub struct Report {
     pub output: String,
 }
 
-/// A sealed machine and how to use it.
+/// A sealed machine and how to use it. The machine is private so safe callers cannot run the template itself; `Builder::build` establishes
+/// that it is stopped, and shared access and clones preserve that invariant.
 #[derive(Clone)]
 pub struct Template {
     pub name: String,
-    pub machine: Machine,
+    machine: Machine,
     pub services: Vec<Service>,
     pub db: Option<Db>,
     /// Environment of programs started in a fork: the image's with the recipe's on top.
@@ -119,9 +120,11 @@ impl Builder {
         asked.insert(name.into(), d.clone());
         Ok(d)
     }
+    #[allow(unsafe_code)]
     fn image(&self, name: &str, digest: &str, have: &mut HashMap<String, Image>) -> Result<Image> {
         if let Some(i) = have.get(name) {
-            return Ok(snowglob_flake::at_rest(|| i.clone()));
+            // SAFETY: the builder calls this between guest turns, while its confined CPUs are parked.
+            return Ok(unsafe { snowglob_flake::at_rest(|| i.clone()) });
         }
         let i = if self.images.is_some() {
             self.fetch(name)?
@@ -132,7 +135,8 @@ impl Builder {
         if i.digest.to_string() != digest {
             return Err(Error::new(format!("the image {name:?} is now {}, not {digest}; build with `pull`", i.digest)));
         }
-        have.insert(name.into(), snowglob_flake::at_rest(|| i.clone()));
+        // SAFETY: the image is local to this build and no guest is running while it is cached.
+        have.insert(name.into(), unsafe { snowglob_flake::at_rest(|| i.clone()) });
         Ok(i)
     }
 
@@ -162,7 +166,18 @@ impl Builder {
 
     // ---- building ----
 
-    pub fn build(&self, r: &Recipe) -> Result<Template> {
+    /// Build a sealed template whose own machine has no running guest.
+    ///
+    /// # Safety
+    /// No guest outside this build may run or begin while it clones or reads an image or cached machine. In particular, images returned by
+    /// `self.images` must not share pages with a running machine outside the build.
+    ///
+    /// ```compile_fail,E0133
+    /// use snowglob_scene::{Builder, Recipe};
+    /// fn f(builder: &Builder, recipe: &Recipe) { let _ = builder.build(recipe); }
+    /// ```
+    #[allow(unsafe_code)]
+    pub unsafe fn build(&self, r: &Recipe) -> Result<Template> {
         let (mut have, mut pins) = (HashMap::new(), HashMap::new());
         let keys = self.keys(r, &mut have, &mut pins)?;
         let store = self.store.as_ref().filter(|_| self.cache);
@@ -206,7 +221,8 @@ impl Builder {
                 (0, m, Info { base, ..Info::default() }, Known::default())
             }
         };
-        m.seal();
+        // SAFETY: a loaded template is sealed and a new machine has not started; no guest is running here.
+        unsafe { snowglob_flake::at_rest(|| m.seal()) };
         let mut vm = Vm::new(m);
         vm.give_up = Some(Instant::now() + self.limit);
         (vm.services, vm.random) = (info.services.clone(), info.random.clone());
@@ -237,7 +253,8 @@ impl Builder {
                 };
                 // Only the state at the end counts.
                 info.notes = note.into_iter().collect();
-                vm.m.seal();
+                // SAFETY: `settle` has returned and parked every confined CPU before this seal.
+                unsafe { snowglob_flake::at_rest(|| vm.m.seal()) };
             }
             let live: BTreeMap<u32, String> = vm.m.processes().iter().filter_map(|p| Some((p.0, vm.command(p.0)?))).collect();
             vm.random.retain(|u| live.get(&u.pid) == Some(&u.command));
@@ -289,8 +306,10 @@ impl Builder {
     }
 
     /// The image's files, and nothing running.
+    #[allow(unsafe_code)]
     fn machine(&self, r: &Recipe, img: &Image, key: &str) -> Result<(Machine, Base)> {
-        let mut fs = snowglob_flake::at_rest(|| img.fs.clone());
+        // SAFETY: this is a fresh image before its machine has been started.
+        let mut fs = unsafe { snowglob_flake::at_rest(|| img.fs.clone()) };
         let c = Cred::root();
         fs.set_time(r.time_ns as i64);
         for (d, mode) in [("tmp", 0o1777), ("run", 0o755)] {
@@ -387,6 +406,7 @@ impl Builder {
     // ---- after the last step ----
 
     /// Programs that drew random bytes, and probes that give the same answer in two forks.
+    #[allow(unsafe_code)]
     fn warnings(&self, r: &Recipe, t: &Template, info: &Info, last: &str) -> Result<Vec<String>> {
         let mut out = info.notes.clone();
         out.extend(random_warnings(&t.machine.processes(), info));
@@ -405,7 +425,8 @@ impl Builder {
         for n in ["one", "two"] {
             let mut all = Vec::new();
             let fresh = || {
-                let mut vm = t.vm(snowglob_flake::at_rest(|| t.machine.instantiate(self.seed(&format!("{last}{n}")))));
+                // SAFETY: the sealed template is not running; each instance is an independent copy-on-write machine.
+                let mut vm = t.vm(unsafe { snowglob_flake::at_rest(|| t.machine.instantiate(self.seed(&format!("{last}{n}")))) });
                 vm.give_up = Some(Instant::now() + self.limit);
                 vm.deadline = vm.m.now() + 300_000_000_000;
                 vm
@@ -443,14 +464,20 @@ impl Builder {
 }
 
 impl Template {
+    /// Shared access to the stopped template machine. Mutable access stays private so safe callers cannot invalidate `fork`'s rest invariant.
+    pub fn machine(&self) -> &Machine {
+        &self.machine
+    }
     /// A new machine with its own randomness and the present time. The seed must be secret, random
     /// and never used twice.
     pub fn fork(&self, seed: [u8; 32]) -> Machine {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
         self.fork_at(seed, now)
     }
+    #[allow(unsafe_code)]
     pub fn fork_at(&self, seed: [u8; 32], wall_ns: u64) -> Machine {
-        let mut m = snowglob_flake::at_rest(|| self.machine.instantiate(seed));
+        // SAFETY: the private machine was sealed and stopped by `build`; safe callers have only shared access, and clones preserve that.
+        let mut m = unsafe { snowglob_flake::at_rest(|| self.machine.instantiate(seed)) };
         m.set_wall(wall_ns);
         m
     }

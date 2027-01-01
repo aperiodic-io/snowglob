@@ -6,12 +6,14 @@
 //!
 //! ```no_run
 //! let recipe = snowglob_scene::Recipe::load("postgres/template.toml".as_ref())?;
-//! let t = snowglob_scene::Builder::new("/var/cache/snowglob".into())?.build(&recipe)?;
+//! let builder = snowglob_scene::Builder::new("/var/cache/snowglob".into())?;
+//! // The images are local to this build and shared with no running machine outside it.
+//! let t = unsafe { builder.build(&recipe)? };
 //! let machine = t.fork([1; 32]); // use a secret, random seed
 //! # Ok::<(), snowglob_scene::Error>(())
 //! ```
 //! The file format and the reasons behind it are in `docs/TEMPLATES.md`.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod builder;
 mod error;

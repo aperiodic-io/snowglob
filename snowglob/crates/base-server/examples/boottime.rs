@@ -46,7 +46,8 @@ fn main() {
             k += 1;
             at = Instant::now();
         };
-        let mut m = t.vm().dup();
+        // SAFETY: the template's private machine has no guest CPUs; only the disposable copy runs.
+        let mut m = unsafe { t.vm().dup() };
         put("dup", None);
         m.apply(&Input::Identity { wall: 1, seed: [1; 32] });
         put("identity", None);

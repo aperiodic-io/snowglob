@@ -6,7 +6,7 @@ fn sh(cmd: &str) -> Spawn {
     spec(&["/usr/bin/env", "sh", "-c", cmd].map(String::from), 0)
 }
 fn new(m: &Machine, tenant: u64, n: usize) -> Arc<Smp> {
-    let s = Smp::new(crate::twin(m), n, Some(tenant));
+    let s = Smp::new(unsafe { crate::twin(m) }, n, Some(tenant));
     s.start();
     s
 }
@@ -32,7 +32,8 @@ pub fn main(a: &[String]) {
     native::NCPU.store(n as u64, Relaxed);
     native::prepare(1);
     let mut m = image(&a[0]);
-    m.seal();
+    // SAFETY: the image has not been given to a CPU yet.
+    unsafe { snowglob_flake::at_rest(|| m.seal()) };
     match a[1].as_str() {
         // A program that reads the clock all the time goes on in a copy, and in a copy of that, 2 ms later each. Its clock stands
         // still in between and never goes back. A thread may be stopped just between the counter and the time that belongs to it.
@@ -63,7 +64,7 @@ pub fn main(a: &[String]) {
         // Everything in the machine waits for a timer while the machine is copied again and again. Time goes on all the same, although
         // nobody asks for it or looks at the machine in between: a copy that stood still would wait for ever.
         "still" => {
-            let mut v = crate::twin(&m);
+            let mut v = unsafe { crate::twin(&m) };
             v.spawn(spec(&["sleep", "0.3"].map(String::from), 0)).unwrap();
             let (t, mut k) = (Instant::now(), 0);
             while v.events().is_empty() && ms(t) < 3000.0 {
@@ -154,7 +155,7 @@ pub fn main(a: &[String]) {
                     drop(s.with(|m, _| m.clone()));
                 }
                 if a[1] != "early-clone" {
-                    let mut back = crate::twin(&m);
+                    let mut back = unsafe { crate::twin(&m) };
                     (0..n).for_each(|_| _ = back.spawn(sh("while :; do :; done")).unwrap());
                     drop(s.with(|m, c| {
                         c.adopt(m, &mut back);
@@ -256,7 +257,7 @@ pub fn main(a: &[String]) {
                         let h = snap::sum(&copy);
                         keep.push((copy, h));
                     } else if i % 40 == 27 && !torn {
-                        let mut back = crate::twin(&keep.last().unwrap().0);
+                        let mut back = unsafe { crate::twin(&keep.last().unwrap().0) };
                         drop(s.with(|m, c| {
                             c.adopt(m, &mut back);
                             std::mem::replace(m, back)

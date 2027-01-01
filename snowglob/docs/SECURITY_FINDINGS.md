@@ -26,13 +26,12 @@ The rules each entry refers to are those of [AGENTS.md](../../AGENTS.md):
 | 5 | Without `--public-url`, the check of `Origin` for the console's writes compares the host, not the scheme. The cookie is `SameSite=Strict`, and browsers apply that across http and https. | 1 (client side) | Someone who can serve a page on the same host over plain http, in a browser that doesn't apply SameSite across schemes. By reading. | Ask for `--public-url` whenever the console is on an address that others reach. |
 | 6 | When the front sees a key it doesn't know, it looks through every tenant's key file. That is throttled to a hundredth of the time, but a flood of unknown keys still slows the sign-in of new keys. | 5 | Other tenants' first use of a new key, under `--multi`. By reading. | A limit per address. |
 | 7 | Behind a proxy without a name service of its own, an image from a well-known registry follows that registry's redirects without a local check that they lead nowhere private. `SNOWGLOB_PROXY_GUARDS=1` says that the proxy refuses private addresses itself. | 1 | The operator's own network, through the operator's proxy, if a well-known registry redirected there. By reading. | Check each redirect target, not each client. |
-| 8 | Repairs whose test has no control (a switch that takes the protection away, with which the test must fail): see below. | — | Each is repaired and tested. A test without a control may not notice a fault that comes back. | A control for each. |
 
-**Repaired, but the test has no control yet** (row 8 above): guests that never rest and froze the server
-(`busy_guests_do_not_stop_time` in `crates/base-server/tests/server_sessions.rs`). Its fault, a turn that ends only when it is
-stopped, makes the test hang rather than fail, since its calls have no deadline: the control needs one first. The rows of the
-filters, the zygote and the memory model have their own planted faults or aren't repairs. Each other closed repair has a control,
-named below.
+Guests that never rest once froze the server. Its fault has a control, `SNOWGLOB_NO_SLICE` in `crates/base-server/src/session.rs`: a
+turn ends only when the machine rests or is told to stop. `busy_guests_do_not_stop_time`
+(`crates/base-server/tests/server_sessions.rs`) notices it: a command with a limit of 4 s gets no answer within 20 s. The rows of
+the filters, the zygote and the memory model have their own planted faults or aren't repairs. Each other closed repair has a
+control, named below.
 
 S11 of the first (Landlock of the server stopped at version 3) has a control, `PK_LANDLOCK3` in `crates/dome/src/walls.rs`: a
 lock uses no more than version 3, whatever the host knows. `each_part_takes_its_own` compares what each part of a lock takes
