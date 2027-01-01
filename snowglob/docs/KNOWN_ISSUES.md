@@ -328,12 +328,16 @@ branch, 4 each, alternating: so maybe a race between the refused connect and its
 **Investigation (issue #229):** On Linux 6.18.62 the `getsockname` part does not reproduce: after a refused blocking connect Linux also reports
 `0.0.0.0:` with the ephemeral port of the attempt, not port 0; snowglob already matched that. What did differ is `listen`: snowglob refused it with
 `EINVAL` after any `connect` attempt because the `CALLED` flag was set before the listener lookup, where Linux 6.18.62 lets `listen` succeed after a
-refused blocking connect and after a non-blocking connect whose refusal has been reported, and refuses it only while a connect is under way
-(`EINPROGRESS`) or has succeeded. Repaired in `sys_connect` (`crates/crystal/src/net.rs`): the `CALLED` flag is cleared when a blocking connect is
-refused and when a non-blocking connect's refusal is reported. Test: `refused_connect_port` in `crates/crystal/tests/abi.rs`, which runs the same
-program natively and in snowglob. `tests/native/sockets/seqs.want` was recorded on an older kernel that refused `listen` after a refused connect;
-the eight lines of sequences #8 to #12 that recorded `listen -> EINVAL` after `connect -> ECONNREFUSED` are updated to what current Linux says,
-verified line by line against the same program run natively on Linux 6.18.62.
+refused blocking connect and after a non-blocking connect whose refusal has been reported (by a second `connect`; reading `SO_ERROR` alone isn't
+enough), and refuses it while a connect is under way (`EINPROGRESS`) or is connected. Repaired in `sys_connect` (`crates/crystal/src/net.rs`): the
+`CALLED` flag is cleared when a blocking connect is refused and when a non-blocking connect's refusal is reported. Test: `refused_connect_port` in
+`crates/crystal/tests/abi.rs`, which runs the same program natively and in snowglob. The eight lines of sequences #8 to #12 of
+`tests/native/sockets/seqs.want` that recorded `listen -> EINVAL` after `connect -> ECONNREFUSED` weren't what Linux says: Linux 6.18.62 and 6.8.0
+both let `listen` go on there, so the lines are updated, checked line by line against `seq.c` run natively (with `nsrun`) on both.
+
+Still open, not part of that repair: after a connect that **succeeded** and a `connect` with `AF_UNSPEC` that ends it, Linux 6.8.0 lets `listen`
+go on (sequences #13, #21 and #24 of `seqs`, natively), and we refuse it with `EINVAL`, because `disconnect` keeps `CALLED`; `seqs.want` records
+`EINVAL` there. Not yet compared on 6.18.
 
 ## Buffers that end early: bytes sent too many, or lost, without a word (repaired on 25 December 2026 with 1c3ddfb0)
 
