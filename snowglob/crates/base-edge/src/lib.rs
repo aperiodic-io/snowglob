@@ -8,4 +8,5 @@ pub mod front;
 pub mod http;
 pub mod json;
 pub mod keys;
+pub mod pace;
 pub mod util;

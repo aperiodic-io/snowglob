@@ -544,6 +544,9 @@ server_errors tests/server_errors.rs misdirected_connections_share_the_envelope
 server_errors tests/server_errors.rs rate_limits_share_the_envelope_and_retry_delay
 server_errors tests/server_errors.rs storage_refusals_share_the_envelope
 server_errors tests/server_errors.rs unavailable_templates_share_the_envelope_and_retry_delay
+server_readers tests/server_readers.rs a_client_of_the_socket_that_is_given_up_leaves_no_session
+server_readers tests/server_readers.rs many_small_replies_have_one_limit_together
+server_readers tests/server_readers.rs who_reads_too_slowly_is_given_up_and_who_keeps_up_is_not
 server_sessions tests/server_sessions.rs a_build_without_a_thread_is_over
 server_sessions tests/server_sessions.rs a_busy_host_does_not_make_forks_share_secrets
 server_sessions tests/server_sessions.rs a_client_that_leaves_ends_only_its_own_command
@@ -703,6 +706,9 @@ snowglob_base_edge src/lib.rs http::tests::survives_noise
 snowglob_base_edge src/lib.rs http::tests::the_gate_is_asked_once_for_a_body
 snowglob_base_edge src/lib.rs json::tests::json
 snowglob_base_edge src/lib.rs keys::tests::new_keys_are_unguessable_and_say_whose
+snowglob_base_edge src/lib.rs pace::tests::a_reader_at_the_rate_has_none
+snowglob_base_edge src/lib.rs pace::tests::a_reader_below_the_rate_has_a_limited_time
+snowglob_base_edge src/lib.rs pace::tests::nothing_is_saved_up
 snowglob_base_edge src/lib.rs util::tests::a_lock_outlives_a_panic
 snowglob_base_sched src/lib.rs room::tests::a_new_machine_waits_only_for_what_others_give_back
 snowglob_base_sched src/lib.rs room::tests::reading_images_ends_before_the_host_is_full

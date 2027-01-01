@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crate::hub::Hub;
 use crate::session::{Cell, Mode, Msg};
 use crate::util::{lock, spin_budget, Chan};
+use snowglob_base_edge::pace::Pace;
 
 /// Stop reading from a client while this much of its data has not been taken by the guest.
 const INBOUND_MAX: usize = 1 << 20;
@@ -52,6 +53,9 @@ struct Conn {
     held: Option<Instant>,
     interest: u32,
     progress: Instant,
+    /// How its client reads what waits here, and since when it is waited for.
+    pace: Pace,
+    waits: Option<Instant>,
 }
 impl Drop for Conn {
     fn drop(&mut self) {
@@ -126,7 +130,7 @@ impl Shared {
     /// Write what may be written. Returns the position the rest waits for, if any.
     fn write_out(&self, token: u64, c: &mut Conn) -> Option<u64> {
         let durable = self.durable();
-        let (mut blocked, mut gate) = (false, None);
+        let (mut blocked, mut gate, mut took) = (false, None, 0);
         while let Some((g, data)) = c.out.front() {
             if *g > durable {
                 gate = Some(*g);
@@ -142,6 +146,7 @@ impl Shared {
             }
             match c.sock.write(&data[c.sent..]) {
                 Ok(n) => {
+                    took += n;
                     c.sent += n;
                     c.backlog -= n;
                     UNSENT.fetch_sub(n, Relaxed);
@@ -162,6 +167,13 @@ impl Shared {
                     (c.sent, c.backlog) = (0, 0);
                 }
             }
+        }
+        // Time in which the rest waits for the log isn't the client's.
+        let waited = c.waits.take().map_or(Duration::ZERO, |t| t.elapsed());
+        c.waits = blocked.then(Instant::now);
+        c.pace.waited(waited, took);
+        if c.out.is_empty() {
+            c.pace = Pace::default();
         }
         if let (true, false, Some(g)) = (c.out.is_empty(), c.fin_done, c.fin) {
             if g <= durable {
@@ -377,9 +389,14 @@ fn run(s: &Arc<Shared>, hub: &Arc<Hub>, _: crate::foreign::Strict) {
             swept = Instant::now();
             let all: Vec<_> = s.conns.read().unwrap_or_else(|e| e.into_inner()).iter().map(|(t, c)| (*t, c.clone())).collect();
             for (t, c) in all {
+                // The host says that there is room only once much of its buffer is free, which takes a slow client long.
+                if lock(&c).waits.is_some() {
+                    s.flush(t);
+                }
                 let g = lock(&c);
-                let stuck =
-                    g.interest & libc::EPOLLOUT as u32 != 0 && g.progress.elapsed() > STALL || g.held.is_some_and(|t| t.elapsed() > HOLD);
+                let stuck = g.pace.late()
+                    || g.interest & libc::EPOLLOUT as u32 != 0 && g.progress.elapsed() > STALL
+                    || g.held.is_some_and(|t| t.elapsed() > HOLD);
                 drop(g);
                 if stuck {
                     s.remove(t, true);
@@ -421,6 +438,8 @@ fn accept(s: &Arc<Shared>, hub: &Arc<Hub>, token: u64, t0: Instant) {
             held: None,
             interest: libc::EPOLLIN as u32,
             progress: t0,
+            pace: Pace::default(),
+            waits: None,
         };
         s.conns.write().unwrap_or_else(|e| e.into_inner()).insert(token, Arc::new(Mutex::new(c)));
         if !s.ctl(libc::EPOLL_CTL_ADD, fd, token, libc::EPOLLIN as u32) {
