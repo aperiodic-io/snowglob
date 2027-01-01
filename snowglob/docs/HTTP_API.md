@@ -233,6 +233,11 @@ them, and once for the key that wrote them. Sessions made on the server's comman
   acknowledged. The first command of a session is no exception: if what it leaves is too much, the session is kept as it was made.
 * Sessions of others, and of other keys, go on. `GET /v1/disk` says who holds what. A server started with a higher limit gives it to existing sessions too.
 
+**The size of a state** (`--store files`). What a machine holds besides the pages of its memory and files (its processes and descriptors, and what its
+programs left unread in pipes, sockets and message queues) is stored in one record of at most 256 MiB, with the session's own details. A larger one is not
+stored, whatever the share: commands get 507 with `this could not be stored` and the size, as beyond the share. The machine goes on in memory and is stored
+again once its state is smaller; after a crash it is as it was last acknowledged. Sessions of others go on.
+
 **Expiry.** A session is deleted, like by `DELETE`, once it has not been used for `expires_after_s` seconds (an integer from 1 to 31,536,000, otherwise 400; null or
 missing: never). Everything that resets `idle_secs` is use: a command, file access, `branch`, `checkout`, `undo`, being forked, a connection to a service. While a command
 runs or a client is connected, it does not expire. Reading `status`, `checkpoints`, `services` or the session itself is not use. The setting is made at creation, has
@@ -329,9 +334,9 @@ itself as soon as it can write again; nobody has to restart it.
 Only with `snowglob serve --console`. Without it every path here, the sign-in included, and the console's pages answer 404, as paths that
 don't exist; `/v1` is the same either way.
 
-First run prints an admin token (also stored hashed); `snowglob keys admin LABEL` makes another. There is no external sign-in.
+The first start makes an admin token (also stored hashed) and shows it on a terminal, or writes it to `initial-keys` in the data directory (mode 0600) when stdout is not one; `snowglob keys admin LABEL` makes another. There is no external sign-in.
 
-A key **may manage** its tenant, or not. One that may signs in here, sees the tenant's keys, and builds and deletes templates; making and revoking keys also needs the admin token. Admin tokens may. So may the API key that the server prints at its first start. Other keys may only if they were made so: `"manage": true` in `POST keys`, or `snowglob keys manager LABEL`; `snowglob keys add LABEL` and `POST keys` without it make keys that may not, which do everything else as before (sessions, commands, files, the list of templates) and get 403 here and for template changes. Keys in a key file from before this existed may, until the operator writes `"manage": false` into their entry.
+A key **may manage** its tenant, or not. One that may signs in here, sees the tenant's keys, and builds and deletes templates; making and revoking keys also needs the admin token. Admin tokens may. So may the API key that the server makes at its first start. Other keys may only if they were made so: `"manage": true` in `POST keys`, or `snowglob keys manager LABEL`; `snowglob keys add LABEL` and `POST keys` without it make keys that may not, which do everything else as before (sessions, commands, files, the list of templates) and get 403 here and for template changes. Keys in a key file from before this existed may, until the operator writes `"manage": false` into their entry.
 
 | method and path | body | reply |
 |---|---|---|

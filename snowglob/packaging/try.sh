@@ -159,6 +159,8 @@ archive() {
     want="template default is ready" check "start with a registry of one's own" wait_for 60 cat "$work/log" || return
     pid=$(cat "$home/pid")
     grep -E '^(engine|template)' "$work/log"
+    # stdout was a pipe: no key in the log. Make one for the checks below; a manager key, as the first-run key was.
+    key=$(me ./snowglob keys manager try | head -n 1)
     block first > "$work/first"
     dir=$home
     check "the first commands" me sh "$work/first"
@@ -166,20 +168,20 @@ archive() {
     echo "try: $part  from the archive to the first answers: $(($(date +%s) - t0)) s"
     dir=$(echo "$home"/snowglob-*/)
     block python > "$work/python"
-    check "the Python package, offline" me PIP_NO_INDEX=1 SNOWGLOB_API_KEY="$(sed -n 's/^API key: //p' "$work/log")" sh "$work/python"
+    check "the Python package, offline" me PIP_NO_INDEX=1 SNOWGLOB_API_KEY="$key" sh "$work/python"
     block agent > "$work/agent"
     block tests > "$work/tests"
     # What the examples need besides comes from PyPI, and Postgres from our registry.
-    examples() { me SNOWGLOB_API_KEY="$(sed -n 's/^API key: //p' "$work/log")" POSTGRES_IMAGE="$own/team/postgres:17" HTTPS_PROXY="${HTTPS_PROXY:-}" NO_PROXY=127.0.0.1 PIP_CERT="$work/ca.crt" sh "$1"; }
+    examples() { me SNOWGLOB_API_KEY="$key" POSTGRES_IMAGE="$own/team/postgres:17" HTTPS_PROXY="${HTTPS_PROXY:-}" NO_PROXY=127.0.0.1 PIP_CERT="$work/ca.crt" sh "$1"; }
     check "the agent" examples "$work/agent"
     check "the test suite with Postgres" examples "$work/tests"
     grep -h passed "$work/out"
-    check "copies are independent" use http://127.0.0.1:8787 "$(sed -n 's/^API key: //p' "$work/log")"
+    check "copies are independent" use http://127.0.0.1:8787 "$key"
     # An image that no registry has, beside the running server. This user has no Docker, so the file is made here.
     docker save python:3.12-alpine > "$home/app.tar"
     block load | sed -n "2s|docker save [^ ]*|cat $home/app.tar|p" > "$work/load"
     check "an image from docker save" me sh "$work/load"
-    check "a machine of it" loaded http://127.0.0.1:8787 "$(sed -n 's/^API key: //p' "$work/log")"
+    check "a machine of it" loaded http://127.0.0.1:8787 "$key"
     kill "$pid"
     want="shutting down" check "it stops when asked" wait_for 20 cat "$work/log"
     wait
@@ -198,10 +200,12 @@ image_part() {
     check "docker run as documented" sh "$work/run" || return
     want="template default is ready" check "start" wait_for 60 docker logs "$id-image" || return
     docker logs "$id-image" 2>&1 | grep -E '^(engine|template)'
-    check "copies are independent" use "http://$(docker port "$id-image" 8787)" "$(docker logs "$id-image" 2>&1 | sed -n 's/^API key: //p')"
-    check "the network outside" network "http://$(docker port "$id-image" 8787)" "$(docker logs "$id-image" 2>&1 | sed -n 's/^API key: //p')"
+    # stdout was a pipe (docker logs): no key in it. Make one for the checks below; a manager key, as the first-run key was.
+    key=$(docker exec "$id-image" snowglob keys manager try --data /data | head -n 1)
+    check "copies are independent" use "http://$(docker port "$id-image" 8787)" "$key"
+    check "the network outside" network "http://$(docker port "$id-image" 8787)" "$key"
     check "an image from docker save" sh -c "docker save python:3.12-alpine | docker exec -i $id-image snowglob image load - --data /data"
-    check "a machine of it" loaded "http://$(docker port "$id-image" 8787)" "$(docker logs "$id-image" 2>&1 | sed -n 's/^API key: //p')"
+    check "a machine of it" loaded "http://$(docker port "$id-image" 8787)" "$key"
     check "a new key in the container" docker exec "$id-image" snowglob keys add me --data /data
 }
 deb() {

@@ -34,7 +34,8 @@ for how in plain demo; do
         fi
         sleep 0.5
     done
-    key=$(sed -n 's/^admin token (console sign-in): //p' "$log")
+    # stdout was a file: no key in the log. Make an admin key for the conformance run.
+    key=$("$bin" keys admin conformance --data "$data" | head -n 1)
     echo "== $how ($*): $(grep '^template default is ready' "$log")"
     set --
     if [ $how = demo ] && [ -n "$clients" ]; then set -- --official "$clients"; fi

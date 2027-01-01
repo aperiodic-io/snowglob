@@ -20,6 +20,7 @@ use crate::api::console::token as login_key;
 use crate::auth::{mark_of, shown, signs_in, Mark, Shown};
 use crate::http::{busy_reply, crowded, error_response, inspect, First, Request, PEEK, STRANGER_TIME};
 use crate::json::J;
+use crate::keys::KEYS_MAX;
 use crate::util::{ct_eq, hex, hmac, lock, sha256};
 
 const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
@@ -184,8 +185,6 @@ struct Look {
     times: u64,
     new: Option<(Mark, Vec<String>)>,
 }
-/// A key file has some 300 bytes for each key. A tenant's process writes its own, and the front has its memory for all.
-const KEYS_MAX: u64 = 16 << 20;
 /// A key file and its mark. Only a plain file: at anything else we might wait for ever, or read what is another tenant's.
 fn key_file(f: &Path) -> Option<(Mark, Vec<u8>)> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -221,17 +220,23 @@ impl Keys {
                 say!(
                     tenant,
                     "keys",
-                    "snowglob: the key file of tenant {tenant} is larger than {} MiB: none of its keys counts",
+                    "snowglob: the key file of tenant {tenant} is larger than {} MiB: its keys stay as they were",
                     KEYS_MAX >> 20
                 );
-                return (mark, vec![]);
+                // As for a damaged file, below: its process keeps the keys it had (`Auth::reload`).
+                return (mark, lock(&self.known).files.get(tenant).map(|f| f.1.clone()).unwrap_or_default());
             }
-            let j = J::parse(&b).unwrap_or(J::Null);
             // Only its own: its process skips the others (`Keys::load`), and its owner would get 401 from it.
             // The control of a test (PK_FOREIGNKEY=1): every key of the file counts, also another tenant's, as before.
             let any = snowglob_flake::switch("PK_FOREIGNKEY").is_ok();
-            let good = j.get("keys").arr().iter().filter(|k| k.get("active").bool() && (any || k.get("tenant").str() == Some(tenant)));
-            (mark, good.filter_map(|k| k.get("sha256").str().map(String::from)).collect())
+            match crate::keys::active_hashes(&b, tenant, any) {
+                Ok(good) => (mark, good),
+                // Its process keeps the keys it had (`Keys::load`), and so does the front. Said once: this mark is not read again.
+                Err(_) => {
+                    say!(tenant, "keys", "snowglob: the key file of tenant {tenant} is damaged: its keys stay as they were");
+                    (mark, lock(&self.known).files.get(tenant).map(|f| f.1.clone()).unwrap_or_default())
+                }
+            }
         });
         Some(Look { times, new })
     }
@@ -491,6 +496,13 @@ mod tests {
         assert_eq!(std::fs::read_to_string(keys_of(&c, "cove")).unwrap(), "cove's");
         let _ = std::fs::remove_dir_all(&root);
     }
+    /// A whole record of a key file, as `Keys::dump` writes it: the front refuses a file with fields missing, as the tenant's process does.
+    fn record(hash: &str, tenant: &str) -> String {
+        format!(
+            "{{\"id\":\"key_{}\",\"sha256\":\"{hash}\",\"prefix\":\"sg_\",\"label\":\"test\",\"tenant\":\"{tenant}\",\"admin\":false,\"manage\":false,\"active\":true,\"requests\":0,\"created\":0}}",
+            &hash[..12]
+        )
+    }
     fn tenants(name: &str, n: usize) -> PathBuf {
         let root = std::env::temp_dir().join(format!("snowglob-front-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -499,14 +511,8 @@ mod tests {
             std::fs::create_dir_all(keys_of(&d, &t).parent().unwrap()).unwrap();
             std::fs::create_dir_all(&d).unwrap();
             claim_keys(&d, &t).unwrap();
-            std::fs::write(
-                keys_of(&d, &t),
-                format!(
-                    "{{\"keys\":[{{\"sha256\":\"{}\",\"active\":true,\"tenant\":\"t{i}\"}}]}}",
-                    hex(&sha256(format!("sg_{i:048x}").as_bytes()))
-                ),
-            )
-            .unwrap();
+            std::fs::write(keys_of(&d, &t), format!("{{\"keys\":[{}]}}", record(&hex(&sha256(format!("sg_{i:048x}").as_bytes())), &t)))
+                .unwrap();
         }
         root
     }
@@ -599,6 +605,50 @@ mod tests {
         assert_eq!(lock(&k.known).by_hash.len(), 1);
         std::fs::remove_dir_all(root).unwrap();
     }
+    /// A damaged key file changes nothing of what the front knew, as its tenant's process keeps the keys it had (`Keys::load`): not a
+    /// file that isn't JSON, nor the records before a damaged one. The control: a good file that revokes the key counts.
+    #[test]
+    fn a_damaged_key_file_keeps_what_the_front_knew() {
+        let root = tenants("damaged", 1);
+        let mine = keys_of(&tenant_dir(&root, "t0"), "t0");
+        let good = std::fs::read_to_string(&mine).unwrap();
+        let key = format!("sg_{:048x}", 0);
+        let k = Keys::new(root.clone());
+        assert_eq!(k.tenant_of(&key).as_deref(), Some("t0"));
+        let revoked = good.replace("\"active\":true", "\"active\":false");
+        for bad in
+            [format!("{good},"), revoked.replace("]}", ",{\"id\":\"broken\"}]}"), good.replace("\"active\":true", "\"active\":\"true\"")]
+        {
+            std::fs::write(&mine, &bad).unwrap();
+            k.read("t0");
+            assert_eq!(k.tenant_of(&key).as_deref(), Some("t0"), "{bad} changed the keys");
+        }
+        std::fs::write(&mine, &revoked).unwrap();
+        k.read("t0");
+        assert_eq!(k.tenant_of(&key), None, "the control: a good revocation did not count");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    /// A key file larger than 16 MiB is refused like a damaged one: the front keeps what it knew, as the tenant's process keeps the
+    /// keys it had. The control: a good file of exactly 16 MiB that revokes the key counts.
+    #[test]
+    fn a_key_file_too_large_keeps_what_the_front_knew() {
+        let root = tenants("too-large", 1);
+        let mine = keys_of(&tenant_dir(&root, "t0"), "t0");
+        let key = format!("sg_{:048x}", 0);
+        let k = Keys::new(root.clone());
+        assert_eq!(k.tenant_of(&key).as_deref(), Some("t0"));
+        let mut b = std::fs::read(&mine).unwrap();
+        b.resize(KEYS_MAX as usize + 1, b' ');
+        std::fs::write(&mine, &b).unwrap();
+        k.read("t0");
+        assert_eq!(k.tenant_of(&key).as_deref(), Some("t0"), "a file too large dropped the keys");
+        let mut b = String::from_utf8(std::fs::read(&mine).unwrap()).unwrap().replace("\"active\":true", "\"active\":false").into_bytes();
+        b.truncate(KEYS_MAX as usize);
+        std::fs::write(&mine, &b).unwrap();
+        k.read("t0");
+        assert_eq!(k.tenant_of(&key), None, "the control: a good revocation of 16 MiB did not count");
+        std::fs::remove_dir_all(root).unwrap();
+    }
     /// A key counts for the tenant whose file has it only if it is that tenant's: its process skips the others (`Keys::load`), so the
     /// front would hand their owner's connections to a process that can only say 401. Here a copy of t1's key in t0's file, read
     /// first. The control: t1's key is t1's.
@@ -636,7 +686,7 @@ mod tests {
         let root = tenants("named", 2);
         let mine = keys_of(&tenant_dir(&root, "t0"), "t0");
         let (named, plain) = (format!("sg_t1_{:048x}", 5), format!("sg_{:048x}", 6));
-        let line = |k: &str| format!("{{\"sha256\":\"{}\",\"active\":true,\"tenant\":\"t0\"}}", hex(&sha256(k.as_bytes())));
+        let line = |k: &str| record(&hex(&sha256(k.as_bytes())), "t0");
         std::fs::write(&mine, format!("{{\"keys\":[{},{}]}}", line(&named), line(&plain))).unwrap();
         let k = Keys::new(root.clone());
         k.read("t0");

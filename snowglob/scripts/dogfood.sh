@@ -94,7 +94,8 @@ until grep -qs "template default is ready" "$W/serve.log"; do
     fi
     sleep 0.5
 done
-SNOWGLOB_API_KEY=$(sed -n 's/^API key: //p' "$W/serve.log")
+# stdout was a file: no key in the log. Make one for the steps below; a manager key, as the first-run key was.
+SNOWGLOB_API_KEY=$("$ENGINE" keys manager dogfood --data "$W/data" | head -n 1)
 export SNOWGLOB_API_KEY
 grep -v "^API key\|^admin token" "$W/serve.log"
 

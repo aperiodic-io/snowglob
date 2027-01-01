@@ -741,6 +741,94 @@ fn who_is_on_the_disk_is_not_ended_for_others() {
     assert_eq!(s.py("large", "import sys; print(len(sys.m) >> 20, sys.m.count(b'x') >> 20)"), "270 270\n");
 }
 
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn a_large_state_is_refused_and_the_other_session_survives() {
+    large_state("record-limit", false);
+}
+/// The control of the test above: without the check (PK_NORECORDLIMIT=1), as release builds were before, the large state is
+/// acknowledged and the next start refuses the log.
+#[test]
+#[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA=DIR: check.sh, step controls"]
+fn a_large_state_without_the_check_is_noticed() {
+    if !switches() {
+        return;
+    }
+    let e = std::panic::catch_unwind(|| large_state("record-limit-control", true)).expect_err("the control: nothing was lost");
+    let e = e.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(e.contains("the next start failed"), "{e}");
+}
+fn large_state(name: &str, unchecked: bool) {
+    let Some(dir) = data(name) else { return };
+    let (key, port) = (key(&dir), port());
+    let args =
+        ["--memory-mib", "2048", "--memory-reserve-mib", "0", "--pause-mib", "0", "--session-stored-mib", "0", "--key-stored-mib", "0"];
+    let serve_with = |dir: &PathBuf, port: u16, key: &str, args: &[&str]| {
+        let mut c = Command::new(SNOWGLOB);
+        if unchecked {
+            c.env("PK_NORECORDLIMIT", "1");
+        }
+        serve_by(c, dir, port, key, args)
+    };
+    let mut s = serve_with(&dir, port, &key, &args);
+    s.sh("other", "echo before > /work/f");
+    let code = r#"
+import fcntl, os, resource, socket, sys
+resource.setrlimit(resource.RLIMIT_NOFILE, (4096, 4096))
+sys.held = []
+sys.filled = 0
+for _ in range(63):
+    r, w = os.pipe()
+    fcntl.fcntl(w, fcntl.F_SETPIPE_SZ, 1 << 20)
+    os.set_blocking(w, False)
+    while True:
+        try:
+            n = os.write(w, b'x' * (1 << 20))
+        except OSError:
+            break
+        if n <= 0:
+            break
+        sys.filled += n
+    sys.held.append((r, w))
+def fill(a, b, message, buffers):
+    if buffers:
+        for s in (a, b):
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 << 10)
+    a.setblocking(False)
+    b.setblocking(False)
+    for s in (a, b):
+        while True:
+            try:
+                n = s.send(message)
+            except OSError:
+                break
+            if n <= 0:
+                break
+            sys.filled += n
+    sys.held.append((a, b))
+for _ in range(220):
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    fill(a, b, b'x' * (64 << 10), True)
+for _ in range(300):
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    fill(a, b, b'x' * (4 << 10), False)
+print(sys.filled)
+"#;
+    let (large_st, large) = s.call("POST", "/queued/rpc", snowglob_base_server::obj! {"code" => code, "create_if_missing" => true});
+    let (after_st, after) =
+        s.call("POST", "/other/exec", snowglob_base_server::obj! {"command" => "echo after >> /work/f", "create_if_missing" => true});
+    assert_eq!(after_st, 200, "the other session after the large one: {after}");
+    s.0.kill().unwrap();
+    s.0.wait().unwrap();
+    let restarted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve_with(&dir, port, &key, &args)));
+    let s = match restarted {
+        Ok(s) => s,
+        Err(_) => panic!("the large call was {large_st}: {large}; the next start failed"),
+    };
+    assert_eq!(large_st, 507, "the large state was acknowledged: {large}");
+    assert!(large.to_string().contains("record") && large.to_string().contains("256 MiB"), "unclear refusal: {large}");
+    assert_eq!(s.sh("other", "cat /work/f"), "before\nafter\n");
+}
 /// The everyday case of a server for jobs and agents: each machine has its own `node_modules`. What describes the files must not fill a
 /// part of the store that is made for less, and one appended line must not write all of it again.
 #[test]
