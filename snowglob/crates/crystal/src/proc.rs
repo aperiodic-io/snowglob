@@ -212,6 +212,7 @@ impl Task {
             done: 0,
             held: Vec::new(),
             sending: None,
+            mmsg: 0,
             vfork: 0,
             check: false,
             trace: Default::default(),
