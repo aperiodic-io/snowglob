@@ -41,7 +41,7 @@ Unknown paths under `/api` and `/v1` give a JSON 404. Times end in `_us` or `_ns
 
 | method and path | body | reply |
 |---|---|---|
-| `GET /healthz` (no auth) | | `{ok, status:"ok", active_sessions, healthy_backends:1, total_backends:1, version, features:[name], storage}`. `storage` is null, or says why nothing can be stored at the moment, see [below](#when-the-disk-fails-or-is-full). `features` lists `expiry` and `strict_fields`; others are planned, see the end |
+| `GET /healthz` (no auth) | | `{ok, status:"ok", active_sessions, healthy_backends:1, total_backends:1, version, features:[name], storage}`. `storage` is null, or says why nothing can be stored at the moment, see [below](#when-the-disk-fails-or-is-full). `features` lists `expiry`, `strict_fields` and `fresh`; others are planned, see the end |
 | `POST /v1/sessions` | `{session_id?, template?, env?, expires_after_s?, limits?, network?}` | `{ok, session_id, cwd, template, fs_disk, created}` |
 | `GET /v1/sessions` | | `{ok, sessions:[Session]}`, and `not_usable_here:[{session_id, why}]` if the data directory has sessions made on another kind of processor. Their names stay taken: everything about them answers 409 with the reason. And `damaged:[name]` if there are any, see [below](#when-the-disk-fails-or-is-full) |
 | `GET /v1/sessions/:id` | | `{ok, session:Session}` |
@@ -230,8 +230,13 @@ them, and once for the key that wrote them. Sessions made on the server's comman
 
 * In the last fifth of a share `fork`, `branch`, uploads and new sessions get 507 with the reason. Commands still run, so that a session can delete files.
 * Beyond it nothing more is stored: commands get 507 with `this could not be stored`. The machine goes on in memory, and is stored again as soon as it needs less. After a crash it is as it was last
-  acknowledged.
+  acknowledged. The first command of a session is no exception: if what it leaves is too much, the session is kept as it was made.
 * Sessions of others, and of other keys, go on. `GET /v1/disk` says who holds what. A server started with a higher limit gives it to existing sessions too.
+
+**The size of a state** (`--store files`). What a machine holds besides the pages of its memory and files (its processes and descriptors, and what its
+programs left unread in pipes, sockets and message queues) is stored in one record of at most 256 MiB, with the session's own details. A larger one is not
+stored, whatever the share: commands get 507 with `this could not be stored` and the size, as beyond the share. The machine goes on in memory and is stored
+again once its state is smaller; after a crash it is as it was last acknowledged. Sessions of others go on.
 
 **Expiry.** A session is deleted, like by `DELETE`, once it has not been used for `expires_after_s` seconds (an integer from 1 to 31,536,000, otherwise 400; null or
 missing: never). Everything that resets `idle_secs` is use: a command, file access, `branch`, `checkout`, `undo`, being forked, a connection to a service. While a command
@@ -329,9 +334,9 @@ itself as soon as it can write again; nobody has to restart it.
 Only with `snowglob serve --console`. Without it every path here, the sign-in included, and the console's pages answer 404, as paths that
 don't exist; `/v1` is the same either way.
 
-First run prints an admin token (also stored hashed); `snowglob keys admin LABEL` makes another. There is no external sign-in.
+The first start makes an admin token (also stored hashed) and shows it on a terminal, or writes it to `initial-keys` in the data directory (mode 0600) when stdout is not one; `snowglob keys admin LABEL` makes another. There is no external sign-in.
 
-A key **may manage** its tenant, or not. One that may signs in here, sees the tenant's keys, and builds and deletes templates; making and revoking keys also needs the admin token. Admin tokens may. So may the API key that the server prints at its first start. Other keys may only if they were made so: `"manage": true` in `POST keys`, or `snowglob keys manager LABEL`; `snowglob keys add LABEL` and `POST keys` without it make keys that may not, which do everything else as before (sessions, commands, files, the list of templates) and get 403 here and for template changes. Keys in a key file from before this existed may, until the operator writes `"manage": false` into their entry.
+A key **may manage** its tenant, or not. One that may signs in here, sees the tenant's keys, and builds and deletes templates; making and revoking keys also needs the admin token. Admin tokens may. So may the API key that the server makes at its first start. Other keys may only if they were made so: `"manage": true` in `POST keys`, or `snowglob keys manager LABEL`; `snowglob keys add LABEL` and `POST keys` without it make keys that may not, which do everything else as before (sessions, commands, files, the list of templates) and get 403 here and for template changes. Keys in a key file from before this existed may, until the operator writes `"manage": false` into their entry.
 
 | method and path | body | reply |
 |---|---|---|

@@ -51,7 +51,7 @@ impl fmt::Display for Error {
                 if available.is_empty() { "none".to_string() } else { available.join(", ") }
             ),
             Error::NotFound(s) => write!(f, "not found: {s}"),
-            Error::Unauthorized(s) => write!(f, "access denied: {s}"),
+            Error::Unauthorized(s) => write!(f, "{s}"),
             Error::Http { status, url } => write!(f, "registry returned HTTP {status} for {url}"),
             Error::Transport(s) => write!(f, "network error: {s}"),
             Error::DigestMismatch { expected, actual } => {

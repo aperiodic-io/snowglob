@@ -4,6 +4,8 @@ export interface Result {
   exitCode: number;
   /** stdout and stderr, interleaved. Empty for streams, which deliver it piece by piece. */
   output: string;
+  /** Set when the server cut the output to its limit; `output` holds the first part. */
+  truncated: boolean;
   /** Set when the command did not run to its end, for example because of its time limit. */
   error?: string;
   /** Exit code 0 and no error. */

@@ -278,8 +278,11 @@ impl PageMap {
     }
 
     /// `own_ptr`, only for pages in memory that no guest writes meanwhile: see `Frame::bytes`.
-    pub fn get_mut(&mut self, idx: u64) -> &mut [u8; PAGE_SIZE] {
-        // SAFETY: a page that belongs to this map alone.
+    ///
+    /// # Safety
+    /// The page is in memory and nobody else reads or writes it while the returned slice is in use.
+    pub unsafe fn get_mut(&mut self, idx: u64) -> &mut [u8; PAGE_SIZE] {
+        // SAFETY: a page that belongs to this map alone; the caller keeps other readers and writers away.
         unsafe { &mut *self.own_ptr(idx).expect("a page in memory").cast() }
     }
     /// Where to write the page at `idx`: allocates zeroes if absent, copies if shared. If it can't be read nothing has changed.
@@ -437,7 +440,7 @@ mod tests {
         let mut t = PageMap::new();
         // Miri takes minutes for as much as we do otherwise.
         let (pages, rounds) = if cfg!(miri) { (300, 6) } else { (5000, 300) };
-        (0..pages).for_each(|i| t.get_mut(i * 37)[0] = i as u8);
+        (0..pages).for_each(|i| unsafe { t.get_mut(i * 37) }[0] = i as u8);
         t = t.freeze();
         std::thread::scope(|s| {
             for k in 0..4u64 {
@@ -445,10 +448,10 @@ mod tests {
                 s.spawn(move || {
                     for n in 0..rounds {
                         let mut a = t.clone();
-                        (0..pages / 25).for_each(|i| a.get_mut((i * 41 + n) % 185_000)[1] = k as u8);
+                        (0..pages / 25).for_each(|i| unsafe { a.get_mut((i * 41 + n) % 185_000) }[1] = k as u8);
                         let mut b = a.clone();
                         a.remove_range(n * 50..n * 90);
-                        b.get_mut(41 + n)[2] = 9;
+                        unsafe { b.get_mut(41 + n)[2] = 9 };
                         assert!(a.diff(&b).is_some());
                         std::thread::spawn(move || drop(b)).join().unwrap();
                     }
@@ -479,11 +482,35 @@ mod tests {
     #[test]
     fn clone_isolates_writes() {
         let mut a = PageMap::new();
-        a.get_mut(5)[0] = 1;
+        unsafe { a.get_mut(5)[0] = 1 };
         let mut b = a.clone();
-        b.get_mut(5)[0] = 2;
-        assert_eq!((a.get(5).unwrap().bytes()[0], b.get(5).unwrap().bytes()[0]), (1, 2));
+        unsafe { b.get_mut(5)[0] = 2 };
+        assert_eq!((unsafe { a.get(5).unwrap().bytes() }[0], unsafe { b.get(5).unwrap().bytes() }[0]), (1, 2));
         assert_eq!(b.diff(&a), Some(vec![5]));
+    }
+
+    /// What a copy of a fork point is charged for (`own_frames`, the memory limit and `own_kib`): only what it writes itself. The pages of
+    /// the fork point are shared by all its copies, as those of the template are; if each copy paid for them again, a session that used
+    /// most of its memory would leave its copies almost nothing.
+    #[test]
+    fn a_copy_of_a_fork_point_owns_only_what_it_writes() {
+        let mut template = PageMap::new();
+        (0..100u64).for_each(|i| unsafe { template.get_mut(i) }[0] = i as u8);
+        let template = template.freeze();
+        let mut session = template.clone();
+        (0..40u64).for_each(|i| unsafe { session.get_mut(i) }[0] = 200);
+        assert_eq!(session.own_frames(), 40);
+        let mut copy = session.freeze().clone();
+        assert_eq!(copy.own_frames(), 0, "a copy of a fork point pays for pages it shares with its siblings");
+        unsafe { copy.get_mut(3)[0] = 1 };
+        unsafe { copy.get_mut(70)[0] = 1 };
+        assert_eq!(copy.own_frames(), 2);
+        copy.remove(3);
+        copy.remove(5);
+        assert_eq!(copy.own_frames(), 1);
+        let first = |i| unsafe { copy.get(i).unwrap().bytes() }[0];
+        assert_eq!((first(4), first(70), first(80)), (200, 1, 80));
+        assert!(copy.get(5).is_none());
     }
 
     /// Random operations against a plain-map model, across clones and freezes.
@@ -503,7 +530,7 @@ mod tests {
             let idx = if rnd(4) == 0 { MAX_PAGES - 1 - rnd(300) } else { rnd(700) };
             match rnd(100) {
                 0..=59 => {
-                    live[k].0.get_mut(idx)[7] = step as u8;
+                    unsafe { live[k].0.get_mut(idx)[7] = step as u8 };
                     live[k].1.insert(idx, step as u8);
                 }
                 60..=79 => {
@@ -521,14 +548,14 @@ mod tests {
                 }
                 90 => live[k].0 = live[k].0.freeze(),
                 _ => {
-                    let got = live[k].0.get(idx).map(|f| f.bytes()[7]);
+                    let got = live[k].0.get(idx).map(|f| unsafe { f.bytes() }[7]);
                     assert_eq!(got, live[k].1.get(&idx).copied(), "step {step} idx {idx}");
                 }
             }
             if step % 997 == 0 {
                 let mut seen = Model::new();
                 live[k].0.for_each(0..MAX_PAGES, |i, f| {
-                    seen.insert(i, f.bytes()[7]);
+                    seen.insert(i, unsafe { f.bytes() }[7]);
                 });
                 assert_eq!(seen, live[k].1);
                 let j = rnd(live.len() as u64) as usize;
@@ -609,7 +636,7 @@ mod waits {
             // What only `a` had above no longer matters; `b` touches its page.
             assert!(!b.is_owned(0), "{n} pages: still mapped by a CPU, and already writable in place");
             let at = b.get(0).unwrap().ptr();
-            assert_ne!(b.get_mut(0).as_ptr(), at.cast_const().cast(), "{n} pages: written in place");
+            assert_ne!(unsafe { b.get_mut(0) }.as_ptr(), at.cast_const().cast(), "{n} pages: written in place");
             crate::end_limbo();
         }
     }

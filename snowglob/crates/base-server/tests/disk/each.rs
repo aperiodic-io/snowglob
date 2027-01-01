@@ -555,8 +555,15 @@ fn checkpoint_after_a_failed_flush(name: &str, mode: &'static str) {
     s.client().call("PUT", "/v1/sessions/a/files?path=y", &[8; 40_000]).unwrap();
     // Its file was opened under this name; the store `tree` has none and has nothing to lose here.
     disk.fault(Some(Fault::Io), 1, 1);
-    disk.only(Call::Flush, "new-");
+    // Not "new-": the log's segment was opened as new-wal, and its flush would take the one fault.
+    disk.only(Call::Flush, "new-#");
     park(&s);
+    // The checkpoint may come later than the pause in `park`, and the disk must not be well again before it.
+    let t0 = Instant::now();
+    while mode != "tree" && disk.counted().1 == 0 {
+        assert!(t0.elapsed() < Duration::from_secs(20), "no checkpoint was flushed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let failed = disk.counted().1;
     disk.fault(None, 0, 0);
     append(&s);

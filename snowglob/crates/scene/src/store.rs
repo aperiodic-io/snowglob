@@ -75,6 +75,12 @@ fn name_of(b: &[u8]) -> u64 {
     u64::from_le_bytes(Sha256::digest(b)[..8].try_into().expect("a hash has 32 bytes"))
 }
 
+fn page_bytes(f: &Frame) -> [u8; PAGE_SIZE] {
+    let mut p = [0; PAGE_SIZE];
+    assert!(f.peek(&mut p), "a page of an image could not be read");
+    p
+}
+
 /// Pages already in the files of a step and its ancestors.
 #[derive(Default)]
 pub struct Known {
@@ -92,9 +98,9 @@ impl PageSink for Sink<'_> {
         if let Some((n, _)) = self.known.by_frame.get(&f.index()) {
             return *n;
         }
-        let n = name_of(f.bytes());
+        let n = name_of(&page_bytes(f));
         match self.known.by_name.get(&n) {
-            Some(o) => self.clash |= o.bytes() != f.bytes(),
+            Some(o) => self.clash |= page_bytes(o) != page_bytes(f),
             None => {
                 self.known.by_name.insert(n, f.clone());
                 self.new.push((n, f.clone()));
@@ -217,7 +223,7 @@ impl Store {
             for b in [&sum[..], &json, &names, &w.state] {
                 f.write_all(b)?;
             }
-            w.new.iter().try_for_each(|p| f.write_all(p.1.bytes()))
+            w.new.iter().try_for_each(|p| f.write_all(&page_bytes(&p.1)))
         })
     }
     /// Header, names and state of a step, checked. `None` if it is missing or damaged.

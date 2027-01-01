@@ -204,9 +204,10 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/data"
           sh -c 'ulimit -c 0; exec target/release/snowglob serve --data "$RUNNER_TEMP/data" --listen 127.0.0.1:8787' > "$RUNNER_TEMP/server.log" 2>&1 &
-          for _ in $(seq 120); do grep -q "^API key: " "$RUNNER_TEMP/server.log" && break; sleep 0.5; done
+          # stdout is a file: the first keys are in the data directory, not in the log.
+          for _ in $(seq 120); do grep -qs "^API key: " "$RUNNER_TEMP/data/initial-keys" && break; sleep 0.5; done
           rc=0; timeout -k 20 25m python3 -I runtimes/smoke.py --on server --url http://127.0.0.1:8787 \
-              --key "$(sed -n 's/^API key: //p' "$RUNNER_TEMP/server.log")" -j 3 || rc=$?
+              --key "$(sed -n 's/^API key: //p' "$RUNNER_TEMP/data/initial-keys")" -j 3 || rc=$?
           [ $rc = 0 ] || tail -60 "$RUNNER_TEMP/server.log"
           exit $rc
 

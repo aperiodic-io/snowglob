@@ -403,6 +403,12 @@ fn without_the_record_a_crashed_session_is_noticed() {
     assert_eq!(run(Some("record")), (false, true), "with only the record missing");
 }
 
+/// A copy that can be started at once. Copied by this process, it would be open for writing here, and a child that another test's
+/// thread forks at that moment holds that too until it execs: starting the copy meanwhile says ETXTBSY. `cp` shares nothing.
+fn copy_program(from: &std::path::Path, to: &std::path::Path) {
+    assert!(Command::new("cp").arg(from).arg(to).status().unwrap().success(), "cp {from:?} {to:?}");
+}
+
 /// Whoever updates snowglob puts another file in the place of the running program. A server that goes on must still be able to start its own
 /// helpers: a tenant who comes for the first time then gets a worker with a broker, as before.
 #[test]
@@ -412,7 +418,7 @@ fn a_replaced_program_goes_on() {
     std::fs::create_dir_all(dir.join("rules")).unwrap();
     let built = PathBuf::from(env!("CARGO_BIN_EXE_snowglob"));
     let (snowglob, data, log) = (dir.join("snowglob"), dir.join("data"), dir.join("log"));
-    std::fs::copy(&built, &snowglob).unwrap();
+    copy_program(&built, &snowglob);
     let secret = |t: &str| {
         std::fs::write(dir.join("rules").join(format!("{t}.json")), "{}").unwrap();
         let o = Command::new(&snowglob).args(["keys", "add", t, "--tenant", t, "--data"]).arg(&data).output().unwrap();
@@ -440,7 +446,7 @@ fn a_replaced_program_goes_on() {
     };
     let before = answered(&early);
     // As package managers and cargo do it: a new file, and its name goes over to it.
-    std::fs::copy(&built, dir.join("new")).unwrap();
+    copy_program(&built, &dir.join("new"));
     std::fs::rename(dir.join("new"), &snowglob).unwrap();
     let after = before && answered(&late);
     server.kill().unwrap();

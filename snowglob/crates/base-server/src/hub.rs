@@ -16,7 +16,7 @@ use crate::net::Net;
 use crate::outbound::{Access, Outbound};
 use crate::room::{count_on, judge, judge_running, Blame, Level, Limits as Bounds, Room, Use};
 use crate::sched::{MakeSlot, Sched};
-use crate::session::{rec, set_env, Cell, Core, Limits, Mode, Msg, Out, Snap, State, Tap};
+use crate::session::{rec, set_env, Cell, Core, Limits, Made, Mode, Msg, Out, Snap, State, Tap};
 use crate::share::{no_more, Account, Share};
 use crate::stored::Stored;
 use crate::tmpl::{Entry, Template};
@@ -250,8 +250,8 @@ pub struct Hub {
     /// Threads that run guests may not open files; they send such work here.
     clerk: Mutex<mpsc::Sender<Task>>,
     pub recovered: Mutex<Recovered>,
-    /// Any machine of the kind in use, for decoding.
-    pub kind: Box<dyn Vm>,
+    /// An unused machine of the kind in use, for decoding. It is never run; only decoded copies are mutable and runnable.
+    pub(crate) kind: Box<dyn Vm>,
     _lock: Option<std::fs::File>,
 }
 #[derive(Default, Clone, Debug)]
@@ -416,7 +416,8 @@ impl Hub {
         let mut known: Vec<_> = lock(&hub.templates).values().filter_map(|e| e.t.clone()).filter(|t| t.main.is_none()).collect();
         known.sort_by_key(|t| t.name != "default");
         if !known.is_empty() {
-            hub.warm_code(known.iter().map(|t| t.warm_up_job()).collect())?;
+            // SAFETY: these published templates' private machines have no guest CPUs; only disposable copies run.
+            unsafe { hub.warm_code(known.iter().map(|t| t.warm_up_job()).collect()) }?;
         }
         Ok(hub)
     }
@@ -624,15 +625,15 @@ impl Hub {
         self.cells.read().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
     }
     /// A machine to start with, and whether it could get the files it needs for the network.
-    fn clone_template(
-        &self,
+    pub(crate) fn clone_template(
         t: &Template,
         env: &[(String, String)],
         wall: u64,
         seed: Option<[u8; 32]>,
         access: Option<&Access>,
     ) -> (Core, Result<(), String>) {
-        let mut vm = t.vm().dup();
+        // SAFETY: `Template`'s constructors require rest for every copy; only this new copy will run.
+        let mut vm = unsafe { t.vm().dup() };
         // Without a seed it is an exact copy, which has the time of the original as well.
         if let Some(seed) = seed {
             vm.apply(&Input::Identity { wall, seed });
@@ -653,7 +654,7 @@ impl Hub {
         self.memory_for(owner)?;
         let number = self.number(owner);
         let _counted = count_on(number);
-        let core = self.clone_template(t, env, unix_ns(), Some(random()), None).0;
+        let core = Hub::clone_template(t, env, unix_ns(), Some(random()), None).0;
         let mut cell = Cell::new(0, String::new(), t.clone(), false, core, self.cfg.limits);
         Arc::get_mut(&mut cell).unwrap().number = number;
         self.pause.nameless(&cell);
@@ -697,12 +698,13 @@ impl Hub {
         }
         let limits = limits.under(self.cfg.limits);
         let (sid, wall, seed) = (u64::from_le_bytes(random()) >> 1, unix_ns(), random::<32>());
-        let (core, files) = self.clone_template(t, env, wall, Some(seed), access.as_deref());
+        let (core, files) = Hub::clone_template(t, env, wall, Some(seed), access.as_deref());
         files.map_err(|e| (400, e))?;
         let mut cell = Cell::new(sid, name.clone(), t.clone(), durable && self.keep().is_some(), core, limits);
         let c = Arc::get_mut(&mut cell).unwrap();
         (c.access, c.number) = (access, number);
         if c.durable {
+            lock(&c.ck).made = Some(Made { env: env.to_vec(), wall, seed: Some(seed) });
             c.share = Arc::new(self.share_of(owner, Some(t), limits.stored_mib));
         }
         if let Some(w) = self.keep() {
@@ -750,7 +752,8 @@ impl Hub {
         // What the copies share with their parent from the start, as it was counted before the copy was taken: afterwards none of it is
         // the parent's own, and whether a count was due then decided whether each copy waited for all of it again.
         let had = s.had_kib;
-        let t = self.fork_point(parent, s, owner)?;
+        // SAFETY: `Snap` can be made only between guest turns; optional secret renewal settles again before this call.
+        let t = unsafe { self.fork_point(parent, s, owner) }?;
         let keep = self.keep().filter(|_| parent.durable);
         let (mut cells, mut recs) = (vec![], vec![]);
         for name in names {
@@ -763,13 +766,14 @@ impl Hub {
             e.s(owner);
             Access::encode(access.as_deref(), &mut e);
             recs.push(e.0);
-            let (core, files) = self.clone_template(&t, &[], wall, seed, access.as_deref());
+            let (core, files) = Hub::clone_template(&t, &[], wall, seed, access.as_deref());
             files.map_err(|e| (400, e))?;
             let mut cell = Cell::new(sid, name, t.clone(), keep.is_some(), core, limits);
             let c = Arc::get_mut(&mut cell).unwrap();
             (c.access, c.number) = (access.clone(), number);
             c.had_kib = AtomicU64::new(had);
             if c.durable {
+                lock(&c.ck).made = Some(Made { env: vec![], wall, seed });
                 c.share = Arc::new(self.share_of(owner, Some(&t), limits.stored_mib));
             }
             if let Some(w) = keep {
@@ -837,9 +841,13 @@ impl Hub {
     // ---- checkpoints ----
 
     /// A good moment for one.
-    pub fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core) {
+    ///
+    /// # Safety
+    /// No guest of `core` or its history may run or begin while the frozen copy is made.
+    pub unsafe fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core) {
         if let Some(k) = self.keep().filter(|_| cell.durable && !core.deleted) {
-            k.checkpoint(cell, core);
+            // SAFETY: the caller keeps this core and its history at rest.
+            unsafe { k.checkpoint(cell, core) };
         }
     }
 
@@ -872,7 +880,8 @@ impl Hub {
             let r = catch_unwind(AssertUnwindSafe(|| {
                 let mut core = lock(&c.core);
                 core.go_live(self, c);
-                self.checkpoint(c, &mut core);
+                // SAFETY: recovery decoded this core and has not given it a guest turn; `go_live` only repairs host-side state.
+                unsafe { self.checkpoint(c, &mut core) };
                 drop(core);
                 c.tick(&self.sched);
             }));
@@ -905,7 +914,7 @@ impl Hub {
         let t = by_id.get(&tid)?;
         let number = self.number(&owner);
         let _counted = count_on(number);
-        let (core, files) = self.clone_template(t, &env, wall, seed, access.as_deref());
+        let (core, files) = Hub::clone_template(t, &env, wall, seed, access.as_deref());
         if let Err(e) = files {
             // An older version made it without a word. Its owner shouldn't lose it for that.
             say!(&name, "network", "snowglob: the network of {name} does not work: {e}");
@@ -913,6 +922,7 @@ impl Hub {
         let mut cell = Cell::new(sid, name, t.clone(), true, core, limits);
         let c = Arc::get_mut(&mut cell)?;
         (c.created_ns, c.access, c.number) = (created, access, number);
+        lock(&c.ck).made = Some(Made { env, wall, seed });
         c.share = Arc::new(self.share_of(&owner, Some(t), limits.stored_mib));
         c.last_lsn = AtomicU64::new(lsn);
         c.first_lsn = 0;
@@ -926,7 +936,8 @@ impl Hub {
         // In the order they were made, so that a stop goes the same way each time.
         cells.sort_by_key(|c| c.created_ns);
         if let Some(k) = self.keep() {
-            k.finish(&cells);
+            // SAFETY: `sched.stop` has finished every running slice before final states are written.
+            unsafe { k.finish(&cells) };
         }
     }
 }

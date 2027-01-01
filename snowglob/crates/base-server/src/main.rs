@@ -31,7 +31,7 @@ snowglob: small Linux machines that start and copy in milliseconds
   snowglob registry (add HOST [--user NAME] [--plain-http] | list | remove HOST) [--data DIR] [--tenant NAME]
                                              registries of your own, private addresses included; the
                                              password or token comes from standard input
-  snowglob keys (add LABEL | admin LABEL | list | revoke ID) [--data DIR] [--tenant NAME]
+  snowglob keys (add LABEL | manager LABEL | admin LABEL | list | revoke ID) [--data DIR] [--tenant NAME]
   snowglob inspect [--data DIR]                  what a data directory contains
   snowglob recover [--data DIR]                  read the log, write checkpoints, exit
   snowglob bench [--image IMAGE] [--save] [--data DIR]
@@ -89,8 +89,11 @@ impl Args {
     }
     fn next(&mut self, what: &str) -> String {
         // A lone `-` is the standard input, no option.
-        if self.0.is_empty() || (self.0[0].starts_with('-') && self.0[0] != "-") {
+        if self.0.is_empty() {
             die(&format!("missing {what}"));
+        }
+        if self.0[0].starts_with('-') && self.0[0] != "-" {
+            die(&format!("unexpected argument {}", self.0[0]));
         }
         self.0.remove(0)
     }
@@ -598,6 +601,8 @@ fn main() {
             if let Some(b) = option_env!("SNOWGLOB_BUILD") {
                 println!("{b}");
             }
+            // What guests see. packaging/release.sh compares it with the sources it built from.
+            println!("guest snowglob-{}/{}", env!("CARGO_PKG_VERSION"), snowglob_crystal::GUEST_VERSION);
             // Two versions with the same line here read each other's machines (docs/OPERATING.md).
             println!("data {}", snowglob_base_server::hub::state());
             Ok(())

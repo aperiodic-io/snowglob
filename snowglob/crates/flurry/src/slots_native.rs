@@ -270,9 +270,10 @@ pub struct TlbState {
     /// Names one machine value. It comes from a counter and is never reused. 0: it has no confined processes.
     inst: u64,
     shared: AtomicBool,
-    /// The machine, for `mem::book`.
+    /// The machine, for `flake::book`, which names it by the place of its `Used`. Held, so that no other machine gets that place as long as
+    /// this one goes by it: it may rest, without confined processes, and be copied then.
     #[cfg(feature = "hostile")]
-    book: usize,
+    book: Option<std::sync::Weak<native::Used>>,
 }
 impl TlbState {
     pub const fn new() -> TlbState {
@@ -280,7 +281,7 @@ impl TlbState {
             inst: 0,
             shared: AtomicBool::new(false),
             #[cfg(feature = "hostile")]
-            book: 0,
+            book: None,
         }
     }
     /// Pages of this machine may have become shared.
@@ -325,7 +326,7 @@ impl Drop for TlbState {
 impl Clone for TlbState {
     fn clone(&self) -> TlbState {
         #[cfg(feature = "hostile")]
-        snowglob_flake::book::copied(self.book);
+        snowglob_flake::book::copied(self.book.as_ref().map_or(0, |u| u.as_ptr() as usize));
         self.share();
         TlbState::new()
     }
@@ -351,7 +352,7 @@ impl<'a> Slots<'a> {
         // `cur` may be from another machine: any slot will do to begin with.
         let cur = cur.min(c.cpus.len() - 1);
         #[cfg(feature = "hostile")]
-        (t.book = std::sync::Arc::as_ptr(&c.used) as usize);
+        (t.book = Some(std::sync::Arc::downgrade(&c.used)));
         if std::mem::take(t.shared.get_mut()) && !fault("PK_NOSHARE") {
             c.cpus.iter_mut().for_each(|c| c.drop_writable());
         }
@@ -571,7 +572,7 @@ mod tests {
             };
             let had = run(&mut p, &mut m);
             assert_eq!(run(&mut p, &mut m), had, "control: nothing was copied");
-            let (mut c, kept) = (snowglob_flake::at_rest(|| m.clone()), snowglob_flake::at_rest(|| m.clone()));
+            let (mut c, kept) = (unsafe { snowglob_flake::at_rest(|| m.clone()) }, unsafe { snowglob_flake::at_rest(|| m.clone()) });
             let other = if copy_first { run(&mut q, &mut c) } else { 0 };
             assert_eq!(run(&mut p, &mut m), had, "the machine lost its process");
             let other = if copy_first { other } else { run(&mut q, &mut c) };

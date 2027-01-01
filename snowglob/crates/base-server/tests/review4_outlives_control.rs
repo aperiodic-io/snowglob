@@ -5,7 +5,7 @@
 mod outlives;
 
 #[test]
-#[cfg_attr(not(feature = "hostile"), ignore = "needs --features hostile: a control, which opens snowglob_flake::switch")]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
 fn without_its_walls_a_process_of_the_helper_runs_on() {
     std::env::set_var("SNOWGLOB_PULL_OUTLIVE", "1");
     let (alive, after, later, _) = outlives::left_of_a_helper("control");

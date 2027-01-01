@@ -304,28 +304,56 @@ fn old_sessions_go_however_busy() {
 /// own time limits hold.
 #[test]
 fn busy_guests_do_not_stop_time() {
+    // A server that answers nothing must fail the test, not hang it. The control looks for these words.
+    const DEADLINE: Duration = Duration::from_secs(20);
     let s = Server::new("spin", "delta");
+    let client = || {
+        let mut c = s.client();
+        c.deadline(DEADLINE).unwrap();
+        c
+    };
+    // Two workers (examples/fakeserve).
     for n in 1..=4 {
         std::thread::scope(|t| {
             for i in 0..n {
-                let s = &s;
+                let client = &client;
                 t.spawn(move || {
                     let q = b"{\"command\":\"spin\",\"create_if_missing\":true,\"timeout_ms\":4000}";
                     let t = Instant::now();
-                    let r = s.client().call("POST", &format!("/v1/sessions/spin{i}/exec"), q).unwrap().1;
+                    let r = client().call("POST", &format!("/v1/sessions/spin{i}/exec"), q);
+                    let r = r.unwrap_or_else(|e| panic!("{n} guests: no answer in {DEADLINE:?} to a command with a limit: {e}")).1;
                     assert!(String::from_utf8(r).unwrap().contains("\"exit_code\":124"));
                     assert!(t.elapsed() < Duration::from_secs(8), "{n} guests: stopped after {:?}", t.elapsed());
                 });
             }
             std::thread::sleep(Duration::from_millis(200));
-            let c = &mut s.client();
+            let c = &mut client();
             for _ in 0..8 {
                 let t = Instant::now();
-                exec(c, "calm", "sleep 100").unwrap();
+                exec(c, "calm", "sleep 100").unwrap_or_else(|e| panic!("{n} guests: no answer in {DEADLINE:?} to a neighbour: {e}"));
                 assert!(t.elapsed() < Duration::from_millis(1500), "{n} guests: 100 ms took {:?}", t.elapsed());
             }
         });
     }
+}
+
+/// The control of the test above: with turns that end only when a machine is told to stop (SNOWGLOB_NO_SLICE=1), guests that never rest
+/// keep the workers, and it is noticed.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn without_turns_busy_guests_are_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("SNOWGLOB_NO_SLICE", "1");
+        }
+        let out = c.args(["--exact", "busy_guests_do_not_stop_time", "--nocapture"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{fault}: {:?}", text.lines().filter(|l| l.contains(" guests: ")).collect::<Vec<_>>());
+        (out.status.success() && text.contains("1 passed"), text.contains(" guests: "))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
 }
 
 #[test]
