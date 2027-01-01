@@ -334,6 +334,12 @@ fn a_netlink_message_that_is_no_request_does_nothing() {
 fn a_netlink_type_beyond_the_last_is_refused() {
     against_linux("nl_beyond")
 }
+/// Programs tell by the error number whether they asked wrongly, for what isn't there, or for what the kernel can't do; and walk
+/// over an error by its length, which counts the padding.
+#[test]
+fn errors_of_route_netlink_are_as_in_linux() {
+    against_linux("nl_errors")
+}
 /// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
 /// a group there comes from the first address that isn't loopback's.
 #[test]

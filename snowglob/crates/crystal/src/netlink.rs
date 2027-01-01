@@ -14,11 +14,20 @@ pub const NETLINK: u16 = 16;
 const EOPNOTSUPP: Errno = Errno(95);
 const NODEV: Errno = Errno(19);
 const NEWLINK: u16 = 16;
+const DELLINK: u16 = 17;
+const SETLINK: u16 = 19;
 const NEWADDR: u16 = 20;
+const DELADDR: u16 = 21;
 const REQUEST: u16 = 1;
 const ACK: u16 = 4;
 const MULTI: u16 = 2;
 const DUMP: u16 = 0x300;
+/// Of a request that makes something: refuse what is there; change what is there; make what isn't.
+const EXCL: u16 = 0x200;
+const REPLACE: u16 = 0x100;
+const CREATE: u16 = 0x400;
+/// Of a request that removes: many at once.
+const BULK: u16 = 0x200;
 /// The last type that route netlink has.
 const LAST: u16 = 123;
 /// Of a request; Linux takes about 200 KB.
@@ -30,15 +39,27 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 fn u16_at(b: &[u8], at: usize) -> u16 {
     b.get(at..at + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
 }
-/// The attributes after a header, as (type, content).
-fn attrs(mut b: &[u8]) -> Option<Vec<(u16, &[u8])>> {
+/// The attributes after a header, as (type, content). As in Linux, they end where none follows, whatever is left.
+fn attrs(mut b: &[u8]) -> Vec<(u16, &[u8])> {
     let mut v = vec![];
     while b.len() >= 4 {
         let n = u16_at(b, 0) as usize;
-        v.push((u16_at(b, 2), b.get(4..n)?));
+        let Some(a) = b.get(4..n) else { break };
+        v.push((u16_at(b, 2), a));
         b = b.get((n + 3) & !3..).unwrap_or(&[]);
     }
-    Some(v)
+    v
+}
+/// How long the header is that Linux wants of a request for one thing of this kind and family, after the message's own: of links,
+/// addresses, routes, neighbours, rules and queueing. 0: there is no such request, and its length doesn't matter.
+fn header(ty: u16, family: u8) -> usize {
+    match (ty, family) {
+        (16..=19, _) => 16,
+        (20 | 21, 2) => 8,
+        (24..=26, 2) | (28..=30, _) | (32 | 33, _) => 12,
+        (36..=46, _) if ty % 4 != 3 => 20,
+        _ => 0,
+    }
 }
 
 /// `struct sockaddr_nl`.
@@ -113,26 +134,27 @@ fn addr(index: u32, ip: &[u8], bits: u8, label: &[u8], secondary: bool) -> Vec<u
     attr(&mut b, 8, &u32::from(flags).to_le_bytes());
     b
 }
+/// The device that a request about a link names: by its number, or else by a name of either kind.
+fn named<'a>(links: &'a [Link], p: &[u8]) -> Result<&'a Link, Errno> {
+    let index = u32_at(p, 4) as i32;
+    let list = attrs(p.get(16..).unwrap_or(&[]));
+    let name = |ty: u16| list.iter().rev().find(|a| a.0 == ty).map(|a| a.1.split(|c| *c == 0).next().unwrap_or(a.1));
+    let found = if index > 0 {
+        links.iter().find(|l| l.0 == index as u32)
+    } else {
+        // IFLA_IFNAME, IFLA_ALT_IFNAME
+        let name = name(3).or_else(|| name(53)).ok_or(Errno::EINVAL)?;
+        links.iter().find(|l| l.1.as_bytes() == name)
+    };
+    found.ok_or(NODEV)
+}
 /// Replies to one request body: (type, payload), or an error.
 fn answer(links: &[Link], addrs: &[IfAddr], ty: u16, flags: u16, p: &[u8]) -> Result<Vec<(u16, Vec<u8>)>, Errno> {
     let family = p.first().copied().unwrap_or(0);
     let dump = flags & DUMP != 0;
     match ty {
         18 if dump => Ok(links.iter().map(|l| (16, link(l))).collect()),
-        18 => {
-            let index = p.get(4..8).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
-            let (mut at, mut name) = (16, None);
-            while let Some(h) = p.get(at..at + 4) {
-                let (n, t) = (u16::from_le_bytes([h[0], h[1]]) as usize, u16::from_le_bytes([h[2], h[3]]));
-                let Some(v) = p.get(at + 4..at + n.max(4)) else { break };
-                if t == 3 {
-                    name = Some(v.split(|c| *c == 0).next().unwrap_or(v));
-                }
-                at += n.max(4).next_multiple_of(4);
-            }
-            let l = links.iter().find(|l| if index != 0 { l.0 == index } else { Some(l.1.as_bytes()) == name });
-            Ok(vec![(16, link(l.ok_or(NODEV)?))]) // ENODEV
-        }
+        18 if p.len() >= 16 => Ok(vec![(16, link(named(links, p)?))]),
         22 if dump => {
             let up = |index: u32| links.iter().any(|l| l.0 == index && l.3 & 1 != 0);
             let mut out: Vec<(u16, Vec<u8>)> = vec![];
@@ -149,6 +171,7 @@ fn answer(links: &[Link], addrs: &[IfAddr], ty: u16, flags: u16, p: &[u8]) -> Re
         // Routes, neighbours, rules, queueing: none.
         26 | 30 | 34 | 38 | 42 | 46 if dump => Ok(vec![]),
         16..=LAST if ty % 4 != 2 => Err(Errno::EPERM),
+        _ if !dump && p.len() < header(ty, family) => Err(Errno::EINVAL),
         _ => Err(Errno::ENOTSUP),
     }
 }
@@ -330,7 +353,8 @@ impl K<'_> {
             let (ty, flags, seq) = (u16_at(msg, 4), u16_at(msg, 6), u32_at(msg, 8));
             let mut o: Vec<u8> = vec![];
             let mut put = |ty: u16, flags: u16, p: &[u8]| {
-                o.extend((p.len() as u32 + 16).to_le_bytes());
+                // With its padding, which only the echo of a request needs.
+                o.extend((p.len().next_multiple_of(4) as u32 + 16).to_le_bytes());
                 o.extend(ty.to_le_bytes());
                 o.extend(flags.to_le_bytes());
                 o.extend(seq.to_le_bytes());
@@ -398,11 +422,26 @@ impl K<'_> {
         if (ty - 16) % 4 != 2 && !capable_in(self.m, self.creds().cred(), user, cap::NET_ADMIN) {
             return Err(Errno::EPERM);
         }
+        let (flags, p) = (u16_at(msg, 6), &msg[16..]);
+        let family = p.first().copied().unwrap_or(0);
+        if ty % 4 == 1 && flags & BULK != 0 {
+            return Err(EOPNOTSUPP);
+        }
+        if p.len() < header(ty, family) {
+            return Err(Errno::EINVAL);
+        }
         match ty {
-            NEWADDR if msg.len() >= 24 => {
-                let list = attrs(&msg[24..]).ok_or(Errno::EINVAL)?;
+            NEWADDR if family == 2 && p.len() >= 8 => {
+                let list = attrs(&p[8..]);
+                // IFA_LOCAL has to be there.
+                if p[1] > 32 || !list.iter().any(|a| a.0 == 2) {
+                    return Err(Errno::EINVAL);
+                }
+                if !self.nl_links(id)?.iter().any(|l| l.0 == u32_at(p, 4)) {
+                    return Err(NODEV);
+                }
                 let lo = |a: &(u16, &[u8])| matches!(a.0, 1 | 2) && a.1 == [127, 0, 0, 1];
-                if msg[16] != 2 || msg[17] != 8 || u32_at(msg, 20) != 1 || list.is_empty() || !list.iter().all(lo) {
+                if p[1] != 8 || u32_at(p, 4) != 1 || !list.iter().all(lo) {
                     return Err(EOPNOTSUPP);
                 }
                 // The device gets this address when it comes up, asked for or not.
@@ -412,19 +451,37 @@ impl K<'_> {
                     self.m.nets.get_mut(net).ok_or(Errno::EINVAL)?.add_loopback()
                 }
             }
-            NEWLINK if msg.len() >= 32 => {
-                let (flags, change) = (u32_at(msg, 24), u32_at(msg, 28));
-                if u32_at(msg, 20) != 1 {
-                    return Err(if u32_at(msg, 20) > 1 { Errno(19) } else { EOPNOTSUPP });
+            DELADDR if family == 2 && p.len() >= 8 => {
+                let index = u32_at(p, 4);
+                if !self.nl_links(id)?.iter().any(|l| l.0 == index) {
+                    return Err(NODEV);
                 }
-                if msg.len() > 32 || flags & !1 != 0 || !matches!(change, 0 | 1 | u32::MAX) {
+                let any = self.m.nets.get(net).ok_or(Errno::EINVAL)?.ifaddrs(net).iter().any(|a| a.index == index);
+                Err(if any { EOPNOTSUPP } else { Errno(99) }) // EADDRNOTAVAIL: none to remove
+            }
+            DELLINK | SETLINK if p.len() >= 16 => {
+                named(&self.nl_links(id)?, p)?;
+                Err(EOPNOTSUPP)
+            }
+            NEWLINK if p.len() >= 16 => {
+                let links = self.nl_links(id)?;
+                let l = match named(&links, p) {
+                    Ok(l) => l,
+                    // There is no making one.
+                    Err(_) => return Err(if flags & CREATE != 0 { EOPNOTSUPP } else { NODEV }),
+                };
+                if flags & EXCL != 0 {
+                    return Err(Errno::EEXIST);
+                }
+                let (up, change) = (u32_at(p, 8), u32_at(p, 12));
+                if flags & REPLACE != 0 || l.0 != 1 || !attrs(&p[16..]).is_empty() || up & !1 != 0 || !matches!(change, 0 | 1 | u32::MAX) {
                     return Err(EOPNOTSUPP);
                 }
                 if let Some(n) = self.m.nets.get_mut(net) {
                     if net == 0 {
-                        n.up = flags & 1 != 0;
+                        n.up = up & 1 != 0;
                     } else {
-                        n.set_up(flags & 1 != 0);
+                        n.set_up(up & 1 != 0);
                     }
                 }
                 Ok(())

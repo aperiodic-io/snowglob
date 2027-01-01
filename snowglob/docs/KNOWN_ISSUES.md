@@ -432,3 +432,14 @@ could not find `examples/fakeserve` and the other programs they start. With the 
 
 `python/kernel.patch` (keeping a started Python as an image inside the machine) is not applied on purpose: it changes the format of saved state, and the
 architecture is not settled.
+
+## Route netlink: what is refused or answered with less than Linux (1 January 2027, issue #298, by decision)
+
+Requests that are malformed, or name a device that isn't there, get the error numbers of Linux (`nl_errors.c` in
+`crates/crystal/tests/guest`). Not matched, because it would take the feature behind it, not another number:
+
+* A well-formed change that ours doesn't make (any but lo up or down and 127.0.0.1/8 on lo) gets `EOPNOTSUPP`, where Linux makes it or
+  names what is wrong with its contents. So do all kinds above 47 (neighbour tables, rules of other families, name spaces, statistics), IPv6
+  addresses, and asking for one route or neighbour.
+* Lists of routes, neighbours, rules and queueing are empty. Linux has the routes of lo once it is up, and its three default rules.
+* An answer that finds the queue full ends the send with `ENOBUFS`. Linux takes the send, drops the answer, and says `ENOBUFS` to the next `recv`.
