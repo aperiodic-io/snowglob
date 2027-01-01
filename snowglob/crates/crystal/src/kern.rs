@@ -13,6 +13,7 @@ pub use crate::guest::{Memory, Reach};
 use crate::mm::{Mm, Note};
 use crate::mount::{FsCtx, MntNs, Mount};
 use crate::nspace::{NetNs, PidNs, PlainNs, Spaces, UserNs};
+use crate::pipe::Pipe;
 use crate::signal::*;
 use crate::state::*;
 use crate::util::{Map, Rng, Table, Weighed, WeighedMap};
@@ -61,10 +62,11 @@ pub(crate) fn text_bytes(text: &[u8]) -> usize {
         0
     }
 }
-/// An epoll set has its first items for nothing too, and more are counted this many at a time.
+/// The items of an epoll set are counted this many at a time, from the first on: a set's few items for nothing, times the sets
+/// that the files of a machine allow, were more than a small machine has.
 pub(crate) const ITEM_STEP: usize = 64;
 pub(crate) fn epoll_bytes(items: usize) -> usize {
-    (items / ITEM_STEP).saturating_sub(1).saturating_mul(ITEM_STEP.saturating_mul(std::mem::size_of::<crate::state::EpItem>()))
+    items.div_ceil(ITEM_STEP).saturating_mul(ITEM_STEP.saturating_mul(std::mem::size_of::<crate::state::EpItem>()))
 }
 /// What the undo entries of a process take from the machine, beyond a few.
 pub(crate) fn undo_bytes(entries: usize) -> usize {
@@ -734,7 +736,15 @@ impl Machine {
             self.mq_remove(id);
         }
     }
-    /// Buffer size for new pipes and sockets. Shrinks when a guest makes very many.
+    /// Pages for a new pipe: as Linux, 16, or 2 when there are very many.
+    pub fn pipe_pages(&self) -> usize {
+        if self.buf_cap() < 65536 {
+            crate::queues::LEAST_PAGES
+        } else {
+            16
+        }
+    }
+    /// Buffer size for new sockets. Shrinks when a guest makes very many.
     pub fn buf_cap(&self) -> usize {
         if self.pipes.len() + self.socks.len() < 512 {
             65536
@@ -2065,7 +2075,7 @@ mod plain_collections {
         ("Machine.queries", "at most 256 of 512 bytes"),
         ("Machine.drawn", "only while the host watches: a sixteenth of the machine's size at most"),
         ("Pipe.buf", "weighed with its queue (queues.rs)"),
-        ("Pipe.packets", "weighed with its queue (queues.rs)"),
+        ("Pipe.slots", "weighed with its queue (queues.rs)"),
         ("Sock.rx", "weighed with its queue (queues.rs)"),
         ("Sock.anc", "weighed with its queue (queues.rs)"),
         ("Sock.rq", "weighed with its queue (queues.rs)"),

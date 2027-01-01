@@ -216,15 +216,19 @@ controls() {
         wal::tests::a_flood_that_holds_up_others_is_noticed wal::tests::more_in_memory_than_was_given_is_noticed \
         wal::tests::a_key_over_its_share_of_a_small_buffer_is_noticed wal::tests::a_record_over_the_limit_is_noticed || rc=1
     ! has base-edge || cargo test "${how[@]}" -p snowglob-base-edge --features hostile --lib "${r[@]}" --exact \
-        front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
+        front::tests::lookups_not_counted_for_their_address_are_noticed front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --lib "${r[@]}" --exact \
         config::tests::without_merging_the_ranges_it_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test broker "${r[@]}" --exact \
         with_the_room_uncounted_a_worker_past_it_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test ca "${r[@]}" --exact \
         with_the_pair_written_in_place_a_stop_between_is_noticed || rc=1
+    ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test secrets "${r[@]}" --exact \
+        a_key_file_replaced_after_its_check_is_not_what_is_read with_the_key_read_again_by_its_path_a_replaced_file_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --test registry "${r[@]}" --exact \
         answering_any_challenge_is_noticed || rc=1
+    ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --lib "${r[@]}" --exact \
+        leak::tests::a_way_of_writing_read_only_in_part_is_noticed || rc=1
     has base-server || return $rc
     # Only these: the tests beside them are for the product, and the step `tests` runs them. server_crash starts fakeserve,
     # which `--test` doesn't build.

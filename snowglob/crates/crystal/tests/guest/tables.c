@@ -21,7 +21,17 @@ static int epolls(void) {
     printf("%ld items, %s\n", n, no ? strerror(no) : "none refused");
     return 0;
 }
+// Epoll items in many small sets: up to 16,000 sets of 63 each.
+static int small_epolls(void) {
+    struct rlimit r = {65536, 65536}; setrlimit(RLIMIT_NOFILE, &r);
+    static int f[63]; int p[2]; pipe(p); for (int i = 0; i < 63; i++) f[i] = dup(p[0]);
+    long n = 0; int no = 0;
+    for (int s = 0; s < 16000 && !no; s++) { int ep = epoll_create1(0); if (ep < 0) no = errno; for (int i = 0; i < 63 && !no; i++) { struct epoll_event e = {.events = EPOLLIN}; if (epoll_ctl(ep, EPOLL_CTL_ADD, f[i], &e)) no = errno; else n++; } }
+    printf("%ld items, %s\n", n, no ? strerror(no) : "none refused");
+    return 0;
+}
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "small")) return small_epolls();
     if (argc > 1) return epolls();
     static gid_t g[65536]; for (int i = 0; i < 65536; i++) g[i] = i;
     struct rlimit r = {65536, 65536}; setrlimit(RLIMIT_NOFILE, &r);

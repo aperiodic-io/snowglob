@@ -88,13 +88,12 @@ pub fn truesize(len: usize) -> usize {
         16640 + (len - 16064).next_multiple_of(4096)
     }
 }
-/// It has listened: Linux lets such a socket listen again, but not connect.
-const LISTENED: i32 = 3;
+// 3 marked a socket that had listened. Machines stored by earlier versions may still carry it: it says nothing, and isn't given out again.
 /// `shutdown` after a connection that was refused: only a disconnect makes it useful again.
 const SPENT: i32 = 4;
 /// The sender of a message as told to one who had not asked for it when it was sent.
 const NOBODY: (u32, u32, u32) = (0, 65534, 65534);
-/// It has tried to connect: from then on Linux does not let it listen.
+/// It has tried to connect: until that is undone (`disconnect`) Linux does not let it listen.
 const CALLED: i32 = 5;
 /// An AF_UNIX datagram socket that others than its own partner may have for a partner.
 const SOUGHT: i32 = 6;
@@ -470,13 +469,14 @@ impl Machine {
             return self.stop_listening(id);
         }
         let (peer, open) = (s.peer, !s.closed());
-        s.opts.retain(|o| o.0 != PRIVATE || o.1 == LISTENED || o.1 == CALLED);
+        s.opts.retain(|o| o.0 != PRIVATE);
         (s.peer, s.remote, s.eof, s.rd_shut, s.wr_shut) = (Peer::None, Addr::None, false, false, false);
         if open {
             s.err = Errno::ECONNRESET.0;
         }
         s.rx.clear();
         s.release_name();
+        s.leave_port();
         todo.extend(s.anc.drain(..).flat_map(|a| a.1));
         match peer {
             Peer::Sock(p) if open => self.reset(p),
@@ -507,11 +507,11 @@ impl Machine {
             self.stir(i);
         }
     }
+    /// The socket is as new, but for the address that bind gave: it may listen again, or connect.
     fn stop_listening(&mut self, id: u32) {
         let Some(s) = self.socks.get_mut(id) else { return };
         let (family, net, local, queue) = (s.family, s.net, s.local.clone(), std::mem::take(&mut s.accept));
         (s.listening, s.rd_shut, s.wr_shut) = (false, false, false);
-        s.opts.push((PRIVATE, LISTENED, 1));
         s.leave_port();
         self.stir(id);
         let mut files = Vec::new();
@@ -520,6 +520,20 @@ impl Machine {
         }
         self.drop_files(files);
         self.unlisten(family, net, &local);
+    }
+    /// Is there a TCP connection between these two addresses already, whichever side it is seen from? One end of it may be closed.
+    fn same_ends(&self, id: u32, from: SocketAddr, to: SocketAddr) -> bool {
+        let Some(net) = self.socks.get(id).map(|s| s.net) else { return false };
+        let is = |a: &Addr, b: SocketAddr| matches!(a, Addr::Inet(a) if (plain(a.ip()), a.port()) == (plain(b.ip()), b.port()));
+        self.socks.iter().any(|(i, s)| {
+            i != id
+                && s.net == net
+                && s.family != UNIX
+                && s.ty == STREAM
+                && !s.listening
+                && !s.closed()
+                && (is(&s.local, from) && is(&s.remote, to) || is(&s.local, to) && is(&s.remote, from))
+        })
     }
     /// Queue a connected socket on listener `l`.
     fn enqueue(&mut self, l: u32, s: u32) {
@@ -793,7 +807,6 @@ impl K<'_> {
         let s = self.s_mut(id)?;
         let grew = (backlog as u32).min(4096) as usize > s.backlog;
         s.listening = true;
-        s.opts.retain(|o| (o.0, o.1) != (PRIVATE, LISTENED));
         s.bound = now;
         s.backlog = (backlog as u32).min(4096) as usize;
         s.cred = cred;
@@ -911,12 +924,9 @@ impl K<'_> {
             }
             let e = std::mem::take(&mut s.err);
             self.m.disconnect(id, &mut Vec::new());
-            // The attempt failed and is reported: Linux lets listen go on, so CALLED goes.
-            let s = self.s_mut(id)?;
-            s.opts.retain(|o| (o.0, o.1) != (PRIVATE, CALLED));
             return Err(if e == 0 { Errno(103) } else { Errno(e) }); // ECONNABORTED
         }
-        if s.opt(PRIVATE, LISTENED).or(s.opt(PRIVATE, SPENT)).is_some() {
+        if s.opt(PRIVATE, SPENT).is_some() {
             return Err(Errno::EINVAL);
         }
         if fam != UNIX && (s.peer != Peer::None || s.listening) {
@@ -956,9 +966,13 @@ impl K<'_> {
                     self.called(id)?;
                     return if nb { Err(Errno::EINPROGRESS) } else { self.await_dial(id) };
                 }
+                let from = self.my_end(id, x.ip())?;
+                // A port that was only now chosen is in no connection.
+                if self.s(id)?.bound != 0 && self.m.same_ends(id, from, (v4, x.port()).into()) {
+                    return Err(Errno::EADDRNOTAVAIL);
+                }
                 self.called(id)?;
-                mine = Addr::Inet(self.my_end(id, x.ip())?);
-                let Addr::Inet(from) = mine else { return Err(Errno::EINVAL) };
+                mine = Addr::Inet(from);
                 match self.m.lookup(net, LO, ty, from, (v4, x.port()).into()) {
                     Some(l) => l,
                     None if nb => {
@@ -969,10 +983,9 @@ impl K<'_> {
                         return self.connecting(id);
                     }
                     None => {
-                        // A blocking connect that is refused leaves no mark: Linux lets listen go on.
+                        // A blocking connect that is refused leaves no mark (`disconnect`): Linux lets listen go on.
                         let s = self.s_mut(id)?;
                         s.local = mine;
-                        s.opts.retain(|o| (o.0, o.1) != (PRIVATE, CALLED));
                         self.m.disconnect(id, &mut Vec::new());
                         return Err(Errno::ECONNREFUSED);
                     }

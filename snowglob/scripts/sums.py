@@ -13,7 +13,7 @@ import collections, json, os, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = os.path.join(ROOT, "scripts/sums-baseline")
-FILES = {f"crates/crystal/src/{f}.rs": "snowglob-crystal" for f in ("amd64", "kern", "io", "net", "net/inet", "net/udp", "net/unix", "procfs")}
+FILES = {f"crates/crystal/src/{f}.rs": "snowglob-crystal" for f in ("amd64", "kern", "io", "net", "net/inet", "net/udp", "net/unix", "pipe", "procfs")}
 FILES |= {"crates/flurry/src/place.rs": "snowglob-flurry", "crates/net/src/dns.rs": "snowglob-net"}
 
 

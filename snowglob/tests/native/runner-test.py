@@ -18,7 +18,6 @@ def log(extra):
 
 KNOWN = log([
     "FAIL  socket options of root: 90112 compared, 48 wrong",
-    "FAIL  random sequences: seed 1: 20000 sequences, 20 differ",
     "NOT RUN  forks: no program or no CI_ROOT",
     "NOT RUN  the model goes the way of our kernel: no TLC, see verify/tools.sh",
 ])
@@ -40,6 +39,7 @@ def main(argv):
         checks = [
             ("host kernel differences", run(source, KNOWN), 0),
             ("an unexpected difference", run(source, log(["FAIL  an unexpected difference"])), 1),
+            ("random sequences", run(source, log(["FAIL  random sequences: seed 1: 20000 sequences, 20 differ"])), 1),
             ("walls, user", run(source, log(["FAIL  walls, user, 1 CPUs: 350 lines as on Linux"])), 1),
             ("walls, root", run(source, log(["FAIL  walls, root, 4 CPUs: 345 lines as on Linux"])), 1),
             ("a log without an end", run(source, "pass  ok\n"), 1),
