@@ -249,9 +249,15 @@ impl K<'_> {
         let mut all = (*mine).clone();
         all.push(Arc::new(p));
         let all = Arc::new(all);
+        // As Linux's `seccomp_sync_threads`: the others get no_new_privs too where the caller has it, or one of them could exec a
+        // program that raises its rights under a filter it never agreed to.
+        let nnp = self.creds().no_new_privs();
         for o in others {
             if let Some(t) = self.m.tasks.get_mut(o) {
                 t.filters = all.clone();
+                if nnp && !t.creds.no_new_privs() {
+                    t.creds = Arc::new(t.creds.no_more_privs());
+                }
             }
         }
         self.task_mut().filters = all;

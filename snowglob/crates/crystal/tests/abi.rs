@@ -293,6 +293,11 @@ fn an_address_of_its_own_on_lo() {
 fn the_addresses_of_lo_are_as_in_linux() {
     against_linux("ifaddrs")
 }
+/// A filter given to all threads by one with no_new_privs gives them no_new_privs too.
+#[test]
+fn a_filter_for_all_threads_gives_them_no_new_privs() {
+    against_linux("tsync_nnp")
+}
 /// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
 /// a group there comes from the first address that isn't loopback's.
 #[test]
