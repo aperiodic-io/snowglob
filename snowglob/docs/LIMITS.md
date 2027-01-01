@@ -1,7 +1,18 @@
-# Known limits
+# Limits
 
 What snowglob cannot do yet, or does worse than what you use now. State of 25 December 2026. If you meet one
 that is not here, please tell us: that is what the beta is for.
+
+**In short:**
+
+| | |
+|---|---|
+| Strangers' code | not yet: [Whose code](#whose-code) |
+| Hosts | Linux on x86-64, tried on Intel only: [Hosts](#hosts) |
+| The network | off until you allow it, then HTTPS and TCP to the names you list: [Network](#network) |
+| A database under load | no: saving a commit is 9 to 16 times slower than in Docker: [Speed](#speed) |
+| Containers, `gdb`, GPUs, virtual machines inside a machine | no: [Programs](#programs) |
+| More than one host | machines stay where they are: [Operation](#operation) |
 
 ## Whose code
 

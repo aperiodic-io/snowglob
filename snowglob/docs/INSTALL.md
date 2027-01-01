@@ -1,20 +1,44 @@
 # Installing snowglob
 
-snowglob runs whole Linux programs in small machines that can be copied while they run. It needs no KVM and no root.
+From nothing to a first command in a machine, then snowglob as a service or a container.
 
 **You need** a Linux host with an x86-64 processor, a kernel with Landlock (5.13 or later; which ones we tried is in
-[LIMITS.md](LIMITS.md)), 2 GB of memory and a few GB of disk. The program is static: no library, no container engine.
-There is no version for ARM.
+[LIMITS.md](LIMITS.md#hosts)), 2 GB of memory and a few GB of disk. No KVM, no root, no container engine. There is no version for ARM.
 
-**Whose code may run in it:** your own. For strangers' code read [LIMITS.md](LIMITS.md) first.
+**Whose code may run in it:** your own. For strangers' code read [LIMITS.md](LIMITS.md#whose-code) first.
+
+| You want | go to |
+|---|---|
+| to try it | [Get the archive](#get-the-archive), then [Try it](#try-it-as-an-ordinary-user) |
+| a server that stays | [As a service](#as-a-service), [As a container](#as-a-container) |
+| `pip install` and `git clone` in a machine | [Machines that may reach the internet](#machines-that-may-reach-the-internet) |
+| your own image or registry | [Images](#images) |
+| to know why it doesn't start | [When it does not start](#when-it-does-not-start) |
+
+## Get the archive
+
+If you read this as the README of an unpacked archive, you have it already. Otherwise build it: no release is published yet. You need git, [rustup](https://rustup.rs),
+Python 3 and a C compiler for musl; rustup fetches the Rust version and the target that `rust-toolchain.toml` names.
+
+```sh
+sudo apt-get install musl-tools python3                       # Debian, Ubuntu; elsewhere the package that has musl-gcc
+git clone https://github.com/leader0-hq/snowglob
+cd snowglob/snowglob
+packaging/release.sh --quick                                  # without --quick fully optimised, and slower to build
+cd target/dist
+```
+
+`target/dist` then holds the archive, a Debian package, a container image and `SHA256SUMS`. The program in them is static: it needs no library of the host.
+
+Only the program, for this host: `cargo build --release --bin snowglob` leaves it in `target/release/snowglob`.
+
+## Try it, as an ordinary user
 
 **Don't start snowglob as root.** It gives up root's rights before a guest runs, and its data directory then has to belong to root; but a user of its own leaves
 less to lose if there is a fault in snowglob. The service, the package and the image below have one. By hand: `setpriv --reuid UID --regid GID --clear-groups snowglob
 serve ...`. Only `--network-user`, which gives the process that connects a user besides snowglob's, needs a start as root.
 
-## Try it, as an ordinary user
-
-In a directory with the archive and `SHA256SUMS`:
+In the directory with the archive and `SHA256SUMS`:
 
 <!-- try: start -->
 ```sh
@@ -168,6 +192,8 @@ docker save myteam/app:1 | ./snowglob image load -            # or: ./snowglob i
   machines that were made from it go on.
 * It works beside a running server. Templates over the API take these names too.
 * `docker save`, `podman save` and OCI layouts, compressed or not. Not `docker export`: that has the files, but not what to start and with which variables.
+* Only `linux/amd64` images run. One that has no variant for it, such as an image for arm64 alone, doesn't.
+* If Docker Hub has no public image of that name, snowglob says "no such repository, or it needs credentials": look at the name and the tag first.
 * With `--data` as everywhere. As a service: `docker save myteam/app:1 | sudo -u snowglob snowglob image load - --data /var/lib/snowglob`. In a container:
   `docker save myteam/app:1 | docker exec -i snowglob snowglob image load - --data /data`. With `--multi` also `--tenant NAME`: customers don't see each other's.
 * **Large images:** up to 32 GiB unpacked (4 GiB with `--multi` or `--demo`, `--image-mib` allows more). A template over the API takes 2 GiB unless it says more:
@@ -195,17 +221,6 @@ standard input:
 public images from a mirror; one on a private address has to be added as above.
 
 **Behind a proxy** set `HTTPS_PROXY` and `NO_PROXY` for the server.
-
-## Build from source
-
-From a clone, in `snowglob/`. [rustup](https://rustup.rs) fetches the Rust version, the musl target and the components that
-`rust-toolchain.toml` names on the first `cargo`; what rustup can't install is a C compiler for musl and Python 3:
-
-    sudo apt-get install musl-tools python3      # Debian, Ubuntu; elsewhere the package that has musl-gcc
-    packaging/release.sh --quick                 # the archive in target/dist; without --quick fully optimised, slower
-    cargo build --release --bin snowglob             # or only the program, for the host's own C library
-
-`packaging/try.sh` (as root, with Docker) then tries the archive the way a new user meets it.
 
 ## When it does not start
 
