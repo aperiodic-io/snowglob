@@ -187,11 +187,14 @@ impl K<'_> {
             FileKind::Pipe(_, read, _) => read,
             _ => !crate::vfs::no_read(f.flags),
         };
-        if readable {
-            Ok(())
-        } else {
-            Err(Errno::EBADF)
+        if !readable {
+            return Err(Errno::EBADF);
         }
+        // Nothing can be read from these at all: Linux's `FMODE_CAN_READ`, also for a read of no bytes.
+        if matches!(f.kind, FileKind::Epoll(_) | FileKind::Pidfd(_)) {
+            return Err(Errno::EINVAL);
+        }
+        Ok(())
     }
     pub fn read_file(&mut self, id: u32, iov: &Iov, at: Option<u64>) -> Res {
         self.may_read(id, at)?;

@@ -4,6 +4,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <sys/epoll.h>
+#include <sys/syscall.h>
 #include <sys/timerfd.h>
 #include <sys/uio.h>
 #include <time.h>
@@ -47,6 +49,17 @@ int main(void) {
     R(preadv(d, none, 1, 0));
     R(preadv2(d, none, 1, -1, 0));
     R(preadv2(d, none, 1, 0, 0x100));
+    // Except from a file that can't be read at all: an epoll set and a pidfd.
+    int ep = epoll_create1(0);
+    int pidfd = syscall(SYS_pidfd_open, getpid(), 0);
+    R(readv(ep, v, 0));
+    R(readv(ep, none, 1));
+    R(preadv2(ep, none, 1, -1, 0));
+    R(preadv2(ep, none, 1, -1, 0x100));
+    R(readv(pidfd, v, 0));
+    R(readv(pidfd, none, 1));
+    R(preadv2(pidfd, none, 1, -1, 0));
+    R(preadv2(pidfd, none, 1, -1, 0x100));
     // A timerfd's count in two places of four bytes, or in the first of two of eight.
     int t = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     struct itimerspec soon = {.it_value = {0, 1000}};
