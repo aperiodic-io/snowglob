@@ -1,6 +1,6 @@
 # The names of the parts
 
-The parts of snowglob (to be published as snowglob) have names, as gVisor's do (the Sentry, the Gofer). They come from one picture: a snow
+The parts of snowglob have names, as gVisor's do (the Sentry, the Gofer). They come from one picture: a snow
 globe, a small world under glass that nothing gets out of.
 
 The crates carry these names since 28 December 2026 (`snowglob-crystal` in `crates/crystal`, `snowglob_crystal::` in code). Reports and results from

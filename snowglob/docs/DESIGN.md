@@ -1,4 +1,6 @@
-# snowglob
+# How snowglob works, and why
+
+For whoever changes snowglob or wants to judge how it is built. To use it, begin with [INSTALL.md](INSTALL.md).
 
 Hardware VMs start slowly because their state lives in kernel objects and page tables that must be
 built, faulted in and torn down. Snowglob moves the MMU into software. A machine becomes an ordinary
@@ -18,16 +20,21 @@ interpreter and a compiler of its own and could repeat a run exactly; those went
 Headline workload: **serverless Postgres** (`postgres:17-alpine`, unmodified), asleep as a value,
 woken by a TCP connection. Second: the Burst HTTP API (python/sh sandboxes for agents).
 
-## Crates (each has one owner; do not edit another crate, ask its owner)
+## Crates
+
+What each part is called and how a request passes through them: [NAMES.md](NAMES.md).
+
 | crate | job |
 |---|---|
 | `flake` | frame arena, persistent `PageMap` |
 | `flurry` | `Regs`, the table of what a guest may touch, confined processes and entering them |
+| `dome` | the confinement of those processes: filters, Landlock, the rights given up |
 | `fs` | persistent in-memory POSIX filesystem |
 | `crystal` | processes, threads, signals, address spaces, syscalls, sockets: `Machine` |
 | `mold` | pull + unpack images into `fs` |
-| `base-server` | HTTP API, sessions, WAL, templates, console, CLI |
-| `lab` | experiments |
+| `net` | outbound network: policy, names, limits, audit, secrets ([NETWORK_DESIGN.md](NETWORK_DESIGN.md)) |
+| `storage` | the stores behind `--store` ([STORAGE_CONTRACT.md](STORAGE_CONTRACT.md), [STORE.md](STORE.md)) |
+| `base-server`, `base-edge`, `base-sched` | HTTP API, sessions, templates, console, CLI; the front; the scheduling |
 
 ## Invariants
 1. **Clone = snapshot.** Everything in `Machine` is `Clone` in O(1) or O(live processes). No host
