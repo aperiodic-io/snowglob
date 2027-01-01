@@ -1459,3 +1459,40 @@ both_key_file_modes!(key_file_empty_start, key_file_empty_start_single, key_file
 both_key_file_modes!(key_file_empty_set_start, key_file_empty_set_start_single, key_file_empty_set_start_multi);
 both_key_file_modes!(key_file_reload_log, key_file_reload_log_single, key_file_reload_log_multi);
 both_key_file_modes!(key_file_delete, key_file_delete_single, key_file_delete_multi);
+
+fn tenant_key_file(s: &Server, t: &str) -> PathBuf {
+    snowglob_base_edge::front::keys_of(&snowglob_base_server::front::tenant_dir(&s.dir, t), t)
+}
+/// With `--multi` the front reads a tenant's key file too, to find whose a key is. A damaged file changes nothing there either:
+/// not a file that isn't JSON, not the records before a damaged one, not a field of the wrong type.
+#[test]
+fn a_damaged_key_file_changes_nothing_at_the_front() {
+    let damage: [(&str, fn(&mut J, &str) -> String); 3] = [
+        ("not json", |j, _| format!("{j},")),
+        ("a damaged last record", |j, key| {
+            *key_field(key_record(j, key), "active") = J::Bool(false);
+            key_records(j).push(J::Obj(vec![("id".into(), J::Str("broken".into()))]));
+            j.to_string()
+        }),
+        ("a string for a flag", |j, key| {
+            *key_field(key_record(j, key), "active") = J::Str("true".into());
+            j.to_string()
+        }),
+    ];
+    let s = Server::new("key-front-damage", "multi");
+    let key = tenant(&s, "acme");
+    let file = tenant_key_file(&s, "acme");
+    wait_for_key(&s, "the tenant's key did not count", || key_status(&s, &key, "/v1/sessions") == 200);
+    let good = J::parse(&std::fs::read(&file).unwrap()).unwrap();
+    for (what, bad) in damage {
+        let mut j = good.clone();
+        wal::write_atomic(&file, bad(&mut j, &key).as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(key_status(&s, &key, "/v1/sessions"), 200, "{what} changed the tenant's keys: {}", log_of(&s.dir));
+    }
+    // The control: a good file that revokes the key counts at once.
+    let mut j = good.clone();
+    *key_field(key_record(&mut j, &key), "active") = J::Bool(false);
+    wal::write_atomic(&file, j.to_string().as_bytes()).unwrap();
+    wait_for_key(&s, "a good revocation did not count", || key_status(&s, &key, "/v1/sessions") == 401);
+}

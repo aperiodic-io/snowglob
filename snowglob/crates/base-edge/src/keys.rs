@@ -174,6 +174,22 @@ impl StoredKey {
     }
 }
 
+/// Every record of a key file, or an error if any of them is damaged: then nothing of it counts.
+fn read_key_file(json: &[u8]) -> std::io::Result<Vec<StoredKey>> {
+    let j = J::parse(json).map_err(|_| bad_key_file())?;
+    if !matches!(&j, J::Obj(_)) {
+        return Err(bad_key_file());
+    }
+    let J::Arr(records) = j.get("keys") else { return Err(bad_key_file()) };
+    records.iter().map(StoredKey::read).collect()
+}
+/// The hashes of the active keys of a key file that are `tenant`'s (or anybody's, if `any`), as the front finds tenants by them. By
+/// the same rules as `Keys::load`: a damaged file is an error, never a part of it.
+pub fn active_hashes(json: &[u8], tenant: &str, any: bool) -> std::io::Result<Vec<String>> {
+    let all = read_key_file(json)?;
+    Ok(all.into_iter().filter(|k| k.active && (any || k.tenant == tenant)).map(|k| hex(&k.hash)).collect())
+}
+
 /// The keys of one tenant. Keys of other tenants are never loaded, so they cannot match here.
 pub struct Keys {
     tenant: String,
@@ -199,12 +215,7 @@ impl Keys {
     }
     /// Replace the key set. Counters of keys that stay are kept.
     pub fn load(&self, json: &[u8]) -> std::io::Result<()> {
-        let j = J::parse(json).map_err(|_| bad_key_file())?;
-        if !matches!(&j, J::Obj(_)) {
-            return Err(bad_key_file());
-        }
-        let J::Arr(records) = j.get("keys") else { return Err(bad_key_file()) };
-        let parsed = records.iter().map(StoredKey::read).collect::<Result<Vec<_>, _>>()?;
+        let parsed = read_key_file(json)?;
         let old = self.all();
         let mut v = Vec::with_capacity(parsed.len());
         for k in parsed {
