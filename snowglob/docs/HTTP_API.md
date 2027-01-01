@@ -230,7 +230,7 @@ them, and once for the key that wrote them. Sessions made on the server's comman
 
 * In the last fifth of a share `fork`, `branch`, uploads and new sessions get 507 with the reason. Commands still run, so that a session can delete files.
 * Beyond it nothing more is stored: commands get 507 with `this could not be stored`. The machine goes on in memory, and is stored again as soon as it needs less. After a crash it is as it was last
-  acknowledged.
+  acknowledged. The first command of a session is no exception: if what it leaves is too much, the session is kept as it was made.
 * Sessions of others, and of other keys, go on. `GET /v1/disk` says who holds what. A server started with a higher limit gives it to existing sessions too.
 
 **Expiry.** A session is deleted, like by `DELETE`, once it has not been used for `expires_after_s` seconds (an integer from 1 to 31,536,000, otherwise 400; null or
