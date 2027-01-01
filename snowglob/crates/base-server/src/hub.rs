@@ -991,11 +991,7 @@ mod tests {
     #[test]
     fn what_a_refusal_blames() {
         assert!(other_state(&format!("{STATE}/registers-1-2")).contains("on a processor"));
-        for f in [
-            "state/0/x".into(),
-            STATE.replace("state/", "state/0"),
-            STATE.into(),
-        ] {
+        for f in ["state/0/x".into(), STATE.replace("state/", "state/0"), STATE.into()] {
             let said = other_state(&f);
             assert!(said.contains("with the version that wrote it") && said.contains(&f), "{said}");
         }

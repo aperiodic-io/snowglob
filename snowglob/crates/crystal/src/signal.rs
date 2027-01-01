@@ -637,12 +637,7 @@ impl K<'_> {
             }
             let (h, f, m) = (self.get_u64(new)?, self.get_u64(new.wrapping_add(8))?, self.get_u64(new.wrapping_add(arch::SIGMASK))?);
             let restorer = self.get_u64(new.wrapping_add(16))?;
-            set = Some(SigAction {
-                handler: h,
-                flags: f,
-                mask: m & !UNBLOCKABLE,
-                restorer,
-            });
+            set = Some(SigAction { handler: h, flags: f, mask: m & !UNBLOCKABLE, restorer });
         }
         if old != 0 {
             self.put_u64(old, cur.handler)?;

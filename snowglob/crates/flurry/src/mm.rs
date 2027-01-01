@@ -718,17 +718,7 @@ impl Mm {
         if stray {
             return None;
         }
-        let mm = Mm {
-            vmas,
-            pages: Pages::of(pages),
-            brk0,
-            brk,
-            filtered,
-            users,
-            origin,
-            pool,
-            ..Mm::new()
-        };
+        let mm = Mm { vmas, pages: Pages::of(pages), brk0, brk, filtered, users, origin, pool, ..Mm::new() };
         Some(Mm { charged: mm.cost(), ..mm })
     }
 }
@@ -751,11 +741,7 @@ fn host(ptr: *mut u8, writable: bool, _v: &Vma) -> HostPage {
     if _v.shared() {
         snowglob_flake::book::shared(ptr);
     }
-    HostPage {
-        ptr,
-        writable,
-        exec: _v.prot & X != 0,
-    }
+    HostPage { ptr, writable, exec: _v.prot & X != 0 }
 }
 
 /// The running address space, as the engines see it.

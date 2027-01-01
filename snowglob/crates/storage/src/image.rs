@@ -466,14 +466,7 @@ impl ImageFile {
         Ok(ImageFile::of(path, Some(create_private(path)?), 0))
     }
     fn of(path: &Path, f: Option<File>, len: u64) -> ImageFile {
-        ImageFile {
-            path: path.into(),
-            f,
-            len,
-            unread: None,
-            cold: vec![],
-            readers: None,
-        }
+        ImageFile { path: path.into(), f, len, unread: None, cold: vec![], readers: None }
     }
     pub fn rename(&mut self, to: PathBuf) -> io::Result<()> {
         std::fs::rename(&self.path, &to)?;
