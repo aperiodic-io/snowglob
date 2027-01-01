@@ -111,6 +111,69 @@ pub fn tenants_in(secret: &str) -> (Vec<&str>, bool) {
     (all, sure)
 }
 
+/// A key file has some 300 bytes for each key. A tenant's process writes its own, and the front has its memory for all.
+pub const KEYS_MAX: u64 = 16 << 20;
+
+struct StoredKey {
+    id: String,
+    hash: [u8; 32],
+    prefix: String,
+    label: String,
+    tenant: String,
+    active: bool,
+    admin: bool,
+    manage: bool,
+    created_unix: u64,
+    requests: u64,
+}
+fn bad_key_file() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, "key file is damaged")
+}
+impl StoredKey {
+    fn read(j: &J) -> std::io::Result<StoredKey> {
+        let J::Obj(fields) = j else { return Err(bad_key_file()) };
+        let get = |name: &str| fields.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v);
+        let string = |name: &str| match get(name) {
+            Some(J::Str(s)) => Ok(s.clone()),
+            _ => Err(bad_key_file()),
+        };
+        let boolean = |name: &str| match get(name) {
+            Some(J::Bool(b)) => Ok(*b),
+            _ => Err(bad_key_file()),
+        };
+        let number = |name: &str| match get(name) {
+            Some(J::Int(n)) => u64::try_from(*n).map_err(|_| bad_key_file()),
+            _ => Err(bad_key_file()),
+        };
+        let h = string("sha256")?;
+        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(bad_key_file());
+        }
+        let mut hash = [0; 32];
+        for (i, b) in hash.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&h[i * 2..i * 2 + 2], 16).map_err(|_| bad_key_file())?;
+        }
+        let admin = boolean("admin")?;
+        let manage = match get("manage") {
+            None => true,
+            Some(J::Bool(b)) => *b,
+            Some(_) => return Err(bad_key_file()),
+        };
+        Ok(StoredKey {
+            id: string("id")?,
+            hash,
+            prefix: string("prefix")?,
+            label: string("label")?,
+            tenant: string("tenant")?,
+            active: boolean("active")?,
+            admin,
+            manage: admin || manage,
+            created_unix: number("created")?,
+            requests: number("requests")?,
+        })
+    }
+}
+
 /// The keys of one tenant. Keys of other tenants are never loaded, so they cannot match here.
 pub struct Keys {
     tenant: String,
@@ -136,40 +199,40 @@ impl Keys {
     }
     /// Replace the key set. Counters of keys that stay are kept.
     pub fn load(&self, json: &[u8]) -> std::io::Result<()> {
-        let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "key file is damaged");
-        let j = J::parse(json).map_err(|_| bad())?;
+        let j = J::parse(json).map_err(|_| bad_key_file())?;
+        if !matches!(&j, J::Obj(_)) {
+            return Err(bad_key_file());
+        }
+        let J::Arr(records) = j.get("keys") else { return Err(bad_key_file()) };
+        let parsed = records.iter().map(StoredKey::read).collect::<Result<Vec<_>, _>>()?;
         let old = self.all();
-        let mut v = Vec::new();
-        for k in j.get("keys").arr() {
-            let s = |n: &str| k.get(n).str().map(String::from).ok_or_else(bad);
-            let (id, tenant) = (s("id")?, s("tenant")?);
-            if tenant != self.tenant {
+        let mut v = Vec::with_capacity(parsed.len());
+        for k in parsed {
+            if k.tenant != self.tenant {
                 continue;
             }
-            // Keys from before this field keep what they could do.
-            let manage = k.get("admin").bool() || !matches!(k.get("manage"), J::Bool(false));
-            if let Some(o) = old.iter().find(|o| o.id == id) {
-                o.active.store(k.get("active").bool() && !o.ended.load(Relaxed), Relaxed);
-                o.manage.store(manage, Relaxed);
+            let previous = old.iter().find(|o| o.id == k.id && o.expires_unix.is_none());
+            if let Some(o) = previous.filter(|o| o.hash == k.hash) {
+                o.active.store(k.active && !o.ended.load(Relaxed), Relaxed);
+                o.manage.store(k.manage, Relaxed);
                 v.push(o.clone());
                 continue;
             }
-            let h = s("sha256")?;
-            let hash: Option<Vec<u8>> = (0..32).map(|i| u8::from_str_radix(h.get(i * 2..i * 2 + 2)?, 16).ok()).collect();
+            let ended = previous.is_some_and(|o| o.ended.load(Relaxed));
             v.push(Arc::new(Key {
-                id,
-                tenant,
-                hash: hash.and_then(|h| h.try_into().ok()).ok_or_else(bad)?,
-                prefix: s("prefix")?,
-                label: s("label")?,
-                active: AtomicBool::new(k.get("active").bool()),
-                admin: k.get("admin").bool(),
-                manage: AtomicBool::new(manage),
+                id: k.id,
+                tenant: k.tenant,
+                hash: k.hash,
+                prefix: k.prefix,
+                label: k.label,
+                active: AtomicBool::new(k.active && !ended),
+                admin: k.admin,
+                manage: AtomicBool::new(k.manage),
                 expires_unix: None,
-                created_unix: k.get("created").u64().unwrap_or(0),
-                requests: AtomicU64::new(k.get("requests").u64().unwrap_or(0)),
+                created_unix: k.created_unix,
+                requests: AtomicU64::new(k.requests),
                 limits: self.limits,
-                ended: AtomicBool::new(false),
+                ended: AtomicBool::new(ended),
                 stored: AtomicBool::new(true),
                 flying: AtomicUsize::new(0),
                 bucket: Mutex::new((self.limits.burst, Instant::now())),
@@ -333,5 +396,101 @@ mod tests {
             assert_eq!(tenants_in(&s).0, ["acme"]);
             assert!(secrets.insert(s) && ids.insert(key.id.clone()));
         }
+    }
+
+    fn limits() -> Limits {
+        Limits { rps: 100.0, burst: 100.0, in_flight: 10, max_keys: 10 }
+    }
+    fn field<'a>(j: &'a mut J, name: &str) -> &'a mut J {
+        match j {
+            J::Obj(o) => {
+                let at = o.iter().rposition(|(n, _)| n == name).unwrap();
+                &mut o[at].1
+            }
+            _ => panic!("not an object"),
+        }
+    }
+    fn records(j: &mut J) -> &mut Vec<J> {
+        match field(j, "keys") {
+            J::Arr(a) => a,
+            _ => panic!("not an array"),
+        }
+    }
+
+    #[test]
+    fn a_damaged_record_changes_no_existing_key() {
+        let k = Keys::new("local", limits());
+        let (secret, _) = k.add_with("one", false, true, None);
+        let before = k.dump();
+        let mut j = J::parse(before.as_bytes()).unwrap();
+        *field(&mut records(&mut j)[0], "manage") = J::Bool(false);
+        records(&mut j).push(J::Obj(vec![("id".into(), J::Str("broken".into()))]));
+        assert!(k.load(j.to_string().as_bytes()).is_err());
+        assert_eq!(k.dump(), before, "a record before the damaged one was applied");
+        assert!(k.lookup(&secret).is_some_and(|k| k.may_manage()));
+    }
+
+    #[test]
+    fn a_changed_hash_and_manage_are_loaded() {
+        let k = Keys::new("local", limits());
+        let (old, _) = k.add_with("one", false, true, None);
+        let new = format!("sg_{:048x}", 0x1234);
+        let mut j = J::parse(k.dump().as_bytes()).unwrap();
+        *field(&mut records(&mut j)[0], "sha256") = J::Str(hex(&sha256(new.as_bytes())));
+        *field(&mut records(&mut j)[0], "prefix") = J::Str("sg_".into());
+        *field(&mut records(&mut j)[0], "manage") = J::Bool(false);
+        k.load(j.to_string().as_bytes()).unwrap();
+        assert!(k.lookup(&old).is_none(), "the old hash still counts");
+        assert!(k.lookup(&new).is_some_and(|k| !k.may_manage()), "the new hash or manage flag did not count");
+    }
+
+    #[test]
+    fn a_string_manage_flag_is_damage() {
+        let k = Keys::new("local", limits());
+        k.add_with("one", false, false, None);
+        let before = k.dump();
+        let mut j = J::parse(before.as_bytes()).unwrap();
+        *field(&mut records(&mut j)[0], "manage") = J::Str("false".into());
+        assert!(k.load(j.to_string().as_bytes()).is_err());
+        assert_eq!(k.dump(), before);
+    }
+
+    #[test]
+    fn an_empty_object_is_not_an_empty_key_set() {
+        let k = Keys::new("local", limits());
+        let (secret, _) = k.add_with("one", false, true, None);
+        let before = k.dump();
+        assert!(k.load(b"{}").is_err());
+        assert_eq!(k.dump(), before);
+        assert!(k.lookup(&secret).is_some());
+    }
+
+    #[test]
+    fn key_file_fields_have_strict_types() {
+        for (name, value) in [
+            ("active", J::Str("true".into())),
+            ("admin", J::Int(0)),
+            ("created", J::Str("0".into())),
+            ("requests", J::Bool(true)),
+            ("manage", J::Null),
+        ] {
+            let k = Keys::new("local", limits());
+            k.add_with("one", false, true, None);
+            let before = k.dump();
+            let mut j = J::parse(before.as_bytes()).unwrap();
+            *field(&mut records(&mut j)[0], name) = value;
+            assert!(k.load(j.to_string().as_bytes()).is_err(), "{name} had the wrong type");
+            assert_eq!(k.dump(), before, "{name} changed the table");
+        }
+        let k = Keys::new("local", limits());
+        k.add_with("one", false, true, None);
+        let mut j = J::parse(k.dump().as_bytes()).unwrap();
+        *field(&mut j, "keys") = J::Obj(vec![]);
+        assert!(k.load(j.to_string().as_bytes()).is_err(), "an object counted as the key array");
+        let mut j = J::parse(k.dump().as_bytes()).unwrap();
+        if let J::Obj(o) = &mut records(&mut j)[0] {
+            o.retain(|(n, _)| n != "manage");
+        }
+        assert!(k.load(j.to_string().as_bytes()).is_ok(), "the older optional manage field is refused");
     }
 }

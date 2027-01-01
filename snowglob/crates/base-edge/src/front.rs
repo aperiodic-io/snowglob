@@ -20,6 +20,7 @@ use crate::api::console::token as login_key;
 use crate::auth::{mark_of, shown, signs_in, Mark, Shown};
 use crate::http::{busy_reply, crowded, error_response, inspect, First, Request, PEEK, STRANGER_TIME};
 use crate::json::J;
+use crate::keys::KEYS_MAX;
 use crate::util::{ct_eq, hex, hmac, lock, sha256};
 
 const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
@@ -184,8 +185,6 @@ struct Look {
     times: u64,
     new: Option<(Mark, Vec<String>)>,
 }
-/// A key file has some 300 bytes for each key. A tenant's process writes its own, and the front has its memory for all.
-const KEYS_MAX: u64 = 16 << 20;
 /// A key file and its mark. Only a plain file: at anything else we might wait for ever, or read what is another tenant's.
 fn key_file(f: &Path) -> Option<(Mark, Vec<u8>)> {
     use std::os::unix::fs::OpenOptionsExt;

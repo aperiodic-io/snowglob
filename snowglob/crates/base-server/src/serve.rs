@@ -339,7 +339,7 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         reap_children();
     }
     let auth = Auth::open(cfg.data.as_deref(), o.worker.as_deref().unwrap_or("local"), o.limits)?;
-    let first = auth.all().is_empty().then(|| {
+    let first = auth.first_start().then(|| {
         let a = auth.add("admin", true, None).0;
         // The operator's own, for everything that a newcomer does: also templates and the console.
         let k = auth.add_with("first run", false, true, None).0;
