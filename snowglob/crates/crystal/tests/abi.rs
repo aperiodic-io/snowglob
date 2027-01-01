@@ -1252,6 +1252,21 @@ fn epoll_items_are_memory() {
     let n: usize = out.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
     assert!((20_000..200_000).contains(&n) && out.contains("Cannot allocate memory"), "{n}: {out}");
 }
+/// The same for many small sets: each item is our kernel's memory, also in a set of few.
+#[test]
+fn epoll_items_of_small_sets_are_memory() {
+    let Some(bin) = build("tables") else { return };
+    let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 8 << 8, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
+    let status = vm.exec(spawn(&["/t", "small"]));
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    assert_eq!(status, 0, "{out}");
+    // 1,008,000 items of about 56 bytes, some 54 MiB, went into 8 MiB when the first 127 of each set cost nothing.
+    let n: usize = out.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    assert!((20_000..200_000).contains(&n) && out.contains("Cannot allocate memory"), "{n}: {out}");
+}
 #[test]
 fn signals() {
     against_linux("signals")

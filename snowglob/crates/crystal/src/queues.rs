@@ -52,7 +52,7 @@ impl Weight for Pipe {
         }
     }
 }
-/// The interest list of an epoll set. Its first items are free; after that it is charged in whole steps.
+/// The interest list of an epoll set, charged in whole steps from its first item on.
 impl Listed for crate::state::EpItem {
     fn list(n: usize) -> usize {
         crate::kern::epoll_bytes(n)

@@ -1663,7 +1663,7 @@ impl K<'_> {
         let full = op == 1 && len >= 64 && self.m.epolls.iter().map(|e| e.1.len()).sum::<usize>() >= WATCHES;
         self.cpu.icount += len as u64 / 4;
         // Items are charged by whole steps (`epoll_bytes`): a set about to take one more step needs room for it.
-        if op == 1 && len.saturating_add(1).is_multiple_of(crate::kern::ITEM_STEP) {
+        if op == 1 && len.is_multiple_of(crate::kern::ITEM_STEP) {
             self.m.room_for(crate::kern::epoll_bytes(len.saturating_add(1)).saturating_sub(crate::kern::epoll_bytes(len)))?;
         }
         let at = self.m.epolls.get(e).ok_or(Errno::EBADF)?.iter().position(|i| i.fd == fd as i32 && i.file == file);
