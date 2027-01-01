@@ -323,8 +323,9 @@ impl Disk {
         let mut opening_paths: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
         let mut waiting: Vec<(BTreeSet<u64>, Name, bool)> = vec![];
         // Names that a deferred rename or unlink took away, and where the first such call was noted: what comes to such a name after
-        // that, by a create or a rename, waits behind it for the same opens, or the deferred call would take the newcomer along. A
-        // create noted before it is what the call took away, and goes first.
+        // that, by a create or a rename, and any rename or unlink of it noted since, waits behind it for the same opens, or the deferred
+        // call would act on the newcomer, or the later call on what the deferred one took away. A create noted before it is what the
+        // call took away, and goes first.
         let mut away: BTreeMap<String, (BTreeSet<u64>, u64)> = BTreeMap::new();
         let after = |away: &BTreeMap<String, (BTreeSet<u64>, u64)>, name: &str, noted: u64| {
             away.get(name).filter(|(w, since)| !w.is_empty() && noted > *since).map(|(w, _)| w.clone())
@@ -407,8 +408,9 @@ impl Disk {
                 }
                 5 if !failed => {
                     let (from, to) = (text(0, pos as usize), text(pos as usize, len));
-                    let wait: BTreeSet<u64> = [opening_paths.get(&from), opening_paths.get(&to), away.get(&to).map(|(w, _)| w)]
+                    let wait: BTreeSet<u64> = [&from, &to]
                         .into_iter()
+                        .flat_map(|p| [opening_paths.get(p), away.get(p).map(|(w, _)| w)])
                         .flatten()
                         .flatten()
                         .copied()
@@ -424,7 +426,9 @@ impl Disk {
                 }
                 6 if !failed => {
                     let path = text(0, len);
-                    match opening_paths.get(&path).filter(|w| !w.is_empty()).cloned() {
+                    let w: BTreeSet<u64> =
+                        [opening_paths.get(&path), away.get(&path).map(|(w, _)| w)].into_iter().flatten().flatten().copied().collect();
+                    match Some(w).filter(|w| !w.is_empty()) {
                         Some(w) => {
                             away.entry(path.clone()).or_insert((BTreeSet::new(), now - 1)).0.extend(&w);
                             waiting.push((w, Name::Gone(path), false));
@@ -437,6 +441,8 @@ impl Disk {
                 9 => {
                     if let Some((ino, f, name)) = opening.remove(&pos) {
                         let flushed = waiting.iter().any(|(w, _, flushed)| *flushed && w.contains(&pos));
+                        // Calls on the name noted while this open was under way follow the open.
+                        let first = waiting.iter().position(|(w, _, _)| w.contains(&pos)).unwrap_or(waiting.len());
                         for w in opening_paths.values_mut().chain(away.values_mut().map(|(w, _)| w)) {
                             w.remove(&pos);
                         }
@@ -446,7 +452,7 @@ impl Disk {
                         match after(&away, &name, pos) {
                             Some(w) => {
                                 opening_paths.entry(name.clone()).or_default().extend(&w);
-                                waiting.push((w, Name::New(name, f), flushed));
+                                waiting.insert(first, (w, Name::New(name, f), flushed));
                             }
                             None => m.later.push((Name::New(name, f), flushed)),
                         }
@@ -834,6 +840,53 @@ mod tests {
             let _ = fs::remove_dir_all(d);
         }
     }
+    /// The same, with a call on the new x: x is made and written, the create of s is noted, x is renamed to s, a new x is noted and then
+    /// unlinked or renamed to t, its open ends, and then the open of s. On Linux (ext4) s has the first x, x is gone and t is empty. The
+    /// call on the new x waits behind the deferred rename, or it would act on the first x.
+    #[test]
+    fn a_call_on_a_name_that_comes_back_after_a_deferred_rename_waits_behind_it() {
+        let dir = std::env::temp_dir().join(format!("snowglob-model-call-{}", std::process::id()));
+        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
+        for to_t in [false, true] {
+            for d in [&dir, &base] {
+                let _ = fs::remove_dir_all(d);
+                fs::create_dir_all(d).unwrap();
+            }
+            let disk = Disk::new(Path::new("unused"), &dir, &base);
+            let path = |n: &str| dir.join(n).to_str().unwrap().to_string();
+            let (x, s, t) = (path("x"), path("s"), path("t"));
+            let rename = |b: &mut Vec<u8>, a: &str, to: &str| {
+                let r = note(b, 5, 0, a.len() as u64, to.len() as u64, [a, to].concat().as_bytes());
+                done(b, r);
+            };
+            let mut b = vec![];
+            let i = note(&mut b, 4, 7, 0, x.len() as u64, x.as_bytes());
+            done(&mut b, i);
+            let i = note(&mut b, 1, 7, 0, 2, b"x1\0\0\0\0\0\0");
+            done(&mut b, i);
+            let cs = note(&mut b, 4, 8, 0, s.len() as u64, s.as_bytes());
+            rename(&mut b, &x, &s);
+            let cx = note(&mut b, 4, 9, 0, x.len() as u64, x.as_bytes());
+            if to_t {
+                rename(&mut b, &x, &t);
+            } else {
+                let u = note(&mut b, 6, 0, 0, x.len() as u64, x.as_bytes());
+                done(&mut b, u);
+            }
+            done(&mut b, cx);
+            done(&mut b, cs);
+            disk.f.write_all_at(&b, PG).unwrap();
+            disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
+            disk.model().unwrap().after(Lost::Nothing, &after);
+            let r = |n: &str| fs::read(after.join(n)).ok();
+            let want = (Some(b"x1".to_vec()), None, to_t.then(Vec::new));
+            assert_eq!((r("s"), r("x"), r("t")), want, "renamed to t {to_t}: the call on the new x acted on the first one");
+            drop(disk);
+        }
+        for d in [&dir, &base, &after] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
     #[test]
     fn a_rename_onto_a_name_still_opening_keeps_the_renamed_file() {
         let dir = std::env::temp_dir().join(format!("snowglob-model-dest-{}", std::process::id()));
@@ -860,9 +913,14 @@ mod tests {
         done(&mut b, i);
         disk.f.write_all_at(&b, PG).unwrap();
         disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
-        disk.model().unwrap().after(Lost::Nothing, &after);
+        let m = disk.model().unwrap();
+        m.after(Lost::Nothing, &after);
         assert_eq!(fs::read(after.join("s")).unwrap(), b"new", "the replaced destination came back");
         assert!(!after.join("w").exists(), "the model kept the old source name");
+        LOST_RENAME.with(|p| p.set(true));
+        m.after(Lost::Nothing, &after);
+        LOST_RENAME.with(|p| p.set(false));
+        assert_ne!(fs::read(after.join("s")).ok().as_deref(), Some(&b"new"[..]), "the planted lost rename was not detected");
         drop(disk);
         for d in [&dir, &base, &after] {
             let _ = fs::remove_dir_all(d);
