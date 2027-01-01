@@ -282,6 +282,9 @@ pub struct Machine {
     pub(crate) next_shm: u32,
     /// Files mapped executable by some process; None when mappings changed since. A cache.
     pub(crate) xinos: Option<Arc<[Ino]>>,
+    /// Files mapped private, which may hold copies of their pages, and by which address space, in order; None until asked for. A
+    /// cache kept up to date: a pair may stay while that space maps the file shared only.
+    pub(crate) pinos: Option<Arc<Vec<(Ino, u32)>>>,
     #[cfg(feature = "native")]
     /// See `guess`.
     pub(crate) hints: crate::guess::Hints,
@@ -842,6 +845,9 @@ impl Machine {
         self.hints.end(&mm.guess, mm.first_writes());
         self.freed += mm.freed + mm.present() as u64;
         self.xinos = None;
+        if let Some(p) = self.pinos.as_mut().filter(|p| p.iter().any(|e| e.1 == id)) {
+            Arc::make_mut(p).retain(|e| e.1 != id);
+        }
         self.mem_used = self.mem_used.saturating_sub(mm.charged);
         self.share_memory();
         let shm: Vec<u32> = mm.vmas().iter().filter(|v| v.shm != 0).map(|v| v.shm - 1).collect();
@@ -1163,6 +1169,47 @@ impl Machine {
             || ino == 0
             || !(x || w)
             || !(x && w) && self.mms.iter().map(|m| m.1.maps_as(ino)).all(|(mx, mw)| !(x && mw) && !(w && mx))
+    }
+    /// The address spaces that map `ino` private. Some may map it shared only, but none that maps it private is missing.
+    pub(crate) fn maps_private(&mut self, ino: Ino) -> Vec<u32> {
+        let pi = match &self.pinos {
+            Some(v) => v.clone(),
+            None => {
+                let mut v: Vec<(Ino, u32)> = Vec::new();
+                for (id, mm) in self.mms.iter() {
+                    v.extend(private_files(mm).into_iter().map(|i| (i, id)));
+                }
+                v.sort_unstable();
+                self.pinos.insert(Arc::new(v)).clone()
+            }
+        };
+        let i = pi.partition_point(|p| p.0 < ino);
+        pi[i..].iter().take_while(|p| p.0 == ino).map(|p| p.1).collect()
+    }
+    /// `id` maps these files private now: `maps_private` hears of it, if it was asked before.
+    pub(crate) fn maps_privately(&mut self, id: u32, inos: &[Ino]) {
+        let Some(p) = &mut self.pinos else { return };
+        for &ino in inos {
+            if let Err(i) = p.binary_search(&(ino, id)) {
+                Arc::make_mut(p).insert(i, (ino, id));
+            }
+        }
+    }
+    /// `id` maps these files no more at all.
+    pub(crate) fn maps_no_more(&mut self, id: u32, inos: &[Ino]) {
+        let Some(p) = &mut self.pinos else { return };
+        for &ino in inos {
+            if let Ok(i) = p.binary_search(&(ino, id)) {
+                Arc::make_mut(p).remove(i);
+            }
+        }
+    }
+    /// The address space `id` is new: what it maps private goes into `pinos`, if that was asked for before.
+    pub(crate) fn space_came(&mut self, id: u32) {
+        if let Some(mm) = self.mms.get(id).filter(|_| self.pinos.is_some()) {
+            let inos = private_files(mm);
+            self.maps_privately(id, &inos);
+        }
     }
     /// File contents changed: whoever maps them executable must see new code.
     pub fn code_changed(&mut self, ino: Ino) {
@@ -1932,6 +1979,14 @@ impl K<'_> {
     }
 }
 
+/// The files that `mm` maps private, each once.
+fn private_files(mm: &Mm) -> Vec<Ino> {
+    let mut v: Vec<Ino> = mm.vmas().iter().filter(|v| v.ino != 0 && !v.shared()).map(|v| v.ino).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
 /// Of processes with their scores and the pages they hold, the one Linux ends when `total` pages are used up: the most pages, a
 /// score counting as so many thousandths of `total`; never one at -1000. Of equal ones the last, as Linux, which goes on at a tie.
 pub(crate) fn oom_choice(procs: impl Iterator<Item = (Pid, i32, u64)>, total: u64) -> Option<Pid> {
@@ -2003,6 +2058,7 @@ mod plain_collections {
         ("Machine.stdin", "one per program the host starts"),
         ("Machine.host_ttys", "one per program the host starts"),
         ("Machine.xinos", "made from the mappings: at most one per mapping"),
+        ("Machine.pinos", "made from the mappings: at most one per mapping"),
         ("Machine.out", "256 KiB, then the machine waits for the host"),
         ("Machine.queries", "at most 256 of 512 bytes"),
         ("Machine.drawn", "only while the host watches: a sixteenth of the machine's size at most"),
