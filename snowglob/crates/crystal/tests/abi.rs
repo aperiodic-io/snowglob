@@ -323,6 +323,12 @@ fn a_terminal_of_another_session_is_taken_only_with_the_right() {
 fn a_netlink_request_of_a_header_alone_is_answered_as_in_linux() {
     against_linux("nl_header_only")
 }
+/// Route netlink messages without NLM_F_REQUEST ask for nothing (issue #298): a program that sends one by mistake must not change
+/// its network here where it doesn't on Linux.
+#[test]
+fn a_netlink_message_that_is_no_request_does_nothing() {
+    against_linux("nl_no_request")
+}
 /// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
 /// a group there comes from the first address that isn't loopback's.
 #[test]

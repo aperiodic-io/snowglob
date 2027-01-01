@@ -15,6 +15,7 @@ const EOPNOTSUPP: Errno = Errno(95);
 const NODEV: Errno = Errno(19);
 const NEWLINK: u16 = 16;
 const NEWADDR: u16 = 20;
+const REQUEST: u16 = 1;
 const ACK: u16 = 4;
 const MULTI: u16 = 2;
 const DUMP: u16 = 0x300;
@@ -335,8 +336,10 @@ impl K<'_> {
                 o.extend_from_slice(p);
                 o.resize(o.len().next_multiple_of(4), 0);
             };
-            // The third of each kind asks, the others change. Without even a family nothing is done.
-            let done = if ty >= 128 {
+            // The third of each kind asks, the others change. Without even a family nothing is done, nor for what is no request.
+            let done = if flags & REQUEST == 0 {
+                Ok(flags & ACK != 0)
+            } else if ty >= 128 {
                 Err(EOPNOTSUPP)
             } else if n == 16 && ty >= 16 {
                 Ok(flags & ACK != 0)
@@ -355,7 +358,7 @@ impl K<'_> {
                 self.nl_do(id, msg).map(|_| flags & ACK != 0)
             };
             // A list was answered only for a request with more than its header; one of a header alone gets no reply, as in Linux.
-            let listed = n > 16 && matches!(done, Ok(false));
+            let listed = flags & REQUEST != 0 && n > 16 && matches!(done, Ok(false));
             match done {
                 Ok(false) => {}
                 // Its header comes back with a success, the whole request with an error.
