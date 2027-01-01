@@ -980,7 +980,9 @@ mod tests {
             assert!(o.starts_with("HTTP/1.1 401 ") && o.contains("Connection: close") && o.matches("HTTP/1.1").count() == 1, "{o}");
         }
         // The refusal comes before the client has sent anything of the body.
-        assert!(talk(b"PUT /a HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 99999\r\n\r\n", 99).starts_with("HTTP/1.1 401 "));
+        assert!(
+            talk(b"PUT /a HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 99999\r\n\r\n", 99).starts_with("HTTP/1.1 401 ")
+        );
         // Many small pieces take time in proportion to their number.
         let t0 = Instant::now();
         for t in [len("Authorization: yes\r\n", 4 << 20), chunked("Authorization: yes\r\n", 4 << 20, 16)] {

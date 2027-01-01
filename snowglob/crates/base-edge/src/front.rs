@@ -700,7 +700,9 @@ mod tests {
     fn a_tag_counts_only_for_its_own_name() {
         let root = tenants("tag-name", 2);
         let t = Tenants::new(root.clone(), [7; 32]);
-        let ask = |c: String| t.tenant(&first(format!("GET / HTTP/1.1\r\nHost: x\r\nCookie: snowglob_session={c}\r\n\r\n").as_bytes()).unwrap().0);
+        let ask = |c: String| {
+            t.tenant(&first(format!("GET / HTTP/1.1\r\nHost: x\r\nCookie: snowglob_session={c}\r\n\r\n").as_bytes()).unwrap().0)
+        };
         let own = tag(&[7; 32], "t0");
         assert_eq!(ask(format!("t0~00~{own}")), Some(("t0".into(), false)), "the control: its own name with its tag");
         assert_eq!(ask(format!("t1~00~{own}")), None, "t0's tag opened t1");
@@ -735,7 +737,10 @@ mod tests {
         let yes = "signs in true Some(\"sg_admin_7\")";
         assert_eq!(f(&format!("POST /api/console/login HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{key}", key.len())), yes);
         assert_eq!(
-            f(&format!("POST /api/console/login HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{key}\r\n0\r\n\r\n", key.len())),
+            f(&format!(
+                "POST /api/console/login HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{key}\r\n0\r\n\r\n",
+                key.len()
+            )),
             yes
         );
         assert_eq!(
@@ -943,7 +948,10 @@ mod tests {
         assert!(crate::http::whole(&huge, &mut seen), "chunked sign-in filling PEEK should pass door");
         seen = 0;
         assert!(
-            crate::http::whole(b"PUT /v1/sessions/a/files?path=x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n", &mut seen),
+            crate::http::whole(
+                b"PUT /v1/sessions/a/files?path=x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n",
+                &mut seen
+            ),
             "non-sign-in chunked request stays unchanged"
         );
         std::fs::remove_dir_all(root).unwrap();

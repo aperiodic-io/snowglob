@@ -381,11 +381,7 @@ impl Api {
     fn on_clerk<T: Send + 'static>(&self, f: impl FnOnce(&Arc<Hub>) -> T + Send + 'static) -> Result<T, Fail> {
         self.on_clerk_for(f, Duration::from_secs(60))
     }
-    fn on_clerk_for<T: Send + 'static>(
-        &self,
-        f: impl FnOnce(&Arc<Hub>) -> T + Send + 'static,
-        timeout: Duration,
-    ) -> Result<T, Fail> {
+    fn on_clerk_for<T: Send + 'static>(&self, f: impl FnOnce(&Arc<Hub>) -> T + Send + 'static, timeout: Duration) -> Result<T, Fail> {
         let (tx, rx) = mpsc::channel();
         self.hub.defer(move |h| {
             let _ = tx.send(f(h));

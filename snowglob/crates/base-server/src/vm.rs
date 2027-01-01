@@ -896,10 +896,7 @@ mod tests {
     fn work_may_not_be_a_link() {
         use super::Vm;
         let machine = |fs| {
-            super::Real(Machine::new(
-                fs,
-                Config { hostname: "x".into(), mem_limit_frames: 1000, max_procs: 9, seed: [1; 32], wall_ns: 0 },
-            ))
+            super::Real(Machine::new(fs, Config { hostname: "x".into(), mem_limit_frames: 1000, max_procs: 9, seed: [1; 32], wall_ns: 0 }))
         };
         let (mut fs, cred) = (snowglob_fs::Fs::new(), snowglob_fs::Cred::root());
         fs.mkdir(1, b"work", 0o755, &cred).unwrap();
