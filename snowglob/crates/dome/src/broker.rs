@@ -79,52 +79,17 @@ fn filter() -> Filter {
     let mut f = Filter::default();
     f.allow(ALLOWED);
     f.allow(ALLOWED_ARCH);
-    let mut on = |nr, body: &[sock_filter]| f.on(nr, body);
     // No Unix sockets by name: other daemons listen there. The C library then asks DNS itself.
     // Netlink only to ask for our own addresses and ways (NETLINK_ROUTE), which the C library does. Of the internet only streams
     // and datagrams, whatever their flags: a raw socket sees and sends what it likes, and one that holds a capability would get it.
     // Refused as for a process without it.
     // A stream is TCP and a datagram UDP, by 0 or by its number: SCTP, MPTCP, ping and UDP-Lite are more of the kernel to reach,
-    // and are refused as Linux refuses a protocol it doesn't have. Every jump goes forward, to the line its comment names.
-    let socket = [
-        /* 0 */ load(arg(0)),
-        /* 1 */ is(AF_INET as u32, 2, 0), // 4
-        /* 2 */ is(AF_INET6 as u32, 1, 0), // 4
-        /* 3 */ is(AF_NETLINK as u32, 12, 15), // 16, 19
-        /* 4 */ load(arg(1)),
-        /* 5 */ and(0xf),
-        /* 6 */ is(SOCK_STREAM as u32, 0, 3), // 7, 10
-        /* 7 */ load(arg(2)),
-        /* 8 */ is(0, 9, 0), // 18
-        /* 9 */ is(IPPROTO_TCP as u32, 8, 5), // 18, 15
-        /* 10 */ is(SOCK_DGRAM as u32, 0, 3), // 11, 14
-        /* 11 */ load(arg(2)),
-        /* 12 */ is(0, 5, 0), // 18
-        /* 13 */ is(IPPROTO_UDP as u32, 4, 1), // 18, 15
-        /* 14 */ ret(errno(EPERM)),
-        /* 15 */ ret(errno(EPROTONOSUPPORT)),
-        /* 16 */ load(arg(2)),
-        /* 17 */ is(NETLINK_ROUTE as u32, 0, 1), // 18, 19
-        /* 18 */ ret(ALLOW),
-        /* 19 */ ret(errno(EAFNOSUPPORT)),
-    ];
-    on(SYS_socket, &socket);
+    // and are refused as Linux refuses a protocol it doesn't have.
+    socket_rules(&mut f, true, EPERM);
     // A pair of streams stays connected to each other. One of datagrams could be connected anew, to a name.
     // Of Unix only, by protocol 0: another family is more of the kernel (TIPC makes pairs where its module loads).
-    let pair = [
-        /* 0 */ load(arg(0)),
-        /* 1 */ is(AF_UNIX as u32, 0, 8), // 2, 10
-        /* 2 */ load(arg(1)),
-        /* 3 */ and(0xf),
-        /* 4 */ is(SOCK_STREAM as u32, 0, 4), // 5, 9
-        /* 5 */ load(arg(2)),
-        /* 6 */ is(0, 0, 1), // 7, 8
-        /* 7 */ ret(ALLOW),
-        /* 8 */ ret(errno(EPROTONOSUPPORT)),
-        /* 9 */ ret(KILL),
-        /* 10 */ ret(errno(EAFNOSUPPORT)),
-    ];
-    on(SYS_socketpair, &pair);
+    socketpair_rules(&mut f);
+    let mut on = |nr, body: &[sock_filter]| f.on(nr, body);
     // Threads, not processes. The flags of clone3 cannot be seen from here; without it libraries use clone.
     on(SYS_clone3, &[ret(errno(ENOSYS))]);
     on(SYS_clone, &[load(arg(0)), has(CLONE_THREAD as u32, 0, 1), ret(ALLOW), ret(KILL)]);

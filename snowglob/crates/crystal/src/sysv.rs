@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 /// Limits per machine: sets and queues, semaphores in all sets together, bytes per queue.
 const OBJECTS: usize = 4096;
 const SEMS: usize = 65536;
-const MSG_BYTES: usize = 16384;
+pub(crate) const MSG_BYTES: usize = 16384;
 const MSG_MAX: u64 = 8192;
 const MESSAGES: usize = 1 << 16;
 pub(crate) const SEM_MAX: i32 = 32767;
@@ -62,7 +62,11 @@ pub struct MsgQ {
     pub times: (u64, u64, u64),
     pub pids: (u32, u32),
 }
-codec!(struct MsgQ { perm, msgs, bytes, max, times, pids });
+codec!(struct MsgQ { perm, msgs, bytes, max, times, pids } if msgq_ok);
+/// What it holds is what its messages hold, for its weight is added up as soon as it is read; and its room is what msgctl can give.
+fn msgq_ok(q: &MsgQ) -> bool {
+    q.bytes == q.msgs.iter().map(|m| m.1.len()).sum::<usize>() && (1..=MSG_BYTES).contains(&q.max)
+}
 
 trait Obj: 'static {
     fn perm(&self) -> &Perm;

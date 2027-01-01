@@ -12,7 +12,7 @@ known='control, freed frames back to the host at once|control, freed frames used
 known="$known|bwrap --unshare-all, [14] CPUs|the devices of a new network namespace, [14] CPUs"   # the runner's kernel has a tunnel device in each new network
 known="$known|seals, MADV_DONTFORK, CLONE_FILES, [14] CPUs|socket options of (root|an ordinary user)" # Linux 7.3 answers differently from 6.18, which we follow
 known="$known|namespaces, mounts and chroot, [0-9]+ tests"  # the sum of the part that holds the four above; its other lines are judged one by one
-known="$known|random sequences"                             # bind and connect with a foreign family: another errno since Linux 7
+known="$known|random sequences"                             # connect after listen and shutdown: EINVAL, Linux EINPROGRESS (issue #278, docs/KNOWN_ISSUES.md)
 grep -qE '^(ALL AS EXPECTED|SOMETHING FAILED)' "$log" || { echo "test.sh came to no end"; exit 1; }
 passed=$(grep -c '^pass' "$log"); few=$(grep -c '^FEW' "$log"); bad=0; unjudged=''
 if [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = all ]; }; then

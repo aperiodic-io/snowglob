@@ -47,7 +47,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-REVIEWED = ("dome", "flake", "flurry", "crystal", "fs", "storage", "net", "base-edge", "base-server", "mold")
+REVIEWED = ("dome", "flake", "flurry", "crystal", "fs", "storage", "net", "base-edge", "base-server", "mold", "seal")
 # What decides what runs and what passes: the workflows, and the scripts of the checks. Every change there needs review.
 CI = (".github/workflows/", "snowglob/scripts/review.py", "snowglob/scripts/check.sh", "snowglob/scripts/release-tests.py", "snowglob/scripts/controls.py",
       "snowglob/scripts/commit-msg.py", "snowglob/scripts/snowglob-ready.py", "snowglob/scripts/risk.txt")
@@ -648,7 +648,7 @@ def self_test():
               "#[cfg(any(test, feature = \"x\"))]\nmod either;\n#[cfg(test)]\n#[path = \"elsewhere.rs\"]\nmod moved;\n", "side")
         long = "".join(f"pub fn l{i}() {{\n    work();\n}}\n" for i in range(40))
         write("snowglob/crates/storage/src/lib.rs", long, "storage")
-        for c in ("base-edge", "base-server", "mold"):
+        for c in ("base-edge", "base-server", "mold", "seal"):
             write(f"snowglob/crates/{c}/src/lib.rs", "pub fn f() {\n    work();\n}\n", c)
         base = run("rev-parse", "main").strip()
         by = lambda h, b, a="MEMBER", who="r": {"user": {"login": who, "type": "User"}, "author_association": a, "body": f"Looked at it.\n\ncleared {h} against {b} by review\n"}
@@ -721,12 +721,12 @@ def self_test():
         case("... or made #[cfg(any(test, ...))]", "t48",
              [(dome + "lib.rs", "#[cfg(any(test, feature = \"x\"))]\nmod testwait;\nmod waits;\n", "w")], False)
         case("a #[cfg(test)] declaration taken away whole", "t49", [(dome + "lib.rs", "mod waits;\n", "w")], True)
-        for c in ("base-edge", "base-server", "mold"):
+        for c in ("base-edge", "base-server", "mold", "seal"):
             case(f"product code of {c}", f"w-{c}", [(f"snowglob/crates/{c}/src/lib.rs", "pub fn g() {}\n", "w")], False)
             case("... its tests/", f"wt-{c}", [(f"snowglob/crates/{c}/tests/t.rs", "fn t() {}\n", "w")], True)
             case("... a planted switch there", f"wp-{c}", [(f"snowglob/crates/{c}/src/lib.rs", "pub fn f() {\n    if snowglob_flake::switch(\"PK_A\").is_ok() {\n"
                  "        panic!();\n    }\n    work();\n}\n", "w")], True)
-        for c in ("glint", "seal", "base-sched"):
+        for c in ("glint", "base-sched"):
             case(f"product code of {c}, not reviewed", f"n-{c}", [(f"snowglob/crates/{c}/src/lib.rs", "pub fn g() {}\n", "w")], True)
         for f in CI:
             f = f + "x.yml" if f.endswith("/") else f

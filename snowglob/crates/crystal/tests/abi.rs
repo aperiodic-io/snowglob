@@ -739,22 +739,36 @@ fn stat_says_which_signals_are_blocked() {
 fn a_read_moves_atime_under_relatime() {
     against_linux("atime")
 }
-/// The speed cost of the atime check: times 100,000 reads of one byte and prints ns per read.
-/// Not a gate; run with `--nocapture` to see the number.
+/// The speed cost of the atime check: times 100,000 reads or sendfiles of one byte and prints p50 and p99: reads of a file
+/// and of a memfd (strict atime), sendfiles into a file and into a pipe. `ATIME_MODES=memfd,pipe` runs only those, for
+/// `perf stat` (instructions don't depend on what else runs).
+/// Not a gate; run with `--nocapture` to see the numbers.
 #[test]
 fn atime_check_cost() {
     let Some(bin) = build("atime_bench") else { return };
-    let mut times = Vec::new();
-    for _ in 0..5 {
-        let mut vm = Vm::new(machine(&bin));
-        let start = std::time::Instant::now();
-        let st = vm.exec(spawn(&["/t"]));
-        times.push(start.elapsed());
-        assert_eq!(st, 0);
+    let only = std::env::var("ATIME_MODES").ok();
+    for mode in ["read", "sendfile", "pipe", "memfd"] {
+        if only.as_ref().is_some_and(|o| !o.split(',').any(|m| m == mode)) {
+            continue;
+        }
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let mut vm = Vm::new(machine(&bin));
+            let start = std::time::Instant::now();
+            let st = vm.exec(spawn(&["/t", mode]));
+            times.push(start.elapsed());
+            assert_eq!(st, 0);
+        }
+        times.sort();
+        let (p50, p99) = (times[2], times[4]);
+        eprintln!(
+            "atime_check_cost {mode}: p50 {:?} ({:?}/op), p99 {:?} ({:?}/op), 5 rounds of 100000 operations",
+            p50,
+            p50 / 100_000,
+            p99,
+            p99 / 100_000
+        );
     }
-    times.sort();
-    let p50 = times[2];
-    eprintln!("atime_check_cost: p50 {:?} over 5 rounds, 100000 reads each: {:?} per read", p50, p50 / 100_000);
 }
 /// `statx` gives the mount id and says so in its mask, as Linux does.
 #[test]
@@ -766,7 +780,10 @@ fn statx_gives_the_mount_id() {
 fn fallocate_reserves_blocks() {
     against_linux("fallocate_blocks")
 }
-/// atime stays with `O_NOATIME` and on read-only and `noatime` mounts, and moves on a read that gets nothing.
+/// atime stays with `O_NOATIME` and on read-only and `noatime` mounts, and moves on a read that gets nothing; the same for
+/// mmap (private and shared), sendfile, splice and copy_file_range. Into a pipe, sendfile and splice look for room before they
+/// read, as Linux does: a full pipe gives `EAGAIN` and leaves atime, also for a call past the end. `strictatime` mounts and
+/// memfds (on Linux's internal mount, which has no relatime) move an atime that is ahead.
 #[test]
 fn atime_moves_only_where_linux_moves_it() {
     against_linux("atime_flags")
@@ -2363,21 +2380,97 @@ fn epoll_ways_are_not_walked_one_by_one() {
     let peak: u64 = status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap().trim().trim_end_matches(" kB").parse().unwrap();
     assert!(peak < 512 << 10, "{peak} kB at the peak");
 }
-/// SO_SNDBUF says what is given, not what was asked: a stream takes at least half of it before EAGAIN (Linux doubles a size that is set,
-/// for its overhead), before and after a larger one is asked for. A larger one than ours isn't given (tests/upstream: gVisor's
-/// IncreasedSocketSendBufUnblocksWrites), and then it isn't told either.
+/// SO_SNDBUF and SO_RCVBUF as on Linux: what getsockopt says after a size is set, on an AF_UNIX stream and on TCP (Linux doubles it,
+/// up to twice net.core.wmem_max or rmem_max), and that a larger send buffer lets more through on a full stream (tests/upstream:
+/// gVisor's IncreasedSocketSendBufUnblocksWrites). A set size of the default and above was told and given as 65536 (issue #223).
+/// What is told is also given: a stream takes at least half of it before EAGAIN, as on Linux.
+///
+/// Our limits are Linux's defaults, 212992 for both, whatever the host's. The host's are a setting (GitHub's runner has 4194304 and
+/// 1048576): where one of them isn't 212992, only the sizes from 0 to 212992 are compared with Linux for that option, and those above
+/// and below must be told as twice 212992 here.
 #[test]
 fn a_send_buffer_is_told_as_it_is_given() {
+    const LIMIT: i64 = 212_992;
     let Some(bin) = build("sndbuf") else { return };
+    let linux = String::from_utf8_lossy(&reference("sndbuf", &bin).stdout).into_owned();
     let mut vm = Vm::new(machine(&bin));
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
-    for line in out.lines() {
+    let host = |f: &str| std::fs::read_to_string(format!("/proc/sys/net/core/{f}")).ok().and_then(|v| v.trim().parse::<i64>().ok());
+    let default = [("SO_SNDBUF", host("wmem_max")), ("SO_RCVBUF", host("rmem_max"))].map(|(o, v)| (o, v == Some(LIMIT)));
+    // "set unix SO_SNDBUF 4194304: 0, told 425984": the option and the size; None for "room" lines, which are always compared.
+    let size = |l: &str| -> Option<(String, i64)> {
+        let w: Vec<&str> = l.strip_prefix("set ")?.split(' ').collect();
+        Some((w[1].to_string(), w[2].trim_end_matches(':').parse().unwrap()))
+    };
+    let compared = |l: &&str| match size(l) {
+        Some((o, n)) => default.iter().any(|&(d, same)| d == o && same) || (0..=LIMIT).contains(&n),
+        None => l.starts_with("room "),
+    };
+    let same = |t: &str| {
+        t.lines().filter(|l| l.starts_with("set ") || l.starts_with("room ")).filter(compared).map(String::from).collect::<Vec<_>>()
+    };
+    let (want, got) = (same(&linux), same(&out));
+    let wrong: Vec<_> = want.iter().zip(&got).filter(|(w, g)| w != g).collect();
+    let all = default.iter().all(|d| d.1);
+    println!("host's limits are 212992: {default:?}; {} lines compared with Linux", want.len());
+    assert!(
+        wrong.is_empty() && want.len() == got.len() && (want.len() == 66 || !all && want.len() >= 46),
+        "Linux, snowglob: {wrong:#?}\n{out}"
+    );
+    for line in out.lines().filter(|l| size(l).is_some_and(|(_, n)| !(0..=LIMIT).contains(&n))) {
+        assert!(line.ends_with(&format!(": 0, told {}", 2 * LIMIT)), "not held to twice {LIMIT}: {line}");
+    }
+    for line in out.lines().filter(|l| l.starts_with("took ")) {
         let n: Vec<u64> = line.split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect();
         let (told, took) = (n[n.len() - 2], n[n.len() - 1]);
         assert!(told <= 2 * took + 4096, "a buffer told larger than it is given: {line}");
     }
+}
+/// A socket buffer set larger holds more of the host's memory for the guest: what the queues hold is counted against the machine,
+/// and they get no more than their share of it (`queue_room`). 96 streams with buffers as large as may be would hold 52 MB, more
+/// than the machine of 16 MiB. The control: `with_queues_uncounted_large_socket_buffers_are_noticed`.
+#[test]
+fn large_socket_buffers_are_memory() {
+    let Some(bin) = build("bigbufs") else { return };
+    // SAFETY: a machine that no CPU runs: nothing changes its pages while they are copied.
+    let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 16 << 8, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
+    let pid = vm.m.spawn(spawn(&["/t"])).unwrap();
+    assert!(vm.until(|e| matches!(e, Event::Output { data, .. } if data.ends_with(b"\n"))), "no output");
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    let held: usize = out.strip_prefix("full ").and_then(|n| n.trim().parse().ok()).unwrap_or_else(|| panic!("{out}"));
+    let counted = vm.m.usage().mem_frames * 4;
+    println!("{held} kB held in queues, {counted} kB counted for the machine of 16384 kB");
+    // All of it is counted, and the queues hold no more than half of the machine (their share is a quarter).
+    assert!(held > 1024 && held < 8 << 10 && counted >= held && counted <= 16 << 10, "{held} kB held, {counted} kB counted");
+    let mut st = None;
+    vm.until(|e| matches!(e, Event::Exit { pid: p, status, .. } if *p == pid && { st = Some(*status); true }));
+    assert_eq!(st, Some(0), "{}", String::from_utf8_lossy(&vm.out));
+}
+/// The control of the test above: with queues counted as nothing (PK_UNCOUNTED=1, in the engine), the same streams hold more
+/// than the whole machine, and the test must notice.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_queues_uncounted_large_socket_buffers_are_noticed() {
+    let run = |fault: Option<&str>| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if let Some(f) = fault {
+            c.env(f, "1");
+        }
+        let out = c.args(["--exact", "large_socket_buffers_are_memory", "--nocapture"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        let held = text.lines().find_map(|l| l.split(" kB held").next()?.trim().parse::<usize>().ok()).unwrap_or(0);
+        (out.status.success() && text.contains("1 passed"), held, text)
+    };
+    let (ok, _, text) = run(None);
+    assert!(ok, "without the fault: {text}");
+    let (ok, held, text) = run(Some("PK_UNCOUNTED"));
+    println!("with PK_UNCOUNTED: {held} kB held");
+    assert!(!ok && held > 16 << 10, "with PK_UNCOUNTED: {held} kB held: {text}");
 }
 
 /// The page that all processes of a machine share for their clock (vdso/amd64.c) is held by their mappings. A copy that was read back

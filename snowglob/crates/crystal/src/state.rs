@@ -205,6 +205,10 @@ impl Count {
         self.peak = self.peak.max(o.peak);
         (0..4).for_each(|i| self.io[i] = self.io[i].saturating_add(o.io[i]));
     }
+    /// One more access that needed us: it stays at its end as the others do.
+    pub fn fault(&mut self) {
+        self.faults = self.faults.saturating_add(1);
+    }
 }
 codec!(struct Task { creds, nice, tid, pid, fdt, fsc, lock_on, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, held, sending, mmsg, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
 

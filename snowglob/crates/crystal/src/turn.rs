@@ -142,7 +142,7 @@ impl K<'_> {
         match exit {
             None => {
                 if let Some(p) = self.m.procs.get_mut(pid) {
-                    p.count.faults = p.count.faults.saturating_add(1);
+                    p.count.fault();
                 }
             }
             Some(Exit::Deadline) => {}

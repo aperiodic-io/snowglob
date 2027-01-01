@@ -29,6 +29,8 @@ panic = "unwind"
 # What a guest, a helper or a client hands us is decoded there: a slip in its arithmetic must stop, not give a wrong value.
 [profile.release.package.snowglob-seal]
 overflow-checks = true
+[profile.release.package.snowglob-dome]
+overflow-checks = true
 [profile.release.package.snowglob-base-edge]
 overflow-checks = true
 [profile.release.package.snowglob-base-server]
