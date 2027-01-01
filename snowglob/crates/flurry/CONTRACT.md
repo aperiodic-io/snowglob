@@ -43,6 +43,9 @@ may not name it. That, and what `#![forbid(unsafe_code)]` doesn't see (`unsafe` 
 `std::fs`, a thread of its own), `scripts/surface.py` refuses, with a planted fault for each. It reads three things, since spellings were got around three times on
 27 December 2026 (reviews 3 and 4): the sources; snowglob-crystal as the compiler has it when all macros are gone; and its MIR, where every path is the full one. Of the
 standard library it may use what a list there names, so neither the host's time (`Instant` measures, no more) nor its random numbers.
+Nor may Linux name a function of snowglob-fs that hands out a page of a file, or a map of them, without the engine hearing of it, or implement a trait to
+which snowglob-fs hands pages: which those are, the check reads from the types that rustdoc finds (through aliases, public fields, bounds, callbacks, trait methods
+and re-exports under another name, with a planted fault for each); the doors that are let through are listed in it, each with its reason.
 Calls through a `dyn` of another crate are seen as calls of the trait, not of what stands behind it. Not seen: code under a `cfg` other than the features `native` and `hostile`, and a safe function of another
 crate that does what it shouldn't, which is for whoever reviews that crate.
 
@@ -60,7 +63,8 @@ crate that does what it shouldn't, which is for whoever reviews that crate.
    and it can't start a thread of its own as long as `scripts/surface.py` holds: this rests on that check and on nothing in the engine.
 2. **Bytes.** Linux reads and writes the memory of its machines: whoever writes one that holds two of them can copy from one to the other. No crate boundary prevents that.
 3. **The check.** `host`, `std::fs` and the like are kept from Linux by `scripts/surface.py`, not by a type: they stand in crates that others need whole.
-4. **Not done yet** (follow-ups of the split, 27 December 2026): clippy's `disallowed-methods` as a second lock on `snowglob_flake::at_rest`, which any host code can call and get wrong;
+4. **Not done yet** (follow-ups of the split, 27 December 2026): `snowglob_flake::at_rest` is an `unsafe fn` now, so host code that calls it says why in a
+   `SAFETY` comment, and Linux can't call it at all; what is still open is that such a comment can be wrong, and nothing but review checks it. Also open:
    planted faults for a function pointer, a `static`, a `Drop` and `println!` in `scripts/surface.py`; the check on the build as it is shipped, not only on that of the tests.
 
 Closed on 27 December 2026, each with a test that fails without the repair: `Mm::pages`, `all_know` and `all_know_rights` in the hands of Linux (private now, and the changes

@@ -46,10 +46,10 @@ fn nodes_go_back_to_the_host() {
                 while !end.load(Relaxed) {
                     round += 4;
                     let mut m = PageMap::new();
-                    (0..3000).for_each(|i| m.get_mut(i * 64)[..8].copy_from_slice(&(round << 32 | i).to_le_bytes()));
+                    (0..3000).for_each(|i| unsafe { m.get_mut(i * 64) }[..8].copy_from_slice(&(round << 32 | i).to_le_bytes()));
                     let copy = m.clone();
                     drop(m);
-                    (0..3000).for_each(|i| assert_eq!(copy.get(i * 64).unwrap().bytes()[..8], (round << 32 | i).to_le_bytes()));
+                    (0..3000).for_each(|i| assert_eq!(unsafe { copy.get(i * 64).unwrap().bytes() }[..8], (round << 32 | i).to_le_bytes()));
                     assert!((0..3000).all(|i| copy.get(i * 64 + 1).is_none()), "a node with something of another");
                 }
             });
@@ -57,6 +57,6 @@ fn nodes_go_back_to_the_host() {
         (0..300).for_each(|_| _ = give_back_nodes());
         end.store(true, Relaxed);
     });
-    assert!((0..1000).all(|i| kept.get(i * 64).unwrap().bytes().iter().all(|&b| b == 0) && kept.get(i * 64 + 1).is_none()));
-    kept.get_mut(0)[0] = 1;
+    assert!((0..1000).all(|i| unsafe { kept.get(i * 64).unwrap().bytes() }.iter().all(|&b| b == 0) && kept.get(i * 64 + 1).is_none()));
+    unsafe { kept.get_mut(0)[0] = 1 };
 }

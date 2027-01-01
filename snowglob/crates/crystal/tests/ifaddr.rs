@@ -22,7 +22,7 @@ fn go(vm: &mut Vm) -> String {
 }
 /// A copy of `m`, after the guest's next sleep.
 fn later(m: &Machine) -> Vm {
-    let mut v = Vm::new(snowglob_flake::at_rest(|| m.clone()));
+    let mut v = Vm::new(unsafe { snowglob_flake::at_rest(|| m.clone()) });
     let t = v.m.now() + 6_000_000_000;
     v.m.advance_to(t);
     v

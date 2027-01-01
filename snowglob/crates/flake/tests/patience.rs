@@ -33,7 +33,7 @@ fn a_burst_past_the_limit_waits_for_room() {
     });
     let read = {
         let _guest = cold::Guest::enter();
-        v.iter().all(|f| f.read().is_ok_and(|b| b[0] & 1 == 1))
+        v.iter().all(|f| unsafe { f.read() }.is_ok_and(|b| b[0] & 1 == 1))
     };
     raise.join().unwrap();
     let waited = t.elapsed();
@@ -52,7 +52,7 @@ fn without_room_the_guest_gives_up_and_knows_why() {
     let t = Instant::now();
     let r = {
         let _guest = cold::Guest::enter();
-        v[0].read().is_err()
+        unsafe { v[0].read() }.is_err()
     };
     let (waited, full) = (t.elapsed(), cold::take_full());
     cold::set_most(usize::MAX);
@@ -69,7 +69,7 @@ fn only_a_guest_waits() {
     let v = cold_pages(1);
     cold::set_most(0);
     let t = Instant::now();
-    let r = v[0].read().is_err();
+    let r = unsafe { v[0].read() }.is_err();
     let waited = t.elapsed();
     cold::set_most(usize::MAX);
     cold::set_patience(0);
@@ -103,12 +103,12 @@ fn review3_who_wants_the_page_a_guest_waits_for_does_not_wait() {
         let v = v.clone();
         std::thread::spawn(move || {
             let _guest = cold::Guest::enter();
-            v[0].read().is_err()
+            unsafe { v[0].read() }.is_err()
         })
     };
     std::thread::sleep(Duration::from_millis(100));
     let t = Instant::now();
-    let r = v[0].read().is_err();
+    let r = unsafe { v[0].read() }.is_err();
     let waited = t.elapsed();
     let gave_up = g.join().unwrap();
     cold::set_most(usize::MAX);
@@ -123,7 +123,7 @@ fn a_page_given_up_before_a_guest_runs_is_not_told_to_it() {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let v = cold_pages(1);
     cold::set_most(0);
-    let refused = v[0].read().is_err();
+    let refused = unsafe { v[0].read() }.is_err();
     cold::set_most(usize::MAX);
     let told = {
         let _guest = cold::Guest::enter();
