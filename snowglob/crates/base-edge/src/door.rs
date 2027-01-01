@@ -21,6 +21,10 @@ pub struct Client {
     pub served: u64,
     /// It has shown a valid key.
     pub known: bool,
+    /// It has shown a key that is no good, and counts as one without a key until it shows a good one.
+    pub wrong: bool,
+    /// Its place among those without a key, while a thread works for it (`http::Pool`).
+    pub place: Option<crate::http::Place>,
 }
 /// Whose connections go first when there is no room, and of which source.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
