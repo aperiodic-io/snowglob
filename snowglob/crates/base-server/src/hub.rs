@@ -787,6 +787,11 @@ impl Hub {
             }
             cells.push(cell);
         }
+        // Each has a head of its own (name, network policies, key), which may be longer than its parent's. One whose first state is over
+        // what a record holds could never be stored, and would hold the log for as long as it exists.
+        if let Some(k) = keep {
+            k.can_store(&cells).map_err(|why| (507, format!("no copy was made, its state could not be stored: {why}")))?;
+        }
         let mut lsn = 0;
         // One for each record, all before the lock: after the first wait the others are there at once.
         let mut rooms: Vec<_> = keep.map_or(vec![], |w| recs.iter().map(|_| w.room()).collect());
