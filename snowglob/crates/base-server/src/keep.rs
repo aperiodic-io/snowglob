@@ -969,31 +969,45 @@ fn foreign_record(layout: &mut Option<String>, b: &[u8]) -> io::Result<()> {
     Ok(())
 }
 type ById = HashMap<u64, Arc<Template>>;
+type Head = (String, u64, String, u64, u64, Limits, String, Option<Arc<Access>>);
+/// What a session's file says first: engine, position, name, template, when it was made, limits, key, access.
+fn session_head(hub: &Hub, d: &mut Dec) -> Option<Head> {
+    Some((d.s()?, d.u()?, d.s()?, d.u()?, d.u()?, Limits::decode(d)?, d.s()?, Access::decode(d, hub.cfg.outbound.as_deref())?))
+}
 fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Result<(Arc<Cell>, Pages)> {
-    let (file, meta, mut pages) = ImageFile::load(p)?;
-    let mut d = Dec(&meta);
-    let mut head = || {
-        Some((
-            d.s()?,
-            d.u()?,
-            d.s()?,
-            d.u()?,
-            d.u()?,
-            Limits::decode(&mut d)?,
-            d.s()?,
-            Access::decode(&mut d, hub.cfg.outbound.as_deref())?,
-        ))
-    };
-    let (engine, lsn, name, tid, created, limits, owner, access) = head().ok_or_else(|| invalid("damaged header"))?;
+    // `read_cold`, not `load`: the pages stay on the disk until somebody looks at them, whatever the
+    // file's size. At a start every session is read back, and holding all their pages in memory at once
+    // is what made a restart lose the sharing between copies. A session is decoded against its template,
+    // so what did not change is the template's pages, shared with every copy; only what changed is read in.
+    // The pages are its key's: one read later counts on it, as all of them did when the whole file was read
+    // (`the_pages_of_a_session_read_back_are_counted_on_its_key`). The key is in the head, which comes first.
+    let mut first = None;
+    let (file, meta, mut pages) = ImageFile::read_cold(p, |meta| {
+        let mut d = Dec(meta);
+        let h = session_head(hub, &mut d);
+        let number = h.as_ref().map_or(0, |h| hub.number(&h.6));
+        first = Some((h, meta.len() - d.0.len()));
+        number
+    })?;
+    // `read_cold` always asks.
+    let (head, at) = first.unwrap_or((None, 0));
+    let d = Dec(&meta[at..]);
+    let (engine, lsn, name, tid, created, limits, owner, access) = head.ok_or_else(|| invalid("damaged header"))?;
     if engine != state() {
         return Err(invalid(format!("written as {engine}, this version reads {} here", state())));
     }
     let t = by_id.get(&tid).ok_or_else(|| invalid("its template is missing"))?;
     let number = hub.number(&owner);
     let _counted = count_on(number);
+    // A page that the disk doesn't give now ends the decoder: that is the host's error, as when `load` could not read the file, and
+    // the start is refused with the file left alone. Taken for damage, the file was put aside as `.bad` (disk::each, ReadFails 72 1).
     // SAFETY: the template's private machine has no guest CPUs and the decoded core has not run.
-    let core =
-        unsafe { Core::decode(t.vm(), d.0, &mut Whose { from: &mut pages, number }) }.ok_or_else(|| invalid("damaged machine state"))?;
+    let decoded = catch_unwind(AssertUnwindSafe(|| unsafe { Core::decode(t.vm(), d.0, &mut Whose { from: &mut pages, number }) }));
+    let core = match decoded {
+        Err(_) if file.unread() => return Err(io::Error::from_raw_os_error(libc::EIO)),
+        Err(why) => std::panic::resume_unwind(why),
+        Ok(core) => core.ok_or_else(|| invalid("damaged machine state"))?,
+    };
     let mut cell = Cell::new(sid, name, t.clone(), true, core, limits);
     let c = Arc::get_mut(&mut cell).unwrap();
     (c.created_ns, c.access, c.number) = (created, access, number);
@@ -1240,6 +1254,104 @@ mod tests {
         newest(&cell, &recs, &mut pages).expect("the session is lost");
         let is = lock(&cell.core).s.vm.read_file("/f", 1 << 20).unwrap();
         assert!([1, 3].contains(&is[0]) && is[4096] == 2, "{} {}", is[0], is[4096]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// A session read back at a start through `load_session` is whole and right, also with the pages
+    /// kept on the disk (`ImageFile::read_cold`, not `ImageFile::load`). Before, every page of every
+    /// session came into memory at once during recovery, and a restart lost the sharing between copies
+    /// (1.9 GiB running against 9.6 GiB after it for eight calls with one copy each; 350 copies could not
+    /// start). The scripted guest reads every page during decode, so that the pages stay on the disk is
+    /// proven at the storage level (`image::tests::read_cold_keeps_pages_on_the_disk`); this test proves
+    /// the reading path itself.
+    #[test]
+    #[cfg(feature = "native")]
+    fn a_session_read_back_through_the_cold_path_is_whole() {
+        use crate::vm::{fake::Fake, Slot};
+        let dir = std::env::temp_dir().join(format!("snowglob-cold-session-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: dir.clone(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        };
+        {
+            let mut core = lock(&cell.core);
+            core.s.vm.place("/f", &[[7u8; 4096], [8u8; 4096]].concat()).unwrap();
+            unsafe { files.mark(&cell, &core, 0) };
+        }
+        let frozen = unsafe { lock(&cell.core).freeze() };
+        files.write_checkpoint(&cell, &frozen, wal.end(), false).unwrap();
+        // The host goes down, and the server starts again: the session is read back by `load_session`.
+        let by_id = [(t.id, t.clone())].into_iter().collect();
+        let (read, pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id).unwrap();
+        assert!(!pages.0.is_empty(), "the control: there are pages");
+        assert_eq!(lock(&read.core).s.vm.read_file("/f", 1 << 20).unwrap(), [[7u8; 4096], [8u8; 4096]].concat());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// The pages of a session read back at a start are its key's, as they were before the restart, also when they stay on the disk
+    /// until somebody looks: a page read later counts on the key, so that its limit holds after a start, and the limit of the whole
+    /// process doesn't refuse it as a page of an image. Found by a review of the cold reading (31 December 2026): they counted on nobody.
+    #[test]
+    #[cfg(feature = "native")]
+    fn the_pages_of_a_session_read_back_are_counted_on_its_key() {
+        use crate::vm::{fake::Fake, Slot};
+        let dir = std::env::temp_dir().join(format!("snowglob-counted-session-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
+        // A number that no other test in this process gives a key: counts are of the whole process.
+        (0..4000).for_each(|i| _ = hub.number(&format!("filler-{i}")));
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let mut cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "restored").map_err(|e| e.1).unwrap().0;
+        assert!(cell.number > 4000, "{}", cell.number);
+        // Stored with its key, as a durable session of a server with a data directory is.
+        hub.cells.write().unwrap().clear();
+        Arc::get_mut(&mut cell).unwrap().share = Arc::new(hub.share_of("restored", Some(&t), 0));
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: dir.clone(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        };
+        let many = 64;
+        {
+            let mut core = lock(&cell.core);
+            let data: Vec<u8> = (0..many).flat_map(|i| [i as u8 + 1; 4096]).collect();
+            core.s.vm.place("/f", &data).unwrap();
+            unsafe { files.mark(&cell, &core, 0) };
+        }
+        let frozen = unsafe { lock(&cell.core).freeze() };
+        files.write_checkpoint(&cell, &frozen, wal.end(), false).unwrap();
+        let by_id = [(t.id, t.clone())].into_iter().collect();
+        let before = snowglob_flake::held(cell.number).1;
+        let (read, _pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id).unwrap();
+        // The scripted guest has read every page by now.
+        let after = snowglob_flake::held(cell.number).1;
+        assert_eq!(read.number, cell.number);
+        assert!(after >= before + many, "of {many} pages read back, {} are counted on the key", after.saturating_sub(before));
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// A session whose key waits for its share of the log holds no lock that others wait for. The thread for checkpoints, which is one

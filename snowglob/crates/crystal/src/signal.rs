@@ -34,6 +34,7 @@ pub const SIGPROF: i32 = 27;
 pub const SIGTTIN: i32 = 21;
 pub const SIGTTOU: i32 = 22;
 pub const SIGURG: i32 = 23;
+pub const SIGIO: i32 = 29;
 pub const SIGXCPU: i32 = 24;
 pub const SIGXFSZ: i32 = 25;
 pub const SIGWINCH: i32 = 28;
@@ -217,7 +218,8 @@ impl Machine {
             return true;
         }
         // The receiver sees the sender as its namespaces do.
-        if s.code != SI_TIMER && s.code != SI_KERNEL {
+        // Not a SIGIO with a reason: its band and descriptor stand where a sender is (`fasync::tell_owner`).
+        if s.code != SI_TIMER && s.code != SI_KERNEL && !crate::fasync::is_poll(&s) {
             (s.pid, s.uid) = (self.vpid(p.ns.pid, s.pid), crate::nspace::uid_seen(self.creds_of(p).cred(), s.uid));
         }
         let threads = p.threads.clone();
@@ -853,13 +855,12 @@ impl K<'_> {
         if (code >= 0 || code == SI_TKILL) && self.rp(tid.unwrap_or(pid) as u32) != Ok(self.m.cur) {
             return Err(Errno::EPERM);
         }
-        let s = SigInfo {
-            sig,
-            code,
-            pid: self.rp(u32::from_le_bytes(b[16..20].try_into().unwrap())).unwrap_or(0),
-            uid: self.ruid(u32::from_le_bytes(b[20..24].try_into().unwrap())).unwrap_or(crate::nspace::NOBODY),
-            val: u64::from_le_bytes(b[24..32].try_into().unwrap()),
-        };
+        let (from, uid) = (u32::from_le_bytes(b[16..20].try_into().unwrap()), u32::from_le_bytes(b[20..24].try_into().unwrap()));
+        let mut s = SigInfo { sig, code, pid: from, uid, val: u64::from_le_bytes(b[24..32].try_into().unwrap()) };
+        // A SIGIO with a reason that a thread queues for itself holds a band and a descriptor, which go as they are.
+        if !crate::fasync::is_poll(&s) {
+            (s.pid, s.uid) = (self.rp(from).unwrap_or(0), self.ruid(uid).unwrap_or(crate::nspace::NOBODY));
+        }
         if let Some(t) = tid {
             return self.sys_tgkill(pid, t, sig, Some(s));
         }

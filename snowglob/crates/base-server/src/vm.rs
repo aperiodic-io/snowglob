@@ -850,7 +850,10 @@ pub mod fake {
                 let mut l = vec![];
                 for _ in 0..n.div_ceil(4096) {
                     l.push(src.page(d.u()?)?);
-                    v.extend_from_slice(&page_bytes(l.last()?));
+                    // Brought in, as a real machine's decoder does: a page of a session read back counts on its key, and one that the
+                    // disk doesn't give ends the decoder (`load_session`).
+                    // SAFETY: a page of the source that only this decoder holds; nobody writes it meanwhile.
+                    v.extend_from_slice(unsafe { l.last()?.bytes() });
                 }
                 v.truncate(n);
                 assert!(k != "/work/poison", "a decoder with a bug");

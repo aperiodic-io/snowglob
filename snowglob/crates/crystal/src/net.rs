@@ -908,6 +908,9 @@ impl K<'_> {
             }
             let e = std::mem::take(&mut s.err);
             self.m.disconnect(id, &mut Vec::new());
+            // The attempt failed and is reported: Linux lets listen go on, so CALLED goes.
+            let s = self.s_mut(id)?;
+            s.opts.retain(|o| (o.0, o.1) != (PRIVATE, CALLED));
             return Err(if e == 0 { Errno(103) } else { Errno(e) }); // ECONNABORTED
         }
         if s.opt(PRIVATE, LISTENED).or(s.opt(PRIVATE, SPENT)).is_some() {
@@ -963,7 +966,10 @@ impl K<'_> {
                         return self.connecting(id);
                     }
                     None => {
-                        self.s_mut(id)?.local = mine;
+                        // A blocking connect that is refused leaves no mark: Linux lets listen go on.
+                        let s = self.s_mut(id)?;
+                        s.local = mine;
+                        s.opts.retain(|o| (o.0, o.1) != (PRIVATE, CALLED));
                         self.m.disconnect(id, &mut Vec::new());
                         return Err(Errno::ECONNREFUSED);
                     }
@@ -1573,6 +1579,7 @@ impl K<'_> {
                     if done == len {
                         return Ok(done as u64);
                     }
+                    self.m.no_room(id);
                     if nb || self.sock_deadline(timeo)? {
                         return if done > 0 { Ok(done as u64) } else { Err(Errno::EAGAIN) };
                     }
@@ -1603,6 +1610,7 @@ impl K<'_> {
         }
         self.may_go(id)?;
         if self.s(id)?.wmem >= self.m.unix_sndbuf(self.s(id)?) {
+            self.m.no_room(id);
             if nb || self.sock_deadline(timeo)? {
                 return Err(Errno::EAGAIN);
             }

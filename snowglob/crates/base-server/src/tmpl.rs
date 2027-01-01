@@ -172,7 +172,7 @@ impl Template {
     ) -> io::Result<Option<Result<Template, u64>>> {
         match ImageFile::read(p) {
             // SAFETY: the only callers pass the hub's unused factory and sealed templates from `known`.
-            Ok((meta, mut pages)) => Ok(unsafe { Template::decode(kind, &meta, &mut pages, known, number) }),
+            Ok((_file, meta, mut pages)) => Ok(unsafe { Template::decode(kind, &meta, &mut pages, known, number) }),
             Err(e) if wal::from_host(&e) => Err(wal::cannot_read(p, &e)),
             Err(_) => Ok(None),
         }

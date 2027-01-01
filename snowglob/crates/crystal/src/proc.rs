@@ -337,7 +337,13 @@ impl K<'_> {
             // Second pass of a vfork parent: wait until the child is gone or has new memory.
             let c = self.task().vfork;
             let mm = self.proc().mm;
-            if self.m.procs.get(c).is_some_and(|p| p.exit.is_none() && p.mm == mm) {
+            // A process child is in `procs`, its number also its main thread's in `tasks`: only `procs` may be asked, with the
+            // memory check that refuses a reused number. A thread child is in `tasks` alone, `procs` having no entry for it.
+            let still_waiting = match self.m.procs.get(c) {
+                Some(p) => p.exit.is_none() && p.mm == mm,
+                None => self.m.tasks.get(c).is_some(),
+            };
+            if still_waiting {
                 return Err(self.block_on(Chan::Vfork(c)));
             }
             let t = self.task_mut();
@@ -460,6 +466,11 @@ impl K<'_> {
             self.trace_child(&mut t, flags);
             self.m.tasks.insert(tid, t);
             self.m.line_up(tid, crate::queue::Why::New);
+            if flags & CLONE_VFORK != 0 {
+                debug_assert_eq!(cur, self.m.cur);
+                self.task_mut().vfork = tid;
+                return Err(self.block_on(Chan::Vfork(tid)));
+            }
             return Ok(seen as u64);
         }
         let mm = if flags & CLONE_VM != 0 {

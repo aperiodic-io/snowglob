@@ -263,6 +263,7 @@ impl Fs {
             base: None,
             delta: Radix::default(),
             refs: Radix::default(),
+            children: Radix::default(),
             next: 0,
             now: 0,
             limits: Limits::default(),
@@ -296,6 +297,13 @@ impl Fs {
                 let (was, is) = (old.map_or((0, 0), charge), new.as_ref().map_or((0, 0), charge));
                 fs.charge(ino, is.0, was.0);
                 fs.usage.inodes = fs.usage.inodes.saturating_add(is.1).saturating_sub(was.1);
+                // So do the counts of children, which the base brought along.
+                if let Some(o) = old {
+                    fs.unpin_parent(ino, o.parent);
+                }
+                if let Some(n) = &new {
+                    fs.pin_parent(ino, n.parent);
+                }
                 match new {
                     Some(i) => {
                         fs.delta.insert(ino, Slot::Live(Arc::new(i)));
@@ -322,6 +330,7 @@ impl Fs {
         if base.is_none() {
             check(&all)?;
             fs.base = Some(Arc::new(Base::new(all)));
+            fs.rebuild_children();
         } else {
             fs.check_delta(&changed, base?)?;
         }

@@ -97,6 +97,69 @@ static void chdir_deleted(void) {
     close(fd);
 }
 
+// 2b. chdir through ".." from /proc/self/fd/N of a deleted directory whose parent was deleted too.
+// Linux goes there: the way up stays open while a descriptor holds the directory.
+static void chdir_deleted_dotdot(void) {
+    const char *parent = "/tmp/issue168_pp";
+    const char *child = "/tmp/issue168_pp/child";
+    mkdir(parent, 0700);
+    mkdir(child, 0700);
+    int fd = open(child, O_RDONLY | O_DIRECTORY);
+    if (fd < 0) { printf("chdir_dotdot: no fd %d\n", errno); return; }
+    rmdir(child);
+    rmdir(parent);
+    char path[64];
+    char cwd[256];
+    snprintf(path, sizeof path, "/proc/self/fd/%d/..", fd);
+    errno = 0;
+    long r = chdir(path);
+    say("chdir fd/.. parent deleted", r);
+    if (r == 0) {
+        errno = 0;
+        if (getcwd(cwd, sizeof cwd)) {
+            printf("chdir fd/.. getcwd: %s\n", cwd);
+        } else {
+            printf("chdir fd/.. getcwd: %s\n", strerrorname_np(errno));
+        }
+        // One more ".." reaches /tmp, where files can be made.
+        errno = 0;
+        r = chdir("..");
+        say("chdir .. again", r);
+        if (r == 0) {
+            errno = 0;
+            if (getcwd(cwd, sizeof cwd)) {
+                printf("chdir .. again getcwd: %s\n", cwd);
+            } else {
+                printf("chdir .. again getcwd: %s\n", strerrorname_np(errno));
+            }
+            int t = open("issue168_probe", O_CREAT | O_WRONLY, 0600);
+            if (t < 0) {
+                printf("create in landed dir: %s\n", strerrorname_np(errno));
+            } else {
+                printf("create in landed dir: ok\n");
+                close(t);
+                unlink("issue168_probe");
+            }
+        }
+        chdir("/");
+    }
+    // The whole way at once.
+    snprintf(path, sizeof path, "/proc/self/fd/%d/../..", fd);
+    errno = 0;
+    r = chdir(path);
+    say("chdir fd/../.. parent deleted", r);
+    if (r == 0) {
+        errno = 0;
+        if (getcwd(cwd, sizeof cwd)) {
+            printf("chdir fd/../.. getcwd: %s\n", cwd);
+        } else {
+            printf("chdir fd/../.. getcwd: %s\n", strerrorname_np(errno));
+        }
+        chdir("/");
+    }
+    close(fd);
+}
+
 // 3. getdents into a buffer shorter than the count says: the count spans a page that is not mapped.
 static void getdents_short(void) {
     const char *dir = "/tmp/issue168_dents";
@@ -144,6 +207,7 @@ static void getdents_short(void) {
 int main(void) {
     epoll_nesting();
     chdir_deleted();
+    chdir_deleted_dotdot();
     getdents_short();
     return 0;
 }

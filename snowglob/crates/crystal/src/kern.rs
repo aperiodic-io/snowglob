@@ -209,6 +209,9 @@ pub struct Machine {
     pub(crate) eventfds: Table<EventFd>,
     /// How many of them are inotify instances, and the last number that tied two halves of a rename.
     pub(crate) inotifies: u32,
+    /// Files with signal-driven I/O on (O_ASYNC by F_SETFL or FIOASYNC), by number, with the descriptor that turned it on, as
+    /// Linux's fasync lists have them: whose owner gets SIGIO when they become readable or writable. Sorted.
+    pub(crate) fasync: Vec<(u32, u32)>,
     pub(crate) cookie: u32,
     /// Some thread may have a tracer.
     pub(crate) tracing: bool,
@@ -456,6 +459,10 @@ impl Machine {
         }
     }
     pub fn wake(&mut self, c: Chan) {
+        // Who asked for SIGIO hears of it (`fasync`): a look at a few files, and none on most machines.
+        if !self.fasync.is_empty() {
+            self.sigio(c);
+        }
         // What stirs a socket concerns those who wait for its queue, too.
         if let Chan::SockW(i) = c {
             self.wake(Chan::SockQ(i));
@@ -598,7 +605,19 @@ impl Machine {
         if ino != 0 {
             self.fs.incref(ino);
         }
-        Ok(self.files.insert(File { refs: 1, flags, pos: 0, ino, m: NO_MOUNT, kind, owner: 0, owner_kind: 0, sig: 0, own: None }))
+        Ok(self.files.insert(File {
+            refs: 1,
+            flags,
+            pos: 0,
+            ino,
+            m: NO_MOUNT,
+            kind,
+            owner: 0,
+            owner_kind: 0,
+            sig: 0,
+            owner_ids: (0, 0),
+            own: None,
+        }))
     }
     pub fn hold_file(&mut self, id: u32) {
         if let Some(f) = self.files.get_mut(id) {
@@ -638,6 +657,9 @@ impl Machine {
                 continue;
             }
             let Some(f) = self.files.remove(id) else { continue };
+            if let Ok(at) = self.fasync.binary_search_by_key(&id, |a| a.0) {
+                self.fasync.remove(at);
+            }
             // The control of `bombs` in tests/hostile.rs: a look for each, as until 27 December 2026.
             if crate::slots::fault("PK_UNWATCHEACH") {
                 self.unwatch(vec![id]);
@@ -871,6 +893,7 @@ impl Machine {
         let exit_cwd = if spawned { self.fscs.get(fsc).and_then(|c| self.path_seen(c.cwd, c.root).ok()).map(|p| p.0) } else { None };
         self.drop_fdt(fdt, pid);
         self.reap_task(tid, status);
+        self.wake(Chan::Vfork(tid));
         self.drop_fsc(fsc);
         self.pi_exit(tid);
         let Some(p) = self.procs.get_mut(pid) else { return };
@@ -1968,6 +1991,7 @@ mod plain_collections {
         ("Machine.files", "at most 16,384, about 2 MiB"),
         ("Machine.eventfds", "each needs an open file: at most 16,384"),
         ("Machine.timerfds", "each needs an open file: at most 16,384"),
+        ("Machine.fasync", "at most one per open file, 8 bytes each: at most 16,384"),
         ("Machine.ttys", "at most 256"),
         ("Machine.shms", "at most 4,096 segments"),
         ("Machine.sems", "at most 65,536 semaphores"),
