@@ -134,10 +134,10 @@ impl Frame {
         crate::held::note(n * PAGE_SIZE);
         frames().alloc_run(n).into_iter().map(Frame).collect()
     }
-    /// `n` consecutive pages with unspecified contents.
+    /// `n` consecutive pages with unspecified contents: what another machine left there, as with `run`.
     ///
     /// # Safety
-    /// Overwrite every returned page before sharing it or mapping it for a guest.
+    /// Overwrite every returned page before sharing it, reading it or mapping it for a guest.
     #[cfg(feature = "native")]
     pub unsafe fn extent(n: usize) -> impl Iterator<Item = Frame> {
         crate::held::note(n * PAGE_SIZE);
