@@ -68,8 +68,8 @@ packaging/update.sh OLD NEW              # for each version in use, with its sno
 ```
 `release.sh` builds from an export of the commit, never from the working tree. The toolchain is pinned in
 `packaging/toolchain`, dependencies in `Cargo.lock`; build paths are mapped away and all times are the
-commit's, so the same commit gives the same bytes. `--verify` builds twice in different directories and
-compares. Anyone can check a published binary by running it on the commit in `MANIFEST.json`.
+commit's, so the same commit gives the same bytes. `--verify` builds and packs twice in different directories
+and compares every artifact, MANIFEST.json and SHA256SUMS. Anyone can check a published binary by running it on the commit in `MANIFEST.json`.
 
 | artifact (per processor) | contents |
 |---|---|

@@ -7,7 +7,8 @@
 # text, a container image (OCI layout, loadable with `docker load`), a Debian package and a tarball with the
 # systemd unit, documents, Python wheels and examples; then MANIFEST.json and SHA256SUMS. The same commit and toolchain give the same bytes on any
 # machine: the source is a fresh export of the commit, build paths are mapped away and all times are
-# the commit's. --verify proves it by building again in another directory. --quick optimises less,
+# the commit's. --verify proves it by building and packing again in another directory
+# and comparing every artifact. --quick optimises less,
 # to test this script.
 set -euo pipefail
 . "$(dirname "$0")/../scripts/lib.sh"
@@ -19,7 +20,7 @@ while [ $# -gt 0 ]; do
         --targets) targets=$2; shift ;;
         --verify) verify=1 ;;
         --quick) quick=(--config profile.release.opt-level=1) ;;
-        *) sed -n '2,14p' "$0" | cut -c3-; exit 2 ;;
+        *) sed -n '2,15p' "$0" | cut -c3-; exit 2 ;;
     esac
     shift
 done
@@ -82,16 +83,39 @@ build() { # directory target: builds DIR/bin/TARGET/{snowglob,snowglob.debug}
     ! grep -aqF -e "$HOME" -e "$SNOWGLOB" "$1/bin/$t/snowglob" || die "the $t binary contains build paths"
 }
 
+package() { # build-directory out-directory target: everything that is released for one target
+    local src=$1/src out=$2 t=$3 arch name stage p
+    arch=${t%%-*}
+    name=snowglob-$version-$arch-linux
+    stage=$1/stage/$name
+    rm -rf "$stage"
+    mkdir -p "$stage/systemd" "$out"
+    cp "$1/bin/$t/snowglob" "$stage/"
+    # Everything but the binary comes from the exported commit, too.
+    cp "$src/packaging/snowglob.service" "$src/packaging/snowglob.sysusers.conf" "$stage/systemd/"
+    "$src/packaging/docs.sh" "$src" "$stage" || die "a text of the archive leads to one that isn't in it"
+    mkdir "$stage/python"
+    for p in sdk/python mcp; do python3 -I "$src/packaging/wheel.py" "$src/$p" "$epoch" "$stage/python"; done
+    cp -R "$src/sdk/examples" "$stage/examples"
+    python3 "$src/packaging/inventory.py" "$t" "$version" "$epoch" "$stage/sbom.cdx.json" "$stage/THIRD-PARTY.txt"
+    tar -C "$1/stage" --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner --format=ustar -cf - "$name" | gzip -n9 > "$out/$name.tar.gz"
+    cp "$stage/sbom.cdx.json" "$out/$name.sbom.cdx.json"
+    gzip -n9 < "$1/bin/$t/snowglob.debug" > "$out/$name.debug.gz"
+    python3 -I "$src/packaging/deb.py" "$stage" "$arch" "$version" "$epoch" "$out/$name.deb"
+    python3 -I "$src/packaging/image.py" "$stage" "$arch" "$version" "$commit" "$epoch" "$out/$name.image.tar"
+}
+
 files=()
+again=$work/another-directory
+rm -rf "$again/dist"
 for t in $targets; do
     echo "== $t"
     build "$work/a" "$t"
     if [ $verify = 1 ]; then
-        build "$work/another-directory" "$t"
+        build "$again" "$t"
         for f in snowglob snowglob.debug; do
-            cmp "$work/a/bin/$t/$f" "$work/another-directory/bin/$t/$f" || die "$t/$f is not reproducible"
+            cmp "$work/a/bin/$t/$f" "$again/bin/$t/$f" || die "$t/$f is not reproducible"
         done
-        echo "release: $t is reproducible"
     fi
     # The binary must know which logs it can read, or users find out during recovery.
     if [ "${t%%-*}" = "$(uname -m)" ]; then
@@ -105,36 +129,31 @@ for t in $targets; do
         fi
         data=$("$work/a/bin/$t/snowglob" version | sed -n 's/^data //p')
     fi
-    arch=${t%%-*}
-    name=snowglob-$version-$arch-linux
-    stage=$work/stage/$name
-    rm -rf "$stage"
-    mkdir -p "$stage/systemd"
-    cp "$work/a/bin/$t/snowglob" "$stage/"
-    # Everything but the binary comes from the exported commit, too.
-    src=$work/a/src
-    cp "$src/packaging/snowglob.service" "$src/packaging/snowglob.sysusers.conf" "$stage/systemd/"
-    "$src/packaging/docs.sh" "$src" "$stage" || die "a text of the archive leads to one that isn't in it"
-    mkdir "$stage/python"
-    for p in sdk/python mcp; do python3 -I "$src/packaging/wheel.py" "$src/$p" "$epoch" "$stage/python"; done
-    cp -R "$src/sdk/examples" "$stage/examples"
-    python3 "$src/packaging/inventory.py" "$t" "$version" "$epoch" "$stage/sbom.cdx.json" "$stage/THIRD-PARTY.txt"
-    tar -C "$work/stage" --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner --format=ustar -cf - "$name" | gzip -n9 > "$dist/$name.tar.gz"
-    cp "$stage/sbom.cdx.json" "$dist/$name.sbom.cdx.json"
-    gzip -n9 < "$work/a/bin/$t/snowglob.debug" > "$dist/$name.debug.gz"
-    python3 -I "$src/packaging/deb.py" "$stage" "$arch" "$version" "$epoch" "$dist/$name.deb"
-    python3 -I "$src/packaging/image.py" "$stage" "$arch" "$version" "$commit" "$epoch" "$dist/$name.image.tar"
+    package "$work/a" "$dist" "$t"
+    [ $verify = 0 ] || package "$again" "$again/dist" "$t"
+    name=snowglob-$version-${t%%-*}-linux
     files+=("$name.tar.gz" "$name.sbom.cdx.json" "$name.debug.gz" "$name.image.tar" "$name.deb")
 done
 [ -n "$engine" ] || die "none of the binaries runs here, so the engine version is unknown"
+sums() ( # directory: MANIFEST.json and SHA256SUMS of the artifacts in it
+    cd "$1"
+    {
+        printf '{\n  "version": "%s",\n  "engine": "%s",\n  "data": "%s",\n  "guest_version": "%s",\n  "commit": "%s",\n  "commit_time": %s,\n  "rustc": "%s",\n  "optimised": %s,\n  "files": {' \
+            "$version" "$engine" "$data" "$guest" "$commit" "$epoch" "$rustc" "$([ ${#quick[@]} = 0 ] && echo true || echo false)"
+        sep=
+        for f in "${files[@]}"; do printf '%s\n    "%s": "%s"' "$sep" "$f" "$(sha256sum "$f" | cut -d' ' -f1)"; sep=,; done
+        printf '\n  }\n}\n'
+    } > MANIFEST.json
+    sha256sum -- *.tar.gz *.json *.debug.gz *.image.tar *.deb | sort -u -k2 > SHA256SUMS
+)
+sums "$dist"
+if [ $verify = 1 ]; then
+    sums "$again/dist"
+    for f in "${files[@]}" MANIFEST.json SHA256SUMS; do
+        cmp "$dist/$f" "$again/dist/$f" || die "$f is not reproducible"
+    done
+    echo "release: $targets is reproducible"
+fi
 cd "$dist"
-{
-    printf '{\n  "version": "%s",\n  "engine": "%s",\n  "data": "%s",\n  "guest_version": "%s",\n  "commit": "%s",\n  "commit_time": %s,\n  "rustc": "%s",\n  "optimised": %s,\n  "files": {' \
-        "$version" "$engine" "$data" "$guest" "$commit" "$epoch" "$rustc" "$([ ${#quick[@]} = 0 ] && echo true || echo false)"
-    sep=
-    for f in "${files[@]}"; do printf '%s\n    "%s": "%s"' "$sep" "$f" "$(sha256sum "$f" | cut -d' ' -f1)"; sep=,; done
-    printf '\n  }\n}\n'
-} > MANIFEST.json
-sha256sum -- *.tar.gz *.json *.debug.gz *.image.tar *.deb | sort -u -k2 > SHA256SUMS
 echo "== target/dist"
 cat SHA256SUMS

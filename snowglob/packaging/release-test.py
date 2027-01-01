@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -127,6 +128,93 @@ class Release(unittest.TestCase):
         r = self.release()
         self.assertEqual(self.manifest(r)["guest_version"], "snowglob-1.0.0/3")
         self.assertIn("does not print its guest version", r.stdout)
+
+    # --verify compares all that is released.
+
+    def test_verify_passes_what_is_reproducible(self):
+        r = self.release("--verify")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("is reproducible", r.stdout)
+
+    def verify_notices(self, packer, artifact):
+        self.file(f"packaging/plant-{packer}", "")
+        self.commit()
+        r = self.release("--verify")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertRegex(r.stderr, rf"{artifact} is not reproducible")
+
+    def test_verify_notices_the_sbom(self):
+        self.verify_notices("inventory", r"\.sbom\.cdx\.json|\.tar\.gz")
+
+    def test_verify_notices_the_image(self):
+        self.verify_notices("image", r"\.image\.tar")
+
+    def test_verify_notices_the_package(self):
+        self.verify_notices("deb", r"\.deb")
+
+    def test_verify_notices_the_tarball(self):
+        self.verify_notices("wheel", r"\.tar\.gz")
+
+
+class Advisories(unittest.TestCase):
+    """A release is not made with a database that may miss what is known today."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.root = os.path.join(self.tmp, "repo/snowglob")
+        for real in ("packaging/advisories.sh", "scripts/lib.sh"):
+            with open(os.path.join(ROOT, real)) as f:
+                write(os.path.join(self.root, real), f.read(), 0o755)
+        write(os.path.join(self.root, "packaging/deny.toml"), "[advisories]\n")
+        write(os.path.join(self.root, "Cargo.lock"), "")
+        write(os.path.join(self.tmp, "bin/cargo"), "#!/bin/sh\n", 0o755)
+        self.git(os.path.join(self.tmp, "repo"), "init", "-q")
+        self.git(os.path.join(self.tmp, "repo"), "add", "snowglob")
+
+    def git(self, repo, *args, **env):
+        subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false", *args],
+                       check=True, env={**os.environ, **env})
+
+    def database(self, path, age_days):
+        os.makedirs(path)
+        self.git(path, "init", "-q")
+        when = f"{int(time.time()) - age_days * 86400} +0000"
+        self.git(path, "commit", "-q", "--allow-empty", "-m", "db", GIT_COMMITTER_DATE=when)
+        return path
+
+    def run_it(self, *args, **env):
+        env = {"PATH": os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"], "HOME": self.tmp,
+               "SNOWGLOB_CACHE": os.path.join(self.tmp, "cache"), **env}
+        return subprocess.run([os.path.join(self.root, "packaging/advisories.sh"), *args], env=env, text=True, capture_output=True)
+
+    def test_a_fresh_database_passes(self):
+        r = self.run_it("--release", SNOWGLOB_ADVISORY_DB=self.database(os.path.join(self.tmp, "db"), 1))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_an_old_database_fails_a_release_and_only_warns_otherwise(self):
+        db = self.database(os.path.join(self.tmp, "db"), 31)
+        r = self.run_it(SNOWGLOB_ADVISORY_DB=db)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("older than 30 days", r.stdout)
+        r = self.run_it("--release", SNOWGLOB_ADVISORY_DB=db)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("older than 30 days", r.stdout)
+
+    def test_a_database_that_cannot_be_updated_fails_a_release(self):
+        # A clone with no upstream: `git pull` fails.
+        self.database(os.path.join(self.tmp, "cache/advisory-db"), 1)
+        r = self.run_it()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_it("--release")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("could not update", r.stdout)
+
+    def test_a_database_that_cannot_be_fetched_fails_a_release(self):
+        nowhere = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.file://{self.tmp}/nowhere.insteadOf",
+                   "GIT_CONFIG_VALUE_0": "https://github.com/rustsec/advisory-db"}
+        self.assertEqual(self.run_it(**nowhere).returncode, 77)
+        self.assertEqual(self.run_it("--release", **nowhere).returncode, 1)
 
 
 if __name__ == "__main__":
