@@ -25,6 +25,8 @@ use crate::wal::{self, Dec, Enc};
 /// reported on stderr as NUL, nonce, exit code and working directory.
 pub const WORKER: &str = include_str!("worker.py");
 
+/// A prepared machine and its publication data. Every public constructor is unsafe: its caller keeps the machine at rest whenever it is
+/// copied or read through `Vm`'s unsafe methods. Safe operations on a published template rely on that invariant.
 pub struct Template {
     pub id: u64,
     pub name: String,
@@ -56,6 +58,7 @@ pub struct Template {
     on_disk: AtomicBool,
     /// And its name in the list.
     listed: AtomicBool,
+    /// Private so safe outside callers cannot run this machine or begin a guest through it.
     vm: Box<dyn Vm>,
 }
 pub type Main = (Vec<String>, (u32, u32, Vec<u32>));
@@ -69,9 +72,14 @@ impl Template {
     pub(crate) fn is_light(&self) -> bool {
         self.light
     }
-    pub fn warm_up_job(&self) -> WarmUp {
+    /// Make disposable work from this template.
+    ///
+    /// # Safety
+    /// No guest of the template machine may run or begin while the copy is made.
+    pub unsafe fn warm_up_job(&self) -> WarmUp {
         WarmUp {
-            vm: self.vm.dup(),
+            // SAFETY: the caller keeps the template machine at rest; only this new copy will run.
+            vm: unsafe { self.vm.dup() },
             env: self.env.clone(),
             cwd: "/work".into(),
             shell: self.shell.clone(),
@@ -80,7 +88,16 @@ impl Template {
         }
     }
     /// A template around an already prepared machine.
-    pub fn from_vm(name: &str, vm: Box<dyn Vm>, env: Vec<(String, String)>, cwd: &str) -> Template {
+    ///
+    /// # Safety
+    /// No guest of `vm` may run or begin while this template is copied or read through `Vm`'s unsafe methods, stored, or published.
+    /// Direct mutable use before publication must stop every guest before any of those operations.
+    ///
+    /// ```compile_fail,E0133
+    /// use snowglob_base_server::{tmpl::Template, vm::fake::Fake};
+    /// let _ = Template::from_vm("default", Box::new(Fake::default()), vec![], "/");
+    /// ```
+    pub unsafe fn from_vm(name: &str, vm: Box<dyn Vm>, env: Vec<(String, String)>, cwd: &str) -> Template {
         let disk_kib = vm.usage().disk_kib;
         let id = u64::from_le_bytes(random()) >> 1 | 1;
         Template {
@@ -109,7 +126,10 @@ impl Template {
         }
     }
     /// A nameless template for the forks of a session.
-    fn fork_point(parent: &Arc<Template>, s: State, carried: Carried) -> Template {
+    ///
+    /// # Safety
+    /// No guest of `s.vm` or its base may run or begin while the template is made and sealed.
+    unsafe fn fork_point(parent: &Arc<Template>, s: State, carried: Carried) -> Template {
         let usage = s.vm.usage();
         let id = u64::from_le_bytes(random()) >> 1 | 1;
         Template {
@@ -151,12 +171,18 @@ impl Template {
         number: &dyn Fn(&str) -> u16,
     ) -> io::Result<Option<Result<Template, u64>>> {
         match ImageFile::read(p) {
-            Ok((meta, mut pages)) => Ok(Template::decode(kind, &meta, &mut pages, known, number)),
+            // SAFETY: the only callers pass the hub's unused factory and sealed templates from `known`.
+            Ok((_file, meta, mut pages)) => Ok(unsafe { Template::decode(kind, &meta, &mut pages, known, number) }),
             Err(e) if wal::from_host(&e) => Err(wal::cannot_read(p, &e)),
             Err(_) => Ok(None),
         }
     }
-    pub(crate) fn decode(
+    /// Decode a template beside a stopped base machine.
+    ///
+    /// # Safety
+    /// No guest of `base` may run or begin while its pages are read; the decoded machine has not run. `kind` supplies the decoder under
+    /// `Vm::decode`'s contract, which does not require the factory itself to be stopped.
+    pub(crate) unsafe fn decode(
         kind: &dyn Vm,
         meta: &[u8],
         pages: &mut dyn PageSource,
@@ -193,14 +219,18 @@ impl Template {
         let owner = d.s()?;
         let number = number(&owner);
         let _counted = count_on(number);
-        let mut vm = kind.decode(base.as_ref().map(|b| b.vm()), d.b()?, &mut Whose { from: pages, number })?;
+        // SAFETY: the caller keeps the base at rest; the decoded machine has not run.
+        let mut vm = unsafe { kind.decode(base.as_ref().map(|b| b.vm()), d.b()?, &mut Whose { from: pages, number }) }?;
         // The pages of a fork point stay where they are shared with its base.
-        if light {
-            vm.seal_lightly();
-        } else if base.is_some() {
-            vm.seal();
-        } else {
-            vm.seal_template();
+        // SAFETY: the decoded machine has no CPUs, and the caller keeps its base at rest.
+        unsafe {
+            if light {
+                vm.seal_lightly();
+            } else if base.is_some() {
+                vm.seal();
+            } else {
+                vm.seal_template();
+            }
         }
         let (image, python, affinity) = (some(image), some(python), id as usize);
         Some(Ok(Template {
@@ -228,7 +258,11 @@ impl Template {
             vm,
         }))
     }
-    pub(crate) fn encode(&self, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
+    /// Encode this template.
+    ///
+    /// # Safety
+    /// No guest of this template or its base may run or begin while their pages are read.
+    pub(crate) unsafe fn encode(&self, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
         let mut e = Enc::default();
         e.s(if self.light || self.disk_kib > 4 << 20 { state_since_large() } else { state() })
             .u(self.id)
@@ -254,15 +288,20 @@ impl Template {
         // Numbers are random and never 0.
         e.u(self.base.as_ref().map_or(0, |b| b.id)).s(&self.owner);
         let mut vm = Vec::new();
-        self.vm.encode(self.base.as_ref().map(|b| b.vm()), &mut vm, sink);
+        // SAFETY: the caller keeps this template and its base at rest while their pages are read.
+        unsafe { self.vm.encode(self.base.as_ref().map(|b| b.vm()), &mut vm, sink) };
         e.b(&vm);
         out.extend_from_slice(&e.0);
     }
     /// Returns the length of the file.
-    pub(crate) fn store(&self, p: &Path) -> io::Result<u64> {
+    ///
+    /// # Safety
+    /// No guest of this template or its base may run or begin while their pages are read.
+    pub(crate) unsafe fn store(&self, p: &Path) -> io::Result<u64> {
         let tmp = p.with_extension("tmp");
         let write = || {
-            let recs = Pager::default().encode(true, |o, s| self.encode(o, s));
+            // SAFETY: the caller keeps this template and its base at rest while their pages are read.
+            let recs = Pager::default().encode(true, |o, s| unsafe { self.encode(o, s) });
             let mut f = ImageFile::create(&tmp)?;
             f.append(recs)?;
             std::fs::rename(&tmp, p)?;
@@ -358,7 +397,10 @@ impl Hub {
     }
     /// Known by its name from now on, and stored. If that fails the one it would replace stays; a first one can be used as soon as `stored`
     /// has been able to store it.
-    pub fn add_template(&self, t: Template) -> Result<Arc<Template>, String> {
+    ///
+    /// # Safety
+    /// No guest of this template or its base may run or begin while it is stored, published, or later copied or read through `Vm`'s unsafe methods.
+    pub unsafe fn add_template(&self, t: Template) -> Result<Arc<Template>, String> {
         // Storing reads the pages of the image, and behind a front it may wait for room as a guest does: no lock is held of more than this
         // template until the list of templates, below. Not the clerk (`store_late`), which others wait for.
         #[cfg(feature = "native")]
@@ -410,7 +452,8 @@ impl Hub {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _g = lock(&ONE);
         if let Some(d) = self.dir.as_ref().filter(|_| !t.on_disk.load(Acquire)) {
-            t.store(&template_file(d, t.id)).map_err(|e| e.to_string())?;
+            // SAFETY: publication requires rest; later calls hold an `Arc<Template>` whose private machine cannot be run mutably through the public API.
+            unsafe { t.store(&template_file(d, t.id)) }.map_err(|e| e.to_string())?;
             t.on_disk.store(true, Release);
         }
         Ok(())
@@ -605,18 +648,27 @@ impl Hub {
         Ok(())
     }
     /// Turn a copy of `parent` into a template and store it.
-    pub(crate) fn fork_point(&self, parent: &Cell, s: Snap, owner: &str) -> Result<Arc<Template>, (u16, String)> {
-        let mut t = Template::fork_point(&parent.template, s.state, s.carried);
+    ///
+    /// # Safety
+    /// No guest of the snapshot or its base may run or begin while the template is made, stored, sealed, or later copied or read through
+    /// `Vm`'s unsafe methods.
+    pub(crate) unsafe fn fork_point(&self, parent: &Cell, s: Snap, owner: &str) -> Result<Arc<Template>, (u16, String)> {
+        // SAFETY: the caller keeps the snapshot and its base at rest.
+        let mut t = unsafe { Template::fork_point(&parent.template, s.state, s.carried) };
         t.owner = owner.into();
         t.share = self.share_of(owner, t.base.as_ref(), 0);
-        if self.keep().is_some_and(|k| parent.durable && !k.fork_point(&t, parent, s.lsn)) {
+        // SAFETY: the caller keeps the snapshot and its base at rest while the fork point is stored.
+        if self.keep().is_some_and(|k| parent.durable && !unsafe { k.fork_point(&t, parent, s.lsn) }) {
             return Err((507, "the copy could not be stored".into()));
         }
         // Only now: the difference to the base is known before sealing.
-        if t.light {
-            t.vm.seal_lightly();
-        } else {
-            t.vm.seal();
+        // SAFETY: the caller keeps the snapshot and its base at rest while their pages are read.
+        unsafe {
+            if t.light {
+                t.vm.seal_lightly();
+            } else {
+                t.vm.seal();
+            }
         }
         let t = Arc::new(t);
         lock(&self.forks).push(t.clone());
@@ -664,7 +716,8 @@ impl Hub {
             // A thread of its own: pulls are slow and the clerk has other work.
             let started = std::thread::Builder::new().name("build".into()).spawn(move || {
                 let t = catch_unwind(AssertUnwindSafe(|| h2.pull_template(&r)));
-                let t = t.unwrap_or_else(|_| Err("the build crashed".into())).and_then(|t| h2.add_template(t));
+                // SAFETY: a successful build returns only after `warm_up` has sealed the machine and parked its CPUs.
+                let t = t.unwrap_or_else(|_| Err("the build crashed".into())).and_then(|t| unsafe { h2.add_template(t) });
                 end(&h2, &r.name, t.err());
             });
             if let Err(e) = started {
@@ -684,8 +737,10 @@ impl Hub {
         let most = if on_disk { r.size_mib } else { room.min(r.size_mib) };
         let img = pull(&r.image, r.auth.clone(), &known, most, room, self.cfg.data.as_deref())?;
         let cwd = if img.config.workdir == "/" { "/work" } else { &img.config.workdir };
-        let vm = Box::new(crate::vm::Real(self.machine(&img, &r.size)?));
-        let mut t = Template::from_vm(&r.name, vm, env_with_home(&img, "0"), cwd);
+        // SAFETY: this image was just pulled and no machine made from it has run.
+        let vm = Box::new(crate::vm::Real(unsafe { self.machine(&img, &r.size) }?));
+        // SAFETY: the new machine has not run; `warm_up` stops every guest before any copy, seal, or publication.
+        let mut t = unsafe { Template::from_vm(&r.name, vm, env_with_home(&img, "0"), cwd) };
         (t.image, t.size_mib) = (Some(r.image.clone()), r.size_mib);
         t.sleep_through = is_postgres(&img);
         t.samples = r.samples.clone();
@@ -697,14 +752,24 @@ impl Hub {
             c2.send(r.unwrap_or_else(|_| Err("the machine crashed".into())));
         }));
         let t = ch.recv(Duration::from_secs(900)).unwrap_or_else(|| Err("starting the template took too long".into()))?;
-        if let Ok(h) = self.warm_code(vec![t.warm_up_job()]) {
+        // SAFETY: `warm_up` sealed the template and returned with every confined CPU parked; the disposable source is not run.
+        if let Ok(h) = unsafe { self.warm_code(vec![t.warm_up_job()]) } {
             let _ = h.join();
         }
         Ok(t)
     }
     /// A machine with the image's files and nothing running.
-    pub fn machine(&self, img: &snowglob_mold::Image, size: &Size) -> Result<snowglob_crystal::Machine, String> {
-        let mut fs = snowglob_flake::at_rest(|| img.fs.clone());
+    ///
+    /// # Safety
+    /// No guest of any machine sharing `img.fs` may run or begin while its filesystem is cloned and initialised.
+    ///
+    /// ```compile_fail,E0133
+    /// use snowglob_base_server::{hub::Hub, tmpl::Size};
+    /// fn f(hub: &Hub, image: &snowglob_mold::Image, size: &Size) { let _ = hub.machine(image, size); }
+    /// ```
+    pub unsafe fn machine(&self, img: &snowglob_mold::Image, size: &Size) -> Result<snowglob_crystal::Machine, String> {
+        // SAFETY: the caller keeps every machine sharing this image filesystem at rest.
+        let mut fs = unsafe { snowglob_flake::at_rest(|| img.fs.clone()) };
         let cred = snowglob_fs::Cred::root();
         for (d, mode) in [("work", 0o755), ("tmp", 0o1777), ("run", 0o755)] {
             let _ = fs.mkdir(1, d.as_bytes(), mode, &cred);
@@ -781,7 +846,8 @@ impl Hub {
             None if t.python.is_none() => return Err("the image has neither a shell nor python3".into()),
             None => {}
         }
-        t.vm.seal_template();
+        // SAFETY: every `settle` above has returned and parked the confined CPUs before the template is sealed.
+        unsafe { t.vm.seal_template() };
         t.disk_kib = t.vm.usage().disk_kib;
         Ok(())
     }
@@ -1035,7 +1101,16 @@ impl Hub {
     /// `python:3.12-alpine` builds gave p50/p99 summon times of 155/216 µs here and 418/737 µs with the template-build call disabled.
     /// Build wall times were 1.618/1.726 s and 1.586/1.700 s. The first HTTP command was `uname -a; python3 --version` on a fresh
     /// ephemeral session with the image cached; execution p99 was noisy and did not improve.
-    pub fn warm_code(self: &Arc<Hub>, jobs: Vec<WarmUp>) -> io::Result<std::thread::JoinHandle<()>> {
+    ///
+    /// # Safety
+    /// No guest of any `job.vm` may run or begin until the returned worker has finished making disposable copies.
+    ///
+    /// ```compile_fail,E0133
+    /// use std::sync::Arc;
+    /// use snowglob_base_server::{hub::Hub, tmpl::WarmUp};
+    /// fn f(hub: &Arc<Hub>, jobs: Vec<WarmUp>) { let _ = hub.warm_code(jobs); }
+    /// ```
+    pub unsafe fn warm_code(self: &Arc<Hub>, jobs: Vec<WarmUp>) -> io::Result<std::thread::JoinHandle<()>> {
         let h = self.clone();
         std::thread::Builder::new().name("warm".into()).spawn(move || {
             let mut slot = h.sched.spare();
@@ -1054,7 +1129,8 @@ impl Hub {
         })
     }
     fn sample(&self, j: &WarmUp, slot: &mut crate::vm::Slot) {
-        let mut vm = j.vm.dup();
+        // SAFETY: the warm-up source is not run here; only the disposable copy made from it receives guest turns.
+        let mut vm = unsafe { j.vm.dup() };
         vm.apply(&Input::Identity { wall: unix_ns(), seed: random() });
         for s in &j.samples {
             let argv = [&*j.shell, "-c", crate::session::WRAP, "sh", s].map(String::from).to_vec();

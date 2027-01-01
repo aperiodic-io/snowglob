@@ -66,10 +66,11 @@ fn main() {
         fs.write_at(f, 0, &vec![i as u8; 16384]).unwrap();
     }
     println!("loaded {:?}\n\n| operation | time |\n|---|---|", fs.usage());
-    let raw = snowglob_flake::at_rest(|| fs.clone());
+    let raw = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
     let t = once("freeze", || {
-        let mut f = snowglob_flake::at_rest(|| raw.clone());
-        f.freeze();
+        let mut f = unsafe { snowglob_flake::at_rest(|| raw.clone()) };
+        // SAFETY: this benchmark has no guest mappings.
+        unsafe { snowglob_flake::at_rest(|| f.freeze()) };
         f
     });
     println!("| usage after freeze | {:?}, {} frames live |", t.usage(), {
@@ -79,7 +80,8 @@ fn main() {
     });
     let img = once("encode to Vec", || {
         let mut v = Vec::with_capacity(400 << 20);
-        t.encode(&mut v).unwrap();
+        // SAFETY: this benchmark has no guest mappings.
+        unsafe { snowglob_flake::at_rest(|| t.encode(&mut v)) }.unwrap();
         v
     });
     println!("| image size | {:.1} MB |", img.len() as f64 / 1e6);
@@ -88,7 +90,7 @@ fn main() {
     let fs = once("decode", || {
         i += 1;
         let f = Fs::decode(&mut &img[..]).unwrap();
-        keep.push(snowglob_flake::at_rest(|| f.clone()));
+        keep.push(unsafe { snowglob_flake::at_rest(|| f.clone()) });
         f
     });
     drop(keep);
@@ -97,7 +99,7 @@ fn main() {
     std::fs::remove_file("/dev/shm/snowglob-fs-bench.img").unwrap();
 
     per("clone + drop", 100_000, |_| {
-        bb(snowglob_flake::at_rest(|| fs.clone()));
+        bb(unsafe { snowglob_flake::at_rest(|| fs.clone()) });
     });
     let path = b"/pgdata/16999";
     let f = fs.resolve(ROOT, path, true, &c).unwrap();
@@ -120,7 +122,7 @@ fn main() {
     per("read_at 8K (template)", 100_000, |_| {
         bb(fs.read_at(f, 0, &mut b).unwrap());
     });
-    let mut m = snowglob_flake::at_rest(|| fs.clone());
+    let mut m = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
     per("open + close (incref + decref)", 100_000, |_| {
         m.incref(f);
         m.decref(f);
@@ -136,12 +138,12 @@ fn main() {
         m.write_at(f, 50, &b[..100]).unwrap();
     });
     per("clone, then write_at 8K", 10_000, |_| {
-        let s = snowglob_flake::at_rest(|| m.clone());
+        let s = unsafe { snowglob_flake::at_rest(|| m.clone()) };
         m.write_at(f, 0, &b).unwrap();
         bb(s);
     });
     per("page_mut, owned page", 100_000, |_| {
-        bb(m.page_mut(f, 0)).unwrap();
+        bb(unsafe { m.page_mut(f, 0) }).unwrap();
     });
     per("create + unlink in /pgdata", 20_000, |_| {
         m.create(pg, b"t", 0o600, &c).unwrap();
@@ -156,11 +158,11 @@ fn main() {
     });
     println!("|   (previous line is for 2048 appends) | |");
     per("session: clone, create, write 1K, drop", 10_000, |_| {
-        let mut s = snowglob_flake::at_rest(|| fs.clone());
+        let mut s = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
         let g = s.create(pg, b"t", 0o600, &c).unwrap();
         s.write_at(g, 0, &b[..1024]).unwrap();
     });
-    let mut s = snowglob_flake::at_rest(|| fs.clone());
+    let mut s = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
     for i in 0..50 {
         let g = s.resolve(ROOT, format!("/pgdata/{}", 16400 + i).as_bytes(), true, &c).unwrap();
         s.write_at(g, 0, &b).unwrap();

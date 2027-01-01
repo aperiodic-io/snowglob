@@ -245,10 +245,13 @@ impl Fs {
 
     /// Of several names of `ino` this one counts from now on.
     pub fn named(&mut self, ino: Ino, dir: Ino, name: &[u8]) {
-        if self.node(ino).is_ok_and(|i| (i.parent, i.key) != (dir, dir::key(name))) {
+        let Ok(i) = self.node(ino) else { return };
+        let (old, key) = (i.parent, i.key);
+        if (old, key) != (dir, dir::key(name)) {
             if let Some(i) = self.inode_mut(ino) {
                 (i.parent, i.key) = (dir, dir::key(name));
             }
+            self.repin_parent(ino, old, dir);
         }
     }
 
@@ -303,8 +306,12 @@ impl Fs {
             stat.nlink = stat.nlink.saturating_add((kind == Kind::Dir) as u32);
             (stat.mtime, stat.ctime) = (now, now);
         }
+        let old = self.inode(ino).map(|i| i.parent);
         if let Some(i) = self.inode_mut(ino) {
             (i.parent, i.key) = (dir, dir::key(name));
+        }
+        if let Some(old) = old {
+            self.repin_parent(ino, old, dir);
         }
     }
     fn unbind(&mut self, dir: Ino, name: &[u8]) {

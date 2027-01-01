@@ -29,6 +29,7 @@ macro_rules! fields {
             epolls,
             eventfds,
             inotifies,
+            fasync,
             cookie,
             nameless,
             used,
@@ -86,7 +87,7 @@ macro_rules! fields {
 }
 
 /// Raise the last number when a type below `Machine` is stored in another way; the machine's own fields count by themselves.
-const MAGIC: u64 = 0x6d6f_7465_002c | layout(NAMES) << 48;
+const MAGIC: u64 = 0x6d6f_7465_002e | layout(NAMES) << 48;
 const NAMES: &str = {
     macro_rules! names { ($($f:ident),*) => { concat!($(stringify!($f), ","),*) }; }
     fields!(names)
@@ -144,7 +145,7 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
     }
     let mms = crate::util::Table::from_raw(slots, Codec::dec(&mut r)?)?;
     let mem_used = mms.iter().map(|m: (u32, &Mm)| m.1.charged).sum();
-    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, #[cfg(feature = "native")] kept: Default::default(), swept: 0, over: Default::default(), xinos: None, generator: Default::default(), #[cfg(feature = "native")] hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), clock_ino: 0, watched: Default::default(), drawn: None, #[cfg(feature = "native")] busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
+    macro_rules! get { ($($f:ident),*) => { Machine { fs, mms, mem_used, tables: 0, #[cfg(feature = "native")] kept: Default::default(), swept: 0, over: Default::default(), xinos: None, pinos: None, generator: Default::default(), #[cfg(feature = "native")] hints: Default::default(), freed: 0, on: Default::default(), halting: Vec::new(), prefer: 0, pinned: true, turn: 0, attn: false, clocks: Default::default(), clock_ino: 0, watched: Default::default(), drawn: None, #[cfg(feature = "native")] busy: 0, tlb: crate::slots::TlbState::new(), $($f: Codec::dec(&mut r)?),* } }; }
     let mut m = fields!(get);
     // What limits a queue is what it says it holds.
     if m.socks.iter().any(|(_, s)| s.rq_bytes != s.rq.iter().map(|q| q.data.len() + crate::net::MSG_COST).sum::<usize>())
@@ -453,6 +454,7 @@ fn files_ok(m: &Machine) -> bool {
         && held.iter().all(|(&f, &n)| m.files.get(f).is_some_and(|f| f.refs >= n))
         && ends.iter().all(enough)
         && m.eventfds.iter().filter(|e| e.1.notes.is_some()).count() == m.inotifies as usize
+        && crate::fasync::sane(m)
 }
 /// Process 1 of a namespace is there as long as others can come. Its parent, and theirs, are outside: else a process could become its
 /// own parent when its parent ends, and following parents would not end.
@@ -566,7 +568,19 @@ mod tests {
             Fs::new(),
             crate::Config { hostname: "t".into(), mem_limit_frames: 16384, max_procs: 100, seed: [7; 32], wall_ns: 0 },
         );
-        let file = |kind| File { refs: 1, flags: 0, pos: 0, ino: 0, m: NO_MOUNT, kind, owner: 0, owner_kind: 0, sig: 0, own: None };
+        let file = |kind| File {
+            refs: 1,
+            flags: 0,
+            pos: 0,
+            ino: 0,
+            m: NO_MOUNT,
+            kind,
+            owner: 0,
+            owner_kind: 0,
+            sig: 0,
+            owner_ids: (0, 0),
+            own: None,
+        };
         m.pipes.insert(Pipe { readers: 1, writers: 1, cap: 4096, ..Default::default() });
         m.files.insert(file(FileKind::Pipe(0, true, true)));
         m.files.insert(file(FileKind::ProcFile(P::PidFile(1, 3))));
@@ -821,6 +835,16 @@ mod tests {
                 }),
             ),
             ("more inotify instances than there are", with(|m| m.inotifies = 1)),
+            ("signal-driven I/O on a file that is not there", with(|m| m.fasync.push((1000, 3)))),
+            ("signal-driven I/O on a file without O_ASYNC", with(|m| m.fasync.push((0, 3)))),
+            (
+                "signal-driven I/O on a file twice",
+                with(|m| {
+                    m.files.get_mut(0).unwrap().flags |= crate::vfs::O_ASYNC;
+                    m.fasync.extend([(0, 3), (0, 4)]);
+                }),
+            ),
+            ("F_SETSIG with another signal", with(|m| m.files.get_mut(0).unwrap().sig = 10)),
             ("a limit of descriptors below the least there is", with(|m| m.nr_open = 63)),
             ("a limit of descriptors past what we support", with(|m| m.nr_open = (1 << 16) + 1)),
             ("a tracer that is not there", with(|m| traced(m, |_, b| b + 1, 0))),
@@ -870,6 +894,11 @@ mod tests {
         assert!(with(|m| traced(m, |_, b| b, 19)) && with(|m| traced(m, |_, _| 0, 0)));
         assert!(with(|m| _ = m.pidns.insert(ns(1, 0))) && with(|m| m.files.get_mut(0).unwrap().refs = 2));
         assert!(with(|m| m.next_pid = 32767) && kind(FileKind::ProcFile(P::TaskFile(1, 1, PID_FILES.len() as u8 - 1))));
+        assert!(with(|m| {
+            let f = m.files.get_mut(0).unwrap();
+            (f.flags, f.sig) = (crate::vfs::O_ASYNC, crate::signal::SIGIO);
+            m.fasync.push((0, 3));
+        }));
     }
     #[test]
     fn mq_damaged_queues_are_refused() {
@@ -924,9 +953,9 @@ mod tests {
                 }),
             ),
             ("a priority that there is not", made(|q| q.msgs.push_back((32768, vec![])))),
-            ("a notification for nobody", made(|q| q.notify = Some((10, 0, 0)))),
-            ("a notification for one that is not there", made(|q| (q.notify, q.notify_pid) = (Some((10, 0, 0)), 999))),
-            ("a signal that there is not", made(|q| (q.notify, q.notify_pid) = (Some((65, 0, 0)), 1))),
+            ("a notification for nobody", made(|q| q.notify = Some(MqNotify::Signal(10, 0)))),
+            ("a notification for one that is not there", made(|q| (q.notify, q.notify_pid) = (Some(MqNotify::Signal(10, 0)), 999))),
+            ("a signal that there is not", made(|q| (q.notify, q.notify_pid) = (Some(MqNotify::Signal(65, 0)), 1))),
             (
                 "an unlinked queue that nobody holds",
                 with(|m| {
@@ -1195,7 +1224,7 @@ mod tests {
     #[test]
     fn another_layout_is_refused() {
         assert_ne!(super::layout("tasks,procs,"), super::layout("tasks,cookie,procs,"));
-        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_002c);
+        assert_eq!(super::MAGIC & 0xffff_ffff_ffff, 0x6d6f_7465_002e);
         assert!(super::NAMES.starts_with("proc_ino,") && super::NAMES.ends_with("ns_serial,"));
     }
 }

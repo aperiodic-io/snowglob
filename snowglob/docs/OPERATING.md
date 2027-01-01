@@ -82,7 +82,7 @@ to a repository. A backup of machines needs snowglob to be read.
 | free disk | the disk of `DATA` | below 15%. Below 5% (at most 256 MiB) commands get 507 |
 | memory | of the whole service, confined processes included: `systemctl status snowglob` | near `--tenant-mib` (8 GiB unless you set it) plus 1 GiB. `memory_left_kib` in `GET /api/console/stats` is what machines may still take; at 0 new ones get 503 |
 | machines | `GET /v1/sessions` | the number only grows: somebody never deletes. `--idle-timeout S` deletes unused ones |
-| work | `GET /api/console/stats` without a key; `GET /api/console/usage` with a key | `errors_total` or `rate_limited_total` jump |
+| work | `GET /api/console/stats` with a key; `GET /api/console/usage` with a key | `errors_total` or `rate_limited_total` jump |
 | connections of the host | `nf_conntrack_count` and `nf_conntrack_max` in `/proc/sys/net/netfilter`, if they are there; `table full` in `dmesg` | above 80%. With a firewall (Docker brings one) Linux remembers each connection for two minutes. When that table is full, new clients wait 1, 2 or 4 s for a connection, `/healthz` included, and snowglob never hears of them. Have clients keep connections (our SDKs do) or raise the limit |
 | machines that crash | `crashes_total` in `GET /api/console/stats`, `crashes` of each in `GET /v1/sessions`, both since the start | one machine again and again: somebody attacks, or has found a fault of ours. Please report the line `machine NAME crashed: ...` |
 | the log of the service | lines that begin with `snowglob:` | any. `template ... failed`, `nearly full`, `cannot be written`, `recovered ... failed` need you |

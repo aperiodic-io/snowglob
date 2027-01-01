@@ -295,7 +295,6 @@ class Tools(Case):
         self.assertIn("+", a.call("compare", a="main", b="b"))
 
 
-@unittest.skipUnless(Postgres.BIN, "needs a local Postgres")
 class Pipelines(unittest.TestCase):
     def test_reporting_changes_nothing(self):
         from snowglob_mcp.shell import Pipes
@@ -342,6 +341,7 @@ echo 'open | cat
 """
 
 
+@unittest.skipUnless(Postgres.BIN, "needs a local Postgres (/usr/lib/postgresql/*/bin)")
 class Sql(Case):
     @classmethod
     def setUpClass(cls):

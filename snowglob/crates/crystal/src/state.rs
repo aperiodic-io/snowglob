@@ -447,17 +447,20 @@ pub struct File {
     /// The mount it was opened through, or `NO_MOUNT`.
     pub m: u32,
     pub kind: FileKind,
-    /// F_SETOWN / F_SETSIG.
+    /// F_SETOWN / F_SETOWN_EX: who gets SIGIO.
     pub owner: i32,
     /// Whose `owner` is, as F_GETOWN_EX names it: a thread (also of a file nobody set), a process or a group.
     pub owner_kind: u8,
+    /// F_SETSIG: 0 for a plain SIGIO, or SIGIO with the descriptor and the reason; no other signal is accepted.
     pub sig: i32,
+    /// The real and effective user of who set `owner` last, as Linux keeps them: whom SIGIO may reach (`fasync::may_tell`).
+    pub owner_ids: (u32, u32),
     /// Owner, group and mode of a pipe or socket: its maker's until somebody sets them. Each end has its own.
     pub own: Option<(u32, u32, u32)>,
 }
 impl snowglob_flurry::util::Codec for File {
     fn enc(&self, w: &mut snowglob_flurry::util::W) {
-        let File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own } = self;
+        let File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, owner_ids, own } = self;
         refs.enc(w);
         flags.enc(w);
         pos.enc(w);
@@ -467,11 +470,13 @@ impl snowglob_flurry::util::Codec for File {
         owner.enc(w);
         owner_kind.enc(w);
         sig.enc(w);
+        owner_ids.enc(w);
         own.enc(w);
     }
     fn dec(r: &mut snowglob_flurry::util::R) -> Option<Self> {
         use snowglob_flurry::util::Codec;
-        let (refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own) = (
+        let (refs, flags, pos, ino, m, kind, owner, owner_kind, sig, owner_ids, own) = (
+            Codec::dec(r)?,
             Codec::dec(r)?,
             Codec::dec(r)?,
             Codec::dec(r)?,
@@ -483,14 +488,14 @@ impl snowglob_flurry::util::Codec for File {
             Codec::dec(r)?,
             Codec::dec(r)?,
         );
-        let f = File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own };
+        let f = File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, owner_ids, own };
         held(&f).then_some(f)
     }
 }
 fn held(f: &File) -> bool {
     // The mark only as `memfd_create` makes it: on a regular file open for reading and writing.
     let mark = f.flags & MEMFD_OWN == 0 || matches!(f.kind, FileKind::Reg) && f.flags & 3 == 2;
-    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && mark && f.owner_kind <= 2
+    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && mark && f.owner_kind <= 2 && (f.sig == 0 || f.sig == crate::signal::SIGIO)
 }
 
 #[derive(Clone, Default)]
@@ -711,6 +716,16 @@ pub struct Shm {
 }
 codec!(struct Shm { key, ns, ino, size, mode, uid, gid, cuid, cgid, cpid, lpid, atime, dtime, ctime, dead, seq });
 
+/// How a message queue tells of a message: a signal, nothing, or a cookie sent to a netlink socket (SIGEV_THREAD,
+/// which glibc builds on one). `Thread` holds the socket's number and serial, and the 32-byte cookie.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MqNotify {
+    Signal(i32, u64),
+    NoNotify,
+    Thread(u32, u64, [u8; 32]),
+}
+codec!(enum MqNotify { 0 => Signal(a, b), 1 => NoNotify, 2 => Thread(a, b, c) });
+
 /// A POSIX message queue: named, with priorities, and descriptors that send and receive through their own calls.
 #[derive(Clone)]
 pub struct PosixMsgQ {
@@ -729,8 +744,8 @@ pub struct PosixMsgQ {
     pub max_msgs: i64,
     /// mq_msgsize: how large one may be.
     pub max_msgsize: i64,
-    /// Notification registered with mq_notify: (signal, value, sigev_notify).
-    pub notify: Option<(i32, u64, u32)>,
+    /// Notification registered with mq_notify.
+    pub notify: Option<MqNotify>,
     /// pid of the process registered for notification.
     pub notify_pid: u32,
     /// Times of the last send, receive and change, in seconds.
@@ -803,6 +818,7 @@ mod memfd_own {
             owner: 0,
             owner_kind: 0,
             sig: 0,
+            owner_ids: (0, 0),
             own: None,
         };
         let back = dec(&enc(&f)).expect("accepted");
@@ -824,6 +840,7 @@ mod memfd_own {
             owner: 0,
             owner_kind: 0,
             sig: 0,
+            owner_ids: (0, 0),
             own: None,
         };
         assert!(dec(&enc(&File { flags: 1 | MEMFD_OWN, ..f.clone() })).is_none(), "on a file open for writing only");

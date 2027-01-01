@@ -9,6 +9,9 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+/// For tests that create many kernel objects until a memory limit: on a loaded host they take minutes, and the timeout
+/// catches a hang in snowglob, not a slow host. The assertions are unchanged; only the wait is longer.
+const PATIENCE_LOADED: std::time::Duration = std::time::Duration::from_secs(300);
 /// What Linux says: the same program run by the host.
 fn reference(name: &str, bin: &Path) -> std::process::Output {
     use std::os::unix::process::CommandExt;
@@ -113,6 +116,105 @@ fn leftovers2() {
 #[test]
 fn the_owner_of_a_file_is_asked_and_set_with_ex() {
     against_linux("ownex")
+}
+/// Signal-driven I/O (issue #221): SIGIO to the owner when a pipe or a socket becomes readable or writable, plain or with the
+/// descriptor and the reason, to a process, a group or a thread; and the flag as Linux keeps it, also where nobody is told.
+#[test]
+fn signal_driven_io_is_as_in_linux() {
+    against_linux("sigio")
+}
+/// The same, saved and read back at many moments: who has signal-driven I/O on, through which descriptor, and who set the owner.
+#[test]
+fn signal_driven_io_is_stored() {
+    let Some(bin) = build("sigio") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    // The program computes little: on a fast host it is over in 8 or 9 turns of 3 ms. Shorter turns until it was saved often
+    // enough. Not short ones at once: a turn shorter than what a restore costs gets nowhere.
+    let mut saved = 0;
+    for turn in (0..7).map(|i| 3_000_000 >> i) {
+        let (mut cpu, mut m, mut out) = (cpus(), machine(&bin), Vec::new());
+        saved = 0;
+        m.spawn(spawn(&["/t"])).unwrap();
+        while !m.processes().is_empty() && saved < 3000 {
+            out.extend(run_for(&mut cpu, &mut m, turn));
+            if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+                m.advance_to(t);
+            }
+            (m, saved) = (reload(&m), saved + 1);
+        }
+        out.extend(text(m.events()));
+        assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "after {saved} saves, turns of {turn} ns");
+        if saved > 10 {
+            println!("saved {saved} times, turns of {turn} ns");
+            return;
+        }
+    }
+    panic!("saved only {saved} times");
+}
+/// Whom SIGIO may reach: who set the owner must be root, or share a user with the process, as Linux's sigio_perm says. Else a
+/// user's process could have another user's process killed by SIGIO. Run as root, compared with what Linux said as root.
+#[test]
+fn whom_sigio_may_reach_is_as_in_linux() {
+    let Some(bin) = build("sigio_perm") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let st = vm.exec(spawn(&["/t"]));
+    let got = String::from_utf8_lossy(&vm.out);
+    let want = include_str!("guest/sigio_perm.txt");
+    for (w, g) in want.lines().zip(got.lines()) {
+        assert_eq!(w, g, "Linux left, snowglob right");
+    }
+    assert_eq!((got.lines().count(), st), (want.lines().count(), 0), "{got}");
+}
+/// The control of the test above: with any process told (PK_SIGIOANYONE=1), it notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_anyone_told_by_sigio_it_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_SIGIOANYONE", "1");
+        }
+        let out = c.args(["--exact", "whom_sigio_may_reach_is_as_in_linux"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("Linux left, snowglob right"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+/// What of it is refused here, openly, where Linux has it: F_SETSIG with another signal than SIGIO, and turning it on for a
+/// terminal, its master or inotify. Not compared with Linux, which accepts all of these.
+#[test]
+fn what_signal_driven_io_has_not_is_refused() {
+    let Some(bin) = build("sigio_refused") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let st = vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out);
+    assert_eq!(st, 0, "{out}");
+    let want = "\
+F_SETSIG SIGUSR1: -1 EINVAL
+F_SETSIG SIGRTMIN: -1 EINVAL
+F_SETSIG 65: -1 EINVAL
+F_SETSIG SIGIO: 0 ok
+F_GETSIG: 29
+F_SETSIG 0: 0 ok
+F_GETSIG: 0
+pty master F_SETFL O_ASYNC: -1 EINVAL
+pty master FIOASYNC on: -1 EINVAL
+pty master FIOASYNC off: 0 ok
+pty master F_GETFL O_ASYNC: 0
+pty opened O_ASYNC: F_GETFL O_ASYNC 1
+pty F_SETFL without O_ASYNC: 0 ok
+pty FIOASYNC off: 0 ok
+pty F_SETFL O_ASYNC: 0 ok
+pty FIOASYNC on, the flag set: 0 ok
+inotify F_SETFL O_ASYNC: -1 EINVAL
+inotify FIOASYNC on: -1 EINVAL
+inotify F_GETFL O_ASYNC: 0
+";
+    assert_eq!(out, want);
+    let u = vm.m.usage();
+    assert_eq!((u.procs, u.threads, u.mem_frames, u.open_files), (0, 0, 0, 0), "leaked");
 }
 /// One thread of several takes cwd, root and umask of its own, or descriptors. Found by running snowglob's tests in snowglob.
 #[test]
@@ -657,6 +759,77 @@ fn a_mapping_sees_what_is_written_after_fallocate() {
 fn a_mapping_sees_what_is_written_after_a_cut() {
     against_linux("fallocate_cut")
 }
+/// A private page copied before its file was cut is beyond the new end: Linux sends SIGBUS for it, also in a child after fork and
+/// after a neighbour within the end was read, and throws the copy away: when the file grows again, the page reads the file.
+#[test]
+fn a_private_page_copied_before_a_cut_is_bus() {
+    against_linux("trunc_cow")
+}
+/// The same after a store and restore at every step: the cut and the copied page survive them, and SIGBUS comes as before.
+#[test]
+fn a_private_page_copied_before_a_cut_is_bus_after_store() {
+    let Some(bin) = build("trunc_cow") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    while !m.processes().is_empty() && saved < 3000 {
+        out.extend(run_for(&mut cpu, &mut m, 3_000_000));
+        if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+            m.advance_to(t);
+        }
+        (m, saved) = (reload(&m), saved + 1);
+    }
+    out.extend(text(m.events()));
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "trunc_cow after {saved} saves");
+}
+/// A cut takes the copies past the new end from every address space that maps the file privately: a thread and a process that
+/// run meanwhile, a file of two names also mapped shared, ends within a page, mappings at an offset or moved, a long run.
+#[test]
+fn a_cut_takes_the_copies_from_every_mapping() {
+    against_linux("trunc_more")
+}
+/// What a cut of a file that nobody maps costs while 9 address spaces hold many mappings: SNOWGLOB_HOLES (300) holes in each,
+/// SNOWGLOB_PAIRS (20,000) pairs of ftruncate up and down; SNOWGLOB_MIX=1: a private mapping of another file is made and removed
+/// before each pair. A measurement, so ignored; it prints the time of one pair.
+#[test]
+#[ignore]
+fn what_a_cut_costs_beside_many_mappings() {
+    let Some(bin) = build("trunc_cost") else { return };
+    let arg = |k: &str, d: &str| std::env::var(k).unwrap_or(d.into());
+    let (holes, pairs, mix) = (arg("SNOWGLOB_HOLES", "300"), arg("SNOWGLOB_PAIRS", "20000"), arg("SNOWGLOB_MIX", "0"));
+    let mut vm = Vm::new(machine(&bin));
+    assert_eq!(vm.exec(spawn(&["/t", &holes, &pairs, &mix])), 0);
+    assert_eq!(vm.out, b"done\n");
+    eprint!("{}", String::from_utf8_lossy(&vm.err));
+}
+/// A clone of the machine made before a cut keeps its copies when the original cuts (rule 2), and cuts by itself as well.
+#[test]
+fn a_clone_keeps_its_copies_when_the_original_cuts() {
+    let Some(bin) = build("trunc_clone") else { return };
+    let (mut cpu, mut m, mut out) = (cpus(), machine(&bin), Vec::new());
+    m.spawn(spawn(&["/t"])).unwrap();
+    // Until it sleeps after its copies are made.
+    loop {
+        let r = cpu.run(&mut m, 1_000_000, &AtomicBool::new(false));
+        out.extend(text(m.events()));
+        if out.ends_with(b"ready\n") && matches!(r, Run::Idle { .. }) {
+            break;
+        }
+    }
+    // SAFETY: copied between turns of `Cpus::run`, which park every CPU of the machine.
+    let mut c = unsafe { snowglob_flake::at_rest(|| m.clone()) };
+    let mut rest = |m: &mut Machine| {
+        let mut o = Vec::new();
+        while !m.processes().is_empty() {
+            o.extend(run_for(&mut cpu, m, 100_000_000));
+        }
+        String::from_utf8_lossy(&o).into_owned()
+    };
+    let want = "before: A B C D\nafter: bus\nregrow: 0 0 A\n";
+    assert_eq!(rest(&mut m), want, "the original");
+    assert_eq!(rest(&mut c), want, "the clone");
+}
 /// `fallocate` keeps to `RLIMIT_FSIZE`, and blocks past the end can be given back.
 #[test]
 fn fallocate_keeps_to_the_limit_and_gives_back() {
@@ -694,9 +867,10 @@ fn the_state_of_the_clock_can_be_read() {
 #[test]
 fn large_tables_are_memory() {
     let Some(bin) = build("tables") else { return };
-    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 64 << 8, max_procs: 512, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -708,9 +882,10 @@ fn large_tables_are_memory() {
 #[test]
 fn arguments_are_memory() {
     let Some(bin) = build("bigargs") else { return };
-    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 64 << 8, max_procs: 512, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -722,9 +897,10 @@ fn arguments_are_memory() {
 #[test]
 fn semaphore_undo_is_memory() {
     let Some(bin) = build("semundo") else { return };
-    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, max_procs: 512, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -756,7 +932,7 @@ fn out_of_memory_ends_the_one_linux_chooses() {
     let protected = "B at -1000 needs more than is left: B exit 0, A ended by signal 9\n";
     for (args, want) in [(&["/t"][..], linux), (&["/t", "-1000"][..], protected)] {
         let Some(bin) = build("oomvictim") else { return };
-        let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+        let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
         fs.set_time(0);
         let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 64 << 8, ..config() }));
         let status = vm.exec(spawn(args));
@@ -980,9 +1156,10 @@ fn ending_the_one_that_needs_the_page_is_noticed() {
 /// A machine of `mb` MiB for the program `name`; what it printed.
 fn small(name: &str, mb: usize) -> Option<String> {
     let bin = build(name)?;
-    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: mb << 8, max_procs: 512, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -1008,7 +1185,7 @@ fn terminals_are_memory() {
 #[test]
 fn noted_draws_are_bounded_by_the_machine() {
     let Some(bin) = build("draws") else { return };
-    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, ..config() }));
     vm.m.watch_random();
@@ -1020,9 +1197,10 @@ fn noted_draws_are_bounded_by_the_machine() {
 #[test]
 fn epoll_items_are_memory() {
     let Some(bin) = build("tables") else { return };
-    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 8 << 8, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t", "epoll"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -1059,6 +1237,13 @@ fn udp_v4mapped() {
         return not_run("the host has no IPv6");
     }
     against_linux("udp_v4mapped")
+}
+/// A TCP socket never bound, after a refused connect: Linux lets listen succeed and getsockname
+/// keeps the ephemeral port of the attempt. snowglob refused listen (EINVAL) because the CALLED
+/// flag was set even for a refused blocking connect. Issue #229.
+#[test]
+fn refused_connect_port() {
+    against_linux("refused_connect_port")
 }
 
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.
@@ -1249,21 +1434,21 @@ fn delta_encoding_and_forks() {
     let mut cpu = cpus();
     run_for(&mut cpu, &mut m, 3_000_000);
     assert!(!m.processes().is_empty());
-    m.seal();
-    let base = snowglob_flake::at_rest(|| m.clone());
+    rest(|| m.seal());
+    let base = unsafe { snowglob_flake::at_rest(|| m.clone()) };
     let (mut v, mut p) = (vec![], Pages::default());
-    m.encode(Some(&base), &mut v, &mut p);
+    rest(|| m.encode(Some(&base), &mut v, &mut p));
     assert!(p.0.is_empty(), "unchanged pages were written: {}", p.0.len());
     run_for(&mut cpu, &mut m, 3_000_000);
     let (mut v, mut p) = (vec![], Pages::default());
-    m.encode(Some(&base), &mut v, &mut p);
+    rest(|| m.encode(Some(&base), &mut v, &mut p));
     let full = {
         let mut p = Pages::default();
-        m.encode(None, &mut vec![], &mut p);
+        rest(|| m.encode(None, &mut vec![], &mut p));
         p.0.len()
     };
     assert!(p.0.len() < full, "{} of {full}", p.0.len());
-    let mut n = snowglob_flake::at_rest(|| Machine::decode(Some(&base), &v, &mut p)).unwrap();
+    let mut n = unsafe { snowglob_flake::at_rest(|| Machine::decode(Some(&base), &v, &mut p)) }.unwrap();
     assert!(image(&n) == image(&m));
     // Running a clone leaves its siblings alone.
     let before = image(&base);
@@ -1357,7 +1542,7 @@ fn no_number_in_a_snapshot_is_trusted() {
     }
     run_for(&mut cpu, &mut m, 20_000_000);
     let (mut v, mut p) = (vec![], Pages::default());
-    m.encode(None, &mut v, &mut p);
+    rest(|| m.encode(None, &mut v, &mut p));
     // As it is, it gets to its end.
     let mut whole = Machine::decode(None, &v, &mut p).expect("the intact snapshot was refused");
     whole.write_stdin(pid, b"x");
@@ -1455,7 +1640,7 @@ fn a_damaged_number_does_harm_neither_now_nor_later() {
     run_for(&mut cpu, &mut m, 3_000_000);
     let has = |m: &Machine, pid| m.processes().iter().any(|p| p.0 == pid);
     // The next process that the program will start.
-    let (mut c, mut next) = (snowglob_flake::at_rest(|| m.clone()), None);
+    let (mut c, mut next) = (unsafe { snowglob_flake::at_rest(|| m.clone()) }, None);
     for _ in 0..1000 {
         run_for(&mut cpu, &mut c, 100_000);
         next = c.processes().iter().map(|p| p.0).find(|&p| !has(&m, p));
@@ -1465,10 +1650,10 @@ fn a_damaged_number_does_harm_neither_now_nor_later() {
     }
     let next = next.expect("the program starts no process");
     let (mut v, mut p) = (vec![], Pages::default());
-    m.encode(None, &mut v, &mut p);
+    rest(|| m.encode(None, &mut v, &mut p));
     let (mut ok, mut came) = (0, 0);
     for i in files_end(&v)..v.len() {
-        let mut w = snowglob_flake::at_rest(|| v.clone());
+        let mut w = unsafe { snowglob_flake::at_rest(|| v.clone()) };
         w[i] = next as u8;
         let Some(mut m) = Machine::decode(None, &w, &mut p) else { continue };
         ok += 1;
@@ -1480,7 +1665,7 @@ fn a_damaged_number_does_harm_neither_now_nor_later() {
             }
         }
         let (mut saved, mut p) = (vec![], Pages::default());
-        m.encode(None, &mut saved, &mut p);
+        rest(|| m.encode(None, &mut saved, &mut p));
         if Machine::decode(None, &saved, &mut p).is_none() {
             // It happened once in some hundred runs, and what was left of it was a number. With both states the cause can be found.
             let to = std::env::temp_dir().join(format!("refused-{}", std::process::id()));
@@ -1519,7 +1704,7 @@ fn corrupt_input_is_rejected_or_harmless() {
         run_for(&mut cpu, &mut m, at);
         assert!(!m.processes().is_empty(), "{name} was over too soon");
         let (mut v, mut p) = (vec![], Pages::default());
-        m.encode(None, &mut v, &mut p);
+        rest(|| m.encode(None, &mut v, &mut p));
         assert!(Machine::decode(None, &v, &mut p).is_some(), "{name}: the intact snapshot was refused");
         for n in (0..v.len()).step_by(1 + v.len() / 300) {
             assert!(Machine::decode(None, &v[..n], &mut p).is_none());
@@ -1528,7 +1713,7 @@ fn corrupt_input_is_rejected_or_harmless() {
         let files = files_end(&v);
         let mut ok = 0;
         for round in 0..rounds {
-            let mut w = snowglob_flake::at_rest(|| v.clone());
+            let mut w = unsafe { snowglob_flake::at_rest(|| v.clone()) };
             for _ in 0..1 + rnd() % 3 {
                 let i = if rnd() % 8 == 0 { rnd() as usize % w.len() } else { files + rnd() as usize % (w.len() - files) };
                 match rnd() % 4 {
@@ -1552,9 +1737,9 @@ fn corrupt_input_is_rejected_or_harmless() {
                 for i in 0..4 {
                     run_for(&mut cpu, &mut m, 200_000);
                     if i == 1 {
-                        let mut c = snowglob_flake::at_rest(|| m.clone());
-                        c.seal();
-                        run_for(&mut cpu, &mut snowglob_flake::at_rest(|| c.instantiate([1; 32])), 100_000);
+                        let mut c = unsafe { snowglob_flake::at_rest(|| m.clone()) };
+                        rest(|| c.seal());
+                        run_for(&mut cpu, &mut unsafe { snowglob_flake::at_rest(|| c.instantiate([1; 32])) }, 100_000);
                         // What was accepted must also be accepted when saved again.
                         reload(&m);
                     }
@@ -1620,12 +1805,12 @@ fn kept_mappings_do_not_leak() {
     type Op = fn(&mut Machine) -> Option<Machine>;
     let ops: [(&str, Op); 8] = [
         ("nothing", |_| None),
-        ("clone", |m| Some(snowglob_flake::at_rest(|| m.clone()))),
-        ("clone of a clone", |m| Some(snowglob_flake::at_rest(|| m.clone().clone()))),
+        ("clone", |m| Some(unsafe { snowglob_flake::at_rest(|| m.clone()) })),
+        ("clone of a clone", |m| Some(unsafe { snowglob_flake::at_rest(|| m.clone().clone()) })),
         ("encode", |m| Some(reload(m))),
         ("seal", |m| {
-            m.seal();
-            Some(snowglob_flake::at_rest(|| m.clone()))
+            rest(|| m.seal());
+            Some(unsafe { snowglob_flake::at_rest(|| m.clone()) })
         }),
         ("fs_mut", |m| {
             put_file(m.fs_mut(), "/tmp/y", b"y", 0o600);
@@ -1633,7 +1818,7 @@ fn kept_mappings_do_not_leak() {
         }),
         ("set_wall", |m| {
             m.set_wall(1_800_000_000_000_000_000);
-            Some(snowglob_flake::at_rest(|| m.clone()))
+            Some(unsafe { snowglob_flake::at_rest(|| m.clone()) })
         }),
         ("kill", |m| {
             m.kill(1, 0).unwrap();
@@ -1653,8 +1838,8 @@ fn kept_mappings_do_not_leak() {
             let mut said = run_for(&mut cpu, &mut m, 1 + rnd.next() % 600_000);
             under_way += said.is_empty() as u32;
             let (mut v, mut saved) = (vec![], Pages::default());
-            m.encode(None, &mut v, &mut saved);
-            let sums: Vec<Vec<u8>> = saved.0.iter().map(|f| f.bytes().to_vec()).collect();
+            rest(|| m.encode(None, &mut v, &mut saved));
+            let sums: Vec<Vec<u8>> = saved.0.iter().map(|f| unsafe { f.bytes() }.to_vec()).collect();
             said.extend(run_for(if step % 5 == 0 { &mut other } else { &mut cpu }, &mut m, 20_000));
             let (copy, mut told) = (op(&mut m), said.clone());
             said.extend(run_for(&mut cpu, &mut m, 20_000));
@@ -1671,7 +1856,7 @@ fn kept_mappings_do_not_leak() {
             }
             said.extend(run_for(&mut cpu, &mut m, 5_000_000_000));
             assert_eq!(said, [b'a' + step as u8], "{name}: the original");
-            assert!(saved.0.iter().zip(&sums).all(|(f, s)| f.bytes()[..] == s[..]), "{name}: a saved page changed");
+            assert!(saved.0.iter().zip(&sums).all(|(f, s)| unsafe { f.bytes() }[..] == s[..]), "{name}: a saved page changed");
         }
     }
     assert!(under_way > 60, "only {under_way} of 192 copies were made in the middle of the work");
@@ -1682,7 +1867,7 @@ fn kept_mappings_do_not_leak() {
 fn instances_have_their_own_randomness() {
     let Some(bin) = build("random") else { return };
     let mut t = machine(&bin);
-    t.seal();
+    rest(|| t.seal());
     let go = |mut m: Machine| {
         m.spawn(spawn(&["/t"])).unwrap();
         let mut vm = Vm::new(m);
@@ -1692,13 +1877,16 @@ fn instances_have_their_own_randomness() {
         assert_eq!(vm.out.len(), 3 * 16 + 1, "{:?}", vm.out);
         vm.out
     };
-    let (a, b) = (go(snowglob_flake::at_rest(|| t.instantiate([1; 32]))), go(snowglob_flake::at_rest(|| t.instantiate([2; 32]))));
+    let (a, b) = (
+        go(unsafe { snowglob_flake::at_rest(|| t.instantiate([1; 32])) }),
+        go(unsafe { snowglob_flake::at_rest(|| t.instantiate([2; 32])) }),
+    );
     for k in 0..3 {
         assert_ne!(a[k * 16..][..16], b[k * 16..][..16]);
     }
-    assert_eq!(a, go(snowglob_flake::at_rest(|| t.instantiate([1; 32]))));
-    assert_eq!(go(snowglob_flake::at_rest(|| t.clone())), go(snowglob_flake::at_rest(|| t.clone())));
-    let m = reload(&snowglob_flake::at_rest(|| t.instantiate([1; 32])));
+    assert_eq!(a, go(unsafe { snowglob_flake::at_rest(|| t.instantiate([1; 32])) }));
+    assert_eq!(go(unsafe { snowglob_flake::at_rest(|| t.clone()) }), go(unsafe { snowglob_flake::at_rest(|| t.clone()) }));
+    let m = reload(&unsafe { snowglob_flake::at_rest(|| t.instantiate([1; 32])) });
     assert_eq!(m.seed(), [1; 32]);
     assert_eq!(a, go(m));
 }
@@ -1751,6 +1939,7 @@ fn files_in_memory_are_memory() {
         fs.set_limits(snowglob_fs::Limits { bytes: 256 << 20, ..Default::default() });
         let m = Machine::new(fs, Config { mem_limit_frames: 64 << 8, ..config() });
         let mut vm = Vm::new(m);
+        vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
         assert_eq!(vm.exec(spawn(&["/t", "64"])), 0, "{}", String::from_utf8_lossy(&vm.err));
         assert_eq!(String::from_utf8_lossy(&vm.out), "done\n");
         let u = vm.m.usage();
@@ -1792,8 +1981,11 @@ fn code_pages_across_workers() {
         // Stop in the middle of patching, copy, and let all go on by turns.
         let early = run_for(&mut w[0], &mut m, 1 + rnd.next() % 1_500_000);
         under_way += early.is_empty() as u32;
-        let mut all =
-            [(snowglob_flake::at_rest(|| m.clone()), early.clone()), (snowglob_flake::at_rest(|| m.clone()), early.clone()), (m, early)];
+        let mut all = [
+            (unsafe { snowglob_flake::at_rest(|| m.clone()) }, early.clone()),
+            (unsafe { snowglob_flake::at_rest(|| m.clone()) }, early.clone()),
+            (m, early),
+        ];
         for turn in 0..30 {
             let i = turn % 3;
             let more = run_for(&mut w[(turn / 5 + i) % 2], &mut all[i].0, 1 + rnd.next() % 200_000);
@@ -1821,17 +2013,17 @@ fn clones_run_their_own_code() {
     let ops: [(&str, Op); 4] = [
         ("clone", |m| m),
         ("sealed", |mut m| {
-            m.seal();
+            rest(|| m.seal());
             m
         }),
         ("restored", |m| reload(&m)),
         ("instance", |mut m| {
-            m.seal();
-            snowglob_flake::at_rest(|| m.instantiate([9; 32]))
+            rest(|| m.seal());
+            unsafe { snowglob_flake::at_rest(|| m.instantiate([9; 32])) }
         }),
     ];
     let finish = |vm: &mut Vm, base: &Machine, pid: Pid, seed: u8, host: bool| {
-        vm.m = snowglob_flake::at_rest(|| base.clone());
+        vm.m = unsafe { snowglob_flake::at_rest(|| base.clone()) };
         vm.out.clear();
         vm.log.clear();
         vm.end = Some(std::time::Instant::now() + PATIENCE);
@@ -1892,7 +2084,7 @@ fn a_copy_learns_that_it_is_one_with_a_full_disk() {
     };
     let full = m.fs().usage().bytes;
     m.fs_mut().set_limits(snowglob_fs::Limits { bytes: full, inodes: u64::MAX });
-    m.seal();
+    rest(|| m.seal());
     let used = m.fs().usage().bytes;
     m.fs_mut().set_limits(snowglob_fs::Limits { bytes: used, inodes: u64::MAX });
     let before = read(&m);
@@ -1911,7 +2103,7 @@ fn a_copy_learns_it_after_a_reload_and_with_inodes_full() {
     };
     for (reload_first, inodes) in [(false, true), (true, false), (true, true)] {
         let mut m = Machine::new(snowglob_fs::Fs::new(), config());
-        m.seal();
+        rest(|| m.seal());
         let mut m = if reload_first { reload(&m) } else { m };
         let u = m.fs().usage();
         let lim = if inodes {
@@ -2038,6 +2230,36 @@ fn issue168_nr_open_is_writable() {
          nr_open reads: 4096\nsetrlimit 100 4097: EPERM\n"
     );
 }
+/// Issue #168: chdir through `..` from `/proc/self/fd/N` of a deleted directory whose parent was deleted too, across a
+/// store and read-back of the machine: the way up stays open while the descriptor holds the directory, and closing it
+/// lets the deleted folders go. Runs in the machine alone; the answers are those the same calls take on the host's Linux.
+#[test]
+fn issue168_chdir_survives_a_store() {
+    let Some(bin) = build("issue168_chdir_stored") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let mut out = run_for(&mut cpu, &mut m, 10_000_000_000);
+    assert_eq!(String::from_utf8_lossy(&out), "start\n");
+    let before: std::collections::BTreeSet<_> = m.fs().all_inodes().into_iter().collect();
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    assert_eq!(String::from_utf8_lossy(&out), "start\nheld\n");
+    let folders: Vec<_> = m.fs().all_inodes().into_iter().filter(|i| !before.contains(i)).collect();
+    assert_eq!(folders.len(), 2, "the two deleted folders are held: {folders:?}");
+    let held = m.fs().usage().inodes;
+    let mut m = reload(&m);
+    assert_eq!(m.fs().usage().inodes, held, "the store keeps them");
+    assert_eq!(m.fs().all_inodes().into_iter().filter(|i| !before.contains(i)).count(), 2, "the store keeps them");
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "start\nheld\nchdir fd/.. after store: ok 0\ngetcwd: ENOENT\nchdir .. after store: ok 0\ngetcwd again: /tmp\nclosed\n"
+    );
+    let after: std::collections::BTreeSet<_> = m.fs().all_inodes().into_iter().collect();
+    assert!(folders.iter().all(|i| !after.contains(i)), "closing the descriptor lets the deleted folders go: {folders:?}");
+}
 /// Sets in sets as Linux has them: ready through the full depth, and the ways from a file to the outermost sets limited.
 #[test]
 fn epoll_nested() {
@@ -2116,6 +2338,66 @@ fn a_copy_finds_its_clock_page_or_makes_one_and_keeps_none_more() {
     assert_eq!(out.matches("ok clockpage").count(), 5, "{out}");
     assert!(files.windows(2).all(|w| w[1] <= w[0]), "files after each program and copy: {files:?}");
 }
+/// Taking the host's reference to the clock page does not say that every file was copied.
+#[test]
+fn taking_the_clock_frame_does_not_copy_the_files() {
+    let Some(bin) = build("clockpage") else { return };
+    let (mut m, mut cpu) = (machine(&bin), cpus());
+    m.spawn(spawn(&["/t", "hold"])).unwrap();
+    let mut clock = None;
+    for _ in 0..1000 {
+        cpu.run(&mut m, 10_000, &AtomicBool::new(false));
+        m.events();
+        clock = m.clock_word();
+        if clock.is_some() {
+            break;
+        }
+        assert!(!m.processes().is_empty(), "the program ended before it mapped its clock page");
+    }
+    let _ = clock.expect("the running program maps its clock page");
+    let copies = m.fs().log().1;
+    let _ = m.clock_word().expect("the program still maps its clock page");
+    assert_eq!(m.fs().log().1, copies, "taking the clock frame marked every file as copied");
+}
+/// A copy made while a program holds the clock page stays as it was, however the original goes on: neither the original's processes nor
+/// the host, which writes the word where the host's CPUs differ (`native::mode` 2), write into a page that the copy has too. Rule 2, for
+/// time. From the review of #250: the host's reference to the page was taken without making it the machine's own.
+#[test]
+fn a_copy_keeps_its_clock_page_while_the_original_goes_on() {
+    let Some(bin) = build("clockpage") else { return };
+    let (mut m, mut cpu) = (machine(&bin), cpus());
+    m.spawn(spawn(&["/t", "hold"])).unwrap();
+    for _ in 0..1000 {
+        cpu.run(&mut m, 10_000, &AtomicBool::new(false));
+        m.events();
+        if m.clock_word().is_some() {
+            break;
+        }
+        assert!(!m.processes().is_empty(), "the program ended before it mapped its clock page");
+    }
+    let copy = rest(|| m.clone());
+    let was = image(&copy);
+    let out = run_for(&mut cpu, &mut m, 5_000_000_000);
+    let out = String::from_utf8_lossy(&out);
+    assert!(out.contains("ok clockpage") && m.processes().is_empty(), "{out}");
+    assert!(image(&copy) == was, "the copy changed while the original went on");
+}
+/// The control of the test above, and the test again where the host writes the word: PK_CLAMP=1 takes the host's CPUs for ones whose
+/// counters differ (`native::mode` 2), as on such a host. There, with the page taken as it is (PK_CLOCKSHARED=1), shared with the copy
+/// or not, as #250 once had it, the host writes the original's clock into the copy, and the test says so.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_the_clock_page_shared_a_changed_copy_is_noticed() {
+    let run = |fault: &str| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "a_copy_keeps_its_clock_page_while_the_original_goes_on"]).env("PK_CLAMP", "1").env(fault, "1");
+        let out = c.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("the copy changed while the original went on"))
+    };
+    assert_eq!(run("NOTHING"), (true, false), "without the fault");
+    assert_eq!(run("PK_CLOCKSHARED"), (false, true), "with it");
+}
 /// With the memory for files used up, a program still has the clock page and may write it: it took its memory when it was made.
 #[test]
 fn the_clock_page_needs_no_memory_once_files_have_all() {
@@ -2147,6 +2429,11 @@ fn mqkill() {
 fn mqmore() {
     against_linux("mqmore")
 }
+/// mq_notify with SIGEV_THREAD, which glibc builds on a netlink socket, and /proc/sys/fs/mqueue.
+#[test]
+fn mqnotify() {
+    against_linux("mqnotify")
+}
 /// A namespace of one's own gives no right over another's queue: not by opening it again through /proc, not by changing its
 /// mode or owner. The two descriptors of a queue are one inode.
 #[test]
@@ -2162,7 +2449,7 @@ fn mqattack2() {
 #[test]
 fn mqspaces() {
     let Some(bin) = build("mqspaces") else { return };
-    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, ..config() }));
     assert_eq!(vm.exec(spawn(&["/t"])), 0);
@@ -2181,7 +2468,7 @@ fn fd_mq_calls_keep_their_queue() {
 #[test]
 fn mqzero() {
     let Some(bin) = build("mqzero") else { return };
-    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, ..config() }));
     assert_eq!(vm.exec(spawn(&["/t"])), 0);

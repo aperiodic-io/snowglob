@@ -319,14 +319,14 @@ mod tests {
             cpu.shadow.entry(PAGE).is_some_and(|e| e.1)
         };
         // A copy that is gone again: this makes the page move, which is written down.
-        drop(snowglob_flake::at_rest(|| fs.clone()));
-        let old = snowglob_flake::at_rest(|| fs.clone());
+        drop(unsafe { snowglob_flake::at_rest(|| fs.clone()) });
+        let old = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
         let seen = Seen::of(&fs);
-        let p = fs.page_mut(ino, 0).unwrap().as_mut_ptr();
+        let p = unsafe { fs.page_mut(ino, 0) }.unwrap().as_mut_ptr();
         drop(old);
         assert!(fs.moved_len() > seen.at, "control: it moved");
         assert!(check(&fs, p, seen), "control: nobody else has it, so it stays");
-        let _copy = snowglob_flake::at_rest(|| fs.clone());
+        let _copy = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
         assert!(!check(&fs, p, seen), "the copy has it too");
     }
     /// A process that sleeps has two pages of a file mapped. The frame of the first is given back and taken by another file, and the page
@@ -355,7 +355,7 @@ mod tests {
             }
             fs.write_at(ino, 0, &[3; 4096]).unwrap();
             let was = cpu.shadow.entry(PAGE + 1).unwrap().0;
-            let copy = snowglob_flake::at_rest(|| fs.clone());
+            let copy = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
             fs.write_at(ino, 4096, &[4; 4096]).unwrap();
             assert_eq!(frame(&copy, ino, 1), Some(was), "control: the copy has the old frame");
             catch_up(&mut mm, &fs, &mut cpu);

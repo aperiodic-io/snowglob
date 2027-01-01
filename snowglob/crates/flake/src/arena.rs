@@ -122,16 +122,24 @@ impl Frame {
         unsafe { std::ptr::write_bytes(f.ptr(), 0, PAGE_SIZE) };
         f
     }
-    /// `n` pages with ascending numbers, consecutive where possible, with unspecified contents. Neighbours in a
-    /// host mapping are worth more than the frame used last.
+    /// `n` pages with ascending numbers, consecutive where possible, with unspecified contents: what another machine left there.
+    /// Neighbours in a host mapping are worth more than the frame used last. Not wiped here: the engine, its one caller, fills every
+    /// page anyway, with a copy or with zeroes (`Pages::renew` in flurry, proven in verify/pagestate), and a second pass over each page
+    /// would only cost.
+    ///
+    /// # Safety
+    /// Overwrite every returned page before sharing it, reading it or mapping it for a guest.
     #[cfg(feature = "native")]
-    pub fn run(n: usize) -> Vec<Frame> {
+    pub unsafe fn run(n: usize) -> Vec<Frame> {
         crate::held::note(n * PAGE_SIZE);
         frames().alloc_run(n).into_iter().map(Frame).collect()
     }
-    /// `n` consecutive pages with unspecified contents.
+    /// `n` consecutive pages with unspecified contents: what another machine left there, as with `run`.
+    ///
+    /// # Safety
+    /// Overwrite every returned page before sharing it, reading it or mapping it for a guest.
     #[cfg(feature = "native")]
-    pub fn extent(n: usize) -> impl Iterator<Item = Frame> {
+    pub unsafe fn extent(n: usize) -> impl Iterator<Item = Frame> {
         crate::held::note(n * PAGE_SIZE);
         frames().alloc_extent(n).map(Frame)
     }
@@ -181,9 +189,12 @@ impl Frame {
         self.ready().expect("a page in memory")
     }
     /// As `bytes`, for whoever can say that a page could not be read.
+    ///
+    /// # Safety
+    /// Nobody may write the page while the returned slice is in use.
     #[inline]
-    pub fn read(&self) -> Result<&[u8; PAGE_SIZE], Unread> {
-        // SAFETY: a live frame; see `bytes`.
+    pub unsafe fn read(&self) -> Result<&[u8; PAGE_SIZE], Unread> {
+        // SAFETY: a live frame; the caller keeps it unchanged.
         self.ready().map(|p| unsafe { &*p.cast() })
     }
     /// A new page with what is in this one, which a guest may be writing.
@@ -192,8 +203,11 @@ impl Frame {
         self.ready().map(|p| unsafe { Frame::from_raw(p, PAGE_SIZE) })
     }
     /// Only for pages that nobody writes meanwhile: of a machine at rest, of a snapshot, or in nobody's page map. Else `copy`, or `raw::copy` from `ready`. As `ptr`, only for pages in memory.
-    pub fn bytes(&self) -> &[u8; PAGE_SIZE] {
-        // SAFETY: a live frame; see above.
+    ///
+    /// # Safety
+    /// The page is in memory and nobody writes it while the returned slice is in use.
+    pub unsafe fn bytes(&self) -> &[u8; PAGE_SIZE] {
+        // SAFETY: a live frame; the caller keeps it in memory and unchanged.
         unsafe { &*self.ptr().cast() }
     }
     /// The contents, without giving memory to a page that is elsewhere. `false`: it could not be read.
@@ -203,7 +217,9 @@ impl Frame {
         if let Some((from, key)) = self.is_cold() {
             return from.read(key, to);
         }
-        to.copy_from_slice(self.bytes());
+        let Ok(p) = self.ready() else { return false };
+        // SAFETY: both pages are live and readable and writable for one page each; a guest may write the source.
+        unsafe { crate::raw::copy(p, to.as_mut_ptr(), PAGE_SIZE) };
         true
     }
     #[cfg(not(feature = "native"))]
@@ -221,8 +237,11 @@ impl Frame {
         self.ready()
     }
     /// The same, only for pages that nobody else reads or writes meanwhile: see `bytes`.
-    pub fn make_mut(&mut self) -> &mut [u8; PAGE_SIZE] {
-        // SAFETY: unique; see above.
+    ///
+    /// # Safety
+    /// The page is in memory and nobody else reads or writes it while the returned slice is in use.
+    pub unsafe fn make_mut(&mut self) -> &mut [u8; PAGE_SIZE] {
+        // SAFETY: unique; the caller keeps other readers and writers away.
         unsafe { &mut *self.own_ptr().expect("a page in memory").cast() }
     }
     pub(crate) fn into_raw(self) -> u32 {

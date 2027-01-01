@@ -224,7 +224,12 @@ fn own<T: Clone + 'static>(a: &mut Arc<T>) -> &mut T {
         // Shared since a copy was made at rest. What is made here is the late half of that, for an address space and nothing else that shares
         // pages: `Copied` makes its process lose every right to write before it runs again.
         let late = std::any::TypeId::of::<T>() == std::any::TypeId::of::<crate::mm::Mm>();
-        *a = Arc::new(if late { snowglob_flake::seen_to(|| T::clone(a)) } else { T::clone(a) });
+        *a = Arc::new(if late {
+            // SAFETY: `Copied` makes the process lose every write right before it runs again.
+            unsafe { snowglob_flake::seen_to(|| T::clone(a)) }
+        } else {
+            T::clone(a)
+        });
     }
     // Pairs with the release in the drop of the last other reference.
     fence(Acquire);
@@ -727,7 +732,7 @@ mod tests {
         let (x, y) = (a.insert(1), a.insert(2));
         // A table of anything else is under the same rule, and `own` lifts it for address spaces only.
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(a.clone()))).is_err());
-        let mut b = snowglob_flake::at_rest(|| a.clone());
+        let mut b = unsafe { snowglob_flake::at_rest(|| a.clone()) };
         *b.get_mut(x).unwrap() = 9;
         b.remove(y);
         assert_eq!((a.get(x), a.get(y), b.get(x), b.get(y)), (Some(&1), Some(&2), Some(&9), None));

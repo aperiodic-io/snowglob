@@ -84,6 +84,56 @@ fn every_command_answers_help() {
     assert!(!String::from_utf8_lossy(&o.stdout).contains("snowglob image load FILE"), "{o:?}");
     std::fs::remove_dir_all(d).unwrap();
 }
+/// A mistyped option is named, not taken for a missing command; and the help names every operation of `keys` (#209).
+#[test]
+fn a_mistyped_option_is_named() {
+    for (args, word) in [(&["exec", "--sessoin", "x", "true"][..], "--sessoin"), (&["exec", "--timeout=abc", "true"], "--timeout=abc")] {
+        let o = Command::new(SNOWGLOB).args(args).env_remove("SNOWGLOB_API_KEY").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.code() == Some(2) && said.contains(&format!("unexpected argument {word}")), "{args:?}: {o:?}");
+    }
+    let o = Command::new(SNOWGLOB).arg("exec").env_remove("SNOWGLOB_API_KEY").output().unwrap();
+    assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("missing command"), "{o:?}");
+    let o = Command::new("timeout").arg("5").arg(SNOWGLOB).arg("--help").output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stdout).contains("keys (add LABEL | manager LABEL | admin LABEL | list | revoke ID)"), "{o:?}");
+}
+/// `snowglob serve > log` is told once that its log is reopened append-only, not by each process of the server (#209).
+#[test]
+fn the_start_tells_once_what_became_of_the_log() {
+    let said = log_of_a_start("log", &[]);
+    assert_eq!(said.matches("before locking").count(), 1, "{said}");
+    assert!(said.contains("reopened append-only [1, 2]"), "{said}");
+}
+/// With `--multi` the front and the tenant's server are two programs with a log: each says it once, not their starters too.
+#[test]
+fn a_front_and_its_server_tell_it_once_each() {
+    let said = log_of_a_start("log-multi", &["--multi"]);
+    assert_eq!(said.matches("before locking").count(), 2, "{said}");
+}
+/// What `snowglob serve > log` has written until its template has failed.
+fn log_of_a_start(name: &str, more: &[&str]) -> String {
+    let dir = place(name);
+    let log = dir.join("log");
+    let to = || std::fs::File::options().create(true).append(true).open(&log).unwrap();
+    let mut c = Command::new(SNOWGLOB);
+    c.args(["serve", "--image", "127.0.0.1:1/x:1", "--listen", "127.0.0.1:0"]).args(more).arg("--data").arg(dir.join("data"));
+    let c = c.env_remove("SNOWGLOB_ENGINE").stdout(to()).stderr(to()).spawn().unwrap();
+    let server = Server(c, channel().1, String::new());
+    // The server starts after its image helpers, and says this last: by then both have locked themselves.
+    let t0 = Instant::now();
+    let said = loop {
+        let said = std::fs::read_to_string(&log).unwrap();
+        if said.contains("template default failed") {
+            break said;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "{said}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    drop(server);
+    // Workers of a front end after it, and may still write there.
+    let _ = std::fs::remove_dir_all(dir);
+    said
+}
 #[test]
 fn a_client_without_a_key_or_with_a_bad_name() {
     let o = exec(&["true"], None);

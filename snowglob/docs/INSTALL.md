@@ -39,7 +39,7 @@ export SNOWGLOB_API_KEY=$(./snowglob keys manager me | head -n 1)     # or the k
 ./snowglob exec -s demo 'cat f'
 ```
 
-From Python 3.9 or later, with the copying that snowglob is for:
+From Python 3.9 or later, with the copying that snowglob is for. On Debian and Ubuntu, install `python3-venv` first (`sudo apt-get install python3-venv`); the base images have no `python3` at all, so install that too.
 
 <!-- try: python -->
 ```sh

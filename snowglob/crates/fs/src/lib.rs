@@ -128,6 +128,11 @@ pub struct Fs {
     /// Open-file and mapping references, kept apart so that opening a file does not copy its inode.
     /// A zero stays until the inode is deleted: reopening a file then allocates nothing.
     refs: Radix<u32>,
+    /// How many live inodes name each one as their parent. A parent stays while one does, as on
+    /// Linux, where a dentry holds its parent: ".." out of a deleted directory stays open while a
+    /// descriptor holds it. Counted from the parent fields, not stored itself: rebuilt when a whole
+    /// stored machine is read back, moved by what changed when a delta is read back on its base.
+    children: Radix<u32>,
     next: Ino,
     now: i64,
     limits: Limits,
@@ -244,6 +249,7 @@ impl Fs {
             base: None,
             delta: Radix::default(),
             refs: Radix::default(),
+            children: Radix::default(),
             next: 0,
             now: 0,
             limits: Limits::default(),
@@ -334,20 +340,67 @@ impl Fs {
         self.delta.insert(ino, Slot::Live(Arc::new(Inode { stat, parent: 0, key: 0, held: weight(&body), body })));
         Ok(ino)
     }
-    /// Release the inode if neither a name nor a reference keeps it.
+    /// Release the inode if neither a name, a reference nor a live inode that names it as parent keeps it.
+    /// Freeing one can leave its parent free too, and that up the tree: iteratively, for a deep tree.
     fn reap(&mut self, ino: Ino) {
-        let Some(i) = self.inode(ino) else { return };
-        if i.stat.nlink > 0 || self.refs.get(ino).is_some_and(|&n| n > 0) {
+        let (mut work, mut next) = (Vec::new(), Some(ino));
+        while let Some(x) = next.take().or_else(|| work.pop()) {
+            let Some(i) = self.inode(x) else { continue };
+            if i.stat.nlink > 0 || self.refs.get(x).is_some_and(|&n| n > 0) || self.children.get(x).is_some_and(|&n| n > 0) {
+                continue;
+            }
+            let (pages, parent) = (i.stat.pages, i.parent);
+            self.charge(x, 0, pages);
+            self.usage.inodes = self.usage.inodes.saturating_sub(1);
+            self.refs.remove(x);
+            if self.base.as_ref().is_some_and(|b| b.get(x).is_some()) {
+                self.delta.insert(x, Slot::Gone);
+            } else {
+                self.delta.remove(x);
+            }
+            if self.unpin_parent(x, parent) {
+                work.push(parent);
+            }
+        }
+    }
+    /// One more live inode names `parent` as its own. An inode that is its own parent pins nothing: see `linkable`.
+    fn pin_parent(&mut self, child: Ino, parent: Ino) {
+        if parent != 0 && parent != child {
+            if let Some(n) = self.children.get_mut_or(parent, || Some(0)) {
+                *n = n.saturating_add(1);
+            }
+        }
+    }
+    /// `child` names `new` as its parent from now on, no longer `old`, which goes if nothing else keeps it.
+    fn repin_parent(&mut self, child: Ino, old: Ino, new: Ino) {
+        if old == new {
             return;
         }
-        let pages = i.stat.pages;
-        self.charge(ino, 0, pages);
-        self.usage.inodes = self.usage.inodes.saturating_sub(1);
-        self.refs.remove(ino);
-        if self.base.as_ref().is_some_and(|b| b.get(ino).is_some()) {
-            self.delta.insert(ino, Slot::Gone);
-        } else {
-            self.delta.remove(ino);
+        self.pin_parent(child, new);
+        if self.unpin_parent(child, old) {
+            self.reap(old);
+        }
+    }
+    /// One fewer live inode names `parent`; true when none does any more, so it may be free too.
+    fn unpin_parent(&mut self, child: Ino, parent: Ino) -> bool {
+        if parent == 0 || parent == child {
+            return false;
+        }
+        let Some(n) = self.children.get_mut(parent) else { return false };
+        *n = n.saturating_sub(1);
+        if *n > 0 {
+            return false;
+        }
+        self.children.remove(parent);
+        true
+    }
+    /// Count afresh which live inodes name each one as parent, from their parent fields: after a whole stored machine is
+    /// read back. A delta read back on its base moves the base's counts by what changed instead.
+    pub(crate) fn rebuild_children(&mut self) {
+        let parents: Vec<(Ino, Ino)> = self.inodes().iter().map(|i| (i.stat.ino, i.parent)).collect();
+        self.children = Radix::default();
+        for (ino, parent) in parents {
+            self.pin_parent(ino, parent);
         }
     }
     /// Pages that a file like this may still get.
@@ -811,8 +864,11 @@ impl Fs {
         Ok(page)
     }
     /// The same, for files that no guest has mapped.
-    pub fn page_mut(&mut self, ino: Ino, idx: u64) -> Result<&mut [u8; PAGE_SIZE], Errno> {
-        // SAFETY: a live page of this file system alone, and `self` stays borrowed.
+    ///
+    /// # Safety
+    /// No guest or other thread may read or write the page while the returned slice is in use.
+    pub unsafe fn page_mut(&mut self, ino: Ino, idx: u64) -> Result<&mut [u8; PAGE_SIZE], Errno> {
+        // SAFETY: a live page of this file system alone, and `self` stays borrowed; the caller keeps other readers and writers away.
         self.page_ptr(ino, idx).map(|p| unsafe { &mut *p.cast() })
     }
     /// Nobody is interested in earlier moves any more.
@@ -848,9 +904,11 @@ impl Fs {
     }
     /// This file without a name may get one by `link` (`O_TMPFILE`). The mark is being its own parent; the name replaces it.
     pub fn linkable(&mut self, ino: Ino) {
+        let old = self.inode(ino).map_or(0, |i| i.parent);
         if let Some(i) = self.inode_mut(ino) {
             i.parent = ino;
         }
+        self.repin_parent(ino, old, ino);
     }
     /// Every open file, mapping, cwd and root directory should hold a reference.
     /// An empty directory with no name anywhere, the root of a tree of its own. It has one reference, and ".." leads to itself.
@@ -922,12 +980,15 @@ impl Fs {
     }
     /// Seal as a template: fold everything into the shared base layer, store identical pages once
     /// and turn zero pages into holes. Clone the result to boot from it.
+    /// The caller must have declared the machine at rest; otherwise `may_copy` refuses the read.
     pub fn freeze(&mut self) {
         self.freeze_except(&Default::default());
     }
     /// `freeze`, but the pages of the files in `keep` stay the frames they are, zero pages too. Database pages are in shared memory and
     /// in a file: merging them would scatter memory that was just laid out.
+    /// The caller must have declared the machine at rest; otherwise `may_copy` refuses the read.
     pub fn freeze_except(&mut self, keep: &std::collections::BTreeSet<Ino>) {
+        snowglob_flake::may_copy();
         let first = self.base.is_none();
         let mut seen: HashMap<u64, Frame> = HashMap::new();
         let mut freed = vec![];
@@ -935,20 +996,28 @@ impl Fs {
         let mut inodes: Vec<Inode> = Vec::new();
         for i in self.inodes() {
             let mut i = i.clone();
-            // Files still in the base were deduplicated before; they only feed the table.
+            // Files still in the base were deduplicated when it was made, and nothing in them has changed since: they go into the new base
+            // as they are. Walking their pages only to feed the table read every page of the image on each fork point that is sealed whole:
+            // a fork took 180 ms instead of 12 with a Debian image of 1 GB (p50, issue #174, scripts/fork-cost.py). A page written since that
+            // equals one of theirs stays a frame of its own.
             let fresh = self.delta.get(i.stat.ino).is_some();
+            if !fresh {
+                inodes.push(i);
+                continue;
+            }
             let merge = !keep.contains(&i.stat.ino);
             if let Body::File(m) = &mut i.body {
                 let mut edits = Vec::new();
                 m.for_each(0..MAX_PAGES, |idx, f| {
-                    // Still in the file of its template, which was merged before it was written. Looking at it would read it. Files that are
-                    // folded now have to be read: whether a page is a hole counts in `Fs::tag`, and must be the same after every start. Not
-                    // those of an image that is being made: this happens once, and what comes of it is stored. A large one would not fit.
-                    if (!fresh || first) && f.seems_cold() {
+                    // Files that are folded now have to be read: whether a page is a hole counts in `Fs::tag`, and must be the same after
+                    // every start. Not those of an image that is being made: this happens once, and what comes of it is stored. A large one
+                    // would not fit.
+                    if first && f.seems_cold() {
                         return;
                     }
-                    let h = codec::hash(f.bytes());
-                    if merge && h == codec::ZERO_PAGE && f.bytes() == &[0; PAGE_SIZE] {
+                    // SAFETY: `may_copy` above refuses a machine whose guests may write these pages.
+                    let h = unsafe { codec::hash(f.bytes()) };
+                    if merge && h == codec::ZERO_PAGE && unsafe { f.bytes() } == &[0; PAGE_SIZE] {
                         edits.push((idx, None));
                         return;
                     }
@@ -960,28 +1029,26 @@ impl Fs {
                             e.insert(f.clone());
                         }
                         MapEntry::Occupied(e) => {
-                            if e.get().index() != f.index() && e.get().bytes() == f.bytes() {
+                            if e.get().index() != f.index() && unsafe { e.get().bytes() } == unsafe { f.bytes() } {
                                 edits.push((idx, Some(e.get().clone())));
                             }
                         }
                     }
                 });
-                if fresh {
-                    if !edits.is_empty() {
-                        gone.push((i.stat.ino, u64::MAX));
-                    }
-                    for (idx, f) in edits {
-                        match f {
-                            Some(f) => m.insert(idx, f),
-                            None => {
-                                m.remove(idx);
-                                i.stat.pages = i.stat.pages.saturating_sub(1);
-                                freed.push(i.stat.ino);
-                            }
+                if !edits.is_empty() {
+                    gone.push((i.stat.ino, u64::MAX));
+                }
+                for (idx, f) in edits {
+                    match f {
+                        Some(f) => m.insert(idx, f),
+                        None => {
+                            m.remove(idx);
+                            i.stat.pages = i.stat.pages.saturating_sub(1);
+                            freed.push(i.stat.ino);
                         }
                     }
-                    *m = m.freeze();
                 }
+                *m = m.freeze();
             }
             inodes.push(i);
         }
@@ -1219,7 +1286,7 @@ mod tests {
         for i in 0..4 * Moved::MAX as u64 {
             m.note([(7, i)]);
             if i % 100 == 0 {
-                kept.push(snowglob_flake::at_rest(|| m.clone()));
+                kept.push(unsafe { snowglob_flake::at_rest(|| m.clone()) });
                 kept.drain(..kept.len().saturating_sub(64));
             }
         }
@@ -1261,5 +1328,55 @@ mod tests {
         assert_eq!(moved(&mut fs, &mut |fs| fs.punch_hole(f, 300 * p, 200 * p).unwrap()), [Some(None)], "many runs");
         assert_eq!((fs.read_at(f, 0, &mut b).unwrap(), b), (16, [1; 16]));
         assert_eq!((fs.read_at(f, 3 * p, &mut b).unwrap(), b), (16, [0; 16]));
+    }
+    /// A deleted folder stays while a live inode names it as parent, as on Linux, where a dentry holds its
+    /// parent: ".." out of a deleted directory stays open while a descriptor holds it, and closing the
+    /// descriptor lets the whole chain of deleted folders go, however deep, without spending the stack.
+    #[test]
+    fn a_deleted_folder_stays_while_its_child_lives() {
+        let mut fs = Fs::new();
+        let c = Cred::root();
+        let (mut dir, mut inos) = (ROOT, vec![ROOT]);
+        for _ in 0..100_000 {
+            dir = fs.mkdir(dir, b"d", 0o700, &c).unwrap();
+            inos.push(dir);
+        }
+        let deep = dir;
+        fs.incref(deep);
+        for w in inos.windows(2).rev() {
+            fs.rmdir(w[0], b"d", &c).unwrap();
+        }
+        let left = inos[1..].iter().filter(|&&i| fs.stat(i).is_ok()).count();
+        assert_eq!(left, inos.len() - 1, "each deleted folder is held by the one below it");
+        // ".." out of each reaches the one above, though all are deleted.
+        let mut at = deep;
+        for w in inos.windows(2).rev() {
+            at = fs.lookup(at, b"..", &c).unwrap();
+            assert_eq!(at, w[0]);
+        }
+        // Closing the descriptor lets the whole chain go at once, iteratively.
+        fs.decref(deep);
+        let left = inos[1..].iter().filter(|&&i| fs.stat(i).is_ok()).count();
+        assert_eq!(left, 0, "the whole chain goes with the last reference");
+        assert_eq!(fs.usage().inodes, 1, "only the root is left");
+    }
+    /// A file of two names keeps, as parent, the folder of its latest name. When that name and its folder are deleted
+    /// and the file then moves on to another name, nothing holds the folder any more: it goes then, not never. Else each
+    /// such move would keep one inode counted for good, until the limit refuses new files.
+    #[test]
+    fn a_folder_no_inode_names_any_more_goes() {
+        let mut fs = Fs::new();
+        let c = Cred::root();
+        let a = fs.mkdir(ROOT, b"a", 0o700, &c).unwrap();
+        let before = fs.usage().inodes;
+        let f = fs.create(a, b"f", 0o600, &c).unwrap();
+        let b = fs.mkdir(ROOT, b"b", 0o700, &c).unwrap();
+        fs.link(f, b, b"g", &c).unwrap();
+        fs.unlink(b, b"g", &c).unwrap();
+        fs.rmdir(ROOT, b"b", &c).unwrap();
+        fs.rename(a, b"f", a, b"h", 0, &c).unwrap();
+        assert!(fs.stat(b).is_err(), "the deleted folder goes when no inode names it any more");
+        fs.unlink(a, b"h", &c).unwrap();
+        assert_eq!(fs.usage().inodes, before, "nothing is left counted");
     }
 }

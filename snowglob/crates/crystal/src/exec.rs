@@ -388,7 +388,7 @@ impl Machine {
         }
         let ino = self.fs.anon_inode(true).ok()?;
         self.fs.incref(ino);
-        if self.fs.truncate(ino, PAGE).and_then(|_| self.fs.page_ptr(ino, 0)).is_err() {
+        if self.fs.add_frames(ino, 0, vec![Frame::zeroed()], PAGE).is_err() {
             self.fs.decref(ino);
             return None;
         }
@@ -411,10 +411,9 @@ impl Machine {
         found
     }
     /// Where the host sees the word that the processes share for their clock: the most that any of them read, in ns of the machine's
-    /// monotonic clock. Any process may have written anything there.
+    /// monotonic clock. Any process may have written anything there. As the engine finds it: see `snowglob_flurry::mm::clock_word`.
     pub fn clock_word(&mut self) -> Option<*mut u64> {
-        let ino = self.clock_ino()?;
-        self.fs.page_ptr(ino, 0).ok().map(|p| p.cast())
+        snowglob_flurry::mm::clock_word(&self.mms, &mut self.fs)
     }
 }
 /// Code every process sees; see vdso/vdso.S.
@@ -536,6 +535,7 @@ impl K<'_> {
         mm.guess = self.m.hints.begin(img.exe);
         let id = self.m.mms.insert(mm);
         self.m.xinos = None;
+        self.m.space_came(id);
         self.m.recharge(id);
         debug_assert!(own == self.m.mms.get(id).map_or(0, |m| m.charged));
         let p = self.proc_mut();

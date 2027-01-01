@@ -263,6 +263,7 @@ impl Fs {
             base: None,
             delta: Radix::default(),
             refs: Radix::default(),
+            children: Radix::default(),
             next: 0,
             now: 0,
             limits: Limits::default(),
@@ -296,6 +297,13 @@ impl Fs {
                 let (was, is) = (old.map_or((0, 0), charge), new.as_ref().map_or((0, 0), charge));
                 fs.charge(ino, is.0, was.0);
                 fs.usage.inodes = fs.usage.inodes.saturating_add(is.1).saturating_sub(was.1);
+                // So do the counts of children, which the base brought along.
+                if let Some(o) = old {
+                    fs.unpin_parent(ino, o.parent);
+                }
+                if let Some(n) = &new {
+                    fs.pin_parent(ino, n.parent);
+                }
                 match new {
                     Some(i) => {
                         fs.delta.insert(ino, Slot::Live(Arc::new(i)));
@@ -322,6 +330,7 @@ impl Fs {
         if base.is_none() {
             check(&all)?;
             fs.base = Some(Arc::new(Base::new(all)));
+            fs.rebuild_children();
         } else {
             fs.check_delta(&changed, base?)?;
         }
@@ -364,8 +373,9 @@ impl Fs {
     // ---- images ----
 
     /// Self-contained image; equal filesystems give equal bytes. Freeze first to store identical
-    /// pages once.
+    /// pages once. The caller must have declared the machine at rest; otherwise `may_copy` refuses the read.
     pub fn encode(&self, w: &mut dyn Write) -> io::Result<()> {
+        snowglob_flake::may_copy();
         #[derive(Default)]
         struct Collect {
             ids: HashMap<u32, u64>,
@@ -385,7 +395,8 @@ impl Fs {
         let mut out = Chunks { w, buf: Vec::with_capacity(CHUNK) };
         for f in &c.pages {
             // Trailing zeroes are implied; most of the last page of a file is slack.
-            let b = f.read().map_err(io::Error::other)?;
+            // SAFETY: `may_copy` above refuses a machine whose guests may write these pages.
+            let b = unsafe { f.read() }.map_err(io::Error::other)?;
             let n = b.chunks_exact(8).rposition(|c| c != [0; 8]).map_or(0, |i| 8 * i + 8);
             out.record(PAGE_REC, &b[..n])?;
         }
