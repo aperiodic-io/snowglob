@@ -847,6 +847,36 @@ fn atime_moves_only_where_linux_moves_it() {
 fn the_cgroup_mount_is_read_only_as_in_linux() {
     against_linux("cgroupmount")
 }
+/// An image with `/etc/x` linked in as `/sys/fs/cgroup/y`, and `/sys/fs/cgroup/z` linked out as `/etc/z` (the newest link of
+/// each is the other one), and symlinks to both across the line: a file is read-only by the path that reaches it, on the
+/// cgroup mount or not, as on Linux. Where only the initial mounts are, paths are followed without the mounts, and the folder a
+/// file was last linked into must not decide.
+#[test]
+fn a_linked_file_is_read_only_by_the_path_taken() {
+    let Some(bin) = build("cgrouplinks") else { return };
+    let mut fs = Fs::new();
+    put_file(&mut fs, "/t", &std::fs::read(&bin).unwrap(), 0o755);
+    put_file(&mut fs, "/etc/x", b"x", 0o644);
+    put_file(&mut fs, "/sys/fs/cgroup/z", b"z", 0o644);
+    let c = Cred::root();
+    let at = |fs: &Fs, p: &[u8]| fs.resolve(snowglob_fs::ROOT, p, true, &c).unwrap();
+    let (x, z, cg, etc) = (at(&fs, b"/etc/x"), at(&fs, b"/sys/fs/cgroup/z"), at(&fs, b"/sys/fs/cgroup"), at(&fs, b"/etc"));
+    fs.link(x, cg, b"y", &c).unwrap();
+    fs.link(z, etc, b"z", &c).unwrap();
+    // And symlinks to each across the line: the path goes on where they lead.
+    fs.symlink(etc, b"sz", b"/sys/fs/cgroup/z", &c).unwrap();
+    fs.symlink(cg, b"sx", b"/etc/x", &c).unwrap();
+    let mut vm = Vm::new(Machine::new(fs, config()));
+    assert_eq!(vm.exec(spawn(&["/t"])), 0, "{}", String::from_utf8_lossy(&vm.out));
+    let each = "/etc/x: open for writing 0, read-only 0
+/sys/fs/cgroup/y: open for writing EROFS, read-only 1
+/sys/fs/cgroup/z: open for writing EROFS, read-only 1
+/etc/z: open for writing 0, read-only 0
+/etc/sz: open for writing EROFS, read-only 1
+/sys/fs/cgroup/sx: open for writing 0, read-only 0
+";
+    assert_eq!(String::from_utf8_lossy(&vm.out), format!("first namespace\n{each}its own\n{each}"));
+}
 /// Issue #280: `fcntl(F_SETFL, O_NOATIME)` is for the owner alone, as `open` with it is, and a refused call changes nothing.
 #[test]
 fn only_the_owner_sets_noatime_later() {
