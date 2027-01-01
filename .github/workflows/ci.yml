@@ -2,8 +2,9 @@ name: ci
 # The public CI, prepared in the private repository and switched on only in snowglob (see
 # snowglob/packaging/public-ci/README.md). Runs for a pull request that is ready, from anybody, forks
 # included. Everything on GitHub's ubuntu-latest; the private runner's name stands nowhere.
-# All jobs start at once after scope (seconds) and none waits for another; a pull request's run should end in about 15 minutes. lint, test (both
-# halves), controls, hostile and newcomer gate: each is a required check. Each job writes the image's version and uname -r into its
+# All jobs start at once after scope (seconds) and none waits for another; a pull request's run should end in about 15 minutes. The required
+# checks are lint, the status review (review.yml) and gate, the last job here, which waits for the others and fails if one failed or was
+# cancelled. A job that was skipped, or had nothing to run for the change, passes: that is the short way for a change that can break little. Each job writes the image's version and uname -r into its
 # log, so a change of results can be told from a change of host.
 # No filter of paths: lint is a required check, and a check whose workflow a filter left out stays pending and holds the pull
 # request. What a change can't break is left out inside the jobs instead (packaging/public-ci/crates.sh), and a change of docs
@@ -440,3 +441,19 @@ jobs:
         run: |
           ulimit -c 0
           timeout -k 20 50m sh scripts/dogfood.sh ../engine/snowglob/target/release/snowglob
+
+  # The one check of this file that the rules of main require beside lint: it passes where every job before it passed or was
+  # left out. Their names stay free to change, and a matrix that was skipped as a whole (which reports no name per part) can't
+  # hold a pull request. dogfood is not here: it reports and doesn't gate.
+  gate:
+    needs: [scope, lint, clients, test, controls, hostile, newcomer]
+    if: ${{ always() && github.event.action != 'closed' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed or was left out
+        working-directory: .
+        env: { NEEDS: "${{ toJSON(needs) }}" }
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null
