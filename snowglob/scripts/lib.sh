@@ -30,10 +30,10 @@ fetch() { # url sha256 -> path of the verified file
 }
 # What guests see, as `snowglob-PACKAGE/N`; `GUEST_VERSION` in the kernel crate is N's only definition.
 # Logs carry `ENGINE` instead (server crate), which changes with every source change.
-engine_version() {
-    local rev pkg
-    rev=$(sed -n 's/^pub const GUEST_VERSION: u32 = \([0-9]*\);$/\1/p' "$SNOWGLOB/crates/crystal/src/lib.rs")
-    pkg=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$SNOWGLOB/Cargo.toml")
+engine_version() { # [snowglob tree, the working one if not given]
+    local rev pkg root=${1:-$SNOWGLOB}
+    rev=$(sed -n 's/^pub const GUEST_VERSION: u32 = \([0-9]*\);$/\1/p' "$root/crates/crystal/src/lib.rs")
+    pkg=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")
     if [ -z "$rev" ] || [ -z "$pkg" ]; then
         echo "cannot find GUEST_VERSION in crates/crystal/src/lib.rs" >&2
         return 1

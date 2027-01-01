@@ -8,6 +8,11 @@ use snowglob_fs::*;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::CString;
 
+fn rest<R>(f: impl FnOnce() -> R) -> R {
+    // SAFETY: this model filesystem has no guest mappings.
+    unsafe { snowglob_flake::at_rest(f) }
+}
+
 struct Rng(u64);
 impl Rng {
     fn n(&mut self, n: u64) -> u64 {
@@ -454,7 +459,7 @@ fn run(seed: u64, steps: u64, sticky_policy: bool, links_open: bool) {
             // An image of the live state round-trips, references included, and old snapshots hold.
             if step % 500 == 0 {
                 let mut img = Vec::new();
-                fs.encode(&mut img).unwrap();
+                rest(|| fs.encode(&mut img)).unwrap();
                 let back = Fs::decode(&mut &img[..]).unwrap();
                 assert_eq!(back.usage(), fs.usage());
                 assert!(
@@ -466,11 +471,11 @@ fn run(seed: u64, steps: u64, sticky_policy: bool, links_open: bool) {
                     0 => fs = back,
                     // Freezing turns zero pages into holes, so page counts are compared in even seeds only.
                     1 if seed % 2 == 1 => {
-                        fs.freeze();
+                        rest(|| fs.freeze());
                     }
                     _ => {}
                 }
-                snaps.push((snowglob_flake::at_rest(|| fs.clone()), tree(&fs)));
+                snaps.push((unsafe { snowglob_flake::at_rest(|| fs.clone()) }, tree(&fs)));
             }
         }
     }

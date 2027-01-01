@@ -391,9 +391,12 @@ impl Staged {
     }
 }
 
-/// What is to be stored of new pages: all of them, or nothing if one can't be read.
+/// What is to be stored of new pages: all of them, or nothing if one can't be read. Borrowed, not copied: a large state has many.
 pub fn contents(fresh: &HashMap<u64, Frame>) -> Result<Vec<(u64, Option<&Page>)>, snowglob_flake::Unread> {
-    fresh.iter().map(|(k, f)| Ok((*k, Some(f.read()?)))).collect()
+    // SAFETY: nobody writes these frames while `fresh` is borrowed. Each came from the encode of a state at rest (`Keep::mark`,
+    // `Keep::fork_point`: their callers keep it so), and `fresh` holds a reference of its own, so the machine that goes on counts the
+    // page as shared and copies it before a write (`Frame::own_ptr`); the rest are pages of the meta, made for this job and nobody else's.
+    fresh.iter().map(|(k, f)| Ok((*k, Some(unsafe { f.read()? })))).collect()
 }
 
 #[cfg(test)]

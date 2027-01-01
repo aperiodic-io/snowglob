@@ -320,16 +320,24 @@ impl PageSource for Pages {
         self.0.get(id as usize).cloned()
     }
 }
+pub fn rest<R>(f: impl FnOnce() -> R) -> R {
+    // SAFETY: these tests copy machines between Cpus::run calls, which park every confined CPU.
+    unsafe { snowglob_flake::at_rest(f) }
+}
 /// Encoded state with page ids replaced by order and contents appended.
 pub fn image(m: &Machine) -> Vec<u8> {
-    let (mut v, mut p) = (vec![], Pages::default());
-    m.encode(None, &mut v, &mut p);
-    p.0.iter().for_each(|f| v.extend_from_slice(f.bytes()));
-    v
+    rest(|| {
+        let (mut v, mut p) = (vec![], Pages::default());
+        m.encode(None, &mut v, &mut p);
+        p.0.iter().for_each(|f| v.extend_from_slice(unsafe { f.bytes() }));
+        v
+    })
 }
 /// Saved and read back.
 pub fn reload(m: &Machine) -> Machine {
-    let (mut v, mut p) = (vec![], Pages::default());
-    m.encode(None, &mut v, &mut p);
-    Machine::decode(None, &v, &mut p).expect("own encoding rejected")
+    rest(|| {
+        let (mut v, mut p) = (vec![], Pages::default());
+        m.encode(None, &mut v, &mut p);
+        Machine::decode(None, &v, &mut p).expect("own encoding rejected")
+    })
 }

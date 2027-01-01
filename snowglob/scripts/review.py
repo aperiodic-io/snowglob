@@ -49,7 +49,7 @@ import urllib.request
 
 REVIEWED = ("dome", "flake", "flurry", "crystal", "fs", "storage", "net", "base-edge", "base-server", "mold")
 # What decides what runs and what passes: the workflows, and the scripts of the checks. Every change there needs review.
-CI = (".github/workflows/", "snowglob/scripts/review.py", "snowglob/scripts/check.sh", "snowglob/scripts/controls.py",
+CI = (".github/workflows/", "snowglob/scripts/review.py", "snowglob/scripts/check.sh", "snowglob/scripts/release-tests.py", "snowglob/scripts/controls.py",
       "snowglob/scripts/commit-msg.py", "snowglob/scripts/snowglob-ready.py", "snowglob/scripts/risk.txt")
 WRITERS = {"admin", "maintain", "write"}
 # A clearance is a line of its own, of full hashes; not in a quote (a line that begins with >), a code block or an indented one.

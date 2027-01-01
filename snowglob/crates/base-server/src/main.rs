@@ -601,6 +601,8 @@ fn main() {
             if let Some(b) = option_env!("SNOWGLOB_BUILD") {
                 println!("{b}");
             }
+            // What guests see. packaging/release.sh compares it with the sources it built from.
+            println!("guest snowglob-{}/{}", env!("CARGO_PKG_VERSION"), snowglob_crystal::GUEST_VERSION);
             // Two versions with the same line here read each other's machines (docs/OPERATING.md).
             println!("data {}", snowglob_base_server::hub::state());
             Ok(())

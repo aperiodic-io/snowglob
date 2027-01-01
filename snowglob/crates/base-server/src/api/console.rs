@@ -128,12 +128,14 @@ impl Api {
             Console::MakeKey => door::console::key_ask(&req.body).and_then(|(label, manage)| {
                 operator(&key)?;
                 manager(&key)?;
-                let live = hub.auth.all().iter().filter(mine).filter(|k| !k.admin && k.active.load(Relaxed)).count();
-                if live >= hub.auth.limits.max_keys {
-                    return fail(409, format!("limit of {} active keys reached", hub.auth.limits.max_keys));
-                }
                 let made = self.on_clerk(move |h| h.auth.make_with(&label, false, manage));
-                let (secret, k) = made.map_err(|e| (507, format!("cannot save the key: {e}")))?;
+                let (secret, k) = made.map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        (409, e.to_string())
+                    } else {
+                        (507, format!("cannot save the key: {e}"))
+                    }
+                })?;
                 Ok((200, obj! {"api_key" => secret, "key_id" => k.id.as_str()}))
             }),
             Console::RevokeKey(id) => operator(&key).and_then(|_| manager(&key)).and_then(|_| {

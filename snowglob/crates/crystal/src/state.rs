@@ -159,6 +159,8 @@ pub struct Task {
     pub held: Vec<(u64, u32)>,
     /// The control message of a sendmsg that waits, on an AF_UNIX socket.
     pub sending: Option<crate::cmsg::Sending>,
+    /// Messages of the current sendmmsg that went before the one that waits.
+    pub mmsg: u32,
     /// Child whose exec or exit a vfork parent waits for.
     pub vfork: u32,
     /// Set when some signal may be deliverable.
@@ -204,7 +206,7 @@ impl Count {
         (0..4).for_each(|i| self.io[i] = self.io[i].saturating_add(o.io[i]));
     }
 }
-codec!(struct Task { creds, nice, tid, pid, fdt, fsc, lock_on, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, held, sending, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
+codec!(struct Task { creds, nice, tid, pid, fdt, fsc, lock_on, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, held, sending, mmsg, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct SigAction {

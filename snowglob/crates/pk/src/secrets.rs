@@ -29,11 +29,11 @@ pub fn main(a: &[String]) {
         (r.to_string(), pid.to_string())
     };
     let v = [
-        ask(snowglob_flake::at_rest(|| base.instantiate([1; 32]))),
-        ask(snowglob_flake::at_rest(|| base.instantiate([2; 32]))),
-        ask(snowglob_flake::at_rest(|| base.instantiate([2; 32]).instantiate([3; 32]))),
-        ask(crate::twin(&base)),
-        ask(crate::twin(&base)),
+        ask(unsafe { snowglob_flake::at_rest(|| base.instantiate([1; 32])) }),
+        ask(unsafe { snowglob_flake::at_rest(|| base.instantiate([2; 32])) }),
+        ask(unsafe { snowglob_flake::at_rest(|| base.instantiate([2; 32]).instantiate([3; 32])) }),
+        ask(unsafe { crate::twin(&base) }),
+        ask(unsafe { crate::twin(&base) }),
     ];
     let differ = (0..4).all(|i| (0..i).all(|k| v[i].0 != v[k].0));
     let (repeat, pids) = (v[3].0 == v[4].0, v.iter().all(|x| x.1 == v[0].1));

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use snowglob_flake::{Frame, PAGE_SIZE};
 
-use crate::wal::{create_private, frame, unframe, HEADER};
+use crate::wal::{create_private, frame, too_large, unframe, HEADER, MAX_RECORD};
 use snowglob_fs::{PageSink, PageSource};
 
 const PAGES: u8 = b'P';
@@ -72,17 +72,17 @@ impl Pager {
     pub fn encode(&mut self, all: bool, enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink)) -> Records {
         self.records(all, false, enc)
     }
-    /// The same if `fits` agrees to so many pages, or nothing has happened.
+    /// The same if `fits` agrees to so many pages and metadata bytes, or nothing has happened.
     pub fn encode_if(
         &mut self,
-        fits: impl FnOnce(usize) -> Result<(), String>,
+        fits: impl FnOnce(usize, usize) -> Result<(), String>,
         enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink),
     ) -> Result<Records, String> {
         let mut meta = vec![COMMIT];
         let mut s = Sink { old: &self.ids, new: HashMap::new(), next: &mut self.next, out: vec![], all: false };
         enc(&mut meta, &mut s);
         let (new, out) = (s.new, s.out);
-        fits(new.len())?;
+        fits(new.len(), meta.len())?;
         self.ids = new;
         Ok(bodies(out, meta))
     }
@@ -95,6 +95,12 @@ impl Pager {
     /// for example, and have relied on records from before, which do not count any more once this file does.
     pub fn restart(&mut self, enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink)) -> Records {
         self.records(true, true, enc)
+    }
+    /// The same if its commit can be read back from a file, with the header that `meta` and `disk::read` count in. Otherwise nothing has
+    /// happened, and the pages keep their numbers: a checkpoint of a machine too large to store leaves the state stored before it as it
+    /// was, so that a later checkpoint can still write that one (`again`) and the log can be cut.
+    pub fn restart_if(&mut self, enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink)) -> Result<Records, String> {
+        self.records_if(true, true, true, enc)
     }
     /// Its file could not be written: what is in it does not count. Numbers are never used twice.
     pub fn forget(&mut self) {
@@ -110,10 +116,26 @@ impl Pager {
         r
     }
     fn records(&mut self, all: bool, keep: bool, enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink)) -> Records {
+        self.records_if(all, keep, false, enc).unwrap_or_else(|why| unreachable!("{why}"))
+    }
+    fn records_if(
+        &mut self,
+        all: bool,
+        keep: bool,
+        in_file: bool,
+        enc: impl FnOnce(&mut Vec<u8>, &mut dyn PageSink),
+    ) -> Result<Records, String> {
         let mut meta = vec![COMMIT];
         let mut s = Sink { old: &self.ids, new: HashMap::new(), next: &mut self.next, out: vec![], all };
         enc(&mut meta, &mut s);
         let (mut new, mut out) = (s.new, s.out);
+        if in_file && too_large(meta.len().saturating_add(HEADER)) {
+            return Err(format!(
+                "this session's state needs {} bytes in one record of its file; the limit is {} MiB, so it was not stored",
+                meta.len().saturating_add(HEADER),
+                MAX_RECORD >> 20
+            ));
+        }
         if keep {
             for (i, (id, f)) in self.ids.drain() {
                 new.entry(i).or_insert_with(|| {
@@ -123,7 +145,7 @@ impl Pager {
             }
         }
         self.ids = new;
-        bodies(out, meta)
+        Ok(bodies(out, meta))
     }
     pub fn from_pages(p: &Pages) -> Pager {
         let next = p.0.keys().copied().max().unwrap_or(0);
@@ -163,6 +185,10 @@ impl Iterator for Records {
 }
 fn bodies(pages: Vec<(u64, Frame)>, meta: Vec<u8>) -> Records {
     Records { pages: pages.into_iter(), meta: Some(meta) }
+}
+fn unframe_checkpoint(b: &[u8], pos: u64) -> Option<&[u8]> {
+    let body = unframe(b, pos)?;
+    (body.len().saturating_add(HEADER) <= MAX_RECORD).then_some(body)
 }
 /// Take in one record; returns the metadata if it was a commit.
 pub fn absorb<'a>(body: &'a [u8], pages: &mut Pages) -> Option<&'a [u8]> {
@@ -324,12 +350,12 @@ pub mod disk {
             let mut h = [0; HEADER];
             f.read_exact_at(&mut h, at)?;
             let len = HEADER as u64 + u32::from_le_bytes(h[..4].try_into().unwrap()) as u64;
-            if len > size - at || len > crate::wal::MAX_RECORD as u64 {
+            if len > size - at || len > MAX_RECORD as u64 {
                 break;
             }
             b.resize(len as usize, 0);
             f.read_exact_at(&mut b, at)?;
-            let Some(body) = unframe(&b, at) else { break };
+            let Some(body) = unframe_checkpoint(&b, at) else { break };
             match body[0] {
                 COMMIT => (meta, good) = (Some(body[1..].to_vec()), ids.len()),
                 PAGES => {
@@ -365,10 +391,10 @@ pub fn meta(path: &Path) -> Option<Vec<u8>> {
     let mut h = [0; HEADER + 1];
     while f.read_exact_at(&mut h, at).is_ok() {
         let size = HEADER + u32::from_le_bytes(h[..4].try_into().unwrap()) as usize;
-        if h[HEADER] == COMMIT && size <= 256 << 20 && size as u64 <= all - at {
+        if h[HEADER] == COMMIT && size <= MAX_RECORD && size as u64 <= all - at {
             let mut b = vec![0; size];
             f.read_exact_at(&mut b, at).ok()?;
-            last = Some(unframe(&b, at)?[1..].to_vec());
+            last = Some(unframe_checkpoint(&b, at)?[1..].to_vec());
         }
         at += size as u64;
     }
@@ -405,8 +431,18 @@ impl ImageFile {
         let f = self.f.as_ref().ok_or_else(|| io::Error::other("a file that was read is never appended to"))?;
         let mut buf = Vec::new();
         for r in recs {
+            let r = r.as_ref();
+            if r.is_empty() || too_large(r.len().saturating_add(HEADER)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "a checkpoint record of {} bytes cannot be read back; with its header, at most {MAX_RECORD} bytes are allowed",
+                        r.len()
+                    ),
+                ));
+            }
             let at = self.len + buf.len() as u64;
-            frame(&mut buf, at, r.as_ref());
+            frame(&mut buf, at, r);
             if buf.len() > 4 << 20 {
                 f.write_all_at(&buf, self.len)?;
                 self.len += buf.len() as u64;
@@ -446,7 +482,7 @@ impl ImageFile {
         (&f).read_to_end(&mut b)?;
         let (mut at, mut end, mut meta) = (0, 0, None);
         let (mut pages, mut pending) = (Pages::default(), Pages::default());
-        while let Some(body) = unframe(&b[at..], at as u64) {
+        while let Some(body) = unframe_checkpoint(&b[at..], at as u64) {
             at += HEADER + body.len();
             if let Some(m) = absorb(body, &mut pending) {
                 pages.0.extend(pending.0.drain());
@@ -464,6 +500,32 @@ impl ImageFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_checkpoint_record_that_cannot_be_read_is_refused() {
+        let p = std::env::temp_dir().join(format!("snowglob-img-record-limit-{}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let mut f = ImageFile::create(&p).unwrap();
+        let empty = f.append([b""]);
+        let body = vec![COMMIT; crate::wal::MAX_RECORD];
+        let large = f.append([&body]);
+        let len = f.len();
+        drop(f);
+        let mut bytes = vec![];
+        frame(&mut bytes, 0, &body);
+        std::fs::write(&p, bytes).unwrap();
+        let loaded = ImageFile::load(&p);
+        let metadata = meta(&p);
+        #[cfg(feature = "native")]
+        let cold = disk::read(&p, |_| None);
+        std::fs::remove_file(&p).unwrap();
+        assert!(empty.is_err(), "an empty record was written");
+        assert!(large.is_err(), "a record beyond the reader's limit was written");
+        assert_eq!(len, 0, "a refused record changed the file");
+        assert!(loaded.is_err(), "the in-memory reader accepted the record");
+        assert!(metadata.is_none(), "the metadata reader accepted the record");
+        #[cfg(feature = "native")]
+        assert!(cold.is_err(), "the on-disk reader accepted the record");
+    }
     /// A checkpoint is frozen, the session goes back to an older state, that is logged, and only then is the file written.
     #[test]
     fn a_late_checkpoint_has_what_the_log_relies_on() {
@@ -484,7 +546,7 @@ mod tests {
         for file in [first, second] {
             let mut pages = Pages::default();
             let last = file.chain(log.iter().cloned()).filter_map(|r| absorb(&r, &mut pages).map(<[u8]>::to_vec)).last().unwrap();
-            let found = last.chunks(8).map(|id| pages.page(u64::from_le_bytes(id.try_into().unwrap())).map(|f| f.bytes()[0]));
+            let found = last.chunks(8).map(|id| pages.page(u64::from_le_bytes(id.try_into().unwrap())).map(|f| unsafe { f.bytes() }[0]));
             assert_eq!(found.collect::<Vec<_>>(), [Some(1), Some(2)]);
         }
     }
@@ -516,7 +578,10 @@ mod tests {
             let ids: Vec<u64> = meta.unwrap().chunks(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
             let missing = ids.iter().filter(|i| !pages.0.contains_key(i)).count();
             assert_eq!((ids.len(), missing), (n, 0), "{how}: pages that are named and stored nowhere");
-            assert!(ids.iter().zip(&frames).all(|(i, f)| pages.0[i].bytes() == f.bytes()), "{how}: another page's contents");
+            assert!(
+                ids.iter().zip(&frames).all(|(i, f)| unsafe { pages.0[i].bytes() } == unsafe { f.bytes() }),
+                "{how}: another page's contents"
+            );
         }
     }
     #[test]
@@ -551,7 +616,7 @@ mod tests {
                         let u = disk::Unpacked::new(dir).unwrap();
                         let f = u.put(&[t + i; 3 * PAGE_SIZE]).unwrap();
                         std::thread::yield_now();
-                        assert!(f.iter().all(|f| f.bytes() == &[t + i; PAGE_SIZE]));
+                        assert!(f.iter().all(|f| unsafe { f.bytes() } == &[t + i; PAGE_SIZE]));
                     }
                 });
             }
@@ -605,8 +670,8 @@ mod tests {
         assert!(cold.0.values().all(Frame::seems_cold));
         let mut b = [0; PAGE_SIZE];
         for (id, f) in &cold.0 {
-            assert!(f.peek(&mut b) && f.seems_cold() && b == *all.0[id].bytes(), "page {id}");
-            assert!(f.bytes() == all.0[id].bytes() && !f.seems_cold(), "page {id}");
+            assert!(f.peek(&mut b) && f.seems_cold() && b == *unsafe { all.0[id].bytes() }, "page {id}");
+            assert!(unsafe { f.bytes() } == unsafe { all.0[id].bytes() } && !f.seems_cold(), "page {id}");
         }
         let good = std::fs::read(&p).unwrap();
         for i in (0..good.len()).step_by(99_991).chain([good.len() - 1]) {
@@ -625,7 +690,7 @@ mod tests {
         }
         for (id, f) in &cold.0 {
             match f.peek(&mut b) {
-                true => assert_eq!(b, *all.0[id].bytes(), "page {id} is another one"),
+                true => assert_eq!(b, *unsafe { all.0[id].bytes() }, "page {id} is another one"),
                 false => hit += 1,
             }
         }
@@ -653,7 +718,7 @@ mod tests {
         assert_eq!(cold_file.len(), loaded.len(), "the length is where a new record would go");
         assert!(cold.0.values().all(Frame::seems_cold), "every page stays on the disk");
         for (id, f) in &pages.0 {
-            assert_eq!(cold.0[id].bytes(), f.bytes(), "page {id}");
+            assert_eq!(unsafe { cold.0[id].bytes() }, unsafe { f.bytes() }, "page {id}");
         }
         std::fs::remove_file(p).unwrap();
     }
@@ -692,12 +757,12 @@ mod tests {
         let (file, _, cold) = ImageFile::read_cold(&p, |_| 0).unwrap();
         let (good, _, _good_pages) = ImageFile::read_cold(&p, |_| 0).unwrap();
         assert!(!file.unread(), "nothing was read yet");
-        assert!(cold.0.values().next().unwrap().read().is_ok());
+        assert!(unsafe { cold.0.values().next().unwrap().read() }.is_ok());
         assert!(!file.unread(), "a page that was read");
         // The disk gives something else now than it gave when the file was checked.
         let size = std::fs::metadata(&p).unwrap().len();
         File::options().write(true).open(&p).unwrap().write_all_at(&vec![0x5a; size as usize], 0).unwrap();
-        assert!(cold.0.values().any(|f| f.read().is_err()), "the control: a page cannot be read");
+        assert!(cold.0.values().any(|f| unsafe { f.read() }.is_err()), "the control: a page cannot be read");
         assert!(file.unread(), "and whoever holds the file is told");
         assert!(!good.unread(), "only who read it");
         std::fs::remove_file(p).unwrap();
@@ -713,14 +778,14 @@ mod tests {
         let a: Vec<_> = pg.encode(false, |o, s| enc(&frames, o, s)).collect();
         assert_eq!(a.len(), 4);
         f.append(a.clone()).unwrap();
-        frames[3].make_mut()[0] = 200;
+        unsafe { frames[3].make_mut()[0] = 200 };
         let b: Vec<_> = pg.encode(false, |o, s| enc(&frames, o, s)).collect();
         assert_eq!(b[0].len(), 1 + 8 + PAGE_SIZE);
         f.append(b.clone()).unwrap();
         let check = |want: u8| {
             let (_, meta, mut pages) = ImageFile::load(&p).unwrap();
             let id = u64::from_le_bytes(meta[24..32].try_into().unwrap());
-            assert_eq!(pages.page(id).unwrap().bytes()[0], want);
+            assert_eq!(unsafe { pages.page(id).unwrap().bytes() }[0], want);
             assert_eq!(meta.len(), 600 * 8);
         };
         check(200);
@@ -744,7 +809,11 @@ mod tests {
         }
         let read = || {
             let (_, meta, mut pages) = ImageFile::load(&p).ok()?;
-            Some(meta.chunks(8).map(|i| pages.page(u64::from_le_bytes(i.try_into().unwrap())).unwrap().bytes()[0]).collect::<Vec<_>>())
+            Some(
+                meta.chunks(8)
+                    .map(|i| unsafe { pages.page(u64::from_le_bytes(i.try_into().unwrap())).unwrap().bytes() }[0])
+                    .collect::<Vec<_>>(),
+            )
         };
         let good = std::fs::read(&p).unwrap();
         assert_eq!(read(), Some(vec![3, 6, 9]));

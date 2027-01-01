@@ -19,6 +19,8 @@ then the build. It is written into every log, to say who wrote it. **It is no wa
 as both lay a machine out in the same way.
 
 The **guest version** (`GUEST_VERSION` in `crates/crystal/src/lib.rs`) is a number raised by hand when guests are meant to see something else.
+`snowglob version` prints it (`guest snowglob-PACKAGE/N`), and `release.sh` reads it from the commit it builds and refuses a program
+whose line says another one.
 
 Whether machines move to another version depends on the layout of the stored state, the line `data` of `snowglob version` (also in
 `MANIFEST.json`): the same line reads the other's machines, in both directions, another one refuses them. The notes of a release must say
@@ -59,15 +61,19 @@ and left alone, by the new server as by older ones the other way round. The way 
 
 ## Making a release
 ```
-scripts/check.sh full
+scripts/check.sh release
 packaging/release.sh --verify            # artifacts in target/dist
 packaging/try.sh                         # installs them as their README says, and uses them
 packaging/update.sh OLD NEW              # for each version in use, with its snowglob
 ```
+`check.sh release` is `full` with nothing left out. It fails unless every test in `scripts/release-tests.txt` passed, and on an
+ignored known issue, a line "skipped", a test that is not in the list and an advisory database that is older than 30 days or could
+not be updated. After adding or renaming tests, `scripts/release-tests.py write scripts/release-tests.txt` writes the list anew.
+
 `release.sh` builds from an export of the commit, never from the working tree. The toolchain is pinned in
 `packaging/toolchain`, dependencies in `Cargo.lock`; build paths are mapped away and all times are the
-commit's, so the same commit gives the same bytes. `--verify` builds twice in different directories and
-compares. Anyone can check a published binary by running it on the commit in `MANIFEST.json`.
+commit's, so the same commit gives the same bytes. `--verify` builds and packs twice in different directories
+and compares every artifact, MANIFEST.json and SHA256SUMS. Anyone can check a published binary by running it on the commit in `MANIFEST.json`.
 
 | artifact (per processor) | contents |
 |---|---|

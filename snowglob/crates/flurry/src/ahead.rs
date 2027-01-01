@@ -79,7 +79,8 @@ impl Space<'_> {
                 own.push((i, v));
             }
         }
-        for ((i, v), f) in own.iter().zip(Frame::run(own.len())) {
+        // SAFETY: `renew` fills each frame with a copy or with zeroes before it gives out its place; one it refuses is dropped unread.
+        for ((i, v), f) in own.iter().zip(unsafe { Frame::run(own.len()) }) {
             let file = if v.ino != 0 { self.fs.map_of(v.ino) } else { None };
             // The end of a file is left to `translate`.
             if v.ino != 0 && v.page_of(i << 12) << 12 >= self.fs.stat(v.ino).map_or(0, |s| s.size) {
@@ -122,7 +123,8 @@ impl Space<'_> {
             if self.mm.wrote.len() < AHEAD_MAX {
                 Arc::make_mut(&mut self.mm.wrote).extend(idx + 1..idx + 1 + count as u64);
             }
-            for (i, f) in (idx + 1..).zip(Frame::run(count)) {
+            // SAFETY: as in `write_ahead`, `renew` fills every frame before anybody sees it.
+            for (i, f) in (idx + 1..).zip(unsafe { Frame::run(count) }) {
                 let Ok(ptr) = pages.renew(i, f, file.and_then(|m| m.get(v.page_of(i << 12)))) else { break };
                 crate::trace!("W {} {i} {} {}", self.mm.stamp.name(), snowglob_flake::frame_of(ptr), if v.ino == 0 { 'p' } else { 'f' });
                 out(i, HostPage { ptr, writable: true, exec });

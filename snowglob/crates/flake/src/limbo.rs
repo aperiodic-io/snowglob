@@ -31,18 +31,26 @@ impl Drop for Said {
 fn say(r: Rest) -> Said {
     Said(REST.replace(r), std::marker::PhantomData)
 }
-/// Copy a machine, or its files, that no CPU has: whoever calls this knows that no guest of it runs. In what `Smp::with` calls it is no
-/// way around the rule: there the engine knows better.
-pub fn at_rest<R>(f: impl FnOnce() -> R) -> R {
+/// Copy a machine, or its files, that no CPU has.
+///
+/// # Safety
+/// No guest of the machine may run or begin while `f` runs. In what `Smp::with` calls it is no way around the rule: there the engine knows better.
+pub unsafe fn at_rest<R>(f: impl FnOnce() -> R) -> R {
     let _said = say(if REST.get() == Rest::Busy { Rest::Busy } else { Rest::Still });
     f()
 }
 /// For the engine: from here on this thread works for a machine, and nobody of it runs (`still`), or somebody may.
-pub fn working(still: bool) -> Said {
+///
+/// # Safety
+/// If `still` is true, no guest of the machine may run or begin until the returned `Said` is dropped. The caller holds the engine lock that keeps that true.
+pub unsafe fn working(still: bool) -> Said {
     say(if still { Rest::Still } else { Rest::Busy })
 }
 /// For the engine: the late half of a copy that was made at rest, or one of which it tells everybody who may write.
-pub fn seen_to<R>(f: impl FnOnce() -> R) -> R {
+///
+/// # Safety
+/// The caller has made the copy at rest, or has told every guest that may write the shared pages before they run again.
+pub unsafe fn seen_to<R>(f: impl FnOnce() -> R) -> R {
     let _said = say(Rest::Still);
     f()
 }

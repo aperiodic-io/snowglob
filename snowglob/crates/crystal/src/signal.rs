@@ -533,9 +533,9 @@ impl K<'_> {
                 let tid = self.m.cur;
                 self.m.futexes.retain(|w| w.tid != tid);
                 let t = self.task_mut();
-                let (mut done, until) = (t.done, t.until);
+                let (mut done, until, went) = (t.done, t.until, t.mmsg);
                 let timed = until.is_some();
-                (t.in_sys, t.until, t.done) = (false, None, 0);
+                (t.in_sys, t.until, t.done, t.mmsg) = (false, None, 0, 0);
                 if nr == 56 && done > 0 {
                     let flags = a[2] as u32;
                     self.fifo_abort(done, flags);
@@ -553,6 +553,10 @@ impl K<'_> {
                     if rem != 0 {
                         let _ = self.put_ts(rem, u.saturating_sub(self.now()));
                     }
+                }
+                if let 243 | 269 = nr {
+                    // recvmmsg, sendmmsg: the messages that went, not the bytes.
+                    done = self.mmsg_interrupted(a, went, done, nr == 269);
                 }
                 if done > 0 && matches!(nr, 207 | 212) {
                     // MSG_WAITALL that has a part: the caller is told from whom, and that nothing else came along.
