@@ -208,8 +208,19 @@ fn may_write(d: &std::path::Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{d} belongs to user {u}, and {how}")))
 }
 
+/// Connections that wait for the thread that accepts them, at most. The kernel takes no more than `net.core.somaxconn` (4096 since
+/// Linux 5.4). A full queue drops a new connection, whose client tries again only after a second: that was the wait of clients
+/// beside a burst of others, with the 128 of the standard library.
+const BACKLOG: i32 = 4096;
+
 pub fn listen(at: SocketAddr) -> io::Result<TcpListener> {
-    TcpListener::bind(at).map_err(|e| io::Error::new(e.kind(), format!("cannot listen on {at}: {e}. Choose another address with --listen")))
+    let l = TcpListener::bind(at)
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot listen on {at}: {e}. Choose another address with --listen")))?;
+    // SAFETY: a plain call on our own socket, which listens already: this only makes its queue longer.
+    if unsafe { libc::listen(l.as_raw_fd(), BACKLOG) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(l)
 }
 /// What the broker of this server needs, if it may have one.
 fn network(cfg: &Cfg, o: &Options, port: u16) -> io::Result<Option<crate::outbound::Setup>> {
@@ -516,6 +527,68 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
 
 #[cfg(test)]
 mod tests {
+    /// Connections that come faster than one thread accepts them wait in the listener's queue. A full queue drops a new one, whose
+    /// client tries again only a second later: so the queue holds more than a burst of clients at once.
+    #[test]
+    fn many_connections_at_once_wait_for_their_turn() {
+        use std::os::fd::AsRawFd;
+        use std::time::{Duration, Instant};
+        const AT_ONCE: usize = 500;
+        // The kernel makes no queue longer than this.
+        let most = std::fs::read_to_string("/proc/sys/net/core/somaxconn").ok().and_then(|s| s.trim().parse::<usize>().ok());
+        if most.is_none_or(|m| m < AT_ONCE) {
+            return crate::not_run::not_run(&format!("net.core.somaxconn is {most:?}, less than the {AT_ONCE} connections of the test"));
+        }
+        let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: plain calls on our own limit; more descriptors for the test's process, as many as it may have.
+        unsafe {
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut r);
+            r.rlim_cur = r.rlim_cur.max((AT_ONCE as u64 + 64).min(r.rlim_max));
+            libc::setrlimit(libc::RLIMIT_NOFILE, &r);
+        }
+        if r.rlim_cur < AT_ONCE as u64 + 64 {
+            return crate::not_run::not_run(&format!("{} descriptors, too few for {AT_ONCE} connections", r.rlim_cur));
+        }
+        let l = super::listen("127.0.0.1:0".parse().unwrap()).unwrap();
+        let to = l.local_addr().unwrap();
+        // Nobody accepts: each that finds room is connected, each that doesn't waits for its second try.
+        let all: Vec<std::net::TcpStream> = (0..AT_ONCE).map(|_| begin(to)).collect();
+        let t = Instant::now();
+        let connected = loop {
+            let n = all.iter().filter(|s| writable(s.as_raw_fd())).count();
+            if n == AT_ONCE || t.elapsed() > Duration::from_millis(500) {
+                break n;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(connected, AT_ONCE, "of {AT_ONCE} connections at once only {connected} found room in the queue");
+    }
+    /// A connection begun without waiting for it.
+    fn begin(to: std::net::SocketAddr) -> std::net::TcpStream {
+        use std::os::fd::FromRawFd;
+        // SAFETY: plain calls on a new descriptor, which the stream then owns.
+        unsafe {
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0);
+            assert!(fd >= 0);
+            let s = std::net::TcpStream::from_raw_fd(fd);
+            let std::net::SocketAddr::V4(v4) = to else { unreachable!() };
+            let a = libc::sockaddr_in {
+                sin_family: libc::AF_INET as u16,
+                sin_port: v4.port().to_be(),
+                sin_addr: libc::in_addr { s_addr: u32::from(*v4.ip()).to_be() },
+                sin_zero: [0; 8],
+            };
+            let r = libc::connect(fd, &a as *const _ as *const libc::sockaddr, std::mem::size_of_val(&a) as u32);
+            assert!(r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EINPROGRESS));
+            s
+        }
+    }
+    /// Its connection is made.
+    fn writable(fd: i32) -> bool {
+        let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+        // SAFETY: one pollfd.
+        unsafe { libc::poll(&mut p, 1, 0) == 1 && p.revents & libc::POLLOUT != 0 }
+    }
     /// The socket of `--socket` is named before the walls go up, so the server needs no right to make files where it is, which is often
     /// /tmp or /run, shared with everybody: there it could have put a socket or a file in the place of any other that it may remove.
     #[test]
