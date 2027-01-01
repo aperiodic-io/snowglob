@@ -15,7 +15,7 @@ usage: surface.py [--plant]
   of a file without the engine's knowledge. Which functions those are is read from rustdoc's view of snowglob-fs (`quiet`): every public
   function, method or trait method whose result, bounds, `&mut` parameters or parameters that are called back (closures, function pointers,
   trait objects) have a page in them: a `Frame`, a `PageMap`, a raw pointer or the bytes of a page, also behind a type alias, inside a
-  struct or enum with public fields, or in a trait's methods; a re-export counts under its new name too. Only the doors in DOORS are let
+  struct or enum with public fields or with an associated type of one of its impls (`Item`, `Target`, any), or in a trait's methods; a re-export counts under its new name too. Only the doors in DOORS are let
   through, and snowglob-crystal may implement no trait of snowglob-fs whose methods have a page in them (it would be handed the pages).
   What this does not see: a page that leaves snowglob-fs by a way that its public types don't show (a global, a private field behind a
   method that returns something else), and names are matched as words, so a door's name is refused as soon as anything else of that
@@ -213,11 +213,16 @@ def quiet(root, target):
         elif k in ("struct", "enum", "union") and out:
             kv = v.get("kind")
             ids = kv["plain"]["fields"] if isinstance(kv, dict) and "plain" in kv else kv["tuple"] if isinstance(kv, dict) and "tuple" in kv else []
-            memo[key] = any(field(f) for f in [f for f in ids if f is not None] + v.get("variants", []))
+            memo[key] = any(field(f) for f in [f for f in ids if f is not None] + v.get("variants", [])) or any(assoc(x) for x in v.get("impls", []))
         elif k == "trait":
             fns = [inner(x)[1] for x in v["items"] if inner(x)[0] == "function"]
             memo[key] = any(page(f["sig"]["output"], True) if out else any(page(t, True) for _, t in f["sig"]["inputs"]) for f in fns)
         return memo[key]
+
+    def assoc(i):
+        """An impl of the type whose associated type brings a page: `type Item = Frame` of an iterator, `type Target = Frame` of a `Deref`."""
+        k, v = inner(i)
+        return k == "impl" and any(inner(x)[0] == "assoc_type" and page(inner(x)[1].get("type"), True) for x in v["items"])
 
     def field(f):
         k, v = inner(f)
@@ -542,6 +547,10 @@ PLANTS = [
      "pub fn planted(m: &Machine) -> bool { let mut k = None; snowglob_fs::planted_d(&m.fs, 1, &mut |f| k = Some(f.clone())); k.is_some() }\n"),
     ("a page from a trait's method", "crates/fs/src/lib.rs", "use dir::Dir;", "use dir::Dir;\npub trait PlantedT { fn planted_e(&self, ino: Ino) -> Option<Frame>; }\nimpl PlantedT for Fs { fn planted_e(&self, ino: Ino) -> Option<Frame> { self.map_of(ino)?.get(0).cloned() } }",
      "`planted_e`: the engine doesn't hear", {}, "pub fn planted(m: &Machine) -> bool { use snowglob_fs::PlantedT; m.fs.planted_e(1).is_some() }\n"),
+    ("a page from an iterator of snowglob-fs", "crates/fs/src/lib.rs", "use dir::Dir;", "use dir::Dir;\npub struct PlantedIt(Option<Frame>);\nimpl Iterator for PlantedIt { type Item = Frame; fn next(&mut self) -> Option<Self::Item> { self.0.take() } }\npub fn planted_k(fs: &Fs, ino: Ino) -> PlantedIt { PlantedIt(fs.map_of(ino).and_then(|m| m.get(0).cloned())) }",
+     "`planted_k`: the engine doesn't hear", {}, "pub fn planted(m: &Machine) -> bool { snowglob_fs::planted_k(&m.fs, 1).next().is_some() }\n"),
+    ("a page behind a Deref", "crates/fs/src/lib.rs", "use dir::Dir;", "use dir::Dir;\npub struct PlantedW(Frame);\nimpl std::ops::Deref for PlantedW { type Target = Frame; fn deref(&self) -> &Self::Target { &self.0 } }\npub fn planted_l(fs: &Fs, ino: Ino) -> Option<PlantedW> { fs.map_of(ino)?.get(0).cloned().map(PlantedW) }",
+     "`planted_l`: the engine doesn't hear", {}, "pub fn planted(m: &Machine) -> bool { snowglob_fs::planted_l(&m.fs, 1).map(|w| (*w).clone()).is_some() }\n"),
     ("a re-export under another name", "crates/fs/src/lib.rs", "use dir::Dir;", "use dir::Dir;\npub use codec::decode_page_map as planted_g;",
      "`planted_g`: the engine doesn't hear", {}, "pub fn planted() -> usize { snowglob_fs::planted_g as usize }\n"),
     ("a sink of snowglob-crystal's own", LINUX + "/lib.rs", "#![forbid(unsafe_code)]", "#![forbid(unsafe_code)]", "implements `PageSink`", {},
