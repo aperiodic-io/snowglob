@@ -44,6 +44,7 @@ The Ubuntu packages (QEMU, bubblewrap, crun) are whatever the archive serves; th
 | `embed/` | drivers that fork libriscv and Risky machines in process |
 | `results/` | raw data of published runs |
 | `gvisor-dogfood.sh`, `GVISOR.md` | the CI job `dogfood` bare, in snowglob and in gVisor, and what one run of it gave |
+| `AUDIT_TRAIL.md` | measured storage for copy-on-write workspace snapshots, with and without resampling |
 
 The published numbers come from two runs. In `full-1` the density group ran into the memory cgroup's limit and thrashed, so the run was
 stopped there; its other groups had finished. `full-1b` repeats density, load and energy with that fixed. In both files the *reason*
