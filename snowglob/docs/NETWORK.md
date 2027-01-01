@@ -424,7 +424,6 @@ curl .../v1/sessions -d '{"session_id":"a","network":{"allow":[{"preset":"pypi"}
 * **Every exchange waits for the disk.** The price of the order above, see the table.
 * A machine with 8 MiB waiting, or 1,024 connections that wait for the disk, gets no new ones (`EADDRNOTAVAIL`). If the broker is 256 lines behind with one machine, further refused names are left out of the log of connections; the
   server's own log says so.
-* The SDKs have no field for `network` yet; templates cannot set one.
 
 ### What it costs
 
