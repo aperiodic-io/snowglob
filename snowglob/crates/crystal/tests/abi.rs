@@ -1470,6 +1470,55 @@ fn save_and_restore_anywhere() {
         assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "{name}");
     }
 }
+/// A signal wakes who sleeps in a socket call, wherever between the two the machine is saved and read back. The program signals
+/// only who is asleep in the call already: one that comes earlier runs its handler first, and the call then waits for ever, on
+/// Linux too. That looks the same from outside, and a slow start after many saves makes it likely.
+#[test]
+fn a_signal_wakes_from_a_socket_call_after_a_restore() {
+    let Some(bin) = build("sockwoken") else { return };
+    let want = reference("sockwoken", &bin);
+    let want = String::from_utf8_lossy(&want.stdout);
+    assert_eq!(want.lines().count(), 24, "{want}");
+    let mut rnd = Rnd(seed());
+    let (mut cpu, mut saved) = (cpus(), 0);
+    for run in 0..3 {
+        let (mut m, mut out) = (machine(&bin), vec![]);
+        m.spawn(spawn(&["/t"])).unwrap();
+        let begun = std::time::Instant::now();
+        while !m.processes().is_empty() {
+            // Longer each time, so that a slow host gets to the end. Short ones first: they end between the signal and the wake.
+            let most = 300_000 << (begun.elapsed().as_secs() / 2).min(10);
+            let r = cpu.run(&mut m, 20_000 + rnd.next() % most, &AtomicBool::new(false));
+            out.extend(text(m.events()));
+            let asleep = matches!(r, Run::Idle { wake_at: None }) && !m.processes().is_empty();
+            assert!(!asleep, "a wake was lost in run {run}, after {saved} saves:\n{}", String::from_utf8_lossy(&out));
+            assert!(begun.elapsed() < PATIENCE, "run {run} hangs after {saved} saves:\n{}", String::from_utf8_lossy(&out));
+            (m, saved) = (reload(&m), saved + 1);
+            if let Run::Idle { wake_at: Some(t) } = r {
+                m.advance_to(t);
+            }
+        }
+        out.extend(text(m.events()));
+        assert_eq!(want, String::from_utf8_lossy(&out), "run {run}, after {saved} saves");
+    }
+    println!("saved {saved} times");
+}
+/// The control of the test above: with the reason of a wake forgotten by the load (PK_LOSTSIGNAL=1), it notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_the_reason_of_a_wake_forgotten_it_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_LOSTSIGNAL", "1");
+        }
+        let out = c.args(["--exact", "a_signal_wakes_from_a_socket_call_after_a_restore"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("a wake was lost in run"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
 
 /// Stopped and continued while its threads compute, call the kernel (`stopstorm`) or wait for each other, for time and for signals
 /// (`stopwake`), or one that is not the leader calls execve (`stopexec`): each stored machine is read back, and debug builds look at
