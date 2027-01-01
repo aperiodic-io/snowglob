@@ -519,7 +519,8 @@ impl ImageFile {
         }
         f.write_all_at(&buf, self.len)?;
         self.len += buf.len() as u64;
-        f.sync_data()
+        // PK_CKFLUSHLIES=1 takes a failed flush for one that worked: the control of `a_failed_checkpoint_taken_for_stored_is_noticed`.
+        f.sync_data().or_else(|e| if snowglob_flake::switch("PK_CKFLUSHLIES").is_ok() { Ok(()) } else { Err(e) })
     }
     /// As `append`, for a checkpoint that takes the place of another file: it notes where the pages are that are only on the disk, for
     /// `take_over`.

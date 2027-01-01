@@ -609,7 +609,8 @@ impl Files {
             // write counts as written for the kernel, and all that came behind that hole would be lost.
             Err(e) => {
                 ck.last.clear();
-                ck.spoilt = true;
+                // PK_CKUNSPOILT=1 leaves it unmarked: the control of `a_failed_checkpoint_that_is_not_marked_is_noticed`.
+                ck.spoilt = snowglob_flake::switch("PK_CKUNSPOILT").is_err();
                 Err(e)
             }
         }
