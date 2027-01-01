@@ -8,7 +8,7 @@ Not published; run it from this directory.
 ```sh
 export SNOWGLOB_URL=http://127.0.0.1:8787 SNOWGLOB_API_KEY=sg_...
 ./snowglob-mcp stdio                          # the client starts this itself
-./snowglob-mcp http --port 8790               # prints a token if SNOWGLOB_MCP_SECRET is not set
+./snowglob-mcp http --port 8790               # shows a token on a terminal if SNOWGLOB_MCP_SECRET is not set; a pipe or file gets no token
 ```
 
 ```json

@@ -95,11 +95,29 @@ class Server:
         self.log = tempfile.TemporaryFile("w+")
         self.p = subprocess.Popen([a.snowglob, "serve", "--image", os.environ.get("IMAGE", "python:3.12-alpine"), "--listen", "127.0.0.1:0", "--data", data,
                                    "--store", a.store, *store, *more], stdout=self.log, stderr=self.log, env={**os.environ, **env})
-        while not (m := re.search(r"listening on (\S+)[^$]*^API key: (\S+)", self.said(), re.M)):
+        while not (m := re.search(r"listening on (\S+)", self.said())):
             if self.p.poll() is not None:
                 sys.exit(self.said())
             time.sleep(0.05)
-        self.c = sdk.Snowglob(m[1], m[2], max_retries=0)
+        key = None
+        while key is None:
+            # An older server prints the first key in the log; this one writes it to a file of mode 0600 in the
+            # data directory before the listening line; the loop also waits for it, which costs nothing.
+            said = self.said()
+            k = re.search(r"^API key: (\S+)", said, re.M)
+            if k:
+                key = k[1]
+                break
+            if "keys as before" in said:
+                break
+            try:
+                with open(os.path.join(data, "initial-keys")) as f:
+                    key = re.search(r"^API key: (\S+)", f.read(), re.M)[1]
+            except (OSError, TypeError):
+                if self.p.poll() is not None:
+                    sys.exit(self.said())
+                time.sleep(0.05)
+        self.c = sdk.Snowglob(m[1], key, max_retries=0)
         while self.c.template("default").status == "building":
             time.sleep(0.1)
 

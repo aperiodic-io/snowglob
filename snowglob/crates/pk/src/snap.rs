@@ -4,8 +4,9 @@ use crate::*;
 struct Sum(u64, u64);
 impl snowglob_fs::PageSink for Sum {
     fn page(&mut self, f: &snowglob_flake::Frame) -> u64 {
-        self.0 = f
-            .bytes()
+        let mut p = [0; snowglob_flake::PAGE_SIZE];
+        assert!(f.peek(&mut p), "a page of an image could not be read");
+        self.0 = p
             .chunks(8)
             .fold(self.0, |h, w| (h ^ u64::from_le_bytes(w.try_into().unwrap())).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29));
         self.1 += 1;
@@ -67,7 +68,8 @@ pub fn main(a: &[String]) {
     native::NCPU.store(n as u64, Relaxed);
     snowglob_flake::prefault(20000);
     let mut m = image(&a[0]);
-    m.seal();
+    // SAFETY: the image has not been given to a CPU yet.
+    unsafe { snowglob_flake::at_rest(|| m.seal()) };
     let (s, t) = smp(m, n);
     // PK_SECS: for a guest that takes longer. A hang is what this is for.
     let secs = std::env::var("PK_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
@@ -132,7 +134,7 @@ pub fn main(a: &[String]) {
     // Back to the first copy, in the same worker processes.
     s.freeze();
     let t1 = Instant::now();
-    let mut new = crate::twin(&keep[0].0);
+    let mut new = unsafe { crate::twin(&keep[0].0) };
     let old = s.with(|m, c| {
         c.adopt(m, &mut new);
         std::mem::replace(m, new)

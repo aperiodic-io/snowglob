@@ -39,7 +39,7 @@ fn no_memory_for_lost_pages() {
     cold::set_most(usize::MAX);
     let half: Arc<dyn cold::Source> = Arc::new(Half);
     let warm = Frame::cold(&half, &(0..5000).collect::<Vec<_>>());
-    assert!(warm.iter().all(|f| f.read().is_err()));
+    assert!(warm.iter().all(|f| unsafe { f.read() }.is_err()));
     drop(warm);
     cold::set_most(0);
     let mut once = 2048usize.saturating_sub(held().saturating_sub(first));
@@ -54,14 +54,14 @@ fn no_memory_for_lost_pages() {
     let from: Arc<dyn cold::Source> = Arc::new(From(AtomicU32::new(0)));
     let v = Frame::cold(&from, &(0..5000).collect::<Vec<_>>());
     let start = held();
-    assert!(v.iter().all(|f| f.read().is_err()));
+    assert!(v.iter().all(|f| unsafe { f.read() }.is_err()));
     judge(held().saturating_sub(start), "that were not read");
     // The same without a limit.
     cold::set_most(usize::MAX);
     let from: Arc<dyn cold::Source> = Arc::new(Half);
     let v = Frame::cold(&from, &(0..5000).collect::<Vec<_>>());
     let start = held();
-    assert!(v.iter().all(|f| f.read().is_err()));
+    assert!(v.iter().all(|f| unsafe { f.read() }.is_err()));
     judge(held().saturating_sub(start), "whose reading failed");
 }
 /// The control of the test below: with a page that isn't read written all the same (PK_FULLWRITES=1), as point 2 of the second
@@ -87,11 +87,11 @@ fn at_the_limit_a_page_is_lost_and_not_forgotten() {
     let v = Frame::cold(&(from.clone() as Arc<dyn cold::Source>), &[1, 2]);
     cold::set_most(0);
     for _ in 0..2 {
-        assert!(v[0].read().is_err() && v[0].is_cold().is_some(), "nobody was told");
+        assert!(unsafe { v[0].read() }.is_err() && v[0].is_cold().is_some(), "nobody was told");
     }
     assert_eq!(from.0.load(SeqCst), 0, "read though there was no room");
     no_memory_for_lost_pages();
     cold::set_most(usize::MAX);
-    assert!(v.iter().all(|f| f.bytes().iter().all(|&b| b == 7)));
+    assert!(v.iter().all(|f| unsafe { f.bytes() }.iter().all(|&b| b == 7)));
     assert_eq!(from.0.load(SeqCst), 2);
 }

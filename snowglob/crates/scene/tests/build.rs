@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use snowglob_scene::{Builder, Recipe, Template};
 
+static BUILD: Mutex<()> = Mutex::new(());
+
 /// A directory with a recipe and a cache of its own; the images are unpacked once per process.
 struct Dir {
     path: PathBuf,
@@ -61,13 +63,17 @@ impl Dir {
     }
     /// The template, and which steps ran.
     fn build(&self, text: &str) -> (Template, Vec<String>) {
+        let _serial = BUILD.lock().unwrap_or_else(|e| e.into_inner());
         self.ran.lock().unwrap().clear();
-        let t = self.builder().build(&self.recipe(text)).unwrap_or_else(|e| panic!("{e}"));
+        // SAFETY: the build lock keeps these cached images from being used by another running build.
+        let t = unsafe { self.builder().build(&self.recipe(text)) }.unwrap_or_else(|e| panic!("{e}"));
         let ran = self.ran.lock().unwrap().clone();
         (t, ran)
     }
     fn error(&self, text: &str) -> String {
-        match self.builder().build(&self.recipe(text)) {
+        let _serial = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the build lock keeps these cached images from being used by another running build.
+        match unsafe { self.builder().build(&self.recipe(text)) } {
             Ok(_) => panic!("this should have failed"),
             Err(e) => e.to_string(),
         }

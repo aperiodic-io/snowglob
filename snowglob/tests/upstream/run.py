@@ -558,7 +558,9 @@ class SnowglobServer:
                 raise RuntimeError("snowglob server ended:\n" + self.log.read_text(errors="replace")[-4000:])
             text = self.log.read_text(errors="replace")
             if "template default is ready" in text:
-                m = re.search(r"^API key: (\S+)", text, re.M)
+                # stdout is a file: the first keys are in the data directory, not in the log.
+                keys = self.data / "initial-keys"
+                m = re.search(r"^API key: (\S+)", keys.read_text() if keys.exists() else "", re.M)
                 if m:
                     self.key = m.group(1)
                     self.client = Snowglob(f"http://127.0.0.1:{self.port}", self.key)

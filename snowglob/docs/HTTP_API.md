@@ -329,9 +329,9 @@ itself as soon as it can write again; nobody has to restart it.
 Only with `snowglob serve --console`. Without it every path here, the sign-in included, and the console's pages answer 404, as paths that
 don't exist; `/v1` is the same either way.
 
-First run prints an admin token (also stored hashed); `snowglob keys admin LABEL` makes another. There is no external sign-in.
+The first start makes an admin token (also stored hashed) and shows it on a terminal, or writes it to `initial-keys` in the data directory (mode 0600) when stdout is not one; `snowglob keys admin LABEL` makes another. There is no external sign-in.
 
-A key **may manage** its tenant, or not. One that may signs in here, sees the tenant's keys, and builds and deletes templates; making and revoking keys also needs the admin token. Admin tokens may. So may the API key that the server prints at its first start. Other keys may only if they were made so: `"manage": true` in `POST keys`, or `snowglob keys manager LABEL`; `snowglob keys add LABEL` and `POST keys` without it make keys that may not, which do everything else as before (sessions, commands, files, the list of templates) and get 403 here and for template changes. Keys in a key file from before this existed may, until the operator writes `"manage": false` into their entry.
+A key **may manage** its tenant, or not. One that may signs in here, sees the tenant's keys, and builds and deletes templates; making and revoking keys also needs the admin token. Admin tokens may. So may the API key that the server makes at its first start. Other keys may only if they were made so: `"manage": true` in `POST keys`, or `snowglob keys manager LABEL`; `snowglob keys add LABEL` and `POST keys` without it make keys that may not, which do everything else as before (sessions, commands, files, the list of templates) and get 403 here and for template changes. Keys in a key file from before this existed may, until the operator writes `"manage": false` into their entry.
 
 | method and path | body | reply |
 |---|---|---|

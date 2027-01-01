@@ -15,7 +15,7 @@ fn main() {
                 fs.create(d, format!("f{k}{}", "x".repeat(long)).as_bytes(), 0o644, &c).unwrap();
             }
         }
-        std::mem::forget(snowglob_flake::at_rest(|| fs.clone()));
+        std::mem::forget(unsafe { snowglob_flake::at_rest(|| fs.clone()) });
         println!("names of {} bytes, {per} in a directory: {} bytes of memory each ({d})", long + 3, (anon() - a) * 1024 / n as u64);
     }
 }
