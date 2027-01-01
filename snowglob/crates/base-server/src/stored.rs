@@ -173,7 +173,7 @@ impl Keep for Stored {
             Todo::state(body.into(), HashMap::new(), vec![], 0),
         )
     }
-    fn mark(&self, cell: &Cell, core: &Core, _: u64) -> u64 {
+    unsafe fn mark(&self, cell: &Cell, core: &Core, _: u64) -> u64 {
         let Some(s) = self.session(cell) else { return 0 };
         let mut g = lock(&s.m);
         let mut slot = lock(&s.at.m);
@@ -193,7 +193,8 @@ impl Keep for Stored {
             last: &mut i.last_id,
             fresh: HashMap::new(),
         };
-        core.encode(cell.template.vm(), &mut e.0, &mut sink);
+        // SAFETY: the caller keeps this core and its published template at rest while their pages are read.
+        unsafe { core.encode(cell.template.vm(), &mut e.0, &mut sink) };
         let (new, mut fresh) = (sink.new, sink.fresh);
         let mut gone: Vec<u64> = i.ids.iter().filter(|(f, x)| new.get(f).is_none_or(|n| n.0 != x.0)).map(|x| x.1 .0).collect();
         let (meta, parts) = parts_of(&cell.name, e.0, &i.parts, |_| true, &mut i.last_id, &mut fresh);
@@ -233,7 +234,7 @@ impl Keep for Stored {
         self.staged.over(lsn);
         lock(&self.sessions).remove(&cell.sid);
     }
-    fn fork_point(&self, t: &Template, parent: &Cell, lsn: u64) -> bool {
+    unsafe fn fork_point(&self, t: &Template, parent: &Cell, lsn: u64) -> bool {
         let Some(s) = self.session(parent) else { return false };
         // Then its pages are there to be shared.
         if !self.commit(lsn) {
@@ -248,7 +249,8 @@ impl Keep for Stored {
         }
         let mut sink = Sink { old: &i.ids, has: &|id| head.has(id), new: HashMap::new(), last: &mut i.last_id, fresh: HashMap::new() };
         let mut meta = vec![FORK];
-        t.encode(&mut meta, &mut sink);
+        // SAFETY: the caller keeps this fork point and its base at rest while their pages are read.
+        unsafe { t.encode(&mut meta, &mut sink) };
         let (mut used, mut fresh) = (sink.new.values().map(|x| x.0).collect::<HashSet<u64>>(), sink.fresh);
         let (meta, parts) = parts_of("", meta, &i.parts, |id| head.has(id), &mut i.last_id, &mut fresh);
         used.extend(parts.values());
@@ -277,7 +279,7 @@ impl Keep for Stored {
         }
     }
     /// The last state of a machine is all that a start needs.
-    fn checkpoint(&self, _: &Arc<Cell>, _: &mut Core) {}
+    unsafe fn checkpoint(&self, _: &Arc<Cell>, _: &mut Core) {}
     fn start(self: Arc<Self>, hub: Arc<Hub>) -> io::Result<()> {
         self.staged.start()?;
         std::thread::Builder::new().name("forks".into()).spawn(move || loop {
@@ -286,13 +288,14 @@ impl Keep for Stored {
         })?;
         Ok(())
     }
-    fn finish(&self, cells: &[Arc<Cell>]) {
+    unsafe fn finish(&self, cells: &[Arc<Cell>]) {
         for c in cells.iter().filter(|c| c.durable) {
             // A machine still in a slice finishes it first; the lock waits for that.
             let core = lock(&c.core);
             let known = self.session(c).and_then(|s| lock(&s.at.m).icount);
             if !core.deleted && known != Some(core.s.vm.icount()) {
-                crate::keep::alone(&c.name, || self.mark(c, &core, 0));
+                // SAFETY: the caller stopped every slice, and this lock holds the core between turns.
+                crate::keep::alone(&c.name, || unsafe { self.mark(c, &core, 0) });
             }
         }
         self.staged.finish(|lost| {
@@ -395,7 +398,10 @@ impl Stored {
         while !forks.is_empty() {
             let (n, mut later) = (forks.len(), vec![]);
             for (id, s) in forks {
-                let read = || load(&s).map(|(m, mut p, ..)| Template::decode(&*hub.kind, m.get(1..)?, &mut p, by_id, &|k| hub.number(k)));
+                // SAFETY: the hub's factory is unused and every template in `by_id` has a private machine with no guest CPUs; decoded machines have not run.
+                let read = || {
+                    load(&s).map(|(m, mut p, ..)| unsafe { Template::decode(&*hub.kind, m.get(1..)?, &mut p, by_id, &|k| hub.number(k)) })
+                };
                 match catch_unwind(AssertUnwindSafe(read)) {
                     Ok(Ok(Some(Ok(mut t)))) => {
                         t.share = hub.share_of(&t.owner, t.base.as_ref(), 0);
@@ -493,7 +499,8 @@ fn session(hub: &Hub, sid: u64, meta: &[u8], pages: &mut Pages, by_id: &HashMap<
     let t = by_id.get(&tid).ok_or_else(|| invalid(format!("the template of '{name}' is missing")))?;
     let number = hub.number(&owner);
     let _counted = count_on(number);
-    let core = Core::decode(t.vm(), d.0, &mut Whose { from: pages, number })
+    // SAFETY: the template's private machine has no guest CPUs and the decoded core has not run.
+    let core = unsafe { Core::decode(t.vm(), d.0, &mut Whose { from: pages, number }) }
         .ok_or_else(|| invalid(format!("damaged machine state of '{name}'")))?;
     let mut cell = Cell::new(sid, name, t.clone(), true, core, limits);
     let c = Arc::get_mut(&mut cell).ok_or_else(|| invalid("in use"))?;

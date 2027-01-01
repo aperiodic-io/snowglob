@@ -14,11 +14,16 @@ use std::time::Duration;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
+fn page_bytes(f: &Frame) -> [u8; PAGE_SIZE] {
+    let mut p = [0; PAGE_SIZE];
+    assert!(f.peek(&mut p), "a page of an image could not be read");
+    p
+}
 #[derive(Default)]
 struct Pages(Vec<Frame>);
 impl PageSink for Pages {
     fn page(&mut self, f: &Frame) -> u64 {
-        self.0.push(Frame::from_slice(f.bytes()));
+        self.0.push(Frame::from_slice(&page_bytes(f)));
         self.0.len() as u64 - 1
     }
 }
@@ -105,7 +110,7 @@ fn make(root: &str, dir: &Path) {
     let (mut rec, mut pages) = (vec![], Pages::default());
     m.encode(None, &mut rec, &mut pages);
     std::fs::write(dir.join("rec"), rec).unwrap();
-    std::fs::write(dir.join("pages"), pages.0.iter().flat_map(|f| *f.bytes()).collect::<Vec<u8>>()).unwrap();
+    std::fs::write(dir.join("pages"), pages.0.iter().flat_map(page_bytes).collect::<Vec<u8>>()).unwrap();
 }
 /// The rounds from `first` on; says each number before it begins, and `+` once the machine was taken.
 fn rounds(dir: &Path, all: usize, seed: u64, first: usize) {
@@ -133,8 +138,9 @@ fn rounds(dir: &Path, all: usize, seed: u64, first: usize) {
         s.freeze();
         let mut copy = s.with(|m, _| m.clone());
         s.thaw();
-        copy.seal();
-        let (s2, t2) = smp(snowglob_flake::at_rest(|| copy.instantiate([1; 32])), 2);
+        // SAFETY: this copy has no CPUs; only the independent original was thawed.
+        unsafe { snowglob_flake::at_rest(|| copy.seal()) };
+        let (s2, t2) = smp(unsafe { snowglob_flake::at_rest(|| copy.instantiate([1; 32])) }, 2);
         s2.drive_for(1_000_000, |_, _| false);
         let ran = s2.finish(t2);
         ran.usage();

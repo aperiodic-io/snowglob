@@ -175,7 +175,7 @@ pub fn main(a: &[String]) {
         let mut i = 0u8;
         each(what, 10, || {
             i += 1;
-            let (f, th) = smp(snowglob_flake::at_rest(|| m.instantiate([i; 32])), n);
+            let (f, th) = smp(unsafe { snowglob_flake::at_rest(|| m.instantiate([i; 32])) }, n);
             let mut d = at.clone();
             match k {
                 0 => assert_eq!(d.eval(&f, "document.getElementById('p').textContent"), "sum 19090 fib 17711"),

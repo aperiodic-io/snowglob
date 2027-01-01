@@ -17,8 +17,7 @@ impl Source for Disk {
     fn read(&self, key: u64, to: &mut [u8; PAGE_SIZE]) -> bool {
         let n = self.reads.fetch_add(1, Relaxed);
         std::thread::sleep(std::time::Duration::from_micros((n ^ key).wrapping_mul(0x9e37_79b9) % 5 * 100));
-        *to = *self.pages[key as usize].bytes();
-        true
+        self.pages[key as usize].peek(to)
     }
 }
 /// The pages, and for those that had not come yet from where they would have.
@@ -70,11 +69,11 @@ pub fn main(a: &[String]) {
         let (mut good, disk) = stored(&now, &mut last);
         drop(now);
         if i % 2 == 1 {
-            snowglob_flake::at_rest(|| good.expect_return());
+            unsafe { snowglob_flake::at_rest(|| good.expect_return()) };
         }
         if i % 6 == 2 {
             // It wants the same pages at the same time.
-            beside.push(smp(crate::twin(&good), n));
+            beside.push(smp(unsafe { crate::twin(&good) }, n));
         }
         s.drive_for((1 + i * 7 % 13) * 1_000_000, |_, _| false);
         s.freeze();
