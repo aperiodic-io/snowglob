@@ -117,7 +117,8 @@ struct Conn {
     /// The guest's own bytes, in portions: how many, and the value of `written` from which they are on their
     /// way. Filters change lengths, so this cannot be read off `written`.
     owed: VecDeque<(u64, u32)>,
-    /// The sum of the portions in `owed`: what the worker has sent and waits to hear of. Never more than [`UNSENT_MAX`].
+    /// The sum of the portions in `owed`: what the worker has sent and waits to hear of. Never more than [`UNSENT_MAX`] bytes; as
+    /// no portion is empty, `owed` never has more than that many portions either.
     owing: usize,
     /// The guest is done: tell the server once `up` is empty. The second flag: done that.
     up_end: (bool, bool),
@@ -316,9 +317,16 @@ impl Loop {
             ToBroker::Data { conn, data } => {
                 let now = Instant::now();
                 if let Some(c) = self.conns.get_mut(&conn) {
-                    // More than it may have under way: as for one that lets too much pile up below, the connection ends. The control
-                    // of a test (PK_UNSENT_UNCOUNTED=1) lets any amount through.
-                    let room = |o: &usize| *o <= UNSENT_MAX || snowglob_flake::switch("PK_UNSENT_UNCOUNTED").is_ok();
+                    // The control of a test (PK_UNSENT_UNCOUNTED=1) lets any amount and any number of portions through.
+                    let uncounted = snowglob_flake::switch("PK_UNSENT_UNCOUNTED").is_ok();
+                    // Our worker sends no message without bytes, and each would be kept as a portion: the connection ends.
+                    if data.is_empty() && !uncounted {
+                        return self.cut(conn, "worker sent an empty message");
+                    }
+                    // More than it may have under way: as for one that lets too much pile up below, the connection ends. So that no
+                    // count can miss it, also for more portions than that.
+                    let portions = c.owed.len();
+                    let room = |o: &usize| (*o <= UNSENT_MAX && portions < UNSENT_MAX) || uncounted;
                     let Some(owing) = c.owing.checked_add(data.len()).filter(room) else {
                         return self.cut(conn, "worker ignores flow control");
                     };
