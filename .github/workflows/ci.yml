@@ -10,7 +10,7 @@ name: ci
 # request. What a change can't break is left out inside the jobs instead (packaging/public-ci/crates.sh), and a change of docs
 # alone (scope, below) runs only lint's checks of text and skips every other job: a skipped job counts as passed.
 # A push to main only builds: every job builds what it would test and saves the cache that pull requests start from, and runs
-# nothing (CHECK_BUILD_ONLY; hostile builds in its one job that saves, evil; no dogfood). The owner's decision of 30 December 2026.
+# nothing (CHECK_BUILD_ONLY; hostile and controls build in the one job of theirs that saves, evil and server; no dogfood). The owner's decision of 30 December 2026.
 # Main is tested in full once a night (schedule), at its head: the net for two pull requests that each passed alone but break
 # together. A night whose head already passed in a night before runs nothing (scope).
 # One run at a time for each pull request and for main: a new one cancels the one before, whose results no longer count (on main,
@@ -266,11 +266,20 @@ jobs:
           echo "exit $rc"; exit $rc
 
   # The controls, which need a build with the feature hostile in a directory of its own, and the program as it is delivered.
+  # In two parts by crate, of about the same time (ubuntu-latest, 1 January 2027: one job with all took 1072 s, and 1148 s and more on a slow
+  # runner, of its 1200; of the 1072, base-server 540 and the release 69, the other crates 465). scripts/controls.py (lint) fails where
+  # a control's crate is in no part, or in two. The release is beside base-server, whose program it is: a change that can't break that
+  # crate can't change the program.
   controls:
+    name: controls (${{ matrix.part }})
     needs: scope
     if: >-
       ${{ !cancelled() && github.event.action != 'closed' && needs.scope.outputs.again != 'yes' && needs.scope.outputs.docs != 'yes'
       && github.event.pull_request.draft != true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [server, rest]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -287,21 +296,31 @@ jobs:
         env:
           BASE: "${{ github.event.pull_request.base.sha }}"
           HEAD: "${{ github.event.pull_request.head.sha }}"
-        run: sh packaging/public-ci/crates.sh all >> "$GITHUB_OUTPUT"
+          PART: "${{ matrix.part }}"
+        run: |
+          # A push to main builds the controls of every crate once, in the one part that saves the cache, and runs nothing.
+          if [ "$CHECK_BUILD_ONLY" = yes ]; then
+            [ "$PART" = server ] || { echo "controls: a push to main: only server builds, for the cache; NOT RUN"; echo crates= >> "$GITHUB_OUTPUT"; exit 0; }
+            PART=all
+          fi
+          sh packaging/public-ci/crates.sh "$PART" >> "$GITHUB_OUTPUT"
+      # One cache for both parts, saved only by the push to main: a part that ran by itself has built only its own share of it.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: steps.crates.outputs.crates != ''
-        with: { workspaces: "snowglob -> target", shared-key: controls, cache-on-failure: true, save-if: "${{ github.ref == 'refs/heads/main' }}" }
-      - name: The controls and the release
+        with: { workspaces: "snowglob -> target", shared-key: controls, cache-on-failure: true, save-if: "${{ github.event_name == 'push' }}" }
+      - name: The controls${{ matrix.part == 'server' && ' and the release' || '' }}
         if: steps.crates.outputs.crates != ''
-        env: { CRATES: "${{ steps.crates.outputs.crates }}" }
+        env: { CRATES: "${{ steps.crates.outputs.crates }}", PART: "${{ matrix.part }}", ONLY: "${{ matrix.part == 'server' && 'controls,release' || 'controls' }}" }
         run: |
           mkdir -p target/check; : > target/check/controls.log
           tail -n +1 -F target/check/controls.log 2> /dev/null & log=$!
-          rc=0
-          sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never CRATES="$CRATES" \
-              CHECK_BUILD_ONLY="$CHECK_BUILD_ONLY" sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 20m scripts/check.sh full --only controls,release --crates "$CRATES" --skip fair.rs,real.rs' || rc=$?
+          rc=0; began=$(date +%s)
+          sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never CRATES="$CRATES" ONLY="$ONLY" \
+              CHECK_BUILD_ONLY="$CHECK_BUILD_ONLY" sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 20m scripts/check.sh full --only "$ONLY" --crates "$CRATES" --skip fair.rs,real.rs' || rc=$?
+          took=$(($(date +%s) - began))
           sleep 1; kill $log 2> /dev/null || true
           sudo chown -R "$(id -u):$(id -g)" target "$HOME/.cargo" 2> /dev/null || true
+          echo "controls ($PART): $took s of the 1200 s that this step may take"
           echo "exit $rc"; exit $rc
 
   # Programs that attack the kernel, the quick set (tests/native/test.sh "" quick), judged by
