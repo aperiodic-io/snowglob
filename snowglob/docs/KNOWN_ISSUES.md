@@ -9,6 +9,16 @@ The owner's decision of 30 December 2026: `--store tree` is outside of what [STO
 removed. The server says so at the start, and `--help` says it. Its entries below stay open; new work, such as fairness between tenants and limits of
 memory, is for `--store files` only. Test: `the_tree_store_says_it_is_experimental` in `crates/base-server/tests/server_store.rs`.
 
+## `connect` after `listen` and `shutdown` gives `EINVAL` (1 January 2027, branch of #257 at 71247e5 on main 0870aa1, open: #278)
+
+A TCP socket that was put to `listen` and then `shutdown` (`SHUT_RDWR`) can connect again on Linux: a non-blocking `connect` answers
+`EINPROGRESS`, or `0` when the connection is made at once. Our machine answers `EINVAL`. Linux 6.8 and 7.0 agree; seen in the night's
+native-full run 53135609967 (24 times `EINPROGRESS // EINVAL`, 2 times `0 // EINVAL` in 20,000 random sequences) and in CI run
+53140565773 (hostile, sockets: 3 and 1). To reproduce: the part `sockets` of `tests/native/test.sh` ("random sequences",
+`tests/native/sockets/seq.py`), or natively and in a machine: `s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0); listen(s, 5);
+shutdown(s, SHUT_RDWR); connect(s, <a listening port on 127.0.0.1>)`, bound first or not. Until it is repaired, `tests/native/runner.sh`
+leaves "random sequences" unjudged on the CI runners, and so hides any other difference found there.
+
 ## Differences from Linux that the upstream suites found (29 December 2026, main 4e64370, open)
 
 `tests/upstream/run.py` runs the same tests natively and in snowglob. Each case below passes natively and fails in snowglob. None of them answers
@@ -34,10 +44,24 @@ a folder now stays while a live inode names it as its parent, as a dentry holds 
     `crates/crystal/tests/abi.rs`); what the upstream cases ask for beyond it is not yet identified.
   * `/proc/sys/fs/nr_open` takes at most 65536, the most descriptors a process may have here (`EINVAL` above); it starts there.
 * **A field or a signal differs:**
-  * **A send buffer larger than snowglob's own** isn't given (and `getsockopt` says so), so writes that it would let through still wait:
-    the 12 `StreamUnixSocketPairTest.IncreasedSocketSendBufUnblocksWrites` cases of `socket_unix_stream`.
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
+
+## Socket buffers: what differs (1 January 2027, issue #223, open)
+
+A size set by `SO_SNDBUF` or `SO_RCVBUF` is told and given as on Linux with its default limits: doubled, at least 4608 or 2304, at most
+twice 212992 (`net.core.wmem_max`, `rmem_max`). Their bytes count as the machine's memory, and all queues share a quarter of it. What differs:
+
+* **A stream without a size set** holds 65536 bytes (4096 once a machine has 512 pipes and sockets), and `SO_SNDBUF` says so; Linux says
+  212992 for AF_UNIX and lets TCP's grow by itself up to `net.ipv4.tcp_wmem` (4 MiB).
+* **When the queues' quarter of the machine is used up**, a stream takes less than its size before `EAGAIN`, at least 4096 bytes when it is
+  empty; `getsockopt` still tells the size.
+* **`SO_SNDBUFFORCE` and `SO_RCVBUFFORCE`** keep to the same limit; Linux lets a holder of `CAP_NET_ADMIN` go beyond it (by reading
+  `sock_setsockopt`, not run).
+* The limits can't be changed: there is no `/proc/sys/net/core/wmem_max`.
+
+Reproduce: `crates/crystal/tests/guest/sndbuf.c` compares the sizes with Linux (`a_send_buffer_is_told_as_it_is_given`); `bigbufs.c`
+fills 96 streams with the largest buffers (`large_socket_buffers_are_memory`, control `with_queues_uncounted_large_socket_buffers_are_noticed`).
 
 ## A thread can't leave a namespace alone (31 December 2026, open)
 
@@ -349,7 +373,6 @@ Reproduce: `crates/crystal/tests/guest/sigio.c` compares what is done with Linux
 
 ## Differences from Linux that nothing says (26 December 2026, commit not recorded)
 
-* A socket buffer larger than the default is reported as set and gives the stream no more room.
 * `TCP_CORK` does not hold data back, and there is no `TIME_WAIT`: a port is free at once.
 
 Reproduce: not written down.

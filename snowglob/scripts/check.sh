@@ -107,6 +107,8 @@ surface() { python3 -I scripts/surface.py; }
 surface_planted() { python3 -I scripts/surface.py --plant; }
 switches() { python3 -I scripts/switches.py && python3 -I scripts/switches.py --plant; }
 controls_named() { python3 -I scripts/controls.py && python3 -I scripts/controls.py --plant; }
+native_runner() { python3 -I tests/native/runner-test.py && python3 -I tests/native/runner-test.py --plant; }
+night() { python3 -I tests/night-test.py && python3 -I tests/night-test.py --plant; }
 noise_planted() { scripts/noise.py --plant; }
 places() { python3 -I verify/edges/places.py && python3 -I verify/edges/places.py --plant; }
 proofs() { python3 -I verify/edges/kani.py --jobs "$J"; }
@@ -207,7 +209,7 @@ controls() {
         a_move_without_room_is_noticed ending_the_one_that_needs_the_page_is_noticed \
         a_hole_left_mapped_is_noticed the_edges_that_linux_answers_are_noticed \
         an_answer_without_its_effect_is_noticed a_memfd_that_cannot_run_is_noticed a_wrong_word_on_hardlinks_is_noticed an_ignored_nice_limit_is_noticed capabilities_kept_after_a_drop_are_noticed \
-        with_anyone_told_by_sigio_it_is_noticed with_the_clock_page_shared_a_changed_copy_is_noticed \
+        with_anyone_told_by_sigio_it_is_noticed with_the_clock_page_shared_a_changed_copy_is_noticed with_queues_uncounted_large_socket_buffers_are_noticed \
         with_the_reason_of_a_wake_forgotten_it_is_noticed || rc=1
     ! has storage || cargo test "${how[@]}" -p snowglob-storage --features hostile --lib "${r[@]}" --exact \
         image::tests::without_the_sum_changed_files_are_read staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed wal::tests::a_reserve_that_is_not_given_back_is_noticed \
@@ -325,6 +327,8 @@ step proofs 2 '' proofs
 step sums 1 '' sums
 step switches 1 '' switches
 step controls-named 1 '' controls_named
+step native-runner 1 '' native_runner
+step night 1 '' night
 step tools 1 '' tools
 step release-scripts 1 '' release_scripts
 step licences 1 '' licences
