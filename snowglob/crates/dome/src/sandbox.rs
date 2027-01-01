@@ -237,13 +237,25 @@ fn install(lists: &[&[c_long]], maps: Maps, own: bool) -> io::Result<()> {
         f.on(SYS_clone, &[load(arg(0)), has(CLONE_THREAD as u32, 1, 0), ret(KILL), ret(ALLOW)]);
         // No Unix sockets that could be connected to a name: other daemons listen there, and one of them may start containers. A
         // pair of streams stays connected to each other. Nothing here changes the rights of files either; Landlock sees neither.
-        // The C library does without netlink, by which it would ask for our addresses, and through which much else can be asked.
-        // Connections, and datagrams to ask for names; nothing raw.
+        // Netlink only to list our own addresses (NETLINK_ROUTE), through which much else could be asked.
+        // Internet connections, and datagrams to ask for names; no raw Internet socket.
         let kind = |k: c_int, jt, jf| is(k as u32, jt, jf);
         if own {
-            let family = [load(arg(0)), kind(AF_INET, 1, 0), kind(AF_INET6, 0, 4)];
-            let kinds = [load(arg(1)), and(0xf), kind(SOCK_STREAM, 2, 0), kind(SOCK_DGRAM, 1, 0)];
-            f.on(SYS_socket, &[&family[..], &kinds, &[ret(errno(EAFNOSUPPORT)), ret(ALLOW)]].concat());
+            let socket = [
+                load(arg(0)),
+                kind(AF_INET, 4, 0),
+                kind(AF_INET6, 3, 0),
+                kind(AF_NETLINK, 0, 6),
+                load(arg(2)),
+                is(NETLINK_ROUTE as u32, 5, 4),
+                load(arg(1)),
+                and(0xf),
+                kind(SOCK_STREAM, 2, 0),
+                kind(SOCK_DGRAM, 1, 0),
+                ret(errno(EAFNOSUPPORT)),
+                ret(ALLOW),
+            ];
+            f.on(SYS_socket, &socket);
         } else {
             f.refuse(&[(SYS_socket, EAFNOSUPPORT)]);
         }
@@ -1024,6 +1036,18 @@ mod tests {
             (std::fs::File::options().read(true).write(true).create_new(true).open(u.join("a")).is_err()) as i32
         };
         assert_eq!(walled(unpack.clone(), other.clone(), page), -0, "the page file");
+        let addresses = |u: &Path, _: &Path, _: u16| -> i32 {
+            if super::pull::confine_helper(u, None, None, &super::pull::Limits { cpu_seconds: 60 }).is_err() {
+                return 1;
+            }
+            let mut head = std::ptr::null_mut();
+            let failed = unsafe { getifaddrs(&mut head) != 0 };
+            if !failed {
+                unsafe { freeifaddrs(head) };
+            }
+            failed as i32
+        };
+        assert_eq!(walled(unpack.clone(), other.clone(), addresses), 0, "interface addresses are not listed");
         // A file of another tenant, and of the server: out of reach.
         let theirs = |u: &Path, o: &Path, _: u16| -> i32 {
             _ = super::pull::confine_helper(u, None, None, &super::pull::Limits { cpu_seconds: 60 });
@@ -1593,17 +1617,18 @@ mod tests {
             "a front keeps capabilities"
         );
         // Kinds of sockets that reach the host's network or other daemons.
-        for (family, kind, back) in [
-            (AF_UNIX, SOCK_STREAM, EAFNOSUPPORT),
-            (AF_PACKET, SOCK_RAW, EAFNOSUPPORT),
-            (AF_VSOCK, SOCK_STREAM, EAFNOSUPPORT),
-            (AF_NETLINK, SOCK_RAW, EAFNOSUPPORT),
-            (AF_INET, SOCK_STREAM, 0),
-            (AF_INET6, SOCK_DGRAM, 0),
+        for (family, kind, protocol, back) in [
+            (AF_UNIX, SOCK_STREAM, 0, EAFNOSUPPORT),
+            (AF_PACKET, SOCK_RAW, 0, EAFNOSUPPORT),
+            (AF_VSOCK, SOCK_STREAM, 0, EAFNOSUPPORT),
+            (AF_NETLINK, SOCK_RAW, NETLINK_ROUTE, 0),
+            (AF_NETLINK, SOCK_RAW, NETLINK_NETFILTER, EAFNOSUPPORT),
+            (AF_INET, SOCK_STREAM, 0, 0),
+            (AF_INET6, SOCK_DGRAM, 0, 0),
         ] {
             // SAFETY: plain calls.
             let make = || unsafe {
-                if socket(family, kind, 0) < 0 {
+                if socket(family, kind, protocol) < 0 {
                     *__errno_location()
                 } else {
                     0
@@ -1617,7 +1642,7 @@ mod tests {
                     make()
                 }),
                 back,
-                "family {family}"
+                "family {family}, protocol {protocol}"
             );
         }
         // Names are found without a socket to the kernel or to a daemon of the host.

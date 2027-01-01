@@ -13,6 +13,7 @@ hostile = ["snowglob-flake/hostile"]
 snowglob-fs.workspace = true
 snowglob-flake.workspace = true
 snowglob-seal.workspace = true
+snowglob-net = { path = "../net" }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 rustls-native-certs = "0.8"
 serde_json = "1"

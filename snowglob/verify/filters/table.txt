@@ -119,12 +119,12 @@ otherwise kill
 # Bytes on descriptors, and waiting for them.
 allow: read write readv writev pread64 pwrite64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg accept accept4 copy_file_range
 allow: epoll_create1 epoll_ctl epoll_pwait epoll_wait poll ppoll eventfd2 pipe2 dup dup2 dup3 lseek
-# Sockets: the internet, and pairs. No name of a Unix socket can be reached with these.
+# Sockets: the internet, route netlink to list this host's addresses, and pairs. No name of a Unix socket can be reached with these.
 allow: bind listen connect getsockname getpeername
 refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
 refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
 allow: getsockopt setsockopt
-allow: socket if (low(a0) == AF_INET or low(a0) == AF_INET6) and (low(a1) & KIND == SOCK_STREAM or low(a1) & KIND == SOCK_DGRAM)
+allow: socket if (low(a0) == AF_INET or low(a0) == AF_INET6) and (low(a1) & KIND == SOCK_STREAM or low(a1) & KIND == SOCK_DGRAM) or low(a0) == AF_NETLINK and low(a2) == NETLINK_ROUTE
 refuse EAFNOSUPPORT: socket
 allow: socketpair if low(a1) & KIND == SOCK_STREAM
 # Files; which ones is up to Landlock. Before Linux 6.2 that does not see that a file is emptied, unless it is opened to be written.
