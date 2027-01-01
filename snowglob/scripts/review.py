@@ -648,7 +648,7 @@ def self_test():
               "#[cfg(any(test, feature = \"x\"))]\nmod either;\n#[cfg(test)]\n#[path = \"elsewhere.rs\"]\nmod moved;\n", "side")
         long = "".join(f"pub fn l{i}() {{\n    work();\n}}\n" for i in range(40))
         write("snowglob/crates/storage/src/lib.rs", long, "storage")
-        for c in ("base-edge", "base-server", "mold"):
+        for c in ("base-edge", "base-server", "mold", "seal"):
             write(f"snowglob/crates/{c}/src/lib.rs", "pub fn f() {\n    work();\n}\n", c)
         base = run("rev-parse", "main").strip()
         by = lambda h, b, a="MEMBER", who="r": {"user": {"login": who, "type": "User"}, "author_association": a, "body": f"Looked at it.\n\ncleared {h} against {b} by review\n"}
