@@ -78,7 +78,7 @@ and each is needed:
 * Landlock: "not implemented" (`--allow-no-landlock` would go without it).
 
 Also refused for want of them: the walls of `crates/dome` (its unit tests), the broker of `crates/net` (`tests/broker.rs`), and every test that
-starts a machine (`crates/base-server`, `crystal` but its unit tests, `scene`, `pk`, `flurry`). Reproduce: in a machine with snowglob's
+starts a machine (`crates/base-server`, `crystal` but its unit tests, `pk`, `flurry`). Reproduce: in a machine with snowglob's
 build, `target/debug/snowglob check`.
 
 ## `check.sh fast` fails at clippy on toolchains newer than the pinned one (27 December 2026, fc97ac4)

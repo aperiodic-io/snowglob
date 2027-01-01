@@ -28,7 +28,7 @@ if [ "${1:-}" = --self-test ]; then
     # One crate: it and what depends on it; one of its tests: it alone.
     check snowglob/crates/pk/src/main.rs pk yes
     check snowglob/crates/crystal/tests/abi.rs crystal no
-    check snowglob/crates/fs/src/lib.rs agent,base-server,crystal,flurry,fs,mold,pk,scene,storage yes
+    check snowglob/crates/fs/src/lib.rs agent,base-server,crystal,flurry,fs,mold,pk,storage yes
     # What decides how tests run, and the Cargo files: all.
     check snowglob/scripts/check.sh all yes
     check snowglob/scripts/affected.txt all yes

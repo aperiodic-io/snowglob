@@ -20,7 +20,7 @@ snowglob/crates/*/SURFACE.md                  none
 # Taken in when they are compiled, or read by their tests.
 snowglob/console/*                            base-server
 snowglob/node/*                               base-server
-snowglob/postgres/snowglob.conf                   base-server scene
+snowglob/postgres/snowglob.conf                   base-server
 snowglob/verify/place/spec.rs                 flurry
 snowglob/verify/pagestate/spec.rs             flurry
 snowglob/tests/native/guest/*                 base-server

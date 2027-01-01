@@ -98,7 +98,7 @@ Paths below are relative to `snowglob/`.
 | `crates/flake`, `flurry`, `fs`, `crystal`, `net` | memory with cheap copies, running guest code, files, our Linux kernel, network |
 | `crates/dome` | everything that confines a process: filters, Landlock, the rights given up, the program of the confined processes ([CONTRACT.md](snowglob/crates/dome/CONTRACT.md)). A change here, or to the engine's two doors to it (`flurry/src/enter.rs`, `flurry/src/procs.rs`), needs the filter checks and an attack on the walls |
 | `crates/pk`, `agent`, `tests/native` | the native kernel by itself: hostile guests, their controls, measurements |
-| `crates/base-server`, `storage`, `mold`, `scene` | API and sessions, storage, container images, prepared machines |
+| `crates/base-server`, `storage`, `mold` | API and sessions, storage, container images |
 | `crates/flurry/CONTRACT.md`, `SURFACE.md` | what Linux may use of the engine. A new public item of `flurry` needs a row there that says why any use of it is safe (`scripts/surface.py`) |
 | `crates/glint` | the one door for lines of the log that a guest or client can cause: use `say!`, not `eprintln!` |
 | `sdk`, `python`, `mcp`, `console` | what users call |
@@ -126,7 +126,7 @@ Every commit follows the Angular convention:
 ```
 
 * **type**, one of: `feat` (a new feature), `fix` (a bug fix), `docs` (documents only), `style` (formatting, no change of meaning), `refactor` (neither a fix nor a feature; a commit that only moves code is `refactor`), `perf` (faster or smaller), `test` (tests added or corrected), `build` (build, toolchain, packaging, dependencies), `ci` (CI and the queue's checks), `chore` (anything else that doesn't touch the product, such as clearances), `revert`, `merge` (a join, as the queue writes it: `merge(queue): join <hash>: <subject>`).
-* **scope**: the crate or area the change is in, as named in the layout: `flake`, `flurry`, `fs`, `crystal`, `net`, `dome`, `pk`, `base-server`, `storage`, `mold`, `scene`, `glint`, `seal`, `base-edge`, `base-sched`, `sdk`, `python`, `mcp`, `console`, `queue`, `verify`, `tests`, `docs`, and `agents` (this file) and `clearances`. Leave it out only when the change has no single home.
+* **scope**: the crate or area the change is in, as named in the layout: `flake`, `flurry`, `fs`, `crystal`, `net`, `dome`, `pk`, `base-server`, `storage`, `mold`, `glint`, `seal`, `base-edge`, `base-sched`, `sdk`, `python`, `mcp`, `console`, `queue`, `verify`, `tests`, `docs`, and `agents` (this file) and `clearances`. Leave it out only when the change has no single home.
 * **subject**: imperative, lower case, no full stop (`fix(crystal): refuse MADV_DONTFORK with EINVAL`). Its length isn't limited.
 * **body**: what changed and why, and which test failed first (see "Test first").
 * **footer**: `BREAKING CHANGE: ` and what a user or operator must do, for a change that breaks the API, the stored format or a flag; `Fixes #N` or `Refs #N` for issues; trailers such as `Co-Authored-By:` last.
