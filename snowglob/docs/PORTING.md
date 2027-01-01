@@ -15,7 +15,7 @@ hosts; it is gone, and with it every test on such a host.
 ## Checking
 | script | checks |
 |---|---|
-| `snowglob check` | whether this host can run guests, what is slower or limited here |
+| `snowglob check` | whether this host can run guests, what is slower or limited here. A line "not tried" needs what another line calls IMPOSSIBLE: mend that one first |
 | `scripts/restricted.sh BINARY` | as nobody without capabilities and W+X memory, with 256 descriptors and 84 GiB of address space, a guest runs; with 64 descriptors, 8 GiB or no /proc, snowglob says what is missing and stops. Inside Docker, under its default seccomp profile, where Docker runs. Needs root |
 | `scripts/ordering.sh` | memory ordering of page reference counts, exhaustively, under the C11 model |
 | `scripts/check.sh full` | all of these and each test suite |
