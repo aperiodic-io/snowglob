@@ -159,16 +159,14 @@ impl K<'_> {
         Ok(n)
     }
 
-    pub fn read_file(&mut self, id: u32, iov: &Iov, at: Option<u64>) -> Res {
+    /// What a descriptor can't do for a read at `at`, said before anything else is looked at: readv and preadv say it before they
+    /// read their list of places, as Linux's `vfs_readv` and `do_preadv` do.
+    pub fn may_read(&self, id: u32, at: Option<u64>) -> Result<(), Errno> {
         let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
-        if crate::vfs::no_read(f.flags) && !matches!(f.kind, FileKind::Pipe(..)) {
+        if matches!(f.kind, FileKind::Path(_)) {
             return Err(Errno::EBADF);
         }
-        iov.outside()?;
-        let nb = f.flags & O_NONBLOCK != 0;
-        if at.is_some_and(|a| a > i64::MAX as u64) {
-            return Err(Errno::EINVAL);
-        }
+        // Without a position first: also the end of a pipe that is for writing.
         if at.is_some()
             && !matches!(
                 f.kind,
@@ -184,6 +182,24 @@ impl K<'_> {
             )
         {
             return Err(Errno::ESPIPE);
+        }
+        let readable = match f.kind {
+            FileKind::Pipe(_, read, _) => read,
+            _ => !crate::vfs::no_read(f.flags),
+        };
+        if readable {
+            Ok(())
+        } else {
+            Err(Errno::EBADF)
+        }
+    }
+    pub fn read_file(&mut self, id: u32, iov: &Iov, at: Option<u64>) -> Res {
+        self.may_read(id, at)?;
+        let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
+        iov.outside()?;
+        let nb = f.flags & O_NONBLOCK != 0;
+        if at.is_some_and(|a| a > i64::MAX as u64) {
+            return Err(Errno::EINVAL);
         }
         let len = iov.len();
         // No file goes on behind the last position there is.
@@ -321,7 +337,10 @@ impl K<'_> {
                 }
             }
             FileKind::Timer(t) => {
-                if len < 8 {
+                // Linux reads it one place after the other: the count goes into the first, which must have room for it. The next
+                // place would get a count only from a later expiry, which a read that has one doesn't wait for here.
+                let (va, room) = iov.apart().first().copied().unwrap_or((0, 0));
+                if room < 8 {
                     return Err(Errno::EINVAL);
                 }
                 let tm = self.m.timerfds.get_mut(t).ok_or(Errno::EBADF)?;
@@ -329,7 +348,7 @@ impl K<'_> {
                     return Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::Timer(t)) });
                 }
                 let v = std::mem::take(&mut tm.fired);
-                self.scatter(iov, 0, &v.to_le_bytes())?;
+                self.put(va, &v.to_le_bytes())?;
                 Ok(8)
             }
             FileKind::Signal(mask) => {

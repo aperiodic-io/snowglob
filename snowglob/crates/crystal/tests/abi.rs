@@ -293,6 +293,12 @@ fn an_address_of_its_own_on_lo() {
 fn the_addresses_of_lo_are_as_in_linux() {
     against_linux("ifaddrs")
 }
+/// readv and preadv say what a descriptor can't do before they read their list of places, and a timerfd's count goes into the
+/// first place, which must have room for it, as on Linux.
+#[test]
+fn readv_says_what_a_descriptor_cant_do_first() {
+    against_linux("readv_order")
+}
 /// Descriptors received into a control buffer that can't be written, or only in part, are the receiver's only where their number
 /// was written; the message is received all the same, as on Linux.
 #[test]
