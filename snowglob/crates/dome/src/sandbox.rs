@@ -239,15 +239,12 @@ fn install(lists: &[&[c_long]], maps: Maps, own: bool) -> io::Result<()> {
         // pair of streams stays connected to each other. Nothing here changes the rights of files either; Landlock sees neither.
         // The C library does without netlink, by which it would ask for our addresses, and through which much else can be asked.
         // Connections, and datagrams to ask for names; nothing raw.
-        let kind = |k: c_int, jt, jf| is(k as u32, jt, jf);
         if own {
-            let family = [load(arg(0)), kind(AF_INET, 1, 0), kind(AF_INET6, 0, 4)];
-            let kinds = [load(arg(1)), and(0xf), kind(SOCK_STREAM, 2, 0), kind(SOCK_DGRAM, 1, 0)];
-            f.on(SYS_socket, &[&family[..], &kinds, &[ret(errno(EAFNOSUPPORT)), ret(ALLOW)]].concat());
+            socket_rules(&mut f, false, EAFNOSUPPORT);
         } else {
             f.refuse(&[(SYS_socket, EAFNOSUPPORT)]);
         }
-        f.on(SYS_socketpair, &[load(arg(1)), and(0xf), kind(SOCK_STREAM, 1, 0), ret(KILL), ret(ALLOW)]);
+        socketpair_rules(&mut f);
         // Names of threads, and what the next filter needs. Nothing takes back what was given up at the start, such as being seen by
         // others of our user; asking about that does no harm.
         let prctls = [PR_SET_NAME, PR_SET_NO_NEW_PRIVS, PR_GET_DUMPABLE, PR_GET_SECUREBITS];
@@ -514,13 +511,20 @@ pub fn host_files(role: Role) -> Vec<&'static Path> {
 pub fn process(role: Role, writable: &[&Path], readable: &[&Path]) -> io::Result<bool> {
     process_and(role, writable, readable, &[])
 }
+fn setup_call(r: c_int) -> io::Result<()> {
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
 /// `run` are programs that may be started as well; what is started may not start others.
 pub fn process_and(role: Role, writable: &[&Path], readable: &[&Path], run: &[&Path]) -> io::Result<bool> {
     // SAFETY: plain prctl calls.
     unsafe {
-        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        setup_call(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
         // No core dumps with guest data and no ptrace by same-user processes.
-        prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+        setup_call(prctl(PR_SET_DUMPABLE, 0, 0, 0, 0))?;
         // Some C library versions read the number of processors from /sys to size this when a thread
         // first allocates, which guest threads may not do.
         #[cfg(target_env = "gnu")]
@@ -538,7 +542,7 @@ pub fn process_and(role: Role, writable: &[&Path], readable: &[&Path], run: &[&P
     files.extend(run.iter().map(|p| (*p, READ | EXECUTE)));
     // Servers listen at ports and reach some, for services and images. Who only hands on connections that come to it does neither.
     let front = role == Role::Front;
-    let ll = Lock { files: Some(&files), listen: front, connect: front, others: false }.close().unwrap_or(0) > 0;
+    let ll = Lock { files: Some(&files), listen: front, connect: front, others: false }.close()? > 0;
     // The starter of image helpers gives up root after its rules, which it can open only as root where the data directory lies
     // in one that others may not enter (`pull::starter`).
     if role != Role::Starter && role != Role::Helpers {
@@ -557,9 +561,12 @@ pub fn process_and(role: Role, writable: &[&Path], readable: &[&Path], run: &[&P
 /// from now on. The filter allows no call that names another process; this is the wall behind it, for the other tenants' kernels run
 /// as the same user. Landlock can do this from version 6 (Linux 6.12); before, `snowglob check` says so, and
 /// so does `serve --multi` when it starts. Call it before the parent of the confined processes starts: Landlock takes older ones for strangers.
-/// It takes nothing else away, files included.
-pub fn only_our_own() -> bool {
-    version() >= 6 && Lock { others: true, ..Lock::default() }.close().is_ok()
+/// It takes nothing else away, files included. `Ok(false)` is the documented host-before-ABI-6 limitation; `Err` is a failed policy.
+pub fn only_our_own() -> io::Result<bool> {
+    if version()? < 6 {
+        return Ok(false);
+    }
+    Ok(Lock { others: true, ..Lock::default() }.close()? >= 6)
 }
 
 pub mod pull {
@@ -636,14 +643,15 @@ pub mod pull {
     }
 
     /// End with the process that started us: the signal is sent when it is gone, and if it is gone already we end now.
-    fn die_with(parent: i32) {
+    fn die_with(parent: i32) -> io::Result<()> {
         // SAFETY: plain calls.
         unsafe {
-            prctl(PR_SET_PDEATHSIG, SIGKILL as c_ulong, 0, 0, 0);
+            setup_call(prctl(PR_SET_PDEATHSIG, SIGKILL as c_ulong, 0, 0, 0))?;
             if getppid() != parent {
                 libc::_exit(0);
             }
         }
+        Ok(())
     }
 
     /// The rest of the walls of the process that starts image helpers, after `process(Role::Helpers, ..)` (crates/base-server/src/pull.rs
@@ -663,7 +671,7 @@ pub mod pull {
         // 101, A): no capability, not root, and a filter.
         lose_root()?;
         no_capabilities()?;
-        die_with(server);
+        die_with(server)?;
         starter_filter()?;
         Ok(places)
     }
@@ -700,7 +708,7 @@ pub mod pull {
         let fd = theirs.as_raw_fd();
         let dirs = places.dirs.each_ref().map(|d| d.as_ref().map_or(-1, |d| d.as_raw_fd()));
         // SAFETY: a plain call; the link must not be inherited by what we start.
-        unsafe { libc::fcntl(ours.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        unsafe { setup_call(libc::fcntl(ours.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC))? };
         let mut c = std::process::Command::new(format!("/proc/self/fd/{}", places.program.as_raw_fd()));
         c.arg(COMMAND);
         // The environment of the server may hold keys of a registry or of the server itself.
@@ -713,7 +721,7 @@ pub mod pull {
         unsafe {
             c.pre_exec(move || {
                 // It ends when we do, and we when the server does.
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0);
+                setup_call(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0))?;
                 if libc::getppid() != me {
                     return Err(io::Error::other("the starter is gone"));
                 }
@@ -792,14 +800,45 @@ pub mod pull {
     /// Close every descriptor but these. Landlock and the filter of the server hold for files that
     /// are opened later; what a process inherited is not touched by either, so a helper must not
     /// start from a copy of the server's own.
-    pub fn close_all_but(keep: &[RawFd]) {
-        let Ok(dir) = std::fs::read_dir("/proc/self/fd") else { return };
-        let fds: Vec<RawFd> = dir.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+    pub fn close_all_but(keep: &[RawFd]) -> io::Result<()> {
+        let dir = unsafe { libc::opendir(c"/proc/self/fd".as_ptr()) };
+        if dir.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let directory = unsafe { libc::dirfd(dir) };
+        if directory < 0 {
+            let e = io::Error::last_os_error();
+            unsafe { libc::closedir(dir) };
+            return Err(e);
+        }
+        let mut fds = Vec::new();
+        let read_error = loop {
+            unsafe { *libc::__errno_location() = 0 };
+            let entry = unsafe { libc::readdir(dir) };
+            if entry.is_null() {
+                let e = io::Error::last_os_error();
+                break (e.raw_os_error() != Some(0)).then_some(e);
+            }
+            let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+            let Ok(name) = std::str::from_utf8(name) else { continue };
+            let Ok(fd) = name.parse::<RawFd>() else { continue };
+            fds.push(fd);
+        };
+        if let Some(e) = read_error {
+            unsafe { libc::closedir(dir) };
+            return Err(e);
+        }
+        let close_error = if unsafe { libc::closedir(dir) } != 0 { Some(io::Error::last_os_error()) } else { None };
         for fd in fds {
-            if !keep.contains(&fd) {
+            if fd != directory && !keep.contains(&fd) {
                 // SAFETY: a descriptor of this process that we do not use again.
                 unsafe { libc::close(fd) };
             }
+        }
+        if let Some(e) = close_error {
+            Err(e)
+        } else {
+            Ok(())
         }
     }
 
@@ -833,14 +872,14 @@ pub mod pull {
         no_capabilities()?;
         // SAFETY: plain prctl and setrlimit calls; each structure is valid for its call.
         unsafe {
-            prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            setup_call(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
             // No core dump of a process that holds a login, and no ptrace by others of our user. After
             // the change of user, which sets it back.
-            prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+            setup_call(prctl(PR_SET_DUMPABLE, 0, 0, 0, 0))?;
             let core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-            libc::setrlimit(libc::RLIMIT_CORE, &core);
+            setup_call(libc::setrlimit(libc::RLIMIT_CORE, &core))?;
             let cpu = libc::rlimit { rlim_cur: limits.cpu_seconds, rlim_max: limits.cpu_seconds };
-            libc::setrlimit(libc::RLIMIT_CPU, &cpu);
+            setup_call(libc::setrlimit(libc::RLIMIT_CPU, &cpu))?;
         }
         // The C library loads a library for each way of finding a name when it first goes that way,
         // and the walls let no code in.
@@ -1416,7 +1455,7 @@ mod tests {
                 0
             );
             assert!(
-                version() == 0
+                version().unwrap() == 0
                     || child(|| {
                         process(Role::Starter, &[], &[Path::new("/")]).unwrap();
                         run()
@@ -1532,7 +1571,7 @@ mod tests {
         }
         assert!(lost.is_empty(), "emptied by (who, access mode, readable directories): {lost:?}");
         // Who may write may empty.
-        if version() > 0 {
+        if version().unwrap() > 0 {
             assert_eq!(
                 after(&|| {
                     process(Role::Server, &[&p], &[]).unwrap();
@@ -1660,6 +1699,249 @@ mod tests {
             }
         }
     }
+    trait IntoIoResult {
+        fn into_io_result(self) -> io::Result<()>;
+    }
+    impl IntoIoResult for () {
+        fn into_io_result(self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl IntoIoResult for io::Result<()> {
+        fn into_io_result(self) -> io::Result<()> {
+            self
+        }
+    }
+    fn fault_install(program: &mut [sock_filter]) {
+        unsafe {
+            assert_eq!(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+            let p = sock_fprog { len: program.len() as u16, filter: program.as_mut_ptr() };
+            assert_eq!(syscall(SYS_seccomp, 1, 0, &p), 0, "seccomp: {}", io::Error::last_os_error());
+        }
+    }
+    fn fault_call(nr: c_long, at: u32, value: u32) {
+        let mut p = [load(0), is(nr as u32, 0, 3), load(at), is(value, 0, 1), ret(errno(EPERM)), ret(ALLOW)];
+        fault_install(&mut p);
+    }
+    fn fault_every(nr: c_long, error: i32) {
+        let mut p = [load(0), is(nr as u32, 0, 1), ret(errno(error)), ret(ALLOW)];
+        fault_install(&mut p);
+    }
+    #[test]
+    fn descriptor_directory_errors_are_reported() {
+        if !alone_here("descriptor_directory_errors_are_reported") {
+            return;
+        }
+        for nr in [SYS_getdents64, SYS_openat] {
+            assert_eq!(
+                child(|| {
+                    fault_every(nr, EPERM);
+                    match super::pull::close_all_but(&[0, 1, 2]).into_io_result() {
+                        Ok(()) => 0,
+                        Err(e) => e.raw_os_error().unwrap_or(0),
+                    }
+                }),
+                -EPERM,
+                "an unreadable descriptor directory, call {nr}"
+            );
+        }
+        assert_eq!(
+            child(|| match super::pull::close_all_but(&[0, 1, 2]).into_io_result() {
+                Ok(()) => 0,
+                Err(e) => e.raw_os_error().unwrap_or(0),
+            }),
+            0,
+            "the readable control"
+        );
+    }
+
+    #[test]
+    fn scope_queries_do_not_call_errors_absence() {
+        if !alone_here("scope_queries_do_not_call_errors_absence") {
+            return;
+        }
+        assert_eq!(
+            child(|| {
+                fault_every(444, EPERM);
+                match version() {
+                    Ok(_) => 0,
+                    Err(e) => e.raw_os_error().unwrap_or(0),
+                }
+            }),
+            -EPERM,
+            "a refused version query"
+        );
+        for error in [ENOSYS, EOPNOTSUPP] {
+            assert_eq!(
+                child(|| {
+                    fault_every(444, error);
+                    match only_our_own() {
+                        Ok(false) => 0,
+                        Ok(true) => 1,
+                        Err(e) => e.raw_os_error().unwrap_or(0),
+                    }
+                }),
+                0,
+                "genuine absence {error}"
+            );
+        }
+        if version().unwrap() >= 6 {
+            assert_eq!(
+                child(|| {
+                    fault_every(446, EPERM);
+                    match only_our_own() {
+                        Ok(_) => 0,
+                        Err(e) => e.raw_os_error().unwrap_or(0),
+                    }
+                }),
+                -EPERM,
+                "a refused scope policy"
+            );
+        } else {
+            eprintln!("NOT RUN: the refused scope policy needs Landlock ABI 6");
+        }
+    }
+
+    #[test]
+    fn setup_calls_report_their_errors() {
+        if !alone_here("setup_calls_report_their_errors") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("snowglob-setup-errors-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hidden = || fault_every(444, ENOSYS);
+        let server = |nr, at, value| {
+            child(|| {
+                hidden();
+                fault_call(nr, at, value);
+                match process_and(Role::Helpers, &[&dir], &[], &[]) {
+                    Ok(_) => 0,
+                    Err(e) => e.raw_os_error().unwrap_or(0),
+                }
+            })
+        };
+        for (name, option) in [("no new privileges", PR_SET_NO_NEW_PRIVS), ("dumpable", PR_SET_DUMPABLE)] {
+            assert_eq!(server(SYS_prctl, arg(0), option as u32), -EPERM, "server {name}");
+        }
+        let helper_prctl = |option| {
+            child(|| {
+                std::env::set_var("SNOWGLOB_PULL_OUTLIVE", "1");
+                hidden();
+                fault_call(SYS_prctl, arg(0), option as u32);
+                match super::pull::confine_helper(&dir, None, None, &super::pull::Limits { cpu_seconds: 60 }) {
+                    Ok(_) => 0,
+                    Err(e) => e.raw_os_error().unwrap_or(0),
+                }
+            })
+        };
+        for (name, option) in [("no new privileges", PR_SET_NO_NEW_PRIVS), ("dumpable", PR_SET_DUMPABLE)] {
+            assert_eq!(helper_prctl(option), -EPERM, "helper {name}");
+        }
+        let helper_limit = |resource| {
+            child(|| {
+                std::env::set_var("SNOWGLOB_PULL_OUTLIVE", "1");
+                hidden();
+                fault_call(SYS_setrlimit, arg(0), resource);
+                fault_call(SYS_prlimit64, arg(1), resource);
+                match super::pull::confine_helper(&dir, None, None, &super::pull::Limits { cpu_seconds: 60 }) {
+                    Ok(_) => 0,
+                    Err(e) => e.raw_os_error().unwrap_or(0),
+                }
+            })
+        };
+        for (name, resource) in [("core", libc::RLIMIT_CORE), ("cpu", libc::RLIMIT_CPU)] {
+            assert_eq!(helper_limit(resource), -EPERM, "helper {name} limit");
+        }
+        assert_eq!(
+            child(|| {
+                hidden();
+                match process_and(Role::Helpers, &[&dir], &[], &[]) {
+                    Ok(_) => 0,
+                    Err(e) => e.raw_os_error().unwrap_or(0),
+                }
+            }),
+            0,
+            "the server control"
+        );
+        assert_eq!(
+            child(|| {
+                std::env::set_var("SNOWGLOB_PULL_OUTLIVE", "1");
+                hidden();
+                match super::pull::confine_helper(&dir, None, None, &super::pull::Limits { cpu_seconds: 60 }) {
+                    Ok(_) => 0,
+                    Err(e) => e.raw_os_error().unwrap_or(0),
+                }
+            }),
+            0,
+            "the helper control"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn server_and_helper_use_the_brokers_socket_rules() {
+        if !alone_here("server_and_helper_use_the_brokers_socket_rules") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("snowglob-socket-rules-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        fn call(family: i32, kind: i32, proto: i32, pair: bool) -> i32 {
+            let r = if pair {
+                let mut fds = [0; 2];
+                unsafe { socketpair(family, kind, proto, fds.as_mut_ptr()) }
+            } else {
+                unsafe { socket(family, kind, proto) }
+            };
+            if r < 0 {
+                unsafe { *__errno_location() }
+            } else {
+                0
+            }
+        }
+        let (mut given, mut wrong) = (vec![], vec![]);
+        for (name, family, kind, proto, pair, want) in [
+            ("SCTP", AF_INET, SOCK_STREAM, IPPROTO_SCTP, false, -EPROTONOSUPPORT),
+            ("UDP-Lite", AF_INET, SOCK_DGRAM, IPPROTO_UDPLITE, false, -EPROTONOSUPPORT),
+            ("internet pair", AF_INET, SOCK_STREAM, 0, true, -EAFNOSUPPORT),
+            ("Unix pair protocol", AF_UNIX, SOCK_STREAM, 1, true, -EPROTONOSUPPORT),
+        ] {
+            if child(|| call(family, kind, proto, pair)) == 0 {
+                given.push(name);
+            }
+            let server = child(|| {
+                process(Role::Server, &[&dir], &[]).unwrap();
+                call(family, kind, proto, pair)
+            });
+            let helper = child(|| {
+                super::pull::confine_helper(&dir, None, None, &super::pull::Limits { cpu_seconds: 60 }).unwrap();
+                call(family, kind, proto, pair)
+            });
+            if server != want || helper != want {
+                wrong.push((name, server, helper, want));
+            }
+        }
+        for (name, family, kind, proto, pair) in [
+            ("TCP", AF_INET, SOCK_STREAM, IPPROTO_TCP, false),
+            ("UDP", AF_INET, SOCK_DGRAM, IPPROTO_UDP, false),
+            ("Unix pair", AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, true),
+        ] {
+            let server = child(|| {
+                process(Role::Server, &[&dir], &[]).unwrap();
+                call(family, kind, proto, pair)
+            });
+            let helper = child(|| {
+                super::pull::confine_helper(&dir, None, None, &super::pull::Limits { cpu_seconds: 60 }).unwrap();
+                call(family, kind, proto, pair)
+            });
+            if server != 0 || helper != 0 {
+                wrong.push((name, server, helper, 0));
+            }
+        }
+        eprintln!("given by this host outside: {given:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(wrong.is_empty(), "(call, server, helper, wanted): {wrong:?}");
+    }
+
     /// Each is no way out by itself. They are there for a process that somebody has taken over already.
     #[test]
     fn nobody_asks_for_more_than_it_needs() {
@@ -1871,7 +2153,7 @@ mod tests {
                 let other = sleeper();
                 let r = child(|| {
                     if confine {
-                        only_our_own();
+                        let _ = only_our_own().unwrap();
                     }
                     let (own, other) = (handle(sleeper()), handle(other));
                     (reach(other) == 0) as i32 + 2 * (knock() == 0) as i32 + 4 * (reach(own) != 0) as i32
@@ -1883,7 +2165,7 @@ mod tests {
             let (free, confined) = (tried(false), tried(true));
             // `child` turns the sign of what it is told.
             assert_eq!(free, -3, "the control: without walls both can be reached, and our own child");
-            if version() < 6 {
+            if version().unwrap() < 6 {
                 return crate::not_run::not_run("this host has no scope for signals, the filter alone has to do");
             }
             assert_eq!(confined, 0, "1: another process, 2: its socket, 4: not even our own child");

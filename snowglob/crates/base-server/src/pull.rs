@@ -33,6 +33,8 @@ const TICK: i32 = 20;
 /// How long the server waits for the starter to say how a helper ended.
 const AFTER: Duration = Duration::from_secs(30);
 
+const READY: Duration = Duration::from_secs(30);
+
 /// The deadline of a pull that names none.
 const LONGEST: Duration = Duration::from_secs(900);
 
@@ -59,9 +61,40 @@ pub fn start(dir: &Path, lax: bool) -> io::Result<()> {
     start_with(Path::new("/proc/self/exe"), dir, lax)
 }
 
+fn stop_start(pid: i32) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let mut status = 0;
+        let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if r == pid || (r < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut status = 0;
+        let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if r == pid || (r < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// The same, for a program of its own: `/proc/self/exe` is this program, which in a test is the
 /// test's own, and the helper it starts must be the real one.
 pub fn start_with(program: &Path, dir: &Path, lax: bool) -> io::Result<()> {
+    if STARTER.get().is_some() {
+        return Ok(());
+    }
     // The three places a pull writes to and reads from, made here: the starter is given rules for
     // all of them, and a rule for a path that is not there yet is left out.
     let unpack = unpack_of(dir);
@@ -71,12 +104,12 @@ pub fn start_with(program: &Path, dir: &Path, lax: bool) -> io::Result<()> {
     let blobs = unpack_of(dir).with_file_name("blobs");
     pull::share(&[&unpack, &blobs, &blobs.join("sha256"), &blobs.join("sha512")])?;
     let program = program.to_path_buf();
-    let (ours, theirs) = UnixStream::pair()?;
+    let (mut ours, theirs) = UnixStream::pair()?;
     // SAFETY: a plain query.
     let server = unsafe { libc::getpid() };
     // SAFETY: no other thread runs yet, so the child may do anything that we may, and it ends
     // without returning here.
-    match unsafe { libc::fork() } {
+    let pid = match unsafe { libc::fork() } {
         -1 => return Err(io::Error::last_os_error()),
         0 => {
             drop(ours);
@@ -89,11 +122,35 @@ pub fn start_with(program: &Path, dir: &Path, lax: bool) -> io::Result<()> {
             };
             std::process::exit(code);
         }
-        _ => drop(theirs),
+        pid => {
+            drop(theirs);
+            pid
+        }
+    };
+    let answer = ours.set_read_timeout(Some(READY)).and_then(|_| {
+        let mut ready = [0u8; 1];
+        ours.read_exact(&mut ready).map(|_| ready[0])
+    });
+    match answer {
+        Ok(b'R') => {
+            // A second caller keeps the first: one starter serves the whole server.
+            let second = STARTER.set(Mutex::new(Some(ours))).is_err();
+            if second {
+                stop_start(pid);
+            }
+            Ok(())
+        }
+        Ok(_) => {
+            drop(ours);
+            stop_start(pid);
+            Err(io::Error::other("the process that starts image helpers sent an invalid startup answer"))
+        }
+        Err(e) => {
+            drop(ours);
+            stop_start(pid);
+            Err(io::Error::new(e.kind(), format!("the process that starts image helpers did not start: {e}")))
+        }
     }
-    // A second caller keeps the first: one starter serves the whole server.
-    let _ = STARTER.set(Mutex::new(Some(ours)));
-    Ok(())
 }
 
 /// Whether a helper can be started at all: without a data directory there is nowhere for one to
@@ -109,7 +166,7 @@ pub fn ready() -> bool {
 fn starter(mut control: UnixStream, unpack: &Path, lax: bool, program: &Path, server: i32) -> io::Result<()> {
     // Everything else we inherited belongs to the server: listeners, links to its workers, the
     // descriptors of its data. A helper must not inherit them, and neither must we keep them.
-    pull::close_all_but(&[0, 1, 2, control.as_raw_fd()]);
+    pull::close_all_but(&[0, 1, 2, control.as_raw_fd()])?;
     let mut run = crate::front::ourselves();
     // A program of the test's choosing is what it may start, beside this one.
     run.push(program.to_path_buf());
@@ -128,6 +185,7 @@ fn starter(mut control: UnixStream, unpack: &Path, lax: bool, program: &Path, se
     crate::serve::restrict(Role::Helpers, &writable, &readable, &run, lax)?;
     // The rest of its walls: what starting helpers needs and no more, and the places a helper is given.
     let places = pull::confine_starter(unpack, program, server)?;
+    control.write_all(b"R")?;
     let mut child: Option<i32> = None;
     loop {
         let mut p = libc::pollfd { fd: control.as_raw_fd(), events: libc::POLLIN, revents: 0 };

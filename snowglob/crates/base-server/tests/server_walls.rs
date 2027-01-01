@@ -161,12 +161,55 @@ fn no_landlock_no_server() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A refused Landlock policy is not the same as a kernel without Landlock: the override may not turn that failure into a start.
+#[test]
+fn a_refused_landlock_policy_stops_even_when_absence_is_allowed() {
+    let dir = std::env::temp_dir().join(format!("snowglob-e2e-landlock-refused-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = dir.join("data").to_str().unwrap().to_string();
+    let args = ["serve", "--listen", "127.0.0.1:0", "--data", &data, "--allow-no-landlock"];
+    let (code, text) = snowglob_without(libc::SYS_landlock_restrict_self, 0, libc::EPERM, &args);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(2), "a refused policy did not end at startup: {text}");
+    assert!(text.contains("the process that starts image helpers ended: Operation not permitted"), "{text}");
+    assert!(!text.contains("panicked"), "a refused policy became a later panic: {text}");
+    assert!(!text.contains("listening on"), "a refused policy started: {text}");
+}
+
+#[test]
+fn a_refused_scope_policy_stops_multi_start() {
+    use std::os::unix::process::CommandExt;
+    let dir = std::env::temp_dir().join(format!("snowglob-e2e-scope-refused-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = dir.join("data").to_str().unwrap().to_string();
+    let args = ["serve", "--multi", "--listen", "127.0.0.1:0", "--data", &data, "--allow-no-landlock"];
+    let mut c = snowglob_cmd(false, libc::SYS_landlock_restrict_self, 0, libc::EPERM, &args);
+    c.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut child = c.spawn().unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if child.try_wait().unwrap().is_none() {
+        let _ = child.kill();
+    }
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+    let o = child.wait_with_output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(o.status.code(), Some(2), "a refused scope policy did not stop startup: {text}");
+    assert!(text.contains("Operation not permitted"), "{text}");
+    assert!(!text.contains("listening on"), "a refused scope policy started: {text}");
+}
+
 /// The operator hears at the start how far Landlock guards the files: the host's version decides what it sees (emptying a file from 3 on,
 /// ports from 4, signals and sockets of others from 6), and a server without any says so in other words.
 /// The control is a host whose Landlock is hidden: there the version may not be named, or the line would be said whatever was reached.
 #[test]
 fn the_landlock_version_is_told() {
-    let v = snowglob_net::walls::version();
+    let v = snowglob_net::walls::version().unwrap();
     if v < 1 {
         eprintln!("NOT RUN: tests/server_walls.rs: the_landlock_version_is_told: this host has no Landlock");
         return;
@@ -279,7 +322,7 @@ fn tenants_with_one_wall_of_two_are_told() {
     };
     // A set of rules of 24 bytes is one with scopes.
     assert!(told(24), "nothing was said");
-    if snowglob_net::walls::version() >= 6 {
+    if snowglob_net::walls::version().unwrap() >= 6 {
         // Nothing asks for 1 << 30 bytes.
         assert!(!told(1 << 30), "said on a host that has it");
     } else {

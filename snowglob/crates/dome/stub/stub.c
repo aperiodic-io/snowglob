@@ -27,7 +27,13 @@ struct ksa{void*h;unsigned long flags;void*rest;unsigned long mask;};
 #define CTL ((struct ctl*)CTL_VA)
 #define CTL_OF(i) ((struct ctl*)(CTL_VA+(long)(i)*CTL_SIZE))
 
-void*memset(void*d,int c,unsigned long n){asm volatile("rep stosb":"+D"(d),"+c"(n):"a"(c):"memory");return d;}
+void*memset(void*d,int c,unsigned long n){void*r=d;asm volatile("rep stosb":"+D"(d),"+c"(n):"a"(c):"memory");
+#ifdef SNOWGLOB_MEMSET_CONTROL
+return d;
+#else
+return r;
+#endif
+}
 void*memcpy(void*d,const void*s,unsigned long n){void*r=d;asm volatile("rep movsb":"+D"(d),"+S"(s),"+c"(n)::"memory");return r;}
 
 #include "enter.h"
@@ -271,7 +277,14 @@ static void fence(void){
 #ifndef CLONE_NEWUSER
 #define CLONE_NEWUSER 0x10000000
 #endif
-#ifdef SNOWGLOB_PROBE
+#ifdef SNOWGLOB_MEMSET_PROBE
+__attribute__((noreturn)) void cmain(void){
+  char b[16];
+  void*(*volatile set)(void*,int,unsigned long)=memset;
+  void*r=set(b,0,sizeof b);
+  DIE(r==b?0:42);__builtin_unreachable();
+}
+#elif defined(SNOWGLOB_PROBE)
 // With -DSNOWGLOB_FENCED it has the filter of the zygote too. A call that this stops is not made, and counts as error 1000 here.
 static void stopped(int sig,siginfo_t*i,void*c){((ucontext_t*)c)->uc_mcontext.gregs[REG_RAX]=-1000;}
 // A build only for tests. In place of the fork-server loop it applies the wall and then tries, from a process that is NOT

@@ -139,7 +139,7 @@ fn native_frame(i: u32) -> *const u8 {
 #[test]
 fn a_machine_that_runs_on_is_stored_as_one_moment() {
     native::NCPU.store(4, Relaxed);
-    snowglob_base_server::vm::prepare();
+    snowglob_base_server::vm::prepare().unwrap();
     let (bad, during, example) = stores(true);
     println!("MOMENT held: {bad} of {STORES} stores are no moment, the guest made {during} rounds meanwhile {example}");
     let (control, _, how) = stores(false);

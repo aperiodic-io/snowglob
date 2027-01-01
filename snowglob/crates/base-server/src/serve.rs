@@ -133,7 +133,7 @@ pub fn restrict(
         Err(e) => return Err(io::Error::new(e.kind(), format!("could not shut the descriptors inherited across the start: {e}"))),
     }
     // Asked before the walls go up, after which the call is not allowed: the same version that the rules below are made for.
-    let v = snowglob_dome::walls::version();
+    let v = snowglob_dome::walls::version()?;
     // Every helper that needs the default handler has been started. Drain and change the handler
     // before the filter goes up: waitpid is not one of the confined server's calls.
     if matches!(role, crate::sandbox::Role::Server | crate::sandbox::Role::Front) {
@@ -464,7 +464,7 @@ mod tests {
             assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
             return;
         }
-        if snowglob_net::walls::version() < 1 {
+        if snowglob_net::walls::version().unwrap() < 1 {
             eprintln!("NOT RUN: serve.rs: the_server_may_not_write_where_its_socket_is: this host has no Landlock");
             return;
         }
