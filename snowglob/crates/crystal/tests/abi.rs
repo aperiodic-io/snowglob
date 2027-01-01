@@ -360,6 +360,11 @@ fn route_netlink_answers_come_in_the_datagrams_of_linux() {
 fn a_list_of_route_netlink_under_way_is_stored() {
     same_when_stored("nl_datagrams")
 }
+/// One send takes what the send buffer holds, as Linux does, not 64 KiB.
+#[test]
+fn a_long_send_to_route_netlink_is_taken() {
+    against_linux("nl_long")
+}
 /// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
 /// a group there comes from the first address that isn't loopback's.
 #[test]

@@ -33,8 +33,6 @@ const LAST: u16 = 123;
 /// The `owner` of the end of a list whose first part nobody has read: it is in the queue, and has its room, but comes after all
 /// that is answered until then. No socket has this number.
 const LATER: (u32, u64) = (u32::MAX, 0);
-/// Of a request; Linux takes about 200 KB.
-const MOST: usize = 65536;
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
     b.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -336,10 +334,10 @@ impl K<'_> {
         if len == 0 {
             return Err(Errno::ENODATA);
         }
-        if len > MOST {
+        let port = self.nl_name(id, 0)?;
+        if len > self.s(id)?.sndbuf() - 32 {
             return Err(Errno::EMSGSIZE);
         }
-        let port = self.nl_name(id, 0)?;
         let mut b = Vec::with_capacity(len);
         // SAFETY: `n` readable bytes, copied once.
         self.gather(iov, 0, len, |p| p.push_to(&mut b))?;
