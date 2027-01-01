@@ -1455,11 +1455,12 @@ fn save_and_restore_anywhere() {
 }
 
 /// Stopped and continued while its threads compute, call the kernel (`stopstorm`) or wait for each other, for time and for signals
-/// (`stopwake`): each stored machine is read back, and debug builds look at the run queue after every call.
+/// (`stopwake`), or one that is not the leader calls execve (`stopexec`): each stored machine is read back, and debug builds look at
+/// the run queue after every call.
 #[test]
 fn save_and_restore_during_quick_stops() {
     let mut rnd = Rnd(seed());
-    for name in ["stopstorm", "stopwake"] {
+    for name in ["stopstorm", "stopwake", "stopexec"] {
         let Some(bin) = build(name) else { return };
         let mut plain = Vm::new(machine(&bin));
         assert_eq!(plain.exec(spawn(&["/t"])), 0, "{name}");
