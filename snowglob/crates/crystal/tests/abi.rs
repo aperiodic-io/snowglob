@@ -2273,8 +2273,13 @@ fn epoll_et_nested_restored() {
         m.write_stdin(pid, b"x");
         out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
     }
-    let got = String::from_utf8_lossy(&out);
-    let want = "ready\nround 0: pipe 1 sock 1 eventfd 1\nround 1: pipe 1 sock 1 eventfd 1\nround 2: pipe 1 sock 1 eventfd 1\n";
+    // The same program on the host's Linux, with the three bytes at once.
+    let mut linux = Command::new(&bin).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut linux.stdin.take().unwrap(), b"xxx").unwrap();
+    let want = linux.wait_with_output().unwrap();
+    assert!(want.status.success());
+    let (want, got) = (String::from_utf8_lossy(&want.stdout), String::from_utf8_lossy(&out));
+    assert_eq!(want.lines().count(), 4, "{want}");
     assert_eq!(got, want, "epoll_et_nested restored");
 }
 /// A guest builds K^4 ways through five sets. No call may walk them one by one, nor may reading the machine back: it would take
