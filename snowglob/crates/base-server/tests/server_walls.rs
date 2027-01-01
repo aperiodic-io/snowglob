@@ -189,6 +189,35 @@ fn rules_that_others_may_change_stop_the_start() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Rules of another user than root or the server's are refused too, and the reason says how to give them to root. This is what an
+/// operator meets who mounts the file into the container from a Docker run as a member of the group `docker`: it keeps its owner
+/// of outside there.
+#[test]
+fn rules_of_another_user_stop_the_start_and_say_how_to_give_them_to_root() {
+    // SAFETY: a plain query.
+    if unsafe { libc::geteuid() } != 0 {
+        return not_run("only root can give a file to another user");
+    }
+    let dir = std::env::temp_dir().join(format!("snowglob-e2e-rules-owner-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rules = dir.join("rules.json");
+    std::fs::write(&rules, "{}").unwrap();
+    let (listen, data) = (format!("127.0.0.1:{}", free_port()), dir.join("data").to_str().unwrap().to_string());
+    let long = format!("/{}", "x".repeat(200));
+    for (owner, taken) in [(1000, false), (0, true)] {
+        std::os::unix::fs::chown(&rules, Some(owner), Some(owner)).unwrap();
+        let mut c = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_snowglob")));
+        c.args(["serve", "--listen", &listen, "--data", &data, "--network", rules.to_str().unwrap(), "--socket", &long]);
+        let o = c.args(["--network-user", "54321", "--allow-no-landlock"]).output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert_eq!(text.contains("outbound network by"), taken, "user {owner}: {text}");
+        let said = text.contains("rules.json: belongs to user 1000, not to root or to user 0") && text.contains("sudo chown root:");
+        assert_eq!(said, !taken, "user {owner}: {text}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A refused Landlock policy is not the same as a kernel without Landlock: the override may not turn that failure into a start.
 #[test]
 fn a_refused_landlock_policy_stops_even_when_absence_is_allowed() {
