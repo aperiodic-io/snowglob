@@ -94,8 +94,10 @@ pub struct Pending {
     pub set: u64,
     /// Oldest first. Standard signals appear at most once.
     pub q: Vec<SigInfo>,
+    /// Signals that came, for a signalfd with EPOLLET: the set alone can come back to what it was.
+    pub count: u64,
 }
-codec!(struct Pending { set, q });
+codec!(struct Pending { set, q, count });
 impl Pending {
     /// Real-time signals, each of which is kept.
     pub fn queued(&self) -> usize {
@@ -630,8 +632,12 @@ pub struct EpItem {
     pub data: u64,
     /// Generations already reported, for EPOLLET.
     pub seen: (u64, u64),
+    /// Its own number among all items ever added or changed in the machine, and what the file had had (`ep_count`) then:
+    /// what it adds to its set's news (`ep_news`) is new for each item, and none until the file has news.
+    pub salt: u64,
+    pub base: u64,
 }
-codec!(struct EpItem { fd, file, events, data, seen });
+codec!(struct EpItem { fd, file, events, data, seen, salt, base });
 
 #[derive(Clone, Default)]
 pub struct EventFd {
@@ -758,8 +764,10 @@ pub struct PosixMsgQ {
     pub refs: u32,
     /// Real user who made it, whose RLIMIT_MSGQUEUE it counts against.
     pub payer: u32,
+    /// Messages sent and received, for EPOLLET.
+    pub gens: (u64, u64),
 }
-codec!(struct PosixMsgQ { name, ns, uid, gid, mode, msgs, bytes, max_msgs, max_msgsize, notify, notify_pid, times, unlinked, refs, payer });
+codec!(struct PosixMsgQ { name, ns, uid, gid, mode, msgs, bytes, max_msgs, max_msgsize, notify, notify_pid, times, unlinked, refs, payer, gens });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LockOwner {

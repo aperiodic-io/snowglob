@@ -55,14 +55,15 @@ threads is refused with `EINVAL`: they belong to a process here.
   quarter is used up and the socket already holds a message, the cookie is dropped and the thread is not started. Linux makes
   `mq_notify` wait instead while the socket's receive buffer is full.
 
-## An edge-triggered set watching a set hears of a change to that set's list (1 January 2027, issue #218, open)
+## An edge-triggered set watching a set hears of an item taken away that had news (1 January 2027, issue #218, open)
 
-An outer set that watches an inner one with `EPOLLET` is told once more when an item is added to the inner set or taken out of it
-while the inner set has something ready, with no event on any file; Linux says nothing then (it does when the added item is ready
-itself). A program that reads until `EAGAIN` sees one more wake-up and nothing to read. To reproduce: an inner set holds a pipe
-with a byte in it, the outer set watches it with `EPOLLET` and reports it once; add a second, empty pipe to the inner set, or take it
-out again: `epoll_wait` on the outer set gives 1, Linux 0. The outer set compares a sum of its items' generations, which a list that
-changes changes too (`ep_news` in `crates/crystal/src/io.rs`).
+An outer set that watches an inner one with `EPOLLET` is told once more, while the inner set has something ready, when an item
+is taken out of the inner set (`EPOLL_CTL_DEL`, or its file closed) that had an event since it was added, or when an item is
+changed with `EPOLL_CTL_MOD` and had one; Linux says nothing then. An item taken away with no event since it was added, and one
+added that is not ready, are no news, as on Linux. A program that reads until `EAGAIN` sees one more wake-up and nothing to read.
+To reproduce: the inner set holds pipes A and B; B is written and read empty, A is written, and the outer set reports once;
+`EPOLL_CTL_DEL` of B, and `epoll_wait` on the outer set gives 1, Linux 0. The outer set compares the sum of what each item of the inner set has had since it was added (`ep_news` in
+`crates/crystal/src/io.rs`), and an item taken away takes its part with it.
 
 ## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
 
