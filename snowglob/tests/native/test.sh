@@ -62,10 +62,14 @@ book) # A second record of who maps what (verify/book/README.md), which believes
     b 2 "control, a frame is free before other CPUs have lost it" env PK_NOLIMBO=1 $PK run $R 4 -- evil unmap
     b 0 "the book finds nothing wrong: a page of a file is punched, and its frame is another file's" $PK run $R 2 -- punch 2000 file
     b 2 "control, a page of a file that moved is kept, and its frame is another file's" env PK_KEEPSTALE=1 $PK run $R 2 -- punch 2000 file
+    b 0 "the book finds nothing wrong: frames go to another machine and come back while their processes sleep" $PK handed $R 2 50
+    b 2 "control, a process keeps the frames that its machine gave up, and another machine has them" env PK_KEEPSTALE=1 $PK handed $R 2 50
     for n in 1 4; do b 2 "control, a fork leaves the right to write, $n CPUs" env PK_NOCOW=1 $PK run $R $n -- reads 2 $SEED; done
     b 0 "the book finds nothing wrong: prepared processes have the pages of who takes them" $PK returns $R 4 8
     b 2 "control, what changed since a process was prepared is not looked for" env PK_UNCHANGED=1 $PK returns $R 4 6
     b 2 "control, a copy of a machine leaves the right to write" env PK_NOSHARE=1 $PK snap $R 4 20 50
+    b 0 "the book finds nothing wrong: a machine at rest is copied beside one that runs" $PK copied $R 2 20
+    b 2 "control, a copy leaves the right to write, and a machine at rest is copied beside it" env PK_NOSHARE=1 $PK copied $R 2 20
     b 0 "the book finds nothing wrong: every page comes late" $PK late $R 4 30 reads 10 $SEED
     b 2 "control, a page is mapped before its contents have come" env PK_COLDMAP=1 $PK late $R 4 30 reads 10 $SEED;;
 model) command -v java > /dev/null && [ -d "${SNOWGLOB_VERIFY_TOOLS:-$HOME/.cache/snowglob-verify}/tlc/classes" ] || { skip "the model goes the way of our kernel: no TLC, see verify/tools.sh"; return; }
@@ -79,6 +83,8 @@ model) command -v java > /dev/null && [ -d "${SNOWGLOB_VERIFY_TOOLS:-$HOME/.cach
     rm -f "$F";;
 evil) t 0 "prepared processes go with their plan" $PK plans
     for m in file other; do t 0 "a page of a file is punched while its process sleeps, and its frame is somebody else's: $m" $PK run $R 2 -- punch 2000 $m; done
+    t 0 "frames go to another machine and come back while their processes sleep" $PK handed $R 2 50
+    t 0 "a copy does not see what its original writes on, beside a machine at rest" $PK copied $R 2 20
     t 0 "no confined process outlives ours" $PK orphans 100
     t 0 "free memory goes back to the host" $PK grow $R
     t 0 "nothing made from an unreadable page comes out" $PK unread $R
@@ -160,6 +166,8 @@ control) t 2 "control, freed frames back to the host at once" env PK_TRIM=1 PK_N
     h "control, free memory is kept" env PK_NOTRIM=1 $PK grow $R
     t 2 "control, freed frames used at once" env PK_NOLIMBO=1 $PK run $R 4 -- evil unmap
     t 2 "control, a page of a file that moved is kept, and its frame is another file's" env PK_KEEPSTALE=1 $PK run $R 2 -- punch 2000 file
+    t 2 "control, a process keeps the frames that its machine gave up, and another machine writes there" env PK_KEEPSTALE=1 $PK handed $R 2 50
+    t 2 "control, a copy sees what its original writes on, beside a machine at rest" env PK_NOSHARE=1 $PK copied $R 2 20
     t 2 "control, the host callback without unmaps" env PK_NODONE=1 $PK hostdrop $R 4
     t 2 "control, read(2) sees files as they were at open" env PK_OLDFILE=1 $PK hostdrop $R 4 hostread
     t 2 "control, used processes for anybody" env PK_DIRTY=1 $PK heir $R 4

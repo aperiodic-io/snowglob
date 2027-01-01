@@ -1,13 +1,26 @@
 //! `base-edge/src/http.rs`: HTTP/1.1 requests from clients. Samples from the crate's tests are
 //! mutated and parsed with `first` and `whole`: no panic, no hang, and the body of a parsed
-//! request stays bounded. `unescape` is fed random strings. `FUZZ_SECS` sets the running time
-//! (default 10).
+//! request stays bounded. `unescape` is fed random strings. One parse takes no more than
+//! `input_max` bytes: the body is never more than the input holds, whatever `Content-Length` says. `FUZZ_SECS` sets the running time (default 10).
 use snowglob_base_edge::http::{first, unescape, whole, MAX_BODY};
 use std::time::{Duration, Instant};
 
+#[path = "../../alloc.rs"]
+mod alloc;
 #[path = "../../watch.rs"]
 mod watch;
 use watch::Watch;
+
+#[global_allocator]
+static ALLOC: alloc::Counting = alloc::Counting;
+
+/// What one `check` may take for an input of `n` bytes: the parsed request (head strings, headers,
+/// and a body never larger than the input) and the `unescape` copies. Twice the input and 64 KiB
+/// cover them. `MAX_BODY` is not added: a parser that reserved a body from `Content-Length` before
+/// the bytes came would take up to `MAX_BODY` for a request of a hundred bytes, the fault to catch.
+fn input_max(n: usize) -> usize {
+    n.saturating_mul(2).saturating_add(64 << 10)
+}
 
 struct Rng(u64);
 impl Rng {
@@ -95,6 +108,7 @@ fn damage(r: &mut Rng, good: &[u8]) -> Vec<u8> {
 
 /// Parse `b` with `first` and `whole`; a parsed request must have a bounded body and head.
 fn check(b: &[u8]) {
+    let m = alloc::mark();
     // `first` parses the first request; its body is at most MAX_BODY, and for a small input
     // it can only hold what the input gave.
     if let Some((req, _)) = first(b) {
@@ -110,6 +124,7 @@ fn check(b: &[u8]) {
     let mut seen = 0;
     let _ = whole(b, &mut seen);
     assert!(seen <= b.len(), "seen {} beyond input {}", seen, b.len());
+    assert!(alloc::grew(m) <= input_max(b.len()), "parse of {} bytes took {} bytes", b.len(), alloc::grew(m));
 }
 
 #[test]
@@ -164,6 +179,7 @@ fn unescape_survives_mutation() {
     let mut n = 0u64;
     let watch = Watch::new("unescape_survives_mutation");
     while Instant::now() < end {
+        let m = alloc::mark();
         let sample = samples[r.below(samples.len() as u64) as usize];
         let b = damage(&mut r, sample.as_bytes());
         // unescape takes a &str; only valid UTF-8 can be passed.
@@ -178,6 +194,7 @@ fn unescape_survives_mutation() {
         for plus in [false, true] {
             let _ = unescape(&s, plus);
         }
+        assert!(alloc::grew(m) <= input_max(b.len()), "unescape round took {} bytes", alloc::grew(m));
         watch.done();
         n += 1;
     }

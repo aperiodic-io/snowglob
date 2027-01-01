@@ -45,6 +45,7 @@ export function result(reply: Json): Result {
   return {
     exitCode,
     output: r.output ?? "",
+    truncated: r.truncated ?? false,
     ...(failed && { error: String(reply["error"] ?? "the command failed") }),
     success: !failed && exitCode === 0,
     timedOut: failed && exitCode === 124,

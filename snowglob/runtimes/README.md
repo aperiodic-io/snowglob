@@ -6,7 +6,7 @@ Real programs from stock riscv64 images, run on qemu-user as the reference and o
 
 | file | content |
 |---|---|
-| [../docs/IMAGES.md](../docs/IMAGES.md) | which images exist for riscv64, their ISA level, sources for the missing ones |
+| `docs/IMAGES.md` up to commit 0c2a84c | which images exist for riscv64, their ISA level, sources for the missing ones |
 | [NETWORK.md](../docs/NETWORK.md) | design for outbound networking |
 | `smoke.toml`, `results.csv` | 70 smoke tests as "command, expected output", and how they went |
 | `demand.csv`, `demand.json` | demand matrix: feature x program, with call counts and mote's state |

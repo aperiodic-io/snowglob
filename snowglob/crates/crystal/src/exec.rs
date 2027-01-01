@@ -536,6 +536,7 @@ impl K<'_> {
         mm.guess = self.m.hints.begin(img.exe);
         let id = self.m.mms.insert(mm);
         self.m.xinos = None;
+        self.m.space_came(id);
         self.m.recharge(id);
         debug_assert!(own == self.m.mms.get(id).map_or(0, |m| m.charged));
         let p = self.proc_mut();

@@ -18,9 +18,9 @@ Our kernel decides from its page map, its counts and what it believes a confined
 | Switch | Mistake | Test | Noticed by |
 |---|---|---|---|
 | `PK_NOLIMBO=1` | a frame is given back before other CPUs have lost it | `evil unmap`, 4 CPUs | (a) |
-| `PK_KEEPSTALE=1` | `catch_up` keeps a page that moved, though its frame is now another file's | `punch 2000 file`, 2 CPUs | (a) |
+| `PK_KEEPSTALE=1` | `catch_up` keeps a page that moved, though its frame is now another file's, or another machine's | `punch 2000 file` and `pk handed`, 2 CPUs | (a) |
 | `PK_NOCOW=1` | fork leaves the parent its right to write | `reads`, 1 and 4 CPUs | (b) |
-| `PK_NOSHARE=1` | a copy of a machine leaves the original its right to write | `pk snap`, `pk rest ... snap` | (c) |
+| `PK_NOSHARE=1` | a copy of a machine leaves the original its right to write | `pk snap`, `pk copied`, `pk rest ... snap` | (c) |
 | `PK_COLDMAP=1` | pages are mapped ahead without asking whether their contents are there | `pk late` | (d) |
 | `PK_UNCHANGED=1` | what changed since a process was prepared is not looked for | `pk returns` | (e) |
 
@@ -39,6 +39,13 @@ For the third there was no test: `pk rest ... snap` says "10 of 10 copies unchan
   told the frame that our kernel's own page map or the file's has there, never the one mapped: a page kept wrongly then has another, and stays (a).
   The control is `PK_KEEPSTALE=1` with `punch 2000 file` (above). Until 29 December 2026 the book said (a) about such a page, at the shared page of `guest/back.c`, in about 1 of 75 runs of `pk returns` with other seeds on a busy host, and in
   CI once.
+* A process that doesn't run and still has a frame mapped that its machine gave up: that is how it is meant, `catch_up` takes the page away before the process runs
+  again, and (a) says so if it doesn't. Until 31 December 2026 (b) counted such a process, also of another machine and with its right to write, against a page that was
+  kept by number (above) when the frame had come back to it: a false alarm. `pk handed` makes that order of events in every round, between two machines, and
+  compares the contents as well; its control is `PK_KEEPSTALE=1`, with which one machine's process writes into the other's file.
+* Which machine is meant, but by the place in memory of what its confined processes have in common (`Used`). A machine at rest has given that up, and until
+  1 January 2027 went on by the old place. If another machine had got it, a copy of the one at rest counted as a copy of the other, and (c) named a right to write
+  that was fine: a false alarm. Now whoever goes by a place holds it. `pk copied` makes that order of events; its control is `PK_NOSHARE=1`.
 * A right to write that is too old because of something else than a fork or a copy of a machine.
 * A right to write that the parent is given wrongly **after** the fork, on a frame that its child still holds: it is younger than the fork, and the child is
   judged with it only once it has mapped the page and one of the two runs again. Until 30 December 2026 the book knew of the fork only that way, and with

@@ -1,0 +1,8 @@
+owner set and written by another user: B told 0
+owner set and written by effective user is B's: B told 1
+owner set and written by real user is B's: B told 1
+owner set and written by saved user is B's: B told 0
+owner set and written by root: B told 1
+owner set and written by real user root: B told 0
+owner set by root, written by another user: B told 1
+owner set by another user, written by root: B told 0
