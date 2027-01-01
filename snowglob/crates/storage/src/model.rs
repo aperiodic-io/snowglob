@@ -325,6 +325,17 @@ impl Disk {
         let mut waiting: Vec<(BTreeSet<u64>, Name, bool, bool)> = vec![];
         // The same for what is in `later`, by its place there.
         let mut under_way: BTreeSet<usize> = BTreeSet::new();
+        // A rename or unlink of a name whose create is under way at the cut, which ended: it proves that the open came before it, so a
+        // flush that covers the call covers the create too, as for an open that ends (a_flush_after_a_rename_keeps_the_destination).
+        let proven =
+            |name: &str, later: &[(Name, bool)], under_way: &mut BTreeSet<usize>, waiting: &mut [(BTreeSet<u64>, Name, bool, bool)]| {
+                under_way.retain(|i| !matches!(&later[*i].0, Name::New(p, _) if p == name));
+                for (_, n, _, under) in waiting {
+                    if matches!(n, Name::New(p, _) if p == name) {
+                        *under = false;
+                    }
+                }
+            };
         // Names that a deferred rename or unlink took away, and where the first such call was noted: what comes to such a name after
         // that, by a create or a rename, and any rename or unlink of it noted since, waits behind it for the same opens, or the deferred
         // call would act on the newcomer, or the later call on what the deferred one took away. A create noted before it is what the
@@ -415,6 +426,9 @@ impl Disk {
                 }
                 5 if !failed => {
                     let (from, to) = (text(0, pos as usize), text(pos as usize, len));
+                    if ok {
+                        proven(&from, &m.later, &mut under_way, &mut waiting);
+                    }
                     let wait: BTreeSet<u64> = [&from, &to]
                         .into_iter()
                         .flat_map(|p| [opening_paths.get(p), away.get(p).map(|(w, _)| w)])
@@ -436,6 +450,9 @@ impl Disk {
                 }
                 6 if !failed => {
                     let path = text(0, len);
+                    if ok {
+                        proven(&path, &m.later, &mut under_way, &mut waiting);
+                    }
                     let w: BTreeSet<u64> =
                         [opening_paths.get(&path), away.get(&path).map(|(w, _)| w)].into_iter().flatten().flatten().copied().collect();
                     match Some(w).filter(|w| !w.is_empty()) {
@@ -930,6 +947,38 @@ mod tests {
         disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
         disk.model().unwrap().after(Lost::All, &after);
         assert!(after.join("w").exists() && !after.join("s").exists(), "a flush covered a rename that was still under way");
+        drop(disk);
+        for d in [&dir, &base, &after] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+    /// A create under way at the cut is covered by no flush, unless a rename of its name ended before the flush was noted: the rename
+    /// proves that the open came before it. t holds `old`; the create of s is noted and does not end before the cut; s is renamed onto
+    /// t; the directory is flushed. On Linux (ext4) t is the new empty file after everything unflushed is lost; `old` can't come back.
+    #[test]
+    fn a_rename_of_a_name_still_opening_at_the_cut_is_covered_with_it() {
+        let dir = std::env::temp_dir().join(format!("snowglob-model-cutren-{}", std::process::id()));
+        let (base, after) = (dir.with_extension("base"), dir.with_extension("after"));
+        for d in [&dir, &base] {
+            let _ = fs::remove_dir_all(d);
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("t"), b"old").unwrap();
+        }
+        let disk = Disk::new(Path::new("unused"), &dir, &base);
+        let (s, t, d) =
+            (dir.join("s").to_str().unwrap().to_string(), dir.join("t").to_str().unwrap().to_string(), dir.to_str().unwrap().to_string());
+        let mut b = vec![];
+        // Its end note comes after the cut.
+        note(&mut b, 4, 9, 0, s.len() as u64, s.as_bytes());
+        let r = note(&mut b, 5, 0, s.len() as u64, t.len() as u64, [s.as_str(), t.as_str()].concat().as_bytes());
+        done(&mut b, r);
+        let f = note(&mut b, 3, 0, 0, d.len() as u64, d.as_bytes());
+        done(&mut b, f);
+        disk.f.write_all_at(&b, PG).unwrap();
+        disk.f.write_all_at(&(b.len() as u64).to_le_bytes(), 0).unwrap();
+        disk.model().unwrap().after(Lost::All, &after);
+        assert_eq!(fs::read(after.join("t")).ok(), Some(vec![]), "the file that the rename replaced came back");
+        assert!(!after.join("s").exists(), "the model kept the old name s");
         drop(disk);
         for d in [&dir, &base, &after] {
             let _ = fs::remove_dir_all(d);
