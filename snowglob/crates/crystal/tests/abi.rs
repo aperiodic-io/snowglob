@@ -839,6 +839,14 @@ fn fallocate_reserves_blocks() {
 fn atime_moves_only_where_linux_moves_it() {
     against_linux("atime_flags")
 }
+/// The cgroup mount at /sys/fs/cgroup is read-only, as a container runtime mounts it: nothing there can be written, made,
+/// renamed or removed, also by root in the machine's first namespace, where paths are followed without a look at the mounts. A
+/// program that writes a limit there learns that it didn't take. As on Linux with the same mount, in the namespace that has it and
+/// in a user and mount namespace of its own (guest/cgroupmount.c).
+#[test]
+fn the_cgroup_mount_is_read_only_as_in_linux() {
+    against_linux("cgroupmount")
+}
 /// Issue #280: `fcntl(F_SETFL, O_NOATIME)` is for the owner alone, as `open` with it is, and a refused call changes nothing.
 #[test]
 fn only_the_owner_sets_noatime_later() {

@@ -58,6 +58,16 @@ fills 96 streams with the largest buffers (`large_socket_buffers_are_memory`, co
 A thread of several can unshare `CLONE_FS` and `CLONE_FILES`. `unshare` of a namespace or of `CLONE_SYSVSEM` in a process with several
 threads is refused with `EINVAL`: they belong to a process here.
 
+## cgroups: what is left out (1 January 2027, open)
+
+* /sys/fs/cgroup is a read-only `cgroup2` mount with only the files that runtimes read to size themselves (`cgroup.controllers`,
+  `cpu.max`, `memory.max`, `memory.high`, `memory.swap.max`, `pids.max`). The limits are the machine's, whatever they say.
+  There is no `cgroup.procs`: moving a process gives `ENOENT`, where Linux says `EROFS`. `clone3` with `CLONE_INTO_CGROUP`: see above.
+* The machine's root may remount it writable, as root of a privileged container may on Linux; what is written there then
+  changes no limit.
+* A new `cgroup2` mount is refused with `EPERM`, also in a cgroup namespace of its own, where Linux mounts one. `cgroup` (version 1)
+  gives `ENODEV`; `/proc/filesystems` names neither.
+
 ## POSIX message queues: what is left out (31 December 2026, open)
 
 * There is no `mqueue` file system to mount (`/dev/mqueue`): the queues are reachable only through their calls. `/proc/sys/fs/mqueue` shows Linux's default limits, read-only.
