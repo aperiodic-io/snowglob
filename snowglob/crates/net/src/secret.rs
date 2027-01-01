@@ -40,23 +40,54 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// The text of a key file, by the rule of [`Secret::load`]. `O_NONBLOCK`: a FIFO is refused at once, not waited for.
+fn key_file(path: &Path) -> Result<Zeroizing<String>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let flags = libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    let mut f = std::fs::File::options().read(true).custom_flags(flags).open(path).map_err(|e| match e.raw_os_error() {
+        Some(libc::ELOOP) => "a link; name the file itself".to_string(),
+        _ => e.to_string(),
+    })?;
+    let m = f.metadata().map_err(|e| e.to_string())?;
+    key_mode(m.mode())?;
+    // A pause for a test (PK_SECRET_PAUSE=PATH): it makes PATH.here when it got here, and goes on when PATH is gone.
+    if let Ok(p) = snowglob_flake::switch("PK_SECRET_PAUSE") {
+        let _ = std::fs::write(format!("{p}.here"), "");
+        while Path::new(&p).exists() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    // The control of that test (PK_SECRET_BYPATH=1): the key is read again by the path, after the check, as before the repair.
+    if snowglob_flake::switch("PK_SECRET_BYPATH").is_ok() {
+        f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    }
+    // Room for all of it at once: a string that grows leaves copies of the key behind where nothing wipes them.
+    let mut text = Zeroizing::new(String::with_capacity(m.len().min(1 << 16) as usize + 1));
+    f.read_to_string(&mut text).map_err(|e| e.to_string())?;
+    Ok(text)
+}
+/// Whether a file of this mode is taken as a key file.
+fn key_mode(mode: u32) -> Result<(), String> {
+    if mode & libc::S_IFMT != libc::S_IFREG {
+        return Err("not a plain file".into());
+    }
+    if mode & 0o007 != 0 {
+        return Err("everybody may read this file; use chmod 600".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn token(b: &[u8]) -> bool {
     !b.is_empty() && b.iter().all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(c))
 }
 
 impl Secret {
-    /// Read the secret's file, which others on the host must not be able to read.
+    /// Read the secret's file: a plain file, not reached through a link, that others on the host (neither its owner nor its group)
+    /// may not read, write or run. Its owner is not asked about. It is opened once, and what is read is the file that was looked at.
     pub(crate) fn load(e: Entry) -> Result<Secret, String> {
-        use std::os::unix::fs::PermissionsExt;
         let at = |m: &str| format!("secret {}: {}: {m}", e.name, e.file.display());
-        let read = |p: &Path| {
-            let mode = std::fs::metadata(p)?.permissions().mode();
-            Ok::<_, std::io::Error>((mode, Zeroizing::new(std::fs::read_to_string(p)?)))
-        };
-        let (mode, text) = read(&e.file).map_err(|x| at(&x.to_string()))?;
-        if mode & 0o007 != 0 {
-            return Err(at("everybody may read this file; use chmod 600"));
-        }
+        let text = key_file(&e.file).map_err(|m| at(&m))?;
         Secret::new(e, text.trim_end_matches(['\r', '\n']))
     }
     pub(crate) fn new(e: Entry, key: &str) -> Result<Secret, String> {
@@ -218,6 +249,24 @@ pub(crate) mod tests {
         }
         for k in ["short", "with space in it", "line\r\nbreak: 1", ""] {
             assert!(Secret::new(e("a.example"), k).is_err(), "{k:?}");
+        }
+    }
+    #[test]
+    fn a_key_file_is_a_plain_file_that_others_may_not_use() {
+        let file = libc::S_IFREG;
+        for (mode, ok) in [
+            (file | 0o600, true),
+            (file | 0o640, true),
+            (file | 0o660, true),
+            (file | 0o400, true),
+            (file | 0o604, false),
+            (file | 0o602, false),
+            (file | 0o601, false),
+            (libc::S_IFIFO | 0o600, false),
+            (libc::S_IFDIR | 0o700, false),
+            (libc::S_IFLNK | 0o600, false),
+        ] {
+            assert_eq!(key_mode(mode).is_ok(), ok, "mode {mode:o}");
         }
     }
     #[test]

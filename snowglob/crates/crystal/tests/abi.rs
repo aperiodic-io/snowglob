@@ -293,6 +293,12 @@ fn an_address_of_its_own_on_lo() {
 fn the_addresses_of_lo_are_as_in_linux() {
     against_linux("ifaddrs")
 }
+/// A route netlink request of a header alone, a list asked for or not: Linux does nothing with it but acknowledge it where that is
+/// asked for, and the engine goes on too.
+#[test]
+fn a_netlink_request_of_a_header_alone_is_answered_as_in_linux() {
+    against_linux("nl_header_only")
+}
 /// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
 /// a group there comes from the first address that isn't loopback's.
 #[test]
@@ -770,6 +776,27 @@ fn atime_check_cost() {
         );
     }
 }
+/// What writing to a pipe and reading from it costs: p50 and p99 of 5 runs for each kind in `pipe_bench.c`, which checks the bytes.
+/// Not a gate; run with `--nocapture` to see the numbers, and in turn with another commit's to compare. `PIPE_MODES=byte,full`
+/// runs only those.
+#[test]
+fn pipe_cost() {
+    let Some(bin) = build("pipe_bench") else { return };
+    let only = std::env::var("PIPE_MODES").ok();
+    let wanted = |m: &&str| only.as_ref().is_none_or(|o| o.split(',').any(|o| o == *m));
+    for mode in ["byte", "page", "full", "many"].into_iter().filter(wanted) {
+        let mut times: Vec<_> = (0..5)
+            .map(|_| {
+                let mut vm = Vm::new(machine(&bin));
+                let start = std::time::Instant::now();
+                assert_eq!(vm.exec(spawn(&["/t", mode])), 0, "{mode}");
+                start.elapsed()
+            })
+            .collect();
+        times.sort();
+        eprintln!("pipe_cost {mode}: p50 {:?}, p99 {:?}, 5 runs", times[2], times[4]);
+    }
+}
 /// `statx` gives the mount id and says so in its mask, as Linux does.
 #[test]
 fn statx_gives_the_mount_id() {
@@ -787,6 +814,50 @@ fn fallocate_reserves_blocks() {
 #[test]
 fn atime_moves_only_where_linux_moves_it() {
     against_linux("atime_flags")
+}
+/// Issue #280: `fcntl(F_SETFL, O_NOATIME)` is for the owner alone, as `open` with it is, and a refused call changes nothing.
+#[test]
+fn only_the_owner_sets_noatime_later() {
+    against_linux("setfl_noatime")
+}
+/// Issue #280: a pipe has room for 16 pages, however little lies in each: for write, poll, epoll, splice, sendfile and tee, with
+/// packets, after F_SETPIPE_SZ, and for calls that wait for room.
+#[test]
+fn a_pipe_counts_its_room_in_pages() {
+    against_linux("pipe_slots")
+}
+/// Issue #280: another size wakes those who wait for room in a pipe, but sends no SIGIO, whose default ends the program; nor does a
+/// splice that leaves a part of the page.
+#[test]
+fn a_pipe_of_another_size_sends_no_sigio() {
+    against_linux("pipe_sigio")
+}
+/// Issue #280: the pipes of a user who has very many are small, but a few bytes that go round in one never fill it.
+#[test]
+fn a_small_pipe_never_fills_with_few_bytes() {
+    against_linux("pipe_tokens")
+}
+/// Issue #280, in a machine stored and read back between the steps: how full each page is, where a page that was read in part ends,
+/// which pages are packets and which are written to further, and a writer that waits for a page.
+#[test]
+fn a_stored_pipe_keeps_its_pages() {
+    let Some(bin) = build("pipe_slots_stored") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let mut out = run_for(&mut cpu, &mut m, 10_000_000_000);
+    for _ in 0..3 {
+        m = reload(&m);
+        m.write_stdin(pid, b"x");
+        out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    }
+    let mut linux = Command::new(&bin).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut linux.stdin.take().unwrap(), b"xxx").unwrap();
+    let want = linux.wait_with_output().unwrap();
+    assert!(want.status.success());
+    let (want, got) = (String::from_utf8_lossy(&want.stdout), String::from_utf8_lossy(&out));
+    assert!(want.ends_with("end\n"), "{want}");
+    assert_eq!(got, want);
 }
 /// Pipes, sockets and memfds are on no mount of the guest, and get no mount id of one.
 #[test]
@@ -1252,6 +1323,21 @@ fn epoll_items_are_memory() {
     let n: usize = out.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
     assert!((20_000..200_000).contains(&n) && out.contains("Cannot allocate memory"), "{n}: {out}");
 }
+/// The same for many small sets: each item is our kernel's memory, also in a set of few.
+#[test]
+fn epoll_items_of_small_sets_are_memory() {
+    let Some(bin) = build("tables") else { return };
+    let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
+    fs.set_time(0);
+    let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 8 << 8, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
+    let status = vm.exec(spawn(&["/t", "small"]));
+    let out = String::from_utf8_lossy(&vm.out).into_owned();
+    assert_eq!(status, 0, "{out}");
+    // 1,008,000 items of about 56 bytes, some 54 MiB, went into 8 MiB when the first 127 of each set cost nothing.
+    let n: usize = out.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    assert!((20_000..200_000).contains(&n) && out.contains("Cannot allocate memory"), "{n}: {out}");
+}
 #[test]
 fn signals() {
     against_linux("signals")
@@ -1288,6 +1374,19 @@ fn udp_v4mapped() {
 #[test]
 fn refused_connect_port() {
     against_linux("refused_connect_port")
+}
+/// A server that stops listening and calls out with the same socket, or the other way round (issue #278). `listen_then_connect.txt`
+/// is what Linux 6.8.0 and 7.0.0 (Ubuntu's kernels) said, the same in both. Some hosts run a kernel that was changed to refuse both turns
+/// with EINVAL (seen with 6.18.44; the source of that version has no such check): there we keep to what the others say.
+#[test]
+fn listen_then_connect() {
+    let said = include_str!("guest/listen_then_connect.txt");
+    let refused = |l: &str| match l.split_once("listen: ") {
+        Some((turn, _)) if l.starts_with("connected") => format!("{turn}listen: EINVAL"),
+        _ => format!("{}: EINVAL", l.split(": ").next().unwrap()),
+    };
+    let new_old: Vec<_> = said.lines().filter(|l| !l.contains("; bind: ")).map(|l| (refused(l), l)).collect();
+    against_linux_but("listen_then_connect", &new_old.iter().map(|(n, o)| (n.as_str(), *o)).collect::<Vec<_>>())
 }
 
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.

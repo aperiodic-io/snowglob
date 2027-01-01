@@ -312,6 +312,12 @@ impl Http {
                 self.fail(502, WHY)?;
                 return Ok(false);
             }
+            Err(BadResponse::Unread) => {
+                const WHY: &str = "the response holds an escape too long to read, so it cannot be searched for the secret";
+                out.notes.push(Note::Denied(WHY, self.req.line.clone()));
+                self.fail(502, WHY)?;
+                return Ok(false);
+            }
             Err(BadResponse::Malformed) => {
                 self.fail(502, "bad response from the server")?;
                 return Ok(false);

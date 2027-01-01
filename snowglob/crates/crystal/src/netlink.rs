@@ -354,7 +354,8 @@ impl K<'_> {
             } else {
                 self.nl_do(id, msg).map(|_| flags & ACK != 0)
             };
-            let listed = matches!(done, Ok(false));
+            // A list was answered only for a request with more than its header; one of a header alone gets no reply, as in Linux.
+            let listed = n > 16 && matches!(done, Ok(false));
             match done {
                 Ok(false) => {}
                 // Its header comes back with a success, the whole request with an error.

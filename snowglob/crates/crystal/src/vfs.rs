@@ -691,7 +691,9 @@ impl K<'_> {
                 if let Some((what, ns)) = self.m.idmap_file(p) {
                     let t = self.proc_text(loc.m, p)?;
                     let who = crate::nspace::opener(self.creds().cred());
-                    return self.opened(FileKind::IdMap(what, ns, Arc::new((t.into(), who))), keep, loc);
+                    let f = self.opened(FileKind::IdMap(what, ns, Arc::new((t.into(), who))), keep, loc)?;
+                    self.owned(f, &s);
+                    return Ok(f);
                 }
                 if acc != 0 {
                     return self.opened(FileKind::ProcFile(p), keep, loc);
@@ -708,7 +710,9 @@ impl K<'_> {
                 if t.len() > 1 << 16 {
                     self.may_hold_text(t.len())?;
                 }
-                return self.opened(FileKind::Text(t.into()), keep, loc);
+                let f = self.opened(FileKind::Text(t.into()), keep, loc)?;
+                self.owned(f, &s);
+                return Ok(f);
             }
             At::Fs(i) => (loc.m, i),
         };
@@ -1252,6 +1256,12 @@ impl K<'_> {
                 f.ino == 0 && matches!(f.kind, FileKind::Pipe(..) | FileKind::HostOut(..) | FileKind::Sock(_) | FileKind::PosixMsgQ(_))
             })
             .map(|_| f))
+    }
+    /// A file of /proc whose text was made when it was opened, and that so doesn't know its name: it keeps whose it is.
+    fn owned(&mut self, id: u32, s: &Stat) {
+        if let Some(f) = self.m.files.get_mut(id) {
+            f.own = Some((s.uid, s.gid, s.mode));
+        }
     }
     /// A new pipe or socket belongs to who makes it, also after that one has become somebody else.
     pub fn made(&mut self, id: u32, mode: u32) {

@@ -225,8 +225,12 @@ controls() {
         with_the_pair_written_in_place_a_stop_between_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test operator "${r[@]}" --exact \
         a_file_replaced_after_its_check_is_not_what_is_read with_the_file_read_again_by_its_path_a_replaced_file_is_noticed || rc=1
+    ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test secrets "${r[@]}" --exact \
+        a_key_file_replaced_after_its_check_is_not_what_is_read with_the_key_read_again_by_its_path_a_replaced_file_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --test registry "${r[@]}" --exact \
         answering_any_challenge_is_noticed || rc=1
+    ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --lib "${r[@]}" --exact \
+        leak::tests::a_way_of_writing_read_only_in_part_is_noticed || rc=1
     has base-server || return $rc
     # Only these: the tests beside them are for the product, and the step `tests` runs them. server_crash starts fakeserve,
     # which `--test` doesn't build.

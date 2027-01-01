@@ -30,6 +30,7 @@ mod net;
 mod netlink;
 mod nspace;
 mod openssl;
+mod pipe;
 #[cfg(feature = "native")]
 mod pool;
 mod ports;
