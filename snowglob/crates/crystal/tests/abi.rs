@@ -9,6 +9,9 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+/// For tests that create many kernel objects until a memory limit: on a loaded host they take minutes, and the timeout
+/// catches a hang in snowglob, not a slow host. The assertions are unchanged; only the wait is longer.
+const PATIENCE_LOADED: std::time::Duration = std::time::Duration::from_secs(300);
 /// What Linux says: the same program run by the host.
 fn reference(name: &str, bin: &Path) -> std::process::Output {
     use std::os::unix::process::CommandExt;
@@ -786,6 +789,7 @@ fn large_tables_are_memory() {
     let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 64 << 8, max_procs: 512, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -800,6 +804,7 @@ fn arguments_are_memory() {
     let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 64 << 8, max_procs: 512, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -814,6 +819,7 @@ fn semaphore_undo_is_memory() {
     let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, max_procs: 512, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -1072,6 +1078,7 @@ fn small(name: &str, mb: usize) -> Option<String> {
     let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: mb << 8, max_procs: 512, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -1112,6 +1119,7 @@ fn epoll_items_are_memory() {
     let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 8 << 8, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t", "epoll"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -1847,6 +1855,7 @@ fn files_in_memory_are_memory() {
         fs.set_limits(snowglob_fs::Limits { bytes: 256 << 20, ..Default::default() });
         let m = Machine::new(fs, Config { mem_limit_frames: 64 << 8, ..config() });
         let mut vm = Vm::new(m);
+        vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
         assert_eq!(vm.exec(spawn(&["/t", "64"])), 0, "{}", String::from_utf8_lossy(&vm.err));
         assert_eq!(String::from_utf8_lossy(&vm.out), "done\n");
         let u = vm.m.usage();
