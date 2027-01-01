@@ -820,6 +820,12 @@ fn only_the_owner_sets_noatime_later() {
 fn a_pipe_counts_its_room_in_pages() {
     against_linux("pipe_slots")
 }
+/// Issue #280: another size wakes those who wait for room in a pipe, but sends no SIGIO, whose default ends the program; nor does a
+/// splice that leaves a part of the page.
+#[test]
+fn a_pipe_of_another_size_sends_no_sigio() {
+    against_linux("pipe_sigio")
+}
 /// Issue #280: the pipes of a user who has very many are small, but a few bytes that go round in one never fill it.
 #[test]
 fn a_small_pipe_never_fills_with_few_bytes() {

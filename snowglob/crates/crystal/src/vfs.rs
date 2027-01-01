@@ -1257,13 +1257,13 @@ impl K<'_> {
             })
             .map(|_| f))
     }
-    /// A new pipe or socket belongs to who makes it, also after that one has become somebody else.
     /// A file of /proc whose text was made when it was opened, and that so doesn't know its name: it keeps whose it is.
     fn owned(&mut self, id: u32, s: &Stat) {
         if let Some(f) = self.m.files.get_mut(id) {
             f.own = Some((s.uid, s.gid, s.mode));
         }
     }
+    /// A new pipe or socket belongs to who makes it, also after that one has become somebody else.
     pub fn made(&mut self, id: u32, mode: u32) {
         let c = self.files_as();
         let (u, g) = (c.uid, c.gid);

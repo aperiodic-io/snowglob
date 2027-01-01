@@ -1913,10 +1913,11 @@ impl K<'_> {
                     if !q.resize(want / PAGE) {
                         return Err(Errno::EBUSY);
                     }
-                    // There may be more room for those who wait to write. Linux tells them each time.
+                    // There may be more room for those who wait to write. Linux tells them each time,
+                    // but sends nobody SIGIO.
                     q.wgen = q.wgen.wrapping_add(1);
                     let size = q.size() as u64;
-                    self.m.wake(Chan::PipeW(p));
+                    self.m.wake_only(Chan::PipeW(p));
                     return Ok(size);
                 }
                 Ok(q.size() as u64)
@@ -2235,12 +2236,14 @@ impl Machine {
         }
         data.len()
     }
-    /// splice took `n` bytes out of pipe `p`. Unlike a read, it tells writers of each page that became free, on Linux too.
+    /// splice took `n` bytes out of pipe `p`. Unlike a read, it tells writers of each page that became free, and of nothing else, on
+    /// Linux too.
     fn pipe_spliced(&mut self, p: u32, n: usize) {
         if let Some(q) = self.pipes.get_mut(p) {
-            let freed = q.taken(n);
-            q.wgen = q.wgen.wrapping_add(freed as u64);
+            if q.taken(n) {
+                q.wgen = q.wgen.wrapping_add(1);
+                self.wake(Chan::PipeW(p));
+            }
         }
-        self.wake(Chan::PipeW(p));
     }
 }
