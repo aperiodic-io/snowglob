@@ -105,6 +105,30 @@ fn token_and_basic_auth() {
     pull(&req).unwrap();
 }
 
+/// Docker Hub gives anybody a token and then answers 401 for a repository that does not exist. Without credentials that is most
+/// likely a missing public image, and "access denied" would mislead; with credentials it is a refusal (#209).
+#[test]
+fn a_missing_public_image_is_not_called_access_denied() {
+    let host: Arc<Mutex<String>> = Arc::default();
+    let h = host.clone();
+    let (name, _) = serve(move |r| {
+        if r.path.starts_with("/token?") {
+            return ok(r#"{"token":"anybody"}"#);
+        }
+        let c = format!(r#"Bearer realm="http://{}/token",service="hub""#, h.lock().unwrap());
+        Reply { status: 401, headers: vec![("WWW-Authenticate".into(), c)], ..Default::default() }
+    });
+    *host.lock().unwrap() = name.clone();
+    let mut req = request(&name);
+    let e = err(&req);
+    assert!(matches!(e, Error::Unauthorized(_)), "{e}");
+    let said = e.to_string();
+    assert!(!said.contains("access denied") && said.contains("no such repository, or it needs credentials"), "{said}");
+    req.auth = Auth::Basic { username: "u".into(), password: "p".into() };
+    let said = err(&req).to_string();
+    assert!(said.starts_with("access denied: ") && said.contains("no such repository, or it needs credentials"), "{said}");
+}
+
 #[test]
 fn redirects_drop_credentials() {
     let (st, _) = image(&layers(), json!({}));

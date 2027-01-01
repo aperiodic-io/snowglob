@@ -221,6 +221,7 @@ controls() {
         disk::each::a_loss_on_a_nearly_full_disk_is_found a_log_that_loses_its_number_is_noticed a_console_that_says_too_much_is_noticed \
         a_server_that_cuts_late_is_noticed acked_shows_what_was_synced_before_it_is_stored acked_reads_only_what_is_stored \
         opening_a_whole_long_log_is_noticed a_log_that_changes_between_recovery_reads_is_refused \
+        share::a_refused_first_state_without_one_before_it_is_noticed \
         a_panic_behind_the_walls_prints_named_frames a_server_that_does_not_know_what_it_was_started_with_does_not_start \
         internal_errors_share_the_envelope || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \

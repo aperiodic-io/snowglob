@@ -749,6 +749,76 @@ fn a_mapping_sees_what_is_written_after_fallocate() {
 fn a_mapping_sees_what_is_written_after_a_cut() {
     against_linux("fallocate_cut")
 }
+/// A private page copied before its file was cut is beyond the new end: Linux sends SIGBUS for it, also in a child after fork and
+/// after a neighbour within the end was read, and throws the copy away: when the file grows again, the page reads the file.
+#[test]
+fn a_private_page_copied_before_a_cut_is_bus() {
+    against_linux("trunc_cow")
+}
+/// The same after a store and restore at every step: the cut and the copied page survive them, and SIGBUS comes as before.
+#[test]
+fn a_private_page_copied_before_a_cut_is_bus_after_store() {
+    let Some(bin) = build("trunc_cow") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    while !m.processes().is_empty() && saved < 3000 {
+        out.extend(run_for(&mut cpu, &mut m, 3_000_000));
+        if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+            m.advance_to(t);
+        }
+        (m, saved) = (reload(&m), saved + 1);
+    }
+    out.extend(text(m.events()));
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "trunc_cow after {saved} saves");
+}
+/// A cut takes the copies past the new end from every address space that maps the file privately: a thread and a process that
+/// run meanwhile, a file of two names also mapped shared, ends within a page, mappings at an offset or moved, a long run.
+#[test]
+fn a_cut_takes_the_copies_from_every_mapping() {
+    against_linux("trunc_more")
+}
+/// What a cut of a file that nobody maps costs while 9 address spaces hold many mappings: SNOWGLOB_HOLES (300) holes in each,
+/// SNOWGLOB_PAIRS (20,000) pairs of ftruncate up and down; SNOWGLOB_MIX=1: a private mapping of another file is made and removed
+/// before each pair. A measurement, so ignored; it prints the time of one pair.
+#[test]
+#[ignore]
+fn what_a_cut_costs_beside_many_mappings() {
+    let Some(bin) = build("trunc_cost") else { return };
+    let arg = |k: &str, d: &str| std::env::var(k).unwrap_or(d.into());
+    let (holes, pairs, mix) = (arg("SNOWGLOB_HOLES", "300"), arg("SNOWGLOB_PAIRS", "20000"), arg("SNOWGLOB_MIX", "0"));
+    let mut vm = Vm::new(machine(&bin));
+    assert_eq!(vm.exec(spawn(&["/t", &holes, &pairs, &mix])), 0);
+    assert_eq!(vm.out, b"done\n");
+    eprint!("{}", String::from_utf8_lossy(&vm.err));
+}
+/// A clone of the machine made before a cut keeps its copies when the original cuts (rule 2), and cuts by itself as well.
+#[test]
+fn a_clone_keeps_its_copies_when_the_original_cuts() {
+    let Some(bin) = build("trunc_clone") else { return };
+    let (mut cpu, mut m, mut out) = (cpus(), machine(&bin), Vec::new());
+    m.spawn(spawn(&["/t"])).unwrap();
+    // Until it sleeps after its copies are made.
+    loop {
+        let r = cpu.run(&mut m, 1_000_000, &AtomicBool::new(false));
+        out.extend(text(m.events()));
+        if out.ends_with(b"ready\n") && matches!(r, Run::Idle { .. }) {
+            break;
+        }
+    }
+    let mut c = snowglob_flake::at_rest(|| m.clone());
+    let mut rest = |m: &mut Machine| {
+        let mut o = Vec::new();
+        while !m.processes().is_empty() {
+            o.extend(run_for(&mut cpu, m, 100_000_000));
+        }
+        String::from_utf8_lossy(&o).into_owned()
+    };
+    let want = "before: A B C D\nafter: bus\nregrow: 0 0 A\n";
+    assert_eq!(rest(&mut m), want, "the original");
+    assert_eq!(rest(&mut c), want, "the clone");
+}
 /// `fallocate` keeps to `RLIMIT_FSIZE`, and blocks past the end can be given back.
 #[test]
 fn fallocate_keeps_to_the_limit_and_gives_back() {
