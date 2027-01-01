@@ -2072,6 +2072,43 @@ fn two_large_sessions_that_never_end_do_not_wear_out_the_disk() {
     assert!(written <= 2048, "the server wrote {written} MiB for two sessions of 512 MiB (read {read} MiB)");
 }
 
+/// A small idle session of key B is on the disk, and is asked something, while two large ones of key A (400 MiB each, which don't both
+/// fit) and a busy one of B work. The first on the disk in line is one of A, which the rule for keys keeps there while the other one of A
+/// is in memory. On 1c9f36b only that first one was looked at, and B's small one waited behind it until A's command ended: 109 s (the
+/// second review of #238, 2 of 2; main 50 s, when B's busy one ended). Now the first in line that can go on comes back.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn a_small_one_of_another_key_does_not_wait_behind_a_large_one_on_the_disk() {
+    let Some(dir) = data("behind-large") else { return };
+    let (a, b, port) = (key(&dir), key(&dir), port());
+    let s = serve_with(&dir, port, &a, &["--tenant-mib", "700", "--memory-mib", "1024", "--durability", "off"]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    exec_apart(port, &b, "b1", "head -c 40000000 /dev/zero > /work/f; wc -c < /work/f", 60_000, &tx);
+    let got = answers(&rx, 1, Instant::now() + Duration::from_secs(60), "b1 first");
+    assert_eq!(got["b1"].0.get("result").get("output").str(), Some("40000000\n"), "{}", got["b1"].0);
+    let t = Instant::now();
+    exec_apart(port, &a, "a0", &REWRITES.replace("MIB", "400"), 60_000, &tx);
+    std::thread::sleep(Duration::from_secs(2));
+    exec_apart(port, &b, "b0", &REWRITES.replace("MIB", "60"), 60_000, &tx);
+    std::thread::sleep(Duration::from_secs(2));
+    exec_apart(port, &a, "a1", &REWRITES.replace("MIB", "400"), 60_000, &tx);
+    std::thread::sleep(Duration::from_secs(11));
+    eprintln!("on the disk before b1 is asked: {} MiB", on_the_disk(&s, &dir));
+    let asked = Instant::now();
+    exec_apart(port, &b, "b1", "wc -c < /work/f", 200_000, &tx);
+    let got = answers(&rx, 4, t + Duration::from_secs(400), "behind a large one");
+    for n in ["a0", "a1", "b0"] {
+        let (j, at) = &got[n];
+        let (p, bad, code) = passes(j);
+        eprintln!("{n}: {p} passes, exit {code:?}, done after {:?}", *at - t);
+        assert!(!bad, "{n}: {j}");
+    }
+    let (j, at) = &got["b1"];
+    eprintln!("b1 answered after {:?}", *at - asked);
+    assert_eq!(j.get("result").get("output").str(), Some("40000000\n"), "{j}");
+    assert!(*at - asked < Duration::from_secs(75), "b1 waited {:?} on the disk behind a large one", *at - asked);
+}
+
 /// Copies are made of machines whose pages are on the disk, go their own way, are asked and deleted in any order, their parents too: each has what it
 /// wrote itself and what its parent had at that moment, in files and in the memory of a running program. There is never room for all of them. The control
 /// takes pages from memory that a copy uses too.
