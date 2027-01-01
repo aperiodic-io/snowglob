@@ -161,6 +161,34 @@ fn no_landlock_no_server() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The operator's rules are taken only from a file that nobody but its owner may change: one that its group may change stops the
+/// start, with the reason, and the same file without that right is taken.
+#[test]
+fn rules_that_others_may_change_stop_the_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("snowglob-e2e-rules-mode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rules = dir.join("rules.json");
+    std::fs::write(&rules, "{}").unwrap();
+    // SAFETY: a plain query.
+    let user: &[&str] = if unsafe { libc::geteuid() } == 0 { &["--network-user", "54321"] } else { &[] };
+    let (listen, data) = (format!("127.0.0.1:{}", free_port()), dir.join("data").to_str().unwrap().to_string());
+    // No socket can have such a long name, so the server ends right after its broker started.
+    let long = format!("/{}", "x".repeat(200));
+    for (mode, taken) in [(0o664, false), (0o644, true)] {
+        std::fs::set_permissions(&rules, std::fs::Permissions::from_mode(mode)).unwrap();
+        let mut c = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_snowglob")));
+        c.args(["serve", "--listen", &listen, "--data", &data, "--network", rules.to_str().unwrap(), "--socket", &long]);
+        let o = c.args(user).arg("--allow-no-landlock").output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(!o.status.success(), "mode {mode:o}: {text}");
+        assert_eq!(text.contains("outbound network by"), taken, "mode {mode:o}: {text}");
+        assert_eq!(text.contains("rules.json: its group or anybody else may change it (mode 664); use chmod go-w"), !taken, "{text}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A refused Landlock policy is not the same as a kernel without Landlock: the override may not turn that failure into a start.
 #[test]
 fn a_refused_landlock_policy_stops_even_when_absence_is_allowed() {
