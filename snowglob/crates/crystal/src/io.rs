@@ -423,7 +423,8 @@ impl K<'_> {
         let now = self.wall() as i64;
         // Relatime: only what is behind or a day old. A mount keeps MS_RELATIME unless it was made `noatime` or
         // `strictatime` (mount.rs), as Linux's MNT_RELATIME; without it, and without MS_NOATIME, atime is strict.
-        if flags & MS_RELATIME != 0 && s.atime > s.mtime && s.atime > s.ctime && now.saturating_sub(s.atime) < 24 * 60 * 60 * 1_000_000_000 {
+        let fresh = s.atime > s.mtime && s.atime > s.ctime && now.saturating_sub(s.atime) < 24 * 60 * 60 * 1_000_000_000;
+        if flags & MS_RELATIME != 0 && fresh {
             return;
         }
         if s.atime != now {
