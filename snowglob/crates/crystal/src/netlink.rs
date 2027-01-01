@@ -428,9 +428,7 @@ impl K<'_> {
     }
     fn nl_do(&mut self, id: u32, msg: &[u8]) -> Result<(), Errno> {
         let net = self.m.socks.get(id).ok_or(Errno::EBADF)?.net;
-        let n = self.m.nets.get(net).ok_or(Errno::EINVAL)?;
-        let user = n.user;
-        let has_loopback = n.ifaddrs(net).iter().any(|a| a.ip == [127, 0, 0, 1]);
+        let user = self.m.nets.get(net).ok_or(Errno::EINVAL)?.user;
         let ty = u16_at(msg, 4);
         // Below 16 are messages about messages, which nobody answers.
         if ty < 16 {
@@ -462,7 +460,8 @@ impl K<'_> {
                     return Err(EOPNOTSUPP);
                 }
                 // The device gets this address when it comes up, asked for or not.
-                if has_loopback {
+                let n = self.m.nets.get(net).ok_or(Errno::EINVAL)?;
+                if n.ifaddrs(net).iter().any(|a| a.ip == [127, 0, 0, 1]) {
                     Err(Errno::EEXIST)
                 } else {
                     self.m.nets.get_mut(net).ok_or(Errno::EINVAL)?.add_loopback()

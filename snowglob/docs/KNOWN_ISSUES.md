@@ -435,8 +435,14 @@ architecture is not settled.
 
 ## Route netlink: what is refused or answered with less than Linux (1 January 2027, issue #298, by decision)
 
-Requests that are malformed, or name a device that isn't there, get the error numbers of Linux (`nl_errors.c` in
-`crates/crystal/tests/guest`). Not matched, because it would take the feature behind it, not another number:
+Requests that are too short, lack what names their object, or name a device that isn't there get the error numbers of Linux (`nl_errors.c`
+in `crates/crystal/tests/guest`). Not matched:
+
+* The contents of attributes aren't checked. One of a wrong size gets `ERANGE` on Linux; here it gets another error, or none where a
+  link is asked for. A type with the flag for nested attributes isn't recognised.
+* `RTM_NEWLINK` with a negative index gets `ENODEV` or `EOPNOTSUPP`, where Linux gives `EINVAL`.
+
+These would take the feature behind them, not another number:
 
 * A well-formed change that ours doesn't make (any but lo up or down and 127.0.0.1/8 on lo) gets `EOPNOTSUPP`, where Linux makes it or
   names what is wrong with its contents. So do all kinds above 47 (neighbour tables, rules of other families, name spaces, statistics), IPv6

@@ -365,6 +365,22 @@ fn a_list_of_route_netlink_under_way_is_stored() {
 fn a_long_send_to_route_netlink_is_taken() {
     against_linux("nl_long")
 }
+/// The work for a message of route netlink that needs no look at the addresses doesn't grow with them: 128 long sends in one call
+/// are over in a moment, also in a network with 62 addresses. With a list of them made for every message, they took
+/// more than ten times this bound.
+#[test]
+fn many_netlink_messages_take_little_work() {
+    let Some(bin) = build("nl_many") else { return };
+    for kind in ["0", "1", "2", "3"] {
+        let mut vm = Vm::new(machine(&bin));
+        let begun = std::time::Instant::now();
+        assert_eq!(vm.exec(spawn(&["/t", kind])), 0);
+        let took = begun.elapsed();
+        println!("kind {kind}: {took:?}");
+        assert_eq!(String::from_utf8_lossy(&vm.out), "addresses 62 sends 128\n", "kind {kind}");
+        assert!(took < std::time::Duration::from_secs(3), "kind {kind} took {took:?}");
+    }
+}
 /// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
 /// a group there comes from the first address that isn't loopback's.
 #[test]
