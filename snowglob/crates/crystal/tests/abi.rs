@@ -126,7 +126,11 @@ fn signal_driven_io_is_as_in_linux() {
 /// The same, saved and read back at many moments: who has signal-driven I/O on, through which descriptor, and who set the owner.
 #[test]
 fn signal_driven_io_is_stored() {
-    let Some(bin) = build("sigio") else { return };
+    same_when_stored("sigio")
+}
+/// What a program prints is the same when its machine is saved and read back at many moments.
+fn same_when_stored(name: &str) {
+    let Some(bin) = build(name) else { return };
     let mut plain = Vm::new(machine(&bin));
     plain.exec(spawn(&["/t"]));
     // The program computes little: on a fast host it is over in 8 or 9 turns of 3 ms. Shorter turns until it was saved often
@@ -344,6 +348,17 @@ fn errors_of_route_netlink_are_as_in_linux() {
 #[test]
 fn a_change_of_no_flag_by_netlink_leaves_lo_up() {
     against_linux("nl_flags")
+}
+/// An answer and its acknowledgement are two datagrams: who reads one and stops would leave the other for the next request. And a
+/// second list asked for before the first is read gets EBUSY.
+#[test]
+fn route_netlink_answers_come_in_the_datagrams_of_linux() {
+    against_linux("nl_datagrams")
+}
+/// The same, saved and read back at many moments: a copy made while a list is under way still gets its end, and last.
+#[test]
+fn a_list_of_route_netlink_under_way_is_stored() {
+    same_when_stored("nl_datagrams")
 }
 /// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
 /// a group there comes from the first address that isn't loopback's.

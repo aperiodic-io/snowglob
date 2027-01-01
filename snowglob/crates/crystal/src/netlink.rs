@@ -30,6 +30,9 @@ const CREATE: u16 = 0x400;
 const BULK: u16 = 0x200;
 /// The last type that route netlink has.
 const LAST: u16 = 123;
+/// The `owner` of the end of a list whose first part nobody has read: it is in the queue, and has its room, but comes after all
+/// that is answered until then. No socket has this number.
+const LATER: (u32, u64) = (u32::MAX, 0);
 /// Of a request; Linux takes about 200 KB.
 const MOST: usize = 65536;
 
@@ -351,8 +354,7 @@ impl K<'_> {
             }
             let msg = &b[at..at + n];
             let (ty, flags, seq) = (u16_at(msg, 4), u16_at(msg, 6), u32_at(msg, 8));
-            let mut o: Vec<u8> = vec![];
-            let mut put = |ty: u16, flags: u16, p: &[u8]| {
+            let put = |o: &mut Vec<u8>, ty: u16, flags: u16, p: &[u8]| {
                 // With its padding, which only the echo of a request needs.
                 o.extend((p.len().next_multiple_of(4) as u32 + 16).to_le_bytes());
                 o.extend(ty.to_le_bytes());
@@ -362,6 +364,8 @@ impl K<'_> {
                 o.extend_from_slice(p);
                 o.resize(o.len().next_multiple_of(4), 0);
             };
+            // Each a datagram of its own, as Linux sends them. Some programs look for the end of a list only at the start of one.
+            let (mut reply, mut end, mut state) = (vec![], vec![], vec![]);
             // The third of each kind asks, the others change. Without even a family nothing is done, nor for what is no request.
             let done = if flags & REQUEST == 0 {
                 Ok(flags & ACK != 0)
@@ -372,28 +376,31 @@ impl K<'_> {
             } else if ty >= 16 && ty % 4 == 2 {
                 let net = self.s(id)?.net;
                 let addrs = self.m.nets.get(net).ok_or(Errno::EINVAL)?.ifaddrs(net);
-                answer(&self.nl_links(id)?, &addrs, ty, flags, &msg[16..]).map(|v| {
-                    let many = if flags & DUMP != 0 { MULTI } else { 0 };
-                    v.iter().for_each(|(t, p)| put(*t, many, p));
-                    if many != 0 {
-                        put(3, MULTI, &[0; 4]);
+                let many = if flags & DUMP != 0 { MULTI } else { 0 };
+                match answer(&self.nl_links(id)?, &addrs, ty, flags, &msg[16..]) {
+                    // One list at a time.
+                    Ok(_) if many != 0 && self.s(id)?.rq.iter().any(|m| m.owner == LATER) => Err(Errno::EBUSY),
+                    Ok(v) => {
+                        v.iter().for_each(|(t, p)| put(&mut reply, *t, many, p));
+                        if many != 0 {
+                            put(&mut end, 3, MULTI, &[0; 4]);
+                        }
+                        Ok(flags & ACK != 0 && many == 0)
                     }
-                    flags & ACK != 0 && many == 0
-                })
+                    Err(e) => Err(e),
+                }
             } else {
                 self.nl_do(id, msg).map(|_| flags & ACK != 0)
             };
-            // A list was answered only for a request with more than its header; one of a header alone gets no reply, as in Linux.
-            let listed = flags & REQUEST != 0 && n > 16 && matches!(done, Ok(false));
             match done {
                 Ok(false) => {}
                 // Its header comes back with a success, the whole request with an error.
-                Ok(true) => put(2, 0x100, &[&[0; 4], &msg[..16]].concat()),
-                Err(e) => put(2, 0, &[&(-e.0).to_le_bytes()[..], msg].concat()),
+                Ok(true) => put(&mut state, 2, 0x100, &[&[0; 4], &msg[..16]].concat()),
+                Err(e) => put(&mut state, 2, 0, &[&(-e.0).to_le_bytes()[..], msg].concat()),
             }
-            // The end of a list is a message of its own, as Linux sends it. Some programs look for it only at the start of one.
-            let end = if ty >= 16 && ty % 4 == 2 && flags & DUMP != 0 && listed { o.split_off(o.len() - 20) } else { vec![] };
-            for o in [o, end].into_iter().filter(|o| !o.is_empty()) {
+            // A list of nothing is over at once.
+            let later = if reply.is_empty() { (0, 0) } else { LATER };
+            for (o, owner) in [(reply, (0, 0)), (end, later), (state, (0, 0))].into_iter().filter(|o| !o.0.is_empty()) {
                 self.m.weigh();
                 let fits = self.m.message_fits(o.len(), self.s(id)?.rq_bytes);
                 let s = self.m.socks.get_mut(id).ok_or(Errno::EBADF)?;
@@ -401,13 +408,25 @@ impl K<'_> {
                     return Err(Errno::ENOBUFS);
                 }
                 s.rq_bytes += o.len() + crate::net::MSG_COST;
-                s.rq.push_back(Msg { data: o, from: Addr::None, files: vec![], cred: (0, 0, 0), way: Default::default(), owner: (0, 0) });
+                s.rq.push_back(Msg { data: o, from: Addr::None, files: vec![], cred: (0, 0, 0), way: Default::default(), owner });
                 s.rgen += 1;
                 self.m.wake(Chan::SockR(id));
             }
             at += (n + 3) & !3;
         }
         Ok(len as u64)
+    }
+    /// A message of a netlink socket was read, or looked at: a list under way goes on, and its end comes behind all that waits.
+    pub fn nl_go_on(&mut self, id: u32) -> Result<(), Errno> {
+        let Some(at) = self.s(id)?.rq.iter().position(|m| m.owner == LATER) else { return Ok(()) };
+        let s = self.m.socks.get_mut(id).ok_or(Errno::EBADF)?;
+        if let Some(mut m) = s.rq.remove(at) {
+            m.owner = (0, 0);
+            s.rq.push_back(m);
+            s.rgen += 1;
+            self.m.wake(Chan::SockR(id));
+        }
+        Ok(())
     }
     fn nl_do(&mut self, id: u32, msg: &[u8]) -> Result<(), Errno> {
         let net = self.m.socks.get(id).ok_or(Errno::EBADF)?.net;
