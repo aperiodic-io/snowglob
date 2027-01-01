@@ -25,13 +25,14 @@ cd snowglob-*-x86_64-linux
 ./snowglob serve --console                                    # --console: the web console too, not only the API
 ```
 
-The first start fetches `python:3.12-alpine` from Docker Hub and prints an API key. Wait for `template default is ready`. No
-access to Docker Hub? See [Images](#images). Then, in a second terminal:
+The first start fetches `python:3.12-alpine` from Docker Hub and shows an API key on a terminal; with a pipe or a file as
+stdout (the journal, `docker logs`) it writes the key to `initial-keys` in the data directory, mode 0600, and prints the path.
+Wait for `template default is ready`. No access to Docker Hub? See [Images](#images). Then, in a second terminal:
 
 <!-- try: first -->
 ```sh
 cd snowglob-*-x86_64-linux
-export SNOWGLOB_API_KEY=$(./snowglob keys manager me | head -n 1)     # or the key that the server printed
+export SNOWGLOB_API_KEY=$(./snowglob keys manager me | head -n 1)     # or the key the server showed
 ./snowglob exec 'uname -a; python3 --version'                 # in a machine that is thrown away
 ./snowglob exec -s demo 'echo hello > f'                      # in one named demo, which stays
 ./snowglob exec -s demo 'cat f'
@@ -81,7 +82,7 @@ On Debian and Ubuntu:
 ```sh
 sudo apt-get install ./snowglob-*-x86_64-linux.deb
 sudo systemctl enable --now snowglob
-sudo journalctl -u snowglob -o cat                            # the keys, shown once; and whether the template is ready
+sudo journalctl -u snowglob -o cat                            # whether the template is ready; the first keys are in /var/lib/snowglob/initial-keys (mode 0600)
 ```
 
 Elsewhere, from the unpacked archive:
@@ -113,11 +114,15 @@ Options go into `sudo systemctl edit snowglob`. Clear `ExecStart=` first, then g
 docker load -i snowglob-*-x86_64-linux.image.tar
 docker run -d --name snowglob --read-only --cap-drop ALL --security-opt no-new-privileges \
     -v snowglob:/data -p 127.0.0.1:8787:8787 snowglob:0.1.0
-docker logs snowglob                                          # the keys, shown once
+docker logs snowglob                                          # whether the template is ready; the first keys are in /data/initial-keys (mode 0600)
 ```
 
 The image holds the static program, its licences and SBOM, and nothing else; it runs as uid 65532. A bind-mounted
 `/data` must be writable by that user. Other commands: `docker exec snowglob snowglob keys manager me --data /data`.
+
+**Keys printed by an earlier version:** before this version, the first start printed the admin token and the API key to
+stdout, which the journal, `docker logs` and any pipe keep. On an install started by an earlier version, replace those
+keys: `snowglob keys list` names them, `snowglob keys revoke ID` ends one, and `snowglob keys add LABEL` makes a new one.
 
 ## Machines that may reach the internet
 

@@ -95,11 +95,18 @@ class Server:
         self.log = tempfile.TemporaryFile("w+")
         self.p = subprocess.Popen([a.snowglob, "serve", "--image", os.environ.get("IMAGE", "python:3.12-alpine"), "--listen", "127.0.0.1:0", "--data", data,
                                    "--store", a.store, *store, *more], stdout=self.log, stderr=self.log, env={**os.environ, **env})
-        while not (m := re.search(r"listening on (\S+)[^$]*^API key: (\S+)", self.said(), re.M)):
+        while not (m := re.search(r"listening on (\S+)", self.said())):
             if self.p.poll() is not None:
                 sys.exit(self.said())
             time.sleep(0.05)
-        self.c = sdk.Snowglob(m[1], m[2], max_retries=0)
+        k = re.search(r"^API key: (\S+)", self.said(), re.M)
+        if k:
+            key = k[1]
+        else:
+            # stdout is a pipe: the first key is in a file of mode 0600 in the data directory, not in the log.
+            with open(os.path.join(data, "initial-keys")) as f:
+                key = re.search(r"^API key: (\S+)", f.read(), re.M)[1]
+        self.c = sdk.Snowglob(m[1], key, max_retries=0)
         while self.c.template("default").status == "building":
             time.sleep(0.1)
 

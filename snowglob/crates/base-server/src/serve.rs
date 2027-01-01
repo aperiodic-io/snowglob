@@ -385,7 +385,25 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         println!("listening on http://{}", l.local_addr()?);
     }
     match first {
-        Some((a, k)) => println!("admin token (console sign-in): {a}\nAPI key: {k}\nThese are shown once."),
+        Some((a, k)) => {
+            use std::io::IsTerminal;
+            // Keys go to a terminal only: a pipe or a file (the journal, `docker logs`) is read by others and kept.
+            // The control of the test (PK_KEYSINPIPE=1) takes the check away, as before.
+            if std::io::stdout().is_terminal() || snowglob_flake::switch("PK_KEYSINPIPE").is_ok() {
+                println!("admin token (console sign-in): {a}\nAPI key: {k}\nThese are shown once.");
+            } else if let Some(d) = hub.cfg.data.as_deref() {
+                let path = d.join("initial-keys");
+                let mut f = crate::wal::create_private(&path)?;
+                writeln!(f, "admin token (console sign-in): {a}\nAPI key: {k}\nThese are shown once.")?;
+                f.sync_all()?;
+                println!(
+                    "admin token and API key: in {} (mode 0600, only this user); 'snowglob keys add LABEL' makes a new one",
+                    path.display()
+                );
+            } else {
+                println!("admin token and API key were made but not shown: stdout is not a terminal and there is no data directory. Restart with --data DIR; 'snowglob keys add LABEL' then makes a new one.");
+            }
+        }
         None if l.is_some() => println!("keys as before; 'snowglob keys add LABEL' makes a new one"),
         None => {}
     }

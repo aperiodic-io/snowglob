@@ -101,8 +101,17 @@ fn the_start_says_what_runs_and_how_the_template_ended() {
     // It goes on, since other templates may work. But whoever waits for this one has to hear of it.
     let l = s.says(&["template default", "failed"], 10);
     assert!(l.contains("127.0.0.1:1"), "{l}");
-    s.says(&["API key: sg_"], 10);
+    // stdout is a pipe here: no key in it, but a file of mode 0600 in the data directory, and its path said.
+    s.says(&["initial-keys"], 10);
     assert!(s.0.try_wait().unwrap().is_none());
+    assert!(!s.2.contains("sg_admin_") && !s.2.contains("API key: sg_"), "a key in the piped output: {}", s.2);
+    let keys_file = dir.join("initial-keys");
+    let meta = std::fs::metadata(&keys_file).expect("no keys file in the data directory");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600, "the keys file is not mode 0600");
+    // The control: the file holds a key that the search above would find, so the test can fail.
+    let held = std::fs::read_to_string(&keys_file).unwrap();
+    assert!(held.contains("sg_admin_") && held.contains("API key: sg_"), "the keys file holds no key: {held}");
     // It is the operator's own and does all that a newcomer does: templates too.
     let o = Command::new(SNOWGLOB).args(["keys", "list", "--data"]).arg(&dir).output().unwrap();
     let list = String::from_utf8(o.stdout).unwrap();
@@ -110,6 +119,27 @@ fn the_start_says_what_runs_and_how_the_template_ended() {
     // The key was shown once. Next time the way to another one is.
     drop(s);
     Server::start(&dir, "127.0.0.1:0").says(&["snowglob keys add"], 10);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A start on a terminal still shows the key: the control that the search above can find one.
+#[test]
+fn a_start_on_a_terminal_still_shows_the_key() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("NOT RUN: first.rs: a_start_on_a_terminal_still_shows_the_key: no `script` for a pty");
+        return;
+    }
+    let dir = place("tty");
+    let o = Command::new("script")
+        .args([
+            "-qc",
+            &format!("timeout 10 {} serve --image 127.0.0.1:1/x:1 --listen 127.0.0.1:0 --data {}", SNOWGLOB, dir.display()),
+            "/dev/null",
+        ])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert!(said.contains("API key: sg_") || said.contains("admin token (console sign-in): sg_admin_"), "no key on a terminal: {said}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

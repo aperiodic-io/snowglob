@@ -123,7 +123,13 @@ class Server:
                 sys.exit(self.said())
             time.sleep(0.05)
         k = re.search(r"^API key: (\S+)", self.said(), re.M)
-        self.url, self.key = m[1], k[1] if k else self.key
+        if k:
+            self.key = k[1]
+        elif self.key is None:
+            # stdout is a pipe: the first key is in a file of mode 0600 in the data directory, not in the log.
+            with open(os.path.join(self.data, "initial-keys")) as f:
+                self.key = re.search(r"^API key: (\S+)", f.read(), re.M)[1]
+        self.url = m[1]
         self.c = sdk.Snowglob(self.url, self.key, max_retries=0, timeout=120)
         while self.c.template("default").status == "building":
             time.sleep(0.1)
