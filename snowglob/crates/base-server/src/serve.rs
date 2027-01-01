@@ -301,6 +301,10 @@ fn socket_rights(socket: Option<&std::path::Path>) -> Vec<PathBuf> {
 pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: impl FnOnce(&Arc<Hub>)) -> io::Result<()> {
     prepare();
     snowglob_glint::hook();
+    // Asked before the walls go up: the filter of system calls answers the isatty probe with ENOTTY, so after
+    // `confine` a terminal would look like a pipe and the first keys would never be shown on one.
+    use std::io::IsTerminal;
+    let stdout_is_terminal = std::io::stdout().is_terminal();
     // SAFETY: the front passes the link as descriptor 3, and nothing has touched it yet.
     let link = o.worker.is_some().then(|| unsafe { std::os::unix::net::UnixStream::from_raw_fd(3) });
     if let Some(l) = &link {
@@ -386,10 +390,9 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     }
     match first {
         Some((a, k)) => {
-            use std::io::IsTerminal;
             // Keys go to a terminal only: a pipe or a file (the journal, `docker logs`) is read by others and kept.
             // The control of the test (PK_KEYSINPIPE=1) takes the check away, as before.
-            if std::io::stdout().is_terminal() || snowglob_flake::switch("PK_KEYSINPIPE").is_ok() {
+            if stdout_is_terminal || snowglob_flake::switch("PK_KEYSINPIPE").is_ok() {
                 println!("admin token (console sign-in): {a}\nAPI key: {k}\nThese are shown once.");
             } else if let Some(d) = hub.cfg.data.as_deref() {
                 let path = d.join("initial-keys");

@@ -159,8 +159,8 @@ archive() {
     want="template default is ready" check "start with a registry of one's own" wait_for 60 cat "$work/log" || return
     pid=$(cat "$home/pid")
     grep -E '^(engine|template)' "$work/log"
-    # stdout was a pipe: no key in the log. Make one for the checks below.
-    key=$(me ./snowglob keys add try | head -n 1)
+    # stdout was a pipe: no key in the log. Make one for the checks below; a manager key, as the first-run key was.
+    key=$(me ./snowglob keys manager try | head -n 1)
     block first > "$work/first"
     dir=$home
     check "the first commands" me sh "$work/first"
@@ -200,8 +200,8 @@ image_part() {
     check "docker run as documented" sh "$work/run" || return
     want="template default is ready" check "start" wait_for 60 docker logs "$id-image" || return
     docker logs "$id-image" 2>&1 | grep -E '^(engine|template)'
-    # stdout was a pipe (docker logs): no key in it. Make one for the checks below.
-    key=$(docker exec "$id-image" snowglob keys add try --data /data | head -n 1)
+    # stdout was a pipe (docker logs): no key in it. Make one for the checks below; a manager key, as the first-run key was.
+    key=$(docker exec "$id-image" snowglob keys manager try --data /data | head -n 1)
     check "copies are independent" use "http://$(docker port "$id-image" 8787)" "$key"
     check "the network outside" network "http://$(docker port "$id-image" 8787)" "$key"
     check "an image from docker save" sh -c "docker save python:3.12-alpine | docker exec -i $id-image snowglob image load - --data /data"

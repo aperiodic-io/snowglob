@@ -50,14 +50,24 @@ class Server:
             if self.p.poll() is not None:
                 raise RuntimeError(self.said())
             time.sleep(0.05)
-        k = re.search(r"^API key: (\S+)", self.said(), re.M)
-        if k:
-            self.key = k[1]
-        elif self.key is None:
-            # stdout is a pipe: the first key is in a file of mode 0600 in the data directory, not in the log.
-            with open(os.path.join(self.data, "initial-keys")) as f:
-                self.key = re.search(r"^API key: (\S+)", f.read(), re.M)[1]
         self.url = m[1]
+        while self.key is None:
+            # An older server prints the first key in the log; this one writes it to a file of mode 0600 in the
+            # data directory just after the listening line, so the file may not be there yet.
+            said = self.said()
+            k = re.search(r"^API key: (\S+)", said, re.M)
+            if k:
+                self.key = k[1]
+                break
+            if "keys as before" in said:
+                break
+            try:
+                with open(os.path.join(self.data, "initial-keys")) as f:
+                    self.key = re.search(r"^API key: (\S+)", f.read(), re.M)[1]
+            except (OSError, TypeError):
+                if self.p.poll() is not None:
+                    raise RuntimeError(self.said())
+                time.sleep(0.05)
         self.c = sdk.Snowglob(self.url, self.key, max_retries=0)
         while self.c.template("default").status == "building":
             time.sleep(0.1)
