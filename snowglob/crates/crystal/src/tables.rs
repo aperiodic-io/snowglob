@@ -24,7 +24,10 @@ fn once<T: Ord>(mut v: impl Iterator<Item = T>) -> bool {
 /// The first rule that is broken, by name.
 pub(crate) fn fault(m: &Machine) -> Option<&'static str> {
     let rules: [(&str, fn(&Machine) -> bool); 16] = [
-        ("seals are in order", |m| rising(m.seals.iter().map(|s| s.0))),
+        // The mark lets a file open for writing run, so only a memfd may have it (`memfd_create`).
+        ("seals are in order, and only a memfd has the mark of its own descriptor", |m| {
+            rising(m.seals.iter().map(|s| s.0)) && m.files.iter().all(|(_, f)| f.flags & MEMFD_OWN == 0 || m.seals_of(f.ino).is_some())
+        }),
         ("inotify watches and events fit together", |m| {
             m.eventfds.iter().all(|(_, e)| e.notes.as_ref().is_none_or(|n| n.sound() && e.count == n.queued() as u64))
         }),

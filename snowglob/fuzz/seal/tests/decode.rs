@@ -1,6 +1,7 @@
 //! `seal`: the pure decoders (varint, guest ranges, page places, addresses, call counts).
 //! Random numbers and bytes are fed to each: no panic, and what has an encoder round-trips.
-//! `FUZZ_SECS` sets the running time (default 10).
+//! One round takes no more than `ROUND_MAX` bytes; the decoders are pure and take what they are
+//! given. `FUZZ_SECS` sets the running time (default 10).
 use snowglob_seal::addr::{carried, never, plain, public, Cidr, Guard};
 use snowglob_seal::calls::failed;
 use snowglob_seal::guest::{chunk, end, entry, pages_up, range, seek, MAX_RW, PAGE, VA_LIMIT};
@@ -9,9 +10,18 @@ use snowglob_seal::varint::{get, get32, put, take, unzigzag, zigzag};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
+#[path = "../../alloc.rs"]
+mod alloc;
 #[path = "../../watch.rs"]
 mod watch;
 use watch::Watch;
+
+#[global_allocator]
+static ALLOC: alloc::Counting = alloc::Counting;
+
+/// One round of a seal decoder: a varint of ten bytes, a CIDR string, a handful of segments.
+/// The decoders take what they are given and keep nothing; 64 KiB is far above that.
+const ROUND_MAX: usize = 64 << 10;
 
 struct Rng(u64);
 impl Rng {
@@ -45,6 +55,7 @@ fn varints_round_trip_and_refuse() {
     let mut n = 0u64;
     let watch = Watch::new("varints_round_trip_and_refuse");
     while Instant::now() < end_time {
+        let m = alloc::mark();
         // Round-trip: a stored number comes back.
         let v = r.next();
         let mut buf = Vec::new();
@@ -68,6 +79,7 @@ fn varints_round_trip_and_refuse() {
         if let Some(t) = take(&mut inp2, want) {
             assert!(t.len() as u64 == want && t.len() <= b.len(), "take returned too much");
         }
+        assert!(alloc::grew(m) <= ROUND_MAX, "varint round took {} bytes", alloc::grew(m));
         watch.done();
         n += 1;
     }
@@ -83,6 +95,7 @@ fn guest_ranges_do_not_crash() {
     let mut n = 0u64;
     let watch = Watch::new("guest_ranges_do_not_crash");
     while Instant::now() < end_time {
+        let m = alloc::mark();
         let va = r.next();
         let len = r.next();
         let _ = pages_up(len);
@@ -109,6 +122,7 @@ fn guest_ranges_do_not_crash() {
         // Aligned addresses and page-sized lengths, the common case.
         let aligned = va & !(PAGE - 1);
         let _ = range(aligned, len & 0xffff);
+        assert!(alloc::grew(m) <= ROUND_MAX, "guest round took {} bytes", alloc::grew(m));
         watch.done();
         n += 1;
     }
@@ -124,6 +138,7 @@ fn places_do_not_crash() {
     let mut n = 0u64;
     let watch = Watch::new("places_do_not_crash");
     while Instant::now() < end_time {
+        let m = alloc::mark();
         let shift = r.below(64) as u32;
         // `has_word` needs len a power of two of at least 8; smaller stops at the overflow check.
         if (3..usize::BITS).contains(&shift) {
@@ -137,6 +152,7 @@ fn places_do_not_crash() {
         let (at, sz, len) = (r.next() as usize, r.next() as usize, r.next() as usize);
         let _ = inside(at, sz, len);
         let _ = inside(usize::MAX, usize::MAX, usize::MAX);
+        assert!(alloc::grew(m) <= ROUND_MAX, "place round took {} bytes", alloc::grew(m));
         watch.done();
         n += 1;
     }
@@ -162,6 +178,7 @@ fn addresses_do_not_crash() {
     ];
     let watch = Watch::new("addresses_do_not_crash");
     while Instant::now() < end_time {
+        let m = alloc::mark();
         // CIDR parse: samples mutated and random strings.
         let s = if r.below(2) == 0 {
             let sample = samples[r.below(samples.len() as u64) as usize];
@@ -197,6 +214,7 @@ fn addresses_do_not_crash() {
         let _ = never(ip);
         let g = Guard::default();
         let _ = g.allows(ip, r.next() as u16, &[]);
+        assert!(alloc::grew(m) <= ROUND_MAX, "addr round took {} bytes", alloc::grew(m));
         watch.done();
         n += 1;
     }
@@ -212,10 +230,12 @@ fn calls_do_not_crash() {
     let mut n = 0u64;
     let watch = Watch::new("calls_do_not_crash");
     while Instant::now() < end_time {
+        let m = alloc::mark();
         let left = r.next();
         let all = r.next() as usize;
         let done = failed(left, all);
         assert!(done <= all, "failed returned {done} > {all}");
+        assert!(alloc::grew(m) <= ROUND_MAX, "calls round took {} bytes", alloc::grew(m));
         watch.done();
         n += 1;
     }

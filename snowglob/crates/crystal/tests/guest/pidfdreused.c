@@ -68,7 +68,7 @@ int main(void) {
     printf("a pidfd of a process that runs: %s\n", er(syscall(SYS_pidfd_send_signal, pd, 0, 0, 0)));
     close(hold[1]);
     waitpid(old, 0, 0);
-    usleep(1000);
+    usleep(10000);
     info(pd);
     int link[2];
     pipe(link);
@@ -79,6 +79,7 @@ int main(void) {
         if (!c) _exit(0);
         waitpid(c, 0, 0);
     }
+    usleep(10000);
     for (int i = 0; i < 100; i++) {
         c = fork();
         if (!c) {
@@ -96,7 +97,7 @@ int main(void) {
     if (c != old) { printf("the number did not come again\n"); return 0; }
     char b;
     read(link[0], &b, 1);
-    usleep(1000);
+    usleep(10000);
     errno = 0;
     int got = syscall(SYS_pidfd_getfd, pd, 100, 0);
     printf("pidfd_getfd of a reaped process: %s\n", got < 0 ? strerrorname_np(errno) : "took a descriptor of the new process");
@@ -116,6 +117,7 @@ int main(void) {
     info(pd);
     fstat(pd, &after);
     printf("same inode: %d\n", before.st_ino == after.st_ino);
+    usleep(10000);
     usleep(20000);
     printf("the new process is running: %d\n", waitpid(c, 0, WNOHANG) == 0);
     kill(c, 9);

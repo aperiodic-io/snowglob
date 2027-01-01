@@ -18,11 +18,16 @@ static void asleep(void) {
     }
 }
 static void *rd(void *a) { __atomic_store_n(&tid, (int)syscall(SYS_gettid), __ATOMIC_SEQ_CST); long r = recv(s[0], b, 3, 0); printf("recv %ld %.3s\n", r, b); return a; }
+/* The parent prints "got the file" only after this thread has printed "sendmsg": both wake when the datagram is read, and
+ * without the byte in `said` their lines would come in either order. */
+static int said[2];
 static void *snd(void *a) {
     struct iovec v = {body, 1};
     struct msghdr m = {.msg_iov = &v, .msg_iovlen = 1, .msg_control = c.b, .msg_controllen = sizeof c.b};
-    __atomic_store_n(&tid, (int)syscall(SYS_gettid), __ATOMIC_SEQ_CST); 
-    printf("sendmsg %ld\n", (long)sendmsg(full[0], &m, 0));
+    __atomic_store_n(&tid, (int)syscall(SYS_gettid), __ATOMIC_SEQ_CST);
+    long r = sendmsg(full[0], &m, 0);
+    printf("sendmsg %ld\n", r);
+    write(said[1], "s", 1);
     return a;
 }
 /* The child says by a byte in `ready` that it has done its part; then it is stopped. */
@@ -57,7 +62,7 @@ static void message(void) {
     int old[2], new[2], f;
     socketpair(AF_UNIX, SOCK_DGRAM, 0, full);
     while (send(full[0], body, sizeof body, MSG_DONTWAIT) > 0) {}
-    pipe(old); pipe(new); write(old[1], "OLD", 3); write(new[1], "NEW", 3);
+    pipe(old); pipe(new); pipe(said); write(old[1], "OLD", 3); write(new[1], "NEW", 3);
     c.h.cmsg_level = SOL_SOCKET; c.h.cmsg_type = SCM_RIGHTS; c.h.cmsg_len = CMSG_LEN(sizeof f);
     pid_t p = fork();
     if (!p) {
@@ -74,7 +79,9 @@ static void message(void) {
         if (recvmsg(full[1], &m, MSG_DONTWAIT) <= 0) { usleep(10000); continue; }
         if (CMSG_FIRSTHDR(&m)) {
             char x[4] = {0}; memcpy(&f, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof f);
-            read(f, x, 3); printf("got the file with %s\n", x); close(f); got = 1;
+            read(f, x, 3); close(f);
+            read(said[0], &k, 1);
+            printf("got the file with %s\n", x); got = 1;
         }
         usleep(1000);
     }

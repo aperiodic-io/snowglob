@@ -1,13 +1,28 @@
 //! `tar.rs`: the streaming tar reader for hostile input. Archives built like the crate's tests are
 //! mutated and read: no panic, no hang, an entry's content never exceeds the size it declares, and the
-//! content read stays bounded by the input. `FUZZ_SECS` sets the running time (default 10).
+//! content read stays bounded by the input. One entry takes no more than `input_max` bytes: a path is
+//! at most `MAX_NAME`, the PAX headers at most `MAX_PAX`, and the content read stays within the input.
+//! `FUZZ_SECS` sets the running time (default 10).
 use snowglob_mold::tar::Reader;
 use std::io::Read;
 use std::time::{Duration, Instant};
 
+#[path = "../../alloc.rs"]
+mod alloc;
 #[path = "../../watch.rs"]
 mod watch;
 use watch::Watch;
+
+#[global_allocator]
+static ALLOC: alloc::Counting = alloc::Counting;
+
+/// What one `check` may take for an input of `n` bytes: the entry metadata (a path of at most
+/// 64 KiB, PAX headers of at most 1 MiB, xattrs) and the content buffer, which is on the stack.
+/// The global PAX state is kept across entries and bounded by `MAX_PAX`; twice the input plus
+/// 2 MiB covers the per-entry copies and that state.
+fn input_max(n: usize) -> usize {
+    n.saturating_mul(2).saturating_add(2 << 20)
+}
 
 struct Rng(u64);
 impl Rng {
@@ -132,6 +147,7 @@ impl Read for Bits<'_> {
 /// Read every entry; its content must not exceed the size it declares, and the total must stay
 /// within the input size plus two blocks.
 fn check(b: &[u8], most: usize) {
+    let m = alloc::mark();
     let mut r = Reader::new(Bits(b, most));
     let mut total_content = 0u64;
     let mut entries = 0u64;
@@ -163,6 +179,7 @@ fn check(b: &[u8], most: usize) {
             }
         }
     }
+    assert!(alloc::grew(m) <= input_max(b.len()), "tar read of {} bytes took {} bytes", b.len(), alloc::grew(m));
 }
 
 #[test]
