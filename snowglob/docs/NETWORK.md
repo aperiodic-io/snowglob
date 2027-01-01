@@ -49,7 +49,7 @@ the narrower policy of one session.
 
 Two words that come back below: the **broker** is the process that makes the connections, one for each tenant; the **worker** is the server process that runs the machines and has no socket to the outside.
 
-The operator's file, readable by the broker and not writable by the worker, sets the tenant's maximum:
+The operator's file, readable by the broker and not writable by the worker, sets the tenant's maximum. The comments here are for you: the file is plain JSON, and one with comments is refused.
 
 ```jsonc
 {
