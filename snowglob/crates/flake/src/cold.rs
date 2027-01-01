@@ -28,6 +28,8 @@ type Place = (Arc<dyn Source>, u64);
 struct From {
     source: Arc<dyn Source>,
     keys: Vec<u64>,
+    /// How many of them are still cold. Changed with the lock of the frame's shard.
+    left: AtomicUsize,
 }
 /// Cold frames among 64 neighbours: which were made together, which of them are still cold, and the key of the first.
 /// One entry for up to 64 pages: a machine with 500,000 is there in milliseconds.
@@ -141,7 +143,10 @@ fn find(s: &HashMap<u32, Vec<Part>>, i: u32) -> Option<Place> {
 }
 fn drop_one(s: &mut HashMap<u32, Vec<Part>>, i: u32) {
     if let Some(v) = s.get_mut(&(i / 64)) {
-        v.iter_mut().for_each(|p| p.left &= !(1 << (i % 64)));
+        for p in v.iter_mut().filter(|p| p.left >> (i % 64) & 1 != 0) {
+            p.left &= !(1 << (i % 64));
+            p.from.left.fetch_sub(1, SeqCst);
+        }
         v.retain(|p| p.left != 0);
         if v.is_empty() {
             s.remove(&(i / 64));
@@ -273,22 +278,46 @@ pub fn bring(v: &[(u32, u64)], from: &Arc<dyn Source>, step: usize) {
         }
     }
 }
-/// Whether `to` may take this page over: it is cold, its source is `left`, and it would count on the same as before.
+/// Whether `to` may take pages over from there: that is `left`, and they would count on the same as before.
 fn may_take(from: &dyn Source, to: &dyn Source) -> bool {
     from.left() && from.of() == to.of()
 }
+/// One after the other: two at once could each take a part, and both files would be needed from then on.
+static TAKING: Mutex<()> = Mutex::new(());
+/// Of these pages, by number, those that come from a source that is `left` and of which every page that is still cold is among them.
+fn whole(v: &[(u32, u64)], to: &dyn Source) -> Vec<Arc<From>> {
+    let mut all: HashMap<*const From, (Arc<From>, usize, usize)> = HashMap::new();
+    for c in v.chunk_by(|a, b| a.0 / 64 == b.0 / 64) {
+        let mask = c.iter().fold(0, |m, x| m | 1u64 << (x.0 % 64));
+        let s = open(c[0].0);
+        for p in s.get(&(c[0].0 / 64)).into_iter().flatten().filter(|p| p.left & mask != 0) {
+            // How many are still cold is asked first and the pages are counted afterwards. It only ever gets less: if both are the same,
+            // it was all of them. If some were read meanwhile, it may look like a part, and the next checkpoint asks again.
+            let e = all.entry(Arc::as_ptr(&p.from)).or_insert_with(|| (p.from.clone(), p.from.left.load(SeqCst), 0));
+            e.2 += (p.left & mask).count_ones() as usize;
+        }
+    }
+    all.into_values().filter(|(f, cold, n)| cold == n && may_take(&*f.source, to)).map(|e| e.0).collect()
+}
 /// From now on these pages, each with its key there, are read from `to`, as far as they are still cold and what they came from is
-/// `left`; all others stay as they are. What they came from goes with its last page. Returns how many were taken over.
+/// `left`; all others stay as they are. Returns how many were taken over.
+///
+/// What they came from gives all its cold pages or none. With a part of them, it would stay for the rest, and `to` would be one more to
+/// stay when it is replaced in turn: a copy that still has one page of each file would keep every one of them.
 ///
 /// The caller holds a reference to each frame since before it read the contents that are at `to`: so it is the same page, and a cold
 /// page has the same contents for as long as it is cold. Whoever is reading one now has its old source, and goes on with that.
 pub fn take_over(v: &[(Frame, u64)], to: &Arc<dyn Source>) -> usize {
-    let mut v: Vec<(u32, u64)> =
-        v.iter().filter(|(f, _)| f.is_cold().is_some_and(|(s, _)| may_take(&*s, &**to))).map(|(f, k)| (f.0, *k)).collect();
+    let mut v: Vec<(u32, u64)> = v.iter().filter(|(f, _)| f.seems_cold()).map(|(f, k)| (f.0, *k)).collect();
     v.sort_unstable();
     v.dedup_by_key(|x| x.0);
-    let from = Arc::new(From { source: to.clone(), keys: v.iter().map(|x| x.1).collect() });
-    // They go without a lock: the last of a file closes it, and a large one without a name takes the disk a while.
+    let _one = TAKING.lock().unwrap_or_else(|e| e.into_inner());
+    // They are dropped without a lock of a shard: the last of a file closes it, and a large one without a name takes the disk a while.
+    let give = whole(&v, &**to);
+    if give.is_empty() {
+        return 0;
+    }
+    let from = Arc::new(From { source: to.clone(), keys: v.iter().map(|x| x.1).collect(), left: AtomicUsize::new(0) });
     let mut old = vec![];
     let (mut first, mut n) = (0, 0);
     for c in v.chunk_by(|a, b| a.0 / 64 == b.0 / 64) {
@@ -297,13 +326,16 @@ pub fn take_over(v: &[(Frame, u64)], to: &Arc<dyn Source>) -> usize {
         // Since we looked, some may have been read.
         if let Some(parts) = s.get_mut(&(c[0].0 / 64)) {
             let mut left = 0;
-            for p in parts.iter_mut().filter(|p| p.left & all != 0 && may_take(&*p.from.source, &**to)) {
-                left |= p.left & all;
+            for p in parts.iter_mut().filter(|p| p.left & all != 0 && give.iter().any(|g| Arc::ptr_eq(g, &p.from))) {
+                let moved = p.left & all;
+                p.from.left.fetch_sub(moved.count_ones() as usize, SeqCst);
+                left |= moved;
                 p.left &= !all;
             }
             old.extend(parts.extract_if(.., |p| p.left == 0));
             if left != 0 {
                 n += left.count_ones() as usize;
+                from.left.fetch_add(left.count_ones() as usize, SeqCst);
                 parts.push(Part { all, left, from: from.clone(), first });
             }
         }
@@ -315,7 +347,8 @@ pub fn take_over(v: &[(Frame, u64)], to: &Arc<dyn Source>) -> usize {
 fn note(v: &[u32], from: &Arc<dyn Source>, keys: Vec<u64>) {
     COLD.fetch_add(v.len(), Relaxed);
     frames().away.fetch_add(v.len(), Relaxed);
-    let from = Arc::new(From { source: from.clone(), keys });
+    let left = AtomicUsize::new(keys.len());
+    let from = Arc::new(From { source: from.clone(), keys, left });
     let mut first = 0;
     for c in v.chunk_by(|a, b| a / 64 == b / 64) {
         let all = c.iter().fold(0, |m, i| m | 1u64 << (i % 64));
@@ -395,13 +428,16 @@ mod tests {
         assert_eq!(take_over(&to(1, 1), &(live.clone() as Arc<dyn Source>)), 0, "a file that is still there gave its pages away");
         now.1.store(true, SeqCst);
         assert_eq!(take_over(&to(1, 1), &(other as Arc<dyn Source>)), 0, "pages count on another key now");
-        // Some of them only: the rest keeps the old file.
+        // Some of them only: then all stay, or both files would be needed.
         let gone = Arc::downgrade(&now);
         drop(now);
-        assert_eq!(take_over(&to(1, 3), &(live.clone() as Arc<dyn Source>)), (n as usize).div_ceil(3));
+        assert_eq!(take_over(&to(1, 3), &(live.clone() as Arc<dyn Source>)), 0, "a part was taken over");
+        assert_eq!(take_over(&to(1, 1)[1..], &(live.clone() as Arc<dyn Source>)), 0, "all but one were taken over");
         assert!(gone.upgrade().is_some(), "the file went before its last page");
         all.iter().enumerate().for_each(|(i, f)| is(f, i, "after a part"));
-        assert_eq!(take_over(&to(1, 1), &(live.clone() as Arc<dyn Source>)), n as usize - (n as usize).div_ceil(3));
+        // Of what is still cold: one that was read since doesn't count, whether it is among them or not.
+        assert!(unsafe { all[0].read() }.is_ok() && unsafe { all[9].read() }.is_ok());
+        assert_eq!(take_over(&to(1, 1)[1..], &(live.clone() as Arc<dyn Source>)), n as usize - 2);
         assert!(gone.upgrade().is_none(), "nobody needs the file, and it is still there");
         now = live;
         let done = std::sync::atomic::AtomicBool::new(false);

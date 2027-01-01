@@ -562,8 +562,8 @@ impl Files {
                 if let Some(f) = ck.file.as_mut() {
                     f.take_over(cell.number);
                 }
-                // Except for a copy's pages that the session has changed since: they are in no other file. Then it counts on the key until
-                // the last of them was read, dropped, or stored with the copy.
+                // Except with a copy's page that the session has changed since, which is in no other file: then the old one keeps all its
+                // pages, so that it is the only one that stays, and counts on the key. Each checkpoint tries again.
                 if let Some(old) = &old {
                     old.until_closed(|| cell.share.beside(old.len()));
                 }
@@ -1472,14 +1472,21 @@ mod tests {
         let old = std::fs::metadata(session_file(&dir, read.sid, 2)).unwrap().len();
         place(&read, 99);
         store(&read).unwrap();
-        assert_eq!(open(), (1, 1), "the control: a page of the copy is only in the old file");
+        assert_eq!(open(), (1, 0), "a page of the copy is only in the old file: that one keeps all, and the new one none");
         assert_eq!(key.used(), read.share.own() + old, "a file without a name that is still on the disk counts on the key");
         assert!(right(&copy), "the copy's pages");
+        for more in 0..5 {
+            place(&read, 100 + more);
+            store(&read).unwrap();
+            assert_eq!((open(), key.used()), ((1, 0), read.share.own() + old), "another file stays for the same copy");
+        }
         let first = copy.remove(0);
         drop(first);
-        assert_eq!((open(), key.used()), ((0, 1), read.share.own()), "with its last page the file goes, and what it counted");
+        place(&read, 98);
+        store(&read).unwrap();
+        assert_eq!((open(), key.used()), ((0, 1), read.share.own()), "without that page the next checkpoint takes the others over");
         // Deleted: the copy has the only references to its file.
-        let old = std::fs::metadata(session_file(&dir, read.sid, 3)).unwrap().len();
+        let old = std::fs::metadata(session_file(&dir, read.sid, 9)).unwrap().len();
         files.erase(&read);
         assert_eq!((open(), key.used()), ((1, 0), old), "the file of a deleted session");
         drop(read);

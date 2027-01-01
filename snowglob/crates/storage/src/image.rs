@@ -285,7 +285,7 @@ pub mod disk {
             v.push((f, (at, sum(at, p))));
         }
     }
-    /// The pages `v`, which are in `f` on the disk, are read from there from now on, if the file they were in was left.
+    /// The pages `v`, which are in `f` on the disk, are read from there from now on, if the file they were in was left and has no others.
     pub(super) fn take_over(f: File, path: &Path, v: Written, of: u16) -> Readers {
         let (frames, places): (Vec<Frame>, Vec<(u64, u32)>) = v.into_iter().unzip();
         let p = Arc::new(Pages(f, path.into(), RwLock::new(places), Some(of), Arc::default(), Left::default()));
@@ -542,7 +542,8 @@ impl ImageFile {
     /// The file is durable under its name, and took the place of another one (`leave`). Pages of it that are still only in a file that
     /// was left are read from this one from now on, whoever shares them, so that the old one can go. Not before: until then a page's
     /// only durable copy is the old one. Pages in a file that is still somebody's stay there, or they would go from file to file with each
-    /// copy's checkpoint. `of` is the number of the key they count on, as `read_cold` says: pages of another key stay, too.
+    /// copy's checkpoint. So do all pages of a file that has one which isn't in this one, such as a copy's that the session changed since:
+    /// that file stays anyway, and with a part of its pages here this one would have to stay as well once it is replaced. `of` is the number of the key they count on, as `read_cold` says: pages of another key stay, too.
     /// Nothing is appended any more: the one descriptor is for these pages, and goes with the last of them.
     pub fn take_over(&mut self, of: u16) {
         let f = self.f.take();
