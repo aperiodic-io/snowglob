@@ -143,3 +143,22 @@ fn a_file_replaced_after_its_check_is_not_what_is_read() {
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
+
+/// The control of the test above: with the text read again by the path after the check (PK_POLICY_BYPATH=1), as before the repair,
+/// the file put there in the pause is what is read, and the test fails.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_the_file_read_again_by_its_path_a_replaced_file_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_POLICY_BYPATH", "1");
+        }
+        let out = c.args(["--exact", "a_file_replaced_after_its_check_is_not_what_is_read", "--nocapture"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{fault}: {}", text.lines().filter(|l| l.contains(": LOADED") || l.contains(": REFUSED")).collect::<Vec<_>>().join("; "));
+        (out.status.success() && text.contains("1 passed"), text.contains("renamed over it: LOADED more"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
