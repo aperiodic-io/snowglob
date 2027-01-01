@@ -187,7 +187,8 @@ impl Disk {
             self.f.write_all_at(&u64::to_le_bytes(v), i * 8).unwrap();
         }
     }
-    /// After `fault`: only these calls, and only on files that had `name` in their name when they were opened.
+    /// After `fault`: only these calls, and only on files that had `name` in their name when they were opened. A `#` at the end of
+    /// `name` stands for one hex digit.
     pub fn only(&self, what: Call, name: &str) {
         let mut b = [0; 16];
         b[..name.len()].copy_from_slice(name.as_bytes());

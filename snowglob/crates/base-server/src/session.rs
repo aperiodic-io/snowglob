@@ -30,6 +30,17 @@ pub const ENV_FILE: &str = "/.snowglob-env";
 pub(crate) const WRAP: &str = "trap 'export -p >/.snowglob-env 2>/dev/null' EXIT; eval \"$1\"";
 /// Nanoseconds per scheduling slice.
 pub(crate) const SLICE: u64 = 4_000_000;
+/// What a machine may run before the worker looks at the others. SNOWGLOB_NO_SLICE=1, the control: a turn ends only when the machine
+/// rests or is told to stop.
+fn turn() -> u64 {
+    static ENDLESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // Not u64::MAX: a guest adds it to its count of instructions.
+    if *ENDLESS.get_or_init(|| snowglob_flake::switch("SNOWGLOB_NO_SLICE").is_ok()) {
+        u64::MAX / 2
+    } else {
+        SLICE
+    }
+}
 /// Output that a stream may have, as a multiple of what fits into one reply. It waits in memory if the
 /// client is slow.
 const STREAM: usize = 8;
@@ -1178,7 +1189,7 @@ impl Core {
             }
             self.unsaved.get_or_insert((now, self.spent));
             stand_in_the_way(cell, false);
-            let r = self.s.vm.run(slot, SLICE, &cell.stop);
+            let r = self.s.vm.run(slot, turn(), &cell.stop);
             self.work_since_ck += self.s.vm.icount() - before;
             self.spent += self.s.vm.cpu_ns() - cpu;
             if debug_timeouts() {
