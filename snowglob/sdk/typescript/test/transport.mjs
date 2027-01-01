@@ -185,6 +185,11 @@ export function transport(sdk) {
     await throws(sdk.BadRequest, () => m.exec("x", { label: "a" }));
   });
 
+  script("a cut output says so", [created, reply(200, { ok: true, cwd: "/", result: { exit_code: 0, output: "a", truncated: true } }), done("b")], {}, async (c) => {
+    const m = await c.machine({ id: "m" });
+    eq([(await m.exec("x")).truncated, (await m.exec("y")).truncated], [true, false]);
+  });
+
   script("giving up on a command stops it", [created, 5000], { timeoutMs: 200 }, async (c, s) => {
     const m = await c.machine({ id: "m" });
     await throws(sdk.RequestTimeout, () => m.exec("x", { timeoutMs: 100 }));

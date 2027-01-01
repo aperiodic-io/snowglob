@@ -470,10 +470,10 @@ impl Mm {
     pub fn freeze(&mut self) {
         self.pages.freeze();
     }
-    /// Unmap `[s, e)`.
-    pub fn remove(&mut self, s: u64, e: u64, fs: &mut Fs) -> Result<(), Errno> {
+    /// Unmap `[s, e)`. The files that it maps no more at all.
+    pub fn remove(&mut self, s: u64, e: u64, fs: &mut Fs) -> Result<Vec<Ino>, Errno> {
         if self.overlapping(s, e).is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let r = self.split(s, e, true)?;
         let gone: Vec<Vma> = Arc::make_mut(&mut self.vmas).drain(r).collect();
@@ -486,12 +486,11 @@ impl Mm {
         let mut inos: Vec<Ino> = gone.iter().map(|v| v.ino).filter(|&i| i != 0).collect();
         inos.sort_unstable();
         inos.dedup();
-        for i in inos {
-            if !self.maps_ino(i) {
-                fs.decref(i);
-            }
+        inos.retain(|&i| !self.maps_ino(i));
+        for &i in &inos {
+            fs.decref(i);
         }
-        Ok(())
+        Ok(inos)
     }
     pub fn set_dontfork(&mut self, s: u64, e: u64, on: bool) -> Result<(), Errno> {
         if self.overlapping(s, e).iter().all(|v| (v.flags & DONTFORK != 0) == on) {

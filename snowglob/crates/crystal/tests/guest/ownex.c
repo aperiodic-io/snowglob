@@ -18,7 +18,11 @@ static void ex(const char *when) {
     printf("%s: F_GETOWN_EX %ld (%d) %s %s", when, r, r < 0 ? errno : 0, kind(o.type), who);
     // The raw call, and glibc's.
     // The raw call's errno isn't printed: -1 for the group of pid 1, as in the machine, looks like an error to syscall().
+    // When the owner is a process group whose id is below 4096, the kernel's answer -id lies in the range that syscall()
+    // takes for an error: it returns -1 and sets errno to the id. Read that as the group, as the kernel meant it.
+    errno = 0;
     long raw = syscall(SYS_fcntl, fd, F_GETOWN);
+    if (raw == -1 && errno == getpgrp()) raw = -getpgrp();
     errno = 0;
     int lib = fcntl(fd, F_GETOWN);
     printf("; F_GETOWN raw %s, glibc %s (%d)\n", raw == getpid() ? "me" : raw == -getpgrp() ? "-my group" : raw == 0 ? "0" : "other",

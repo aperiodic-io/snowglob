@@ -9,6 +9,9 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+/// For tests that create many kernel objects until a memory limit: on a loaded host they take minutes, and the timeout
+/// catches a hang in snowglob, not a slow host. The assertions are unchanged; only the wait is longer.
+const PATIENCE_LOADED: std::time::Duration = std::time::Duration::from_secs(300);
 /// What Linux says: the same program run by the host.
 fn reference(name: &str, bin: &Path) -> std::process::Output {
     use std::os::unix::process::CommandExt;
@@ -113,6 +116,95 @@ fn leftovers2() {
 #[test]
 fn the_owner_of_a_file_is_asked_and_set_with_ex() {
     against_linux("ownex")
+}
+/// Signal-driven I/O (issue #221): SIGIO to the owner when a pipe or a socket becomes readable or writable, plain or with the
+/// descriptor and the reason, to a process, a group or a thread; and the flag as Linux keeps it, also where nobody is told.
+#[test]
+fn signal_driven_io_is_as_in_linux() {
+    against_linux("sigio")
+}
+/// The same, saved and read back at many moments: who has signal-driven I/O on, through which descriptor, and who set the owner.
+#[test]
+fn signal_driven_io_is_stored() {
+    let Some(bin) = build("sigio") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    while !m.processes().is_empty() && saved < 3000 {
+        out.extend(run_for(&mut cpu, &mut m, 3_000_000));
+        if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+            m.advance_to(t);
+        }
+        (m, saved) = (reload(&m), saved + 1);
+    }
+    out.extend(text(m.events()));
+    assert!(saved > 10, "saved only {saved} times");
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "after {saved} saves");
+}
+/// Whom SIGIO may reach: who set the owner must be root, or share a user with the process, as Linux's sigio_perm says. Else a
+/// user's process could have another user's process killed by SIGIO. Run as root, compared with what Linux said as root.
+#[test]
+fn whom_sigio_may_reach_is_as_in_linux() {
+    let Some(bin) = build("sigio_perm") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let st = vm.exec(spawn(&["/t"]));
+    let got = String::from_utf8_lossy(&vm.out);
+    let want = include_str!("guest/sigio_perm.txt");
+    for (w, g) in want.lines().zip(got.lines()) {
+        assert_eq!(w, g, "Linux left, snowglob right");
+    }
+    assert_eq!((got.lines().count(), st), (want.lines().count(), 0), "{got}");
+}
+/// The control of the test above: with any process told (PK_SIGIOANYONE=1), it notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_anyone_told_by_sigio_it_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_SIGIOANYONE", "1");
+        }
+        let out = c.args(["--exact", "whom_sigio_may_reach_is_as_in_linux"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("Linux left, snowglob right"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+/// What of it is refused here, openly, where Linux has it: F_SETSIG with another signal than SIGIO, and turning it on for a
+/// terminal, its master or inotify. Not compared with Linux, which accepts all of these.
+#[test]
+fn what_signal_driven_io_has_not_is_refused() {
+    let Some(bin) = build("sigio_refused") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    let st = vm.exec(spawn(&["/t"]));
+    let out = String::from_utf8_lossy(&vm.out);
+    assert_eq!(st, 0, "{out}");
+    let want = "\
+F_SETSIG SIGUSR1: -1 EINVAL
+F_SETSIG SIGRTMIN: -1 EINVAL
+F_SETSIG 65: -1 EINVAL
+F_SETSIG SIGIO: 0 ok
+F_GETSIG: 29
+F_SETSIG 0: 0 ok
+F_GETSIG: 0
+pty master F_SETFL O_ASYNC: -1 EINVAL
+pty master FIOASYNC on: -1 EINVAL
+pty master FIOASYNC off: 0 ok
+pty master F_GETFL O_ASYNC: 0
+pty opened O_ASYNC: F_GETFL O_ASYNC 1
+pty F_SETFL without O_ASYNC: 0 ok
+pty FIOASYNC off: 0 ok
+pty F_SETFL O_ASYNC: 0 ok
+pty FIOASYNC on, the flag set: 0 ok
+inotify F_SETFL O_ASYNC: -1 EINVAL
+inotify FIOASYNC on: -1 EINVAL
+inotify F_GETFL O_ASYNC: 0
+";
+    assert_eq!(out, want);
+    let u = vm.m.usage();
+    assert_eq!((u.procs, u.threads, u.mem_frames, u.open_files), (0, 0, 0, 0), "leaked");
 }
 /// One thread of several takes cwd, root and umask of its own, or descriptors. Found by running snowglob's tests in snowglob.
 #[test]
@@ -369,6 +461,30 @@ fn clone3_attacks() {
 #[test]
 fn clone3_threads_and_namespaces() {
     against_linux("clone3more")
+}
+/// A thread made with `CLONE_THREAD|CLONE_VFORK` makes its maker wait until the thread ends or execs, as on Linux.
+/// A process child of vfork that execs lets its maker go at the exec, though its number still names a live thread.
+#[test]
+fn a_thread_with_vfork_makes_its_maker_wait() {
+    against_linux("vforkthread")
+}
+/// A machine saved while a vfork parent is blocked resumes with the wait in place: the child ends, the maker reads the flag it wrote.
+#[test]
+fn a_stored_machine_resumes_a_vfork_wait() {
+    let Some(bin) = build("vforkthread") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    while !m.processes().is_empty() && saved < 3000 {
+        out.extend(run_for(&mut cpu, &mut m, 3_000_000));
+        if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+            m.advance_to(t);
+        }
+        (m, saved) = (reload(&m), saved + 1);
+    }
+    out.extend(text(m.events()));
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "vforkthread after {saved} saves");
 }
 /// At the limit of mappings a split is refused as on Linux, and a copy that loses its marked areas still comes to be: half made,
 /// its memory went back, so nothing could show that it leaked (K6 of the first outside review), and the copy failed.
@@ -633,6 +749,76 @@ fn a_mapping_sees_what_is_written_after_fallocate() {
 fn a_mapping_sees_what_is_written_after_a_cut() {
     against_linux("fallocate_cut")
 }
+/// A private page copied before its file was cut is beyond the new end: Linux sends SIGBUS for it, also in a child after fork and
+/// after a neighbour within the end was read, and throws the copy away: when the file grows again, the page reads the file.
+#[test]
+fn a_private_page_copied_before_a_cut_is_bus() {
+    against_linux("trunc_cow")
+}
+/// The same after a store and restore at every step: the cut and the copied page survive them, and SIGBUS comes as before.
+#[test]
+fn a_private_page_copied_before_a_cut_is_bus_after_store() {
+    let Some(bin) = build("trunc_cow") else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), Vec::new(), 0);
+    m.spawn(spawn(&["/t"])).unwrap();
+    while !m.processes().is_empty() && saved < 3000 {
+        out.extend(run_for(&mut cpu, &mut m, 3_000_000));
+        if let Run::Idle { wake_at: Some(t) } = cpu.run(&mut m, 1, &AtomicBool::new(false)) {
+            m.advance_to(t);
+        }
+        (m, saved) = (reload(&m), saved + 1);
+    }
+    out.extend(text(m.events()));
+    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "trunc_cow after {saved} saves");
+}
+/// A cut takes the copies past the new end from every address space that maps the file privately: a thread and a process that
+/// run meanwhile, a file of two names also mapped shared, ends within a page, mappings at an offset or moved, a long run.
+#[test]
+fn a_cut_takes_the_copies_from_every_mapping() {
+    against_linux("trunc_more")
+}
+/// What a cut of a file that nobody maps costs while 9 address spaces hold many mappings: SNOWGLOB_HOLES (300) holes in each,
+/// SNOWGLOB_PAIRS (20,000) pairs of ftruncate up and down; SNOWGLOB_MIX=1: a private mapping of another file is made and removed
+/// before each pair. A measurement, so ignored; it prints the time of one pair.
+#[test]
+#[ignore]
+fn what_a_cut_costs_beside_many_mappings() {
+    let Some(bin) = build("trunc_cost") else { return };
+    let arg = |k: &str, d: &str| std::env::var(k).unwrap_or(d.into());
+    let (holes, pairs, mix) = (arg("SNOWGLOB_HOLES", "300"), arg("SNOWGLOB_PAIRS", "20000"), arg("SNOWGLOB_MIX", "0"));
+    let mut vm = Vm::new(machine(&bin));
+    assert_eq!(vm.exec(spawn(&["/t", &holes, &pairs, &mix])), 0);
+    assert_eq!(vm.out, b"done\n");
+    eprint!("{}", String::from_utf8_lossy(&vm.err));
+}
+/// A clone of the machine made before a cut keeps its copies when the original cuts (rule 2), and cuts by itself as well.
+#[test]
+fn a_clone_keeps_its_copies_when_the_original_cuts() {
+    let Some(bin) = build("trunc_clone") else { return };
+    let (mut cpu, mut m, mut out) = (cpus(), machine(&bin), Vec::new());
+    m.spawn(spawn(&["/t"])).unwrap();
+    // Until it sleeps after its copies are made.
+    loop {
+        let r = cpu.run(&mut m, 1_000_000, &AtomicBool::new(false));
+        out.extend(text(m.events()));
+        if out.ends_with(b"ready\n") && matches!(r, Run::Idle { .. }) {
+            break;
+        }
+    }
+    let mut c = snowglob_flake::at_rest(|| m.clone());
+    let mut rest = |m: &mut Machine| {
+        let mut o = Vec::new();
+        while !m.processes().is_empty() {
+            o.extend(run_for(&mut cpu, m, 100_000_000));
+        }
+        String::from_utf8_lossy(&o).into_owned()
+    };
+    let want = "before: A B C D\nafter: bus\nregrow: 0 0 A\n";
+    assert_eq!(rest(&mut m), want, "the original");
+    assert_eq!(rest(&mut c), want, "the clone");
+}
 /// `fallocate` keeps to `RLIMIT_FSIZE`, and blocks past the end can be given back.
 #[test]
 fn fallocate_keeps_to_the_limit_and_gives_back() {
@@ -673,6 +859,7 @@ fn large_tables_are_memory() {
     let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 64 << 8, max_procs: 512, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -687,6 +874,7 @@ fn arguments_are_memory() {
     let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 64 << 8, max_procs: 512, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -701,6 +889,7 @@ fn semaphore_undo_is_memory() {
     let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 32 << 8, max_procs: 512, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -737,6 +926,18 @@ fn out_of_memory_ends_the_one_linux_chooses() {
         let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 64 << 8, ..config() }));
         let status = vm.exec(spawn(args));
         assert_eq!((status, String::from_utf8_lossy(&vm.out).into_owned()), (0, want.to_string()));
+    }
+}
+/// The choice at the memory limit is the same on one CPU and on four: the test above in a process of its own for each,
+/// because the number of CPUs is fixed before the first machine starts.
+#[test]
+fn out_of_memory_choice_on_one_and_four_cpus() {
+    for cpus in ["1", "4"] {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.env("CPUS", cpus);
+        let out = c.args(["--exact", "out_of_memory_ends_the_one_linux_chooses"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && text.contains("1 passed"), "CPUS={cpus}: {text}");
     }
 }
 /// Calls answered yes must have their effect, as on Linux: limits of processes, CPU time, locked memory and queued signals,
@@ -858,9 +1059,8 @@ fn a_memfd_that_cannot_run_is_noticed() {
     assert_eq!(run(false), (true, false), "without the fault");
     assert_eq!(run(true), (false, true), "with it");
 }
-/// What isn't stored: a memfd's own descriptor may run it (above), but the mark that says so stays out of a stored machine, so that an
-/// older version with the same data line reads it as it is. After a store a memfd made before it can't run while that descriptor is
-/// open (ETXTBSY), as before the change; one made after can. The machine is stored at the program's sleep, its first wait for time.
+/// A memfd's own descriptor may run it, also after a store: the mark that says so is stored with the machine. The machine is stored
+/// at the program's sleep, its first wait for time.
 #[test]
 fn a_memfd_made_before_a_store() {
     let Some(bin) = build("memfdstore") else { return };
@@ -889,7 +1089,7 @@ fn a_memfd_made_before_a_store() {
         String::from_utf8_lossy(&out).into_owned()
     };
     assert_eq!(run(false), "F_GETFL 100002; exit 3\n", "not stored");
-    assert_eq!(run(true), "F_GETFL 100002; exec ETXTBSY; exit 9\n", "stored at the sleep");
+    assert_eq!(run(true), "F_GETFL 100002; exit 3\n", "stored at the sleep");
 }
 /// At the limit of queued signals one that is only thrown away is accepted, as Linux, which drops it before it counts.
 #[test]
@@ -948,6 +1148,7 @@ fn small(name: &str, mb: usize) -> Option<String> {
     let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: mb << 8, max_procs: 512, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -988,6 +1189,7 @@ fn epoll_items_are_memory() {
     let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 8 << 8, ..config() }));
+    vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
     let status = vm.exec(spawn(&["/t", "epoll"]));
     let out = String::from_utf8_lossy(&vm.out).into_owned();
     assert_eq!(status, 0, "{out}");
@@ -1024,6 +1226,13 @@ fn udp_v4mapped() {
         return not_run("the host has no IPv6");
     }
     against_linux("udp_v4mapped")
+}
+/// A TCP socket never bound, after a refused connect: Linux lets listen succeed and getsockname
+/// keeps the ephemeral port of the attempt. snowglob refused listen (EINVAL) because the CALLED
+/// flag was set even for a refused blocking connect. Issue #229.
+#[test]
+fn refused_connect_port() {
+    against_linux("refused_connect_port")
 }
 
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.
@@ -1716,6 +1925,7 @@ fn files_in_memory_are_memory() {
         fs.set_limits(snowglob_fs::Limits { bytes: 256 << 20, ..Default::default() });
         let m = Machine::new(fs, Config { mem_limit_frames: 64 << 8, ..config() });
         let mut vm = Vm::new(m);
+        vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
         assert_eq!(vm.exec(spawn(&["/t", "64"])), 0, "{}", String::from_utf8_lossy(&vm.err));
         assert_eq!(String::from_utf8_lossy(&vm.out), "done\n");
         let u = vm.m.usage();
@@ -2003,6 +2213,36 @@ fn issue168_nr_open_is_writable() {
          nr_open reads: 4096\nsetrlimit 100 4097: EPERM\n"
     );
 }
+/// Issue #168: chdir through `..` from `/proc/self/fd/N` of a deleted directory whose parent was deleted too, across a
+/// store and read-back of the machine: the way up stays open while the descriptor holds the directory, and closing it
+/// lets the deleted folders go. Runs in the machine alone; the answers are those the same calls take on the host's Linux.
+#[test]
+fn issue168_chdir_survives_a_store() {
+    let Some(bin) = build("issue168_chdir_stored") else { return };
+    let mut m = machine(&bin);
+    let pid = m.spawn(Spawn { stdin: Io::Pipe, ..spawn(&["/t"]) }).unwrap();
+    let mut cpu = cpus();
+    let mut out = run_for(&mut cpu, &mut m, 10_000_000_000);
+    assert_eq!(String::from_utf8_lossy(&out), "start\n");
+    let before: std::collections::BTreeSet<_> = m.fs().all_inodes().into_iter().collect();
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    assert_eq!(String::from_utf8_lossy(&out), "start\nheld\n");
+    let folders: Vec<_> = m.fs().all_inodes().into_iter().filter(|i| !before.contains(i)).collect();
+    assert_eq!(folders.len(), 2, "the two deleted folders are held: {folders:?}");
+    let held = m.fs().usage().inodes;
+    let mut m = reload(&m);
+    assert_eq!(m.fs().usage().inodes, held, "the store keeps them");
+    assert_eq!(m.fs().all_inodes().into_iter().filter(|i| !before.contains(i)).count(), 2, "the store keeps them");
+    m.write_stdin(pid, b"x");
+    out.extend(run_for(&mut cpu, &mut m, 10_000_000_000));
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "start\nheld\nchdir fd/.. after store: ok 0\ngetcwd: ENOENT\nchdir .. after store: ok 0\ngetcwd again: /tmp\nclosed\n"
+    );
+    let after: std::collections::BTreeSet<_> = m.fs().all_inodes().into_iter().collect();
+    assert!(folders.iter().all(|i| !after.contains(i)), "closing the descriptor lets the deleted folders go: {folders:?}");
+}
 /// Sets in sets as Linux has them: ready through the full depth, and the ways from a file to the outermost sets limited.
 #[test]
 fn epoll_nested() {
@@ -2117,6 +2357,11 @@ fn mqkill() {
 #[test]
 fn mqmore() {
     against_linux("mqmore")
+}
+/// mq_notify with SIGEV_THREAD, which glibc builds on a netlink socket, and /proc/sys/fs/mqueue.
+#[test]
+fn mqnotify() {
+    against_linux("mqnotify")
 }
 /// A namespace of one's own gives no right over another's queue: not by opening it again through /proc, not by changing its
 /// mode or owner. The two descriptors of a queue are one inode.

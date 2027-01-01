@@ -486,6 +486,29 @@ mod tests {
         assert_eq!(b.diff(&a), Some(vec![5]));
     }
 
+    /// What a copy of a fork point is charged for (`own_frames`, the memory limit and `own_kib`): only what it writes itself. The pages of
+    /// the fork point are shared by all its copies, as those of the template are; if each copy paid for them again, a session that used
+    /// most of its memory would leave its copies almost nothing.
+    #[test]
+    fn a_copy_of_a_fork_point_owns_only_what_it_writes() {
+        let mut template = PageMap::new();
+        (0..100u64).for_each(|i| template.get_mut(i)[0] = i as u8);
+        let template = template.freeze();
+        let mut session = template.clone();
+        (0..40u64).for_each(|i| session.get_mut(i)[0] = 200);
+        assert_eq!(session.own_frames(), 40);
+        let mut copy = session.freeze().clone();
+        assert_eq!(copy.own_frames(), 0, "a copy of a fork point pays for pages it shares with its siblings");
+        copy.get_mut(3)[0] = 1;
+        copy.get_mut(70)[0] = 1;
+        assert_eq!(copy.own_frames(), 2);
+        copy.remove(3);
+        copy.remove(5);
+        assert_eq!(copy.own_frames(), 1);
+        assert_eq!((copy.get(4).unwrap().bytes()[0], copy.get(70).unwrap().bytes()[0], copy.get(80).unwrap().bytes()[0]), (200, 1, 80));
+        assert!(copy.get(5).is_none());
+    }
+
     /// Random operations against a plain-map model, across clones and freezes.
     #[test]
     fn matches_model() {

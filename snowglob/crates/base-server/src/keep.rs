@@ -341,16 +341,38 @@ impl Files {
         cell.last_lsn.store(lsn, Relaxed);
         lsn
     }
-    /// Page-delta logging: the whole machine as metadata plus the pages that changed.
+    /// The machine as it is now, if it fits into what the session may have, or else a position that says it was not stored.
     fn log_image(&self, cell: &Cell, core: &Core) -> u64 {
+        if let Some(lsn) = self.log_state(cell, core, false) {
+            return lsn;
+        }
+        // Its first state is refused, and a checkpoint needs one before it, or the session would hold the log for as long as it has more
+        // than it may keep (a_first_state_beyond_the_share_does_not_hold_the_log). That is the one it was made with: what a start makes
+        // of the record of its making, so nothing that was acknowledged is lost by going back to it. Made without the locks that others
+        // wait for; the machine is locked, so nobody else logs a state of this session in between.
+        let made = lock(&cell.ck).made.clone();
+        if let Some(m) = made {
+            let _counted = count_on(cell.number);
+            let first = Hub::clone_template(&cell.template, &m.env, m.wall, m.seed, cell.access.as_deref()).0;
+            self.log_state(cell, &first, true);
+        }
+        self.log_state(cell, core, false).expect("there is a state before it")
+    }
+    /// Page-delta logging: the whole machine as metadata plus the pages that changed. `first`: it is the state the session was made
+    /// with, which is taken whatever it needs. None: this one is refused, and there is no state before it yet; nothing has happened.
+    fn log_state(&self, cell: &Cell, core: &Core, first: bool) -> Option<u64> {
         // Before the locks that a checkpoint waits for, `cell.ck` and `order`: who waits for its share holds up nobody else
         // (who_waits_for_its_share_holds_up_no_checkpoint). The turn ends after the place.
         let _turn = self.wal.my_turn(share_of(cell));
         let mut ck = lock(&cell.ck);
         let base = cell.template.vm();
         let _g = self.order.read().unwrap_or_else(|e| e.into_inner());
-        // The state before is needed for a checkpoint if this one does not fit. Without one there is no way but to take it.
-        let must = ck.last.is_empty();
+        // The state before is needed for a checkpoint if this one does not fit. After a store that failed there is none that could be
+        // named, and the one the session was made with is too old: there is no way but to take this one.
+        let none = ck.last.is_empty();
+        // The control of a test (PK_NOMADESTATE=1): refused although no state is before it.
+        let planted = snowglob_flake::switch("PK_NOMADESTATE").is_ok();
+        let must = first || none && ck.made.is_none() && !planted;
         // A program that runs on would use up what is left for deletions.
         let full = self.wal.full().filter(|_| !must);
         let fits = |pages: usize| {
@@ -382,9 +404,10 @@ impl Files {
         });
         let lsn = match logged {
             Ok(Ok((lsn, last))) => {
-                (ck.last, ck.over) = (last, false);
+                (ck.last, ck.over, ck.made) = (last, false, None);
                 lsn
             }
+            Ok(Err(_)) if none && !planted => return None,
             Ok(Err(why)) => {
                 cell.share.refused(why);
                 ck.over = true;
@@ -402,7 +425,7 @@ impl Files {
             }
         };
         cell.last_lsn.store(lsn, Relaxed);
-        lsn
+        Some(lsn)
     }
 
     // ---- checkpoints ----
@@ -952,35 +975,58 @@ fn foreign_record(layout: &mut Option<String>, b: &[u8]) -> io::Result<()> {
     Ok(())
 }
 type ById = HashMap<u64, Arc<Template>>;
+type Head = (String, u64, String, u64, u64, Limits, String, Option<Arc<Access>>);
+/// What a session's file says first: engine, position, name, template, when it was made, limits, key, access.
+fn session_head(hub: &Hub, d: &mut Dec) -> Option<Head> {
+    Some((d.s()?, d.u()?, d.s()?, d.u()?, d.u()?, Limits::decode(d)?, d.s()?, Access::decode(d, hub.cfg.outbound.as_deref())?))
+}
 fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Result<(Arc<Cell>, Pages)> {
-    let (file, meta, mut pages) = ImageFile::load(p)?;
-    let mut d = Dec(&meta);
-    let mut head = || {
-        Some((
-            d.s()?,
-            d.u()?,
-            d.s()?,
-            d.u()?,
-            d.u()?,
-            Limits::decode(&mut d)?,
-            d.s()?,
-            Access::decode(&mut d, hub.cfg.outbound.as_deref())?,
-        ))
-    };
-    let (engine, lsn, name, tid, created, limits, owner, access) = head().ok_or_else(|| invalid("damaged header"))?;
+    // `read_cold`, not `load`: the pages stay on the disk until somebody looks at them, whatever the
+    // file's size. At a start every session is read back, and holding all their pages in memory at once
+    // is what made a restart lose the sharing between copies. A session is decoded against its template,
+    // so what did not change is the template's pages, shared with every copy; only what changed is read in.
+    // The pages are its key's: one read later counts on it, as all of them did when the whole file was read
+    // (`the_pages_of_a_session_read_back_are_counted_on_its_key`). The key is in the head, which comes first.
+    let mut first = None;
+    let (file, meta, mut pages) = ImageFile::read_cold(p, |meta| {
+        let mut d = Dec(meta);
+        let h = session_head(hub, &mut d);
+        let number = h.as_ref().map_or(0, |h| hub.number(&h.6));
+        first = Some((h, meta.len() - d.0.len()));
+        number
+    })?;
+    // `read_cold` always asks.
+    let (head, at) = first.unwrap_or((None, 0));
+    let d = Dec(&meta[at..]);
+    let (engine, lsn, name, tid, created, limits, owner, access) = head.ok_or_else(|| invalid("damaged header"))?;
     if engine != state() {
         return Err(invalid(format!("written as {engine}, this version reads {} here", state())));
     }
     let t = by_id.get(&tid).ok_or_else(|| invalid("its template is missing"))?;
     let number = hub.number(&owner);
     let _counted = count_on(number);
-    let core = Core::decode(t.vm(), d.0, &mut Whose { from: &mut pages, number }).ok_or_else(|| invalid("damaged machine state"))?;
+    // A page that the disk doesn't give now ends the decoder: that is the host's error, as when `load` could not read the file, and
+    // the start is refused with the file left alone. Taken for damage, the file was put aside as `.bad` (disk::each, ReadFails 72 1).
+    let decoded = catch_unwind(AssertUnwindSafe(|| Core::decode(t.vm(), d.0, &mut Whose { from: &mut pages, number })));
+    let core = match decoded {
+        Err(_) if file.unread() => return Err(io::Error::from_raw_os_error(libc::EIO)),
+        Err(why) => std::panic::resume_unwind(why),
+        Ok(core) => core.ok_or_else(|| invalid("damaged machine state"))?,
+    };
     let mut cell = Cell::new(sid, name, t.clone(), true, core, limits);
     let c = Arc::get_mut(&mut cell).unwrap();
     (c.created_ns, c.access, c.number) = (created, access, number);
     c.share = Arc::new(hub.share_of(&owner, Some(t), limits.stored_mib));
     c.share.set(file.len());
-    c.ck = Mutex::new(CkState { pager: Pager::from_pages(&pages), file: Some(file), gen, spoilt: false, last: vec![], over: false });
+    c.ck = Mutex::new(CkState {
+        pager: Pager::from_pages(&pages),
+        file: Some(file),
+        gen,
+        spoilt: false,
+        last: vec![],
+        over: false,
+        made: None,
+    });
     if hub.cfg.durability == Durability::Delta {
         count(c, &lock(&c.core), &mut lock(&c.ck));
     }
@@ -999,6 +1045,8 @@ fn count(cell: &Cell, core: &Core, ck: &mut CkState) {
         |o, s| core.encode(cell.template.vm(), o, s),
     );
     ck.last = r.map(Records::commit).unwrap_or_default();
+    // It has a state that was stored since it was made, which may have been acknowledged: it must never go back behind that.
+    ck.made = None;
 }
 /// The last image in the log is the machine.
 fn newest(cell: &Cell, recs: &[Vec<u8>], pages: &mut Pages) -> Result<(), String> {
@@ -1220,6 +1268,104 @@ mod tests {
         assert!([1, 3].contains(&is[0]) && is[4096] == 2, "{} {}", is[0], is[4096]);
         std::fs::remove_dir_all(dir).unwrap();
     }
+    /// A session read back at a start through `load_session` is whole and right, also with the pages
+    /// kept on the disk (`ImageFile::read_cold`, not `ImageFile::load`). Before, every page of every
+    /// session came into memory at once during recovery, and a restart lost the sharing between copies
+    /// (1.9 GiB running against 9.6 GiB after it for eight calls with one copy each; 350 copies could not
+    /// start). The scripted guest reads every page during decode, so that the pages stay on the disk is
+    /// proven at the storage level (`image::tests::read_cold_keeps_pages_on_the_disk`); this test proves
+    /// the reading path itself.
+    #[test]
+    #[cfg(feature = "native")]
+    fn a_session_read_back_through_the_cold_path_is_whole() {
+        use crate::vm::{fake::Fake, Slot};
+        let dir = std::env::temp_dir().join(format!("snowglob-cold-session-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: dir.clone(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        };
+        {
+            let mut core = lock(&cell.core);
+            core.s.vm.place("/f", &[[7u8; 4096], [8u8; 4096]].concat()).unwrap();
+            files.mark(&cell, &core, 0);
+        }
+        let frozen = lock(&cell.core).freeze();
+        files.write_checkpoint(&cell, &frozen, wal.end(), false).unwrap();
+        // The host goes down, and the server starts again: the session is read back by `load_session`.
+        let by_id = [(t.id, t.clone())].into_iter().collect();
+        let (read, pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id).unwrap();
+        assert!(!pages.0.is_empty(), "the control: there are pages");
+        assert_eq!(lock(&read.core).s.vm.read_file("/f", 1 << 20).unwrap(), [[7u8; 4096], [8u8; 4096]].concat());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// The pages of a session read back at a start are its key's, as they were before the restart, also when they stay on the disk
+    /// until somebody looks: a page read later counts on the key, so that its limit holds after a start, and the limit of the whole
+    /// process doesn't refuse it as a page of an image. Found by a review of the cold reading (31 December 2026): they counted on nobody.
+    #[test]
+    #[cfg(feature = "native")]
+    fn the_pages_of_a_session_read_back_are_counted_on_its_key() {
+        use crate::vm::{fake::Fake, Slot};
+        let dir = std::env::temp_dir().join(format!("snowglob-counted-session-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        // A number that no other test in this process gives a key: counts are of the whole process.
+        (0..4000).for_each(|i| _ = hub.number(&format!("filler-{i}")));
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let mut cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "restored").map_err(|e| e.1).unwrap().0;
+        assert!(cell.number > 4000, "{}", cell.number);
+        // Stored with its key, as a durable session of a server with a data directory is.
+        hub.cells.write().unwrap().clear();
+        Arc::get_mut(&mut cell).unwrap().share = Arc::new(hub.share_of("restored", Some(&t), 0));
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: dir.clone(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        };
+        let many = 64;
+        {
+            let mut core = lock(&cell.core);
+            let data: Vec<u8> = (0..many).flat_map(|i| [i as u8 + 1; 4096]).collect();
+            core.s.vm.place("/f", &data).unwrap();
+            files.mark(&cell, &core, 0);
+        }
+        let frozen = lock(&cell.core).freeze();
+        files.write_checkpoint(&cell, &frozen, wal.end(), false).unwrap();
+        let by_id = [(t.id, t.clone())].into_iter().collect();
+        let before = snowglob_flake::held(cell.number).1;
+        let (read, _pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id).unwrap();
+        // The scripted guest has read every page by now.
+        let after = snowglob_flake::held(cell.number).1;
+        assert_eq!(read.number, cell.number);
+        assert!(after >= before + many, "of {many} pages read back, {} are counted on the key", after.saturating_sub(before));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     /// A session whose key waits for its share of the log holds no lock that others wait for. The thread for checkpoints, which is one
     /// for all keys, and whoever takes memory back look at `cell.ck`: while it was held across `my_turn` they waited, up to `PATIENCE`,
     /// for the disk to take the flood of another key.
@@ -1323,6 +1469,52 @@ mod tests {
         newest(&cell, &recs, &mut pages).expect("the session is lost");
         let after = snowglob_flake::held(cell.number).1;
         assert!(after >= many, "of {many} pages read back, {after} are counted on the key, {before} were before");
+    }
+    /// A session that a start read back from the log has states that were acknowledged. If a store fails later, there is no state left
+    /// that can be named, and the next one may be beyond the share: the one the session was made with must not take its place, or a
+    /// crash would show a session without all it was told is stored.
+    #[test]
+    fn a_session_read_back_never_goes_back_to_how_it_was_made() {
+        use crate::vm::{fake::Fake, Slot};
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let mut cell = Cell::new(1, "a".into(), t.clone(), true, Hub::clone_template(&t, &[], 1, Some([1; 32]), None).0, Limits::default());
+        let c = Arc::get_mut(&mut cell).unwrap();
+        c.share = Arc::new(crate::share::Share::new(None, true, 0, 1));
+        let made = crate::session::Made { env: vec![], wall: 1, seed: Some([1; 32]) };
+        lock(&c.ck).made = Some(made.clone());
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: PathBuf::new(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 9,
+        };
+        let read_back = || {
+            let recs: Vec<_> = wal.records().iter().filter(|r| r.1[0] == rec::IMAGE).map(|r| r.1.clone()).collect();
+            newest(&cell, &recs, &mut Pages::default()).expect("the session is lost");
+        };
+        lock(&cell.core).s.vm.place("/told", b"told").unwrap();
+        assert!(files.commit(files.mark(&cell, &lock(&cell.core), 0)));
+        // As `recover` does: made by the record of its making, then given its newest state.
+        lock(&cell.ck).made = Some(made);
+        read_back();
+        // As after a checkpoint that failed.
+        lock(&cell.ck).last.clear();
+        lock(&cell.ck).pager.forget();
+        let much: Vec<u8> = (0..512).flat_map(|i| [(i % 255) as u8 + 1; 4096]).collect();
+        lock(&cell.core).s.vm.place("/much", &much).unwrap();
+        files.mark(&cell, &lock(&cell.core), 0);
+        read_back();
+        assert_eq!(lock(&cell.core).s.vm.read_file("/told", 9).as_deref(), Ok(&b"told"[..]), "it was acknowledged");
     }
     /// A checkpoint that fails (a full disk) makes the pager forget its numbers. If the next one stores an older frozen state, its file
     /// has new numbers, while the newest state in the log, which was acknowledged, names the old ones: those pages are in no file and in

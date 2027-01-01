@@ -447,21 +447,22 @@ pub struct File {
     /// The mount it was opened through, or `NO_MOUNT`.
     pub m: u32,
     pub kind: FileKind,
-    /// F_SETOWN / F_SETSIG.
+    /// F_SETOWN / F_SETOWN_EX: who gets SIGIO.
     pub owner: i32,
     /// Whose `owner` is, as F_GETOWN_EX names it: a thread (also of a file nobody set), a process or a group.
     pub owner_kind: u8,
+    /// F_SETSIG: 0 for a plain SIGIO, or SIGIO with the descriptor and the reason; no other signal is accepted.
     pub sig: i32,
+    /// The real and effective user of who set `owner` last, as Linux keeps them: whom SIGIO may reach (`fasync::may_tell`).
+    pub owner_ids: (u32, u32),
     /// Owner, group and mode of a pipe or socket: its maker's until somebody sets them. Each end has its own.
     pub own: Option<(u32, u32, u32)>,
 }
-// By hand for one bit: `MEMFD_OWN` stays out, so that an older version with the same data line reads the machine as it is
-// (RELEASE.md) and never shows it. After a store a memfd made before it counts its own descriptor as a writer, as before.
 impl snowglob_flurry::util::Codec for File {
     fn enc(&self, w: &mut snowglob_flurry::util::W) {
-        let File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own } = self;
+        let File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, owner_ids, own } = self;
         refs.enc(w);
-        (flags & !MEMFD_OWN).enc(w);
+        flags.enc(w);
         pos.enc(w);
         ino.enc(w);
         m.enc(w);
@@ -469,11 +470,13 @@ impl snowglob_flurry::util::Codec for File {
         owner.enc(w);
         owner_kind.enc(w);
         sig.enc(w);
+        owner_ids.enc(w);
         own.enc(w);
     }
     fn dec(r: &mut snowglob_flurry::util::R) -> Option<Self> {
         use snowglob_flurry::util::Codec;
-        let (refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own) = (
+        let (refs, flags, pos, ino, m, kind, owner, owner_kind, sig, owner_ids, own) = (
+            Codec::dec(r)?,
             Codec::dec(r)?,
             Codec::dec(r)?,
             Codec::dec(r)?,
@@ -485,12 +488,14 @@ impl snowglob_flurry::util::Codec for File {
             Codec::dec(r)?,
             Codec::dec(r)?,
         );
-        let f = File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, own };
+        let f = File { refs, flags, pos, ino, m, kind, owner, owner_kind, sig, owner_ids, own };
         held(&f).then_some(f)
     }
 }
 fn held(f: &File) -> bool {
-    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && f.flags & MEMFD_OWN == 0 && f.owner_kind <= 2
+    // The mark only as `memfd_create` makes it: on a regular file open for reading and writing.
+    let mark = f.flags & MEMFD_OWN == 0 || matches!(f.kind, FileKind::Reg) && f.flags & 3 == 2;
+    f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && mark && f.owner_kind <= 2 && (f.sig == 0 || f.sig == crate::signal::SIGIO)
 }
 
 #[derive(Clone, Default)]
@@ -711,6 +716,16 @@ pub struct Shm {
 }
 codec!(struct Shm { key, ns, ino, size, mode, uid, gid, cuid, cgid, cpid, lpid, atime, dtime, ctime, dead, seq });
 
+/// How a message queue tells of a message: a signal, nothing, or a cookie sent to a netlink socket (SIGEV_THREAD,
+/// which glibc builds on one). `Thread` holds the socket's number and serial, and the 32-byte cookie.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MqNotify {
+    Signal(i32, u64),
+    NoNotify,
+    Thread(u32, u64, [u8; 32]),
+}
+codec!(enum MqNotify { 0 => Signal(a, b), 1 => NoNotify, 2 => Thread(a, b, c) });
+
 /// A POSIX message queue: named, with priorities, and descriptors that send and receive through their own calls.
 #[derive(Clone)]
 pub struct PosixMsgQ {
@@ -729,8 +744,8 @@ pub struct PosixMsgQ {
     pub max_msgs: i64,
     /// mq_msgsize: how large one may be.
     pub max_msgsize: i64,
-    /// Notification registered with mq_notify: (signal, value, sigev_notify).
-    pub notify: Option<(i32, u64, u32)>,
+    /// Notification registered with mq_notify.
+    pub notify: Option<MqNotify>,
     /// pid of the process registered for notification.
     pub notify_pid: u32,
     /// Times of the last send, receive and change, in seconds.
@@ -790,9 +805,9 @@ mod memfd_own {
     fn dec(b: &[u8]) -> Option<File> {
         File::dec(&mut R { inp: b, src: &mut No })
     }
-    /// Stored without its mark, and a stored file that has it is refused: no version writes one.
+    /// The mark is stored and read back, so that a memfd made before a store runs after it, as on Linux.
     #[test]
-    fn the_mark_of_a_memfd_is_not_stored() {
+    fn the_mark_of_a_memfd_is_stored() {
         let f = File {
             refs: 1,
             flags: 2 | MEMFD_OWN,
@@ -803,13 +818,35 @@ mod memfd_own {
             owner: 0,
             owner_kind: 0,
             sig: 0,
+            owner_ids: (0, 0),
             own: None,
         };
-        let plain = enc(&f);
-        assert_eq!(dec(&plain).expect("refused").flags, 2);
-        let head = [enc(&f.refs), enc(&2u32)].concat();
-        let forged = [enc(&f.refs), enc(&(2 | MEMFD_OWN)), plain[head.len()..].to_vec()].concat();
-        assert!(dec(&forged).is_none(), "a stored mark was taken");
-        assert!(dec(&[enc(&f.refs), enc(&2u32), plain[head.len()..].to_vec()].concat()).is_some(), "the control");
+        let back = dec(&enc(&f)).expect("accepted");
+        assert_eq!(back.flags, 2 | MEMFD_OWN, "the mark survives a store");
+        let plain = File { flags: 2, ..f };
+        assert_eq!(dec(&enc(&plain)).expect("accepted").flags, 2, "without the mark, too");
+    }
+    /// Only `memfd_create` makes the mark, on a regular file open for reading and writing; a stored mark anywhere else is damage, and
+    /// would let a writer's file be run.
+    #[test]
+    fn a_mark_no_memfd_has_is_refused() {
+        let f = File {
+            refs: 1,
+            flags: 2 | MEMFD_OWN,
+            pos: 0,
+            ino: 5,
+            m: NO_MOUNT,
+            kind: FileKind::Reg,
+            owner: 0,
+            owner_kind: 0,
+            sig: 0,
+            owner_ids: (0, 0),
+            own: None,
+        };
+        assert!(dec(&enc(&File { flags: 1 | MEMFD_OWN, ..f.clone() })).is_none(), "on a file open for writing only");
+        assert!(dec(&enc(&File { flags: MEMFD_OWN, ..f.clone() })).is_none(), "on a file open for reading only");
+        assert!(dec(&enc(&File { kind: FileKind::Dir, ..f.clone() })).is_none(), "on a directory");
+        assert!(dec(&enc(&File { flags: 1, ..f.clone() })).is_some(), "the control: the same without the mark");
+        assert!(dec(&enc(&File { flags: 2 | MEMFD_OWN | 0o2000, ..f })).is_some(), "the control: a memfd set to append");
     }
 }

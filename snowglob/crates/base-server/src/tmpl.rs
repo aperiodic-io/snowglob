@@ -151,7 +151,7 @@ impl Template {
         number: &dyn Fn(&str) -> u16,
     ) -> io::Result<Option<Result<Template, u64>>> {
         match ImageFile::read(p) {
-            Ok((meta, mut pages)) => Ok(Template::decode(kind, &meta, &mut pages, known, number)),
+            Ok((_file, meta, mut pages)) => Ok(Template::decode(kind, &meta, &mut pages, known, number)),
             Err(e) if wal::from_host(&e) => Err(wal::cannot_read(p, &e)),
             Err(_) => Ok(None),
         }

@@ -29,5 +29,5 @@ with Snowglob() as snowglob, snowglob.machine() as m:
 | know how it works and why | [docs/DESIGN.md](docs/DESIGN.md); the names of its parts: [docs/NAMES.md](docs/NAMES.md) |
 | change it | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 
-**State:** before the first private beta, for teams that run their own code. There is no public download yet; build it with
+**State:** public, Apache-2.0 (see `LICENSE` and `NOTICE`). Build it with
 `packaging/release.sh --quick`, which puts everything into `target/dist`.

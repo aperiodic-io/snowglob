@@ -1,13 +1,27 @@
 //! `proto.rs`: the frames between the worker and the broker. Valid messages from the crate's tests are
 //! encoded, mutated, and parsed again: no panic, no hang, and what parses encodes to bytes that parse
-//! to the same message.
+//! to the same message. One input takes no more than `input_max` bytes: a frame's body is bounded by
+//! what the input holds, whatever its length says, and the round-trip copy doubles that.
 //! `FUZZ_SECS` sets the running time (default 10).
 use snowglob_net::proto::{Frames, Message, ToBroker, ToWorker, BODY_MAX};
 use std::time::{Duration, Instant};
 
+#[path = "../../alloc.rs"]
+mod alloc;
 #[path = "../../watch.rs"]
 mod watch;
 use watch::Watch;
+
+#[global_allocator]
+static ALLOC: alloc::Counting = alloc::Counting;
+
+/// What one `check` may take for an input of `n` bytes: the `Frames` buffer, the parsed messages
+/// (a body no larger than the input), the re-encoded copy and its re-parse. Four times the input
+/// and 64 KiB cover all of them. `BODY_MAX` is not added: a reader that reserved a body from a
+/// frame's length before the bytes came would take it for a frame of a few bytes, the fault to catch.
+fn input_max(n: usize) -> usize {
+    n.saturating_mul(4).saturating_add(64 << 10)
+}
 
 struct Rng(u64);
 impl Rng {
@@ -104,6 +118,7 @@ fn damage(r: &mut Rng, good: &[u8]) -> Vec<u8> {
 /// Parse every frame in `b`; each that parses must encode to bounded bytes that parse to the same message.
 /// (An empty `Data` body encodes to no frame at all, so nothing is compared for it.)
 fn check<M: Message + PartialEq + std::fmt::Debug>(b: &[u8], step: usize) {
+    let m = alloc::mark();
     let (mut f, mut at) = (Frames::default(), 0);
     while at < b.len() {
         let end = (at + step).min(b.len());
@@ -130,6 +145,7 @@ fn check<M: Message + PartialEq + std::fmt::Debug>(b: &[u8], step: usize) {
             }
         }
     }
+    assert!(alloc::grew(m) <= input_max(b.len()), "parse of {} bytes took {} bytes", b.len(), alloc::grew(m));
 }
 
 #[test]
