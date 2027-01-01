@@ -24,6 +24,9 @@ static void all(void) {
     if (!access("/etc/z", F_OK)) look("/etc/z");
     look("/etc/sz");
     look("/sys/fs/cgroup/sx");
+    look("/etc/rz");
+    look("/etc/chain");
+    look("/sys/fs/cgroup/rx");
 }
 int main(void) {
     setvbuf(stdout, 0, _IONBF, 0);

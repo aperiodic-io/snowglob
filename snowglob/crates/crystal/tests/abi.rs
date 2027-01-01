@@ -866,6 +866,10 @@ fn a_linked_file_is_read_only_by_the_path_taken() {
     // And symlinks to each across the line: the path goes on where they lead.
     fs.symlink(etc, b"sz", b"/sys/fs/cgroup/z", &c).unwrap();
     fs.symlink(cg, b"sx", b"/etc/x", &c).unwrap();
+    // Relative ones, and one to another one.
+    fs.symlink(etc, b"rz", b"../sys/fs/cgroup/z", &c).unwrap();
+    fs.symlink(etc, b"chain", b"sz", &c).unwrap();
+    fs.symlink(cg, b"rx", b"../../../etc/x", &c).unwrap();
     let mut vm = Vm::new(Machine::new(fs, config()));
     assert_eq!(vm.exec(spawn(&["/t"])), 0, "{}", String::from_utf8_lossy(&vm.out));
     let each = |outside: &str| {
@@ -875,6 +879,9 @@ fn a_linked_file_is_read_only_by_the_path_taken() {
 /sys/fs/cgroup/z: open for writing EROFS, read-only 1
 {outside}/etc/sz: open for writing EROFS, read-only 1
 /sys/fs/cgroup/sx: open for writing 0, read-only 0
+/etc/rz: open for writing EROFS, read-only 1
+/etc/chain: open for writing EROFS, read-only 1
+/sys/fs/cgroup/rx: open for writing 0, read-only 0
 "
         )
     };

@@ -389,43 +389,29 @@ impl Machine {
     pub fn is_plain(&self, root: Loc) -> bool {
         root == Loc::fs(M_ROOT, ROOT) && self.mntns.get(0).is_some_and(|n| n.plain)
     }
-    /// The place of a file that was reached with only the initial mounts there: what is in memory is in /dev/shm, and what lies
-    /// below /sys/fs/cgroup is in the read-only cgroup mount there. Unlike the real /proc, the folder it covers is not empty, so a
-    /// path into it doesn't fail on the way and find the mount that way. `None`: only the path can tell, as for every file that is
-    /// not a folder. Its parent is the folder of its newest link, which may lie on the other side, also once that name is gone.
-    pub fn first(&self, i: Ino) -> Option<Loc> {
+    /// The place of a file `i` that was reached with only the initial mounts there, found as a name in the folder `d` (`d` is `i`
+    /// for a folder asked about by itself): what is in memory is in /dev/shm, and what lies below /sys/fs/cgroup is in the
+    /// read-only cgroup mount there. Unlike the real /proc, the folder it covers is not empty, so a path into it doesn't fail on the
+    /// way and find the mount that way. A folder has one parent, which tells; a file is decided by the folder its path names: its
+    /// parent is the folder of its newest link, which may lie on the other side, also once that name is gone.
+    pub fn first(&self, d: Ino, i: Ino) -> Loc {
         if snowglob_fs::in_memory(i) {
             let shm = self.mounts.iter().find(|m| m.1.dev == SHM_DEV).map(|m| m.0);
-            return Some(Loc::fs(shm.unwrap_or(M_ROOT), i));
+            return Loc::fs(shm.unwrap_or(M_ROOT), i);
         }
         // The initial mounts have the first numbers; once unmounted, it is in no namespace.
         let cgroup = (0..4)
             .find_map(|id| self.mounts.get(id).filter(|m| m.ns == 0 && m.kind == CGROUP && m.dev == CGROUP_DEV).map(|m| (id, m.root)));
-        match cgroup {
-            Some(_) if self.fs.stat(i).is_ok_and(|s| s.kind != Kind::Dir) => None,
-            Some((id, At::Fs(top))) if self.fs.is_above(top, i) => Some(Loc::fs(id, i)),
-            _ => Some(Loc::fs(M_ROOT, i)),
-        }
-    }
-    /// As `first`, for a file that is not a folder that `path` reached from `b`: by the folder the path names it in, which has
-    /// one parent. `None` where the last step is no plain name in a folder, such as a symlink that was followed.
-    fn first_by_folder(&self, b: Ino, path: &[u8], i: Ino, cred: &snowglob_fs::Cred) -> Option<Loc> {
-        let (d, name) = self.fs.resolve_parent(b, path, cred).ok()?;
-        if self.fs.lookup(d, &name, cred).ok()? != i {
-            return None;
-        }
-        self.first(d).map(|l| Loc { at: At::Fs(i), ..l })
+        let Some((id, At::Fs(top))) = cgroup else { return Loc::fs(M_ROOT, i) };
+        let by = if self.fs.stat(i).is_ok_and(|s| s.kind == Kind::Dir) { i } else { d };
+        Loc::fs(if self.fs.is_above(top, by) { id } else { M_ROOT }, i)
     }
     /// Follow a path for a process, or for one that is yet to be.
     pub fn find_path(&self, me: Me, cred: &snowglob_fs::Cred, root: Loc, base: Loc, path: &[u8], follow: bool) -> Result<Loc, Errno> {
         if let (Loc { m: M_ROOT, at: At::Fs(b) }, true) = (base, self.is_plain(root)) {
             if !path.starts_with(b"/proc") {
-                match self.fs.resolve(b, path, follow, cred) {
-                    Ok(i) if i != self.proc_ino => {
-                        if let Some(l) = self.first(i).or_else(|| self.first_by_folder(b, path, i, cred)) {
-                            return Ok(l);
-                        }
-                    }
+                match self.fs.resolve_in(b, path, follow, cred) {
+                    Ok((d, i)) if i != self.proc_ino => return Ok(self.first(d, i)),
                     // The real /proc is empty, so a path through it fails this way.
                     Ok(_) | Err(Errno::ENOENT) => {}
                     Err(e) => return Err(e),
