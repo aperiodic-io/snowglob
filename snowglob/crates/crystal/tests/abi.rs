@@ -2326,7 +2326,8 @@ fn a_send_buffer_is_told_as_it_is_given() {
 #[test]
 fn large_socket_buffers_are_memory() {
     let Some(bin) = build("bigbufs") else { return };
-    let mut fs = snowglob_flake::at_rest(|| machine(&bin).fs().clone());
+    // SAFETY: a machine that no CPU runs: nothing changes its pages while they are copied.
+    let mut fs = unsafe { snowglob_flake::at_rest(|| machine(&bin).fs().clone()) };
     fs.set_time(0);
     let mut vm = Vm::new(Machine::new(fs, Config { mem_limit_frames: 16 << 8, ..config() }));
     vm.end = Some(std::time::Instant::now() + PATIENCE_LOADED);
