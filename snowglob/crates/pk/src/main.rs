@@ -25,10 +25,13 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Copy a host directory into a filesystem.
-/// A copy of a machine that no CPU has.
-pub(crate) fn twin(m: &Machine) -> Machine {
-    snowglob_flake::at_rest(|| m.clone())
+/// Copy a machine that no CPU has.
+///
+/// # Safety
+/// No guest of `m` may run or begin while the copy is made.
+pub(crate) unsafe fn twin(m: &Machine) -> Machine {
+    // SAFETY: the caller keeps every guest of `m` out for the copy.
+    unsafe { snowglob_flake::at_rest(|| m.clone()) }
 }
 fn load_dir(fs: &mut snowglob_fs::Fs, host: &std::path::Path, to: snowglob_fs::Ino, top: bool) {
     use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
@@ -176,7 +179,9 @@ fn unread(root: &str) {
     struct Kept(HashMap<u64, Frame>, u64, Vec<Frame>);
     impl snowglob_fs::PageSink for Kept {
         fn page(&mut self, f: &Frame) -> u64 {
-            if f.bytes().iter().all(|&b| b == b'A') {
+            let mut p = [0; PAGE_SIZE];
+            assert!(f.peek(&mut p), "a page of an image could not be read");
+            if p.iter().all(|&b| b == b'A') {
                 self.1 += 1;
                 return 1 << 62 | (self.1 - 1);
             }
@@ -197,7 +202,7 @@ fn unread(root: &str) {
     let m = image(root);
     let (mut bad, mut told, mut whole) = (0, 0, 0);
     for (how, nap) in [("write", "1000"), ("sum", "1000"), ("write", "300000"), ("sum", "300000")] {
-        let (s, t) = smp(twin(&m), 4);
+        let (s, t) = smp(unsafe { twin(&m) }, 4);
         let pid = s.with(|m, _| m.spawn(spec(&["evil", "tell", how, nap].map(String::from), 0))).unwrap();
         s.drive(|_, e| matches!(e, Event::Output { data, .. } if data.ends_with(b"ready\n")));
         let (mut kept, mut rec) = (Kept::default(), vec![]);
@@ -254,7 +259,7 @@ fn leak(root: &str) {
     let live = || snowglob_flake::arena_stats().0;
     let mut seen = vec![];
     for _ in 0..4 {
-        let (s, t) = smp(twin(&m), 2);
+        let (s, t) = smp(unsafe { twin(&m) }, 2);
         let mut old = vec![];
         for _ in 0..4 {
             s.freeze();
@@ -414,7 +419,7 @@ fn many(a: &[String]) {
     let (n, k): (usize, usize) = (a[2].parse().unwrap(), a[3].parse().unwrap());
     native::NCPU.store(n as u64, Relaxed);
     let m = image(&a[1]);
-    let all: Vec<_> = (0..k).map(|_| smp(twin(&m), n)).collect();
+    let all: Vec<_> = (0..k).map(|_| smp(unsafe { twin(&m) }, n)).collect();
     let cpu = || {
         [libc::RUSAGE_SELF].map(|w| {
             // SAFETY: a plain struct.
@@ -481,11 +486,11 @@ fn heir(root: &str, n: usize) {
     };
     let mut bad = 0;
     for round in 0..3 {
-        let (a, at) = smp(twin(&m), n);
+        let (a, at) = smp(unsafe { twin(&m) }, n);
         let mess = run(&a, "mess");
         let same = run(&a, "sane");
         a.finish(at);
-        let (b, bt) = smp(twin(&m), n);
+        let (b, bt) = smp(unsafe { twin(&m) }, n);
         let other = run(&b, "sane");
         b.finish(bt);
         println!("  round {round}: {} | same machine: {} | another machine: {}", mess.1, same.1, other.1);
@@ -499,7 +504,7 @@ fn heir(root: &str, n: usize) {
 fn whose(root: &str, n: usize) {
     native::NCPU.store(n as u64, Relaxed);
     let m = image(root);
-    let ((a, at), (b, bt)) = (smp(twin(&m), n), smp(m, n));
+    let ((a, at), (b, bt)) = (smp(unsafe { twin(&m) }, n), smp(m, n));
     watch(&a, 60);
     let run = |s: &Arc<Smp>, w: [&str; 3]| {
         let r = exec(s, spec(&w.map(String::from), 0), false);
@@ -524,7 +529,7 @@ fn estate(root: &str, n: usize) {
     native::CHECK_WIPE.store(true, Relaxed);
     let m = image(root);
     let run = |w: &str| {
-        let (s, t) = smp(twin(&m), n);
+        let (s, t) = smp(unsafe { twin(&m) }, n);
         let r = exec(&s, spec(&["shared", w].map(String::from), 0), false);
         s.finish(t);
         if r.0 == 0 {
@@ -550,7 +555,7 @@ fn estate(root: &str, n: usize) {
 fn greedy(root: &str, n: usize) {
     native::NCPU.store(n as u64, Relaxed);
     let m = image(root);
-    let ((a, _at), (b, _bt)) = (smp(twin(&m), n), smp(m, n));
+    let ((a, _at), (b, _bt)) = (smp(unsafe { twin(&m) }, n), smp(m, n));
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(30));
         println!("WRONG greedy: no end after 30 s");
@@ -584,8 +589,8 @@ fn crowd(root: &str, n: usize, k: usize, files: u64) {
     native::know_files();
     native::NCPU.store(n as u64, Relaxed);
     let m = image(root);
-    let (b, _bt) = smp(twin(&m), n);
-    let all: Vec<_> = (0..k).map(|_| smp(twin(&m), n)).collect();
+    let (b, _bt) = smp(unsafe { twin(&m) }, n);
+    let all: Vec<_> = (0..k).map(|_| smp(unsafe { twin(&m) }, n)).collect();
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(90));
         println!("WRONG crowd: no end after 90 s, {} confined processes", native::live());
@@ -593,7 +598,7 @@ fn crowd(root: &str, n: usize, k: usize, files: u64) {
     });
     let new = std::env::var("PK_NEW").is_ok();
     let sane = || {
-        let own = new.then(|| smp(twin(&m), n));
+        let own = new.then(|| smp(unsafe { twin(&m) }, n));
         let r = exec(own.as_ref().map_or(&b, |o| &o.0), spec(&["evil", "sane"].map(String::from), 0), false);
         if let Some((s, t)) = own {
             s.finish(t);
@@ -656,7 +661,7 @@ fn crowd(root: &str, n: usize, k: usize, files: u64) {
     let files = std::fs::read_dir("/proc/self/fd").unwrap().count();
     let mut fine = 0;
     for _ in 0..5 {
-        let (s, _t) = smp(twin(&m), n);
+        let (s, _t) = smp(unsafe { twin(&m) }, n);
         let r =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exec(&s, spec(&["evil", "sane"].map(String::from), 0), false).0 == 0));
         fine += r.unwrap_or(false) as u32;
@@ -676,7 +681,7 @@ fn relapse(root: &str, n: usize) {
     let m = image(root);
     let mut bad = 0;
     for round in 0..8 {
-        let (s, t) = smp(twin(&m), n);
+        let (s, t) = smp(unsafe { twin(&m) }, n);
         watch(&s, 25);
         let pid = s.with(|m, _| m.spawn(spec(&["evil", "turn"].map(String::from), 0))).unwrap();
         s.drive_for(300_000_000, |_, _| false);
@@ -684,12 +689,12 @@ fn relapse(root: &str, n: usize) {
         let mut good = s.with(|m, _| m.clone());
         s.thaw();
         if round % 2 == 1 {
-            snowglob_flake::at_rest(|| good.expect_return());
+            unsafe { snowglob_flake::at_rest(|| good.expect_return()) };
         }
         s.with(|m, _| m.spawn(spec(&["touch", "/tmp/turn"].map(String::from), 0))).unwrap();
         s.drive_for(150_000_000, |_, _| false);
         s.freeze();
-        let mut new = twin(&good);
+        let mut new = unsafe { twin(&good) };
         let old = s.with(|m, c| {
             c.adopt(m, &mut new);
             std::mem::replace(m, new)
@@ -724,7 +729,7 @@ fn back(root: &str, n: usize, mb: &str) {
                 .unwrap()
         };
         let (t, before) = (Instant::now(), tables());
-        snowglob_flake::at_rest(|| good.expect_return());
+        unsafe { snowglob_flake::at_rest(|| good.expect_return()) };
         let took = t.elapsed().as_secs_f64() * 1e3;
         s.drive_for(200_000_000, |_, _| false);
         println!("planned in {took:.2} ms, page tables of the prepared process {} KB", tables() - before);
@@ -735,7 +740,7 @@ fn back(root: &str, n: usize, mb: &str) {
         s.drive_for(pause * 1_000_000, |_, _| false);
         let t = Instant::now();
         s.freeze();
-        let mut new = twin(&good);
+        let mut new = unsafe { twin(&good) };
         let old = s.with(|m, c| {
             c.adopt(m, &mut new);
             std::mem::replace(m, new)
@@ -777,7 +782,7 @@ fn copies(a: &[String]) {
                 .map(|i| {
                     let good = &good;
                     sc.spawn(move || {
-                        let (s, th) = smp(snowglob_flake::at_rest(|| good.instantiate([i as u8; 32])), n);
+                        let (s, th) = smp(unsafe { snowglob_flake::at_rest(|| good.instantiate([i as u8; 32])) }, n);
                         answer(&s);
                         let ms = t.elapsed().as_secs_f64() * 1e3;
                         s.with(|m, _| m.kill(-(pid as i32), 9)).ok();
@@ -828,7 +833,7 @@ fn first(root: &str, n: usize, mb: &str) {
     let mut good = s.with(|m, _| m.clone());
     s.thaw();
     if !std::env::var("PK_PREPARE").is_ok_and(|v| v == "0") {
-        snowglob_flake::at_rest(|| good.expect_return());
+        unsafe { snowglob_flake::at_rest(|| good.expect_return()) };
     }
     let mut rows: Vec<Vec<(f64, Vec<u64>)>> = vec![vec![]; 3];
     for _ in 0..12 {
@@ -844,7 +849,7 @@ fn first(root: &str, n: usize, mb: &str) {
         s.drive_for(300_000_000, |_, _| false);
         let back = || {
             s.freeze();
-            let mut new = twin(&good);
+            let mut new = unsafe { twin(&good) };
             let old = s.with(|m, c| {
                 c.adopt(m, &mut new);
                 std::mem::replace(m, new)
@@ -895,12 +900,13 @@ fn stored(a: &[String]) {
     s.freeze();
     let copy = s.with(|m, _| {
         m.encode(None, &mut rec, &mut kept);
-        twin(m)
+        unsafe { twin(m) }
     });
     s.thaw();
     s.finish(t);
     let mut again = |n: &str| (n.to_string(), Machine::decode(None, &rec, &mut kept).unwrap());
-    let all = vec![again("stored"), again("stored, second"), ("copy".to_string(), twin(&copy)), ("copy, second".to_string(), copy)];
+    let all =
+        vec![again("stored"), again("stored, second"), ("copy".to_string(), unsafe { twin(&copy) }), ("copy, second".to_string(), copy)];
     for (name, m) in all {
         let (s, t) = smp(m, 1);
         s.with(|m, _| m.spawn(spec(&[a[2].clone(), "go".into()], 0))).unwrap();
@@ -983,14 +989,14 @@ fn again(a: &[String]) {
             std::process::exit(1);
         }
         if i % 10 == 5 {
-            copies.push(twin(&good));
+            copies.push(unsafe { twin(&good) });
         }
         if i % 2 == 1 {
-            snowglob_flake::at_rest(|| good.expect_return());
+            unsafe { snowglob_flake::at_rest(|| good.expect_return()) };
         }
         s.drive_for((1 + i * 7 % 13) * 1_000_000, |_, _| false);
         s.freeze();
-        let mut new = twin(&good);
+        let mut new = unsafe { twin(&good) };
         let old = s.with(|m, c| {
             c.adopt(m, &mut new);
             std::mem::replace(m, new)
@@ -1006,7 +1012,7 @@ fn again(a: &[String]) {
     println!("  after {done} returns: {}", r.chars().take(300).collect::<String>());
     let mut took = vec![];
     for m in &copies {
-        let (s, t) = smp(twin(m), n);
+        let (s, t) = smp(unsafe { twin(m) }, n);
         let t0 = Instant::now();
         let r = snap::end(&s, pid);
         took.push(t0.elapsed().as_millis());
@@ -1047,7 +1053,7 @@ fn harm(a: &[String]) {
     let n: usize = a[2].parse().unwrap();
     native::NCPU.store(n as u64, Relaxed);
     let m = image(&a[1]);
-    let ((v, vt), (h, ht)) = (smp(twin(&m), n), smp(m, n));
+    let ((v, vt), (h, ht)) = (smp(unsafe { twin(&m) }, n), smp(m, n));
     let mut pid = 0;
     if !a[3].is_empty() {
         let c = format!("while :; do {}; done", a[3]);
@@ -1218,7 +1224,7 @@ fn grip(root: &str, n: usize, rounds: usize) {
     let limit = 100.0 + std::env::var("PK_DOZE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
     let mut all = vec![];
     for _ in 0..rounds {
-        let (s, t) = smp(twin(&m), n);
+        let (s, t) = smp(unsafe { twin(&m) }, n);
         for _ in 0..n {
             s.with(|m, _| m.spawn(spec(&["spin".to_string()], 0))).unwrap();
         }

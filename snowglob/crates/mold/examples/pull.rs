@@ -63,7 +63,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(p) = out {
         let t = Instant::now();
         let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&p)?);
-        img.fs.encode(&mut f)?;
+        // SAFETY: the freshly unpacked image has no guest mappings.
+        unsafe { snowglob_flake::at_rest(|| img.fs.encode(&mut f)) }?;
         std::io::Write::flush(&mut f)?;
         eprintln!("wrote {p}: {} KiB in {:.2?}", std::fs::metadata(&p)?.len() >> 10, t.elapsed());
     }

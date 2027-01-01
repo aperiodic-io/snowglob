@@ -46,7 +46,8 @@ pub fn copied(a: &[String]) {
     let (n, rounds): (usize, u32) = (a[1].parse().unwrap(), a[2].parse().unwrap());
     native::NCPU.store(n as u64, Relaxed);
     let root = image(&a[0]);
-    let x = one(twin(&root), n);
+    // SAFETY: `root` is an image that no CPU has.
+    let x = one(unsafe { twin(&root) }, n);
     let (mut bad, mut seen) = (0, 0);
     for i in 0..rounds {
         let v = i * 8 + 1;
@@ -55,7 +56,8 @@ pub fn copied(a: &[String]) {
         while !x.0.rest() {
             std::thread::sleep(Duration::from_micros(200));
         }
-        let y = one(twin(&root), n);
+        // SAFETY: as above.
+        let y = one(unsafe { twin(&root) }, n);
         y.tell(format!("w {}", v + 1));
         bad += y.tell(format!("s {} {}", v + 1, v + 2));
         let copy = |s: &Smp| {
@@ -85,7 +87,8 @@ pub fn main(a: &[String]) {
     let (n, rounds): (usize, u32) = (a[1].parse().unwrap(), a[2].parse().unwrap());
     native::NCPU.store(n as u64, Relaxed);
     let root = image(&a[0]);
-    let (x, y) = (one(twin(&root), n), one(root, n));
+    // SAFETY: `root` is an image that no CPU has.
+    let (x, y) = (one(unsafe { twin(&root) }, n), one(root, n));
     // Pages that had the same frame in A, then in B, then in A again; those that a sleeper found wrong; those of A that B has written.
     let (mut came, mut bad, mut theirs) = (0, 0, 0);
     for i in 0..rounds {

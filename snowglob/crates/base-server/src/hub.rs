@@ -250,8 +250,8 @@ pub struct Hub {
     /// Threads that run guests may not open files; they send such work here.
     clerk: Mutex<mpsc::Sender<Task>>,
     pub recovered: Mutex<Recovered>,
-    /// Any machine of the kind in use, for decoding.
-    pub kind: Box<dyn Vm>,
+    /// An unused machine of the kind in use, for decoding. It is never run; only decoded copies are mutable and runnable.
+    pub(crate) kind: Box<dyn Vm>,
     _lock: Option<std::fs::File>,
 }
 #[derive(Default, Clone, Debug)]
@@ -416,7 +416,8 @@ impl Hub {
         let mut known: Vec<_> = lock(&hub.templates).values().filter_map(|e| e.t.clone()).filter(|t| t.main.is_none()).collect();
         known.sort_by_key(|t| t.name != "default");
         if !known.is_empty() {
-            hub.warm_code(known.iter().map(|t| t.warm_up_job()).collect())?;
+            // SAFETY: these published templates' private machines have no guest CPUs; only disposable copies run.
+            unsafe { hub.warm_code(known.iter().map(|t| t.warm_up_job()).collect()) }?;
         }
         Ok(hub)
     }
@@ -631,7 +632,8 @@ impl Hub {
         seed: Option<[u8; 32]>,
         access: Option<&Access>,
     ) -> (Core, Result<(), String>) {
-        let mut vm = t.vm().dup();
+        // SAFETY: `Template`'s constructors require rest for every copy; only this new copy will run.
+        let mut vm = unsafe { t.vm().dup() };
         // Without a seed it is an exact copy, which has the time of the original as well.
         if let Some(seed) = seed {
             vm.apply(&Input::Identity { wall, seed });
@@ -750,7 +752,8 @@ impl Hub {
         // What the copies share with their parent from the start, as it was counted before the copy was taken: afterwards none of it is
         // the parent's own, and whether a count was due then decided whether each copy waited for all of it again.
         let had = s.had_kib;
-        let t = self.fork_point(parent, s, owner)?;
+        // SAFETY: `Snap` can be made only between guest turns; optional secret renewal settles again before this call.
+        let t = unsafe { self.fork_point(parent, s, owner) }?;
         let keep = self.keep().filter(|_| parent.durable);
         let (mut cells, mut recs) = (vec![], vec![]);
         for name in names {
@@ -838,9 +841,13 @@ impl Hub {
     // ---- checkpoints ----
 
     /// A good moment for one.
-    pub fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core) {
+    ///
+    /// # Safety
+    /// No guest of `core` or its history may run or begin while the frozen copy is made.
+    pub unsafe fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core) {
         if let Some(k) = self.keep().filter(|_| cell.durable && !core.deleted) {
-            k.checkpoint(cell, core);
+            // SAFETY: the caller keeps this core and its history at rest.
+            unsafe { k.checkpoint(cell, core) };
         }
     }
 
@@ -873,7 +880,8 @@ impl Hub {
             let r = catch_unwind(AssertUnwindSafe(|| {
                 let mut core = lock(&c.core);
                 core.go_live(self, c);
-                self.checkpoint(c, &mut core);
+                // SAFETY: recovery decoded this core and has not given it a guest turn; `go_live` only repairs host-side state.
+                unsafe { self.checkpoint(c, &mut core) };
                 drop(core);
                 c.tick(&self.sched);
             }));
@@ -928,7 +936,8 @@ impl Hub {
         // In the order they were made, so that a stop goes the same way each time.
         cells.sort_by_key(|c| c.created_ns);
         if let Some(k) = self.keep() {
-            k.finish(&cells);
+            // SAFETY: `sched.stop` has finished every running slice before final states are written.
+            unsafe { k.finish(&cells) };
         }
     }
 }

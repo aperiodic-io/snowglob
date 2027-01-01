@@ -67,7 +67,11 @@ pub trait Keep: Send + Sync {
     /// Does not wait, since its caller holds the list of all sessions: `room` comes before. A new session. `body` is its record: number, name, template, time, seed, environment, limits.
     fn create(&self, room: Room, cell: &Cell, body: &[u8]) -> u64;
     /// Everything the machine did so far. Called for each answer; `used` is the time of last use.
-    fn mark(&self, cell: &Cell, core: &Core, used: u64) -> u64;
+    /// Record the machine's changes.
+    ///
+    /// # Safety
+    /// No guest of `core` or its template may run or begin while their pages are read.
+    unsafe fn mark(&self, cell: &Cell, core: &Core, used: u64) -> u64;
     fn delete(&self, cell: &Cell, body: &[u8]) -> u64;
     /// The same for one that can't be read. `None`: this store can't.
     fn delete_damaged(&self, _sid: u64) -> Option<u64> {
@@ -80,7 +84,10 @@ pub trait Keep: Send + Sync {
         0
     }
     /// Forks will be made of `t`, a copy of the state of `parent` at `lsn`. It is durable on return, or this is false.
-    fn fork_point(&self, t: &Template, parent: &Cell, lsn: u64) -> bool;
+    ///
+    /// # Safety
+    /// No guest of `t` or its base may run or begin while their pages are read.
+    unsafe fn fork_point(&self, t: &Template, parent: &Cell, lsn: u64) -> bool;
     /// Nobody needs the fork point any more.
     fn drop_template(&self, t: &Template);
 
@@ -89,11 +96,17 @@ pub trait Keep: Send + Sync {
     fn holding(&self, cell: &Cell, f: &mut dyn FnMut(&[u32])) -> bool;
 
     /// A good moment to shorten recovery.
-    fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core);
+    ///
+    /// # Safety
+    /// No guest of `core` or its history may run or begin while the frozen copy is made.
+    unsafe fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core);
     /// Begin background work. Recovery is over.
     fn start(self: Arc<Self>, hub: Arc<Hub>) -> io::Result<()>;
     /// The server ends, and no machine runs any more.
-    fn finish(&self, cells: &[Arc<Cell>]);
+    ///
+    /// # Safety
+    /// No guest of any listed machine or its template may run or begin while final states are written.
+    unsafe fn finish(&self, cells: &[Arc<Cell>]);
 }
 
 /// Bytes on the disk of each session and copy point by its number, and those of them that nobody else has: deleting it frees them.
@@ -181,7 +194,7 @@ impl Keep for Files {
         cell.last_lsn.store(lsn, Relaxed);
         lsn
     }
-    fn mark(&self, cell: &Cell, core: &Core, _: u64) -> u64 {
+    unsafe fn mark(&self, cell: &Cell, core: &Core, _: u64) -> u64 {
         self.log_image(cell, core)
     }
     fn delete(&self, cell: &Cell, body: &[u8]) -> u64 {
@@ -220,12 +233,13 @@ impl Keep for Files {
             let _ = std::fs::remove_file(&f.path);
         }
     }
-    fn fork_point(&self, t: &Template, _: &Cell, lsn: u64) -> bool {
+    unsafe fn fork_point(&self, t: &Template, _: &Cell, lsn: u64) -> bool {
         if !self.commit(lsn) {
             return false;
         }
         let p = template_file(&self.dir, t.id);
-        let r = t.store(&p).and_then(|n| t.share.take(n).map_err(io::Error::other));
+        // SAFETY: the caller keeps this fork point and its base at rest while their pages are stored.
+        let r = unsafe { t.store(&p) }.and_then(|n| t.share.take(n).map_err(io::Error::other));
         r.inspect_err(|e| {
             say!("", "fork", "snowglob: cannot store a fork: {e}");
             let _ = std::fs::remove_file(p);
@@ -236,15 +250,16 @@ impl Keep for Files {
         let _ = std::fs::remove_file(template_file(&self.dir, t.id));
     }
     /// Hand a frozen copy to the checkpoint thread.
-    fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core) {
+    unsafe fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core) {
         let c = Copied::new(cell);
-        let _ = lock(&self.ckpt).send((core.freeze(), c, self.wal.end()));
+        // SAFETY: the caller keeps this core and its history at rest for the frozen copy.
+        let _ = lock(&self.ckpt).send((unsafe { core.freeze() }, c, self.wal.end()));
     }
     fn start(self: Arc<Self>, hub: Arc<Hub>) -> io::Result<()> {
         let Some(q) = lock(&self.frozen).take() else { return Ok(()) };
         std::thread::Builder::new().name("ckpt".into()).spawn(move || self.checkpointer(hub, q)).map(|_| ())
     }
-    fn finish(&self, cells: &[Arc<Cell>]) {
+    unsafe fn finish(&self, cells: &[Arc<Cell>]) {
         self.wal.ending();
         // First what only memory has, of all machines: whoever stops us may not wait for the end. Checkpoints only shorten the next start.
         for c in cells.iter().filter(|c| c.durable) {
@@ -386,8 +401,9 @@ impl Files {
             })
         };
         // A refusal is no failure: the numbers of the pages of the state before must stay, for `again`.
+        // SAFETY: callers hold the core lock between turns or own a frozen copy; the template's private machine has no guest CPUs.
         let logged = ck.pager.storing(|p| {
-            let recs = match p.encode_if(fits, |o, s| core.encode(base, o, s)) {
+            let recs = match p.encode_if(fits, |o, s| unsafe { core.encode(base, o, s) }) {
                 Ok(recs) => recs,
                 Err(why) => return Ok(Err(why)),
             };
@@ -459,9 +475,10 @@ impl Files {
         e.s(cell.share.key_id());
         Access::encode(cell.access.as_deref(), &mut e);
         let head = e.0;
+        // SAFETY: this core is the frozen copy handed to the checkpoint thread; the template's private machine has no guest CPUs.
         let enc = |o: &mut Vec<u8>, s: &mut dyn crate::vm::PageSink| {
             o.extend_from_slice(&head);
-            core.encode(base, o, s);
+            unsafe { core.encode(base, o, s) };
         };
         let over = ck.over;
         let again = if over { [&head, ck.last.get(1..).unwrap_or(&[])].concat() } else { vec![] };
@@ -1007,7 +1024,8 @@ fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Re
     let _counted = count_on(number);
     // A page that the disk doesn't give now ends the decoder: that is the host's error, as when `load` could not read the file, and
     // the start is refused with the file left alone. Taken for damage, the file was put aside as `.bad` (disk::each, ReadFails 72 1).
-    let decoded = catch_unwind(AssertUnwindSafe(|| Core::decode(t.vm(), d.0, &mut Whose { from: &mut pages, number })));
+    // SAFETY: the template's private machine has no guest CPUs and the decoded core has not run.
+    let decoded = catch_unwind(AssertUnwindSafe(|| unsafe { Core::decode(t.vm(), d.0, &mut Whose { from: &mut pages, number }) }));
     let core = match decoded {
         Err(_) if file.unread() => return Err(io::Error::from_raw_os_error(libc::EIO)),
         Err(why) => std::panic::resume_unwind(why),
@@ -1037,12 +1055,13 @@ fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Re
 }
 /// What a machine that was just read holds. Among the pages read are some that it has no more.
 fn count(cell: &Cell, core: &Core, ck: &mut CkState) {
+    // SAFETY: callers hold a decoded or locked core between turns; the template's private machine has no guest CPUs.
     let r = ck.pager.encode_if(
         |pages| {
             cell.share.set(pages as u64 * PAGE);
             Ok(())
         },
-        |o, s| core.encode(cell.template.vm(), o, s),
+        |o, s| unsafe { core.encode(cell.template.vm(), o, s) },
     );
     ck.last = r.map(Records::commit).unwrap_or_default();
     // It has a state that was stored since it was made, which may have been acknowledged: it must never go back behind that.
@@ -1062,7 +1081,8 @@ fn newest(cell: &Cell, recs: &[Vec<u8>], pages: &mut Pages) -> Result<(), String
         // Counted on its key, as what `load_session` reads (what_the_log_gives_back_is_counted_on_the_key).
         let _counted = count_on(cell.number);
         let mut whose = Whose { from: pages, number: cell.number };
-        *core = Core::decode(cell.template.vm(), &m, &mut whose).ok_or("damaged page log")?;
+        // SAFETY: the template's private machine has no guest CPUs and the decoded replacement has not run.
+        *core = unsafe { Core::decode(cell.template.vm(), &m, &mut whose) }.ok_or("damaged page log")?;
         let mut ck = lock(&cell.ck);
         ck.pager = Pager::from_pages(pages);
         count(cell, &core, &mut ck);
@@ -1073,6 +1093,7 @@ fn newest(cell: &Cell, recs: &[Vec<u8>], pages: &mut Pages) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Direct storage calls below use scripted fakes with no guest CPUs, and hold the core lock between turns.
     use snowglob_storage::contract::Order;
     use snowglob_storage::fake;
     /// The start of the log goes only after the list of what is stored elsewhere: without both nobody would notice a session that is lost.
@@ -1130,7 +1151,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
         let cell = |name: &str, key: &str| hub.create(Some(name), &t, &[], Limits::default(), None, false, key).map_err(|e| e.1).unwrap().0;
         let wal = snowglob_storage::wal::Wal::open(&dir, 0, 64 << 20).unwrap();
@@ -1233,7 +1254,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
         let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
         let wal = Arc::new(fake::Log::default());
@@ -1251,10 +1272,10 @@ mod tests {
         let state = |first: u8, second: u8| {
             let mut core = lock(&cell.core);
             core.s.vm.place("/f", &[[first; 4096], [second; 4096]].concat()).unwrap();
-            files.mark(&cell, &core, 0)
+            unsafe { files.mark(&cell, &core, 0) }
         };
         state(1, 1);
-        let (frozen, at) = (lock(&cell.core).freeze(), wal.end());
+        let (frozen, at) = (unsafe { lock(&cell.core).freeze() }, wal.end());
         // This one is acknowledged, the next one isn't.
         let told = state(1, 2);
         assert!(files.commit(told));
@@ -1285,7 +1306,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
         let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
         let wal = Arc::new(fake::Log::default());
@@ -1303,9 +1324,9 @@ mod tests {
         {
             let mut core = lock(&cell.core);
             core.s.vm.place("/f", &[[7u8; 4096], [8u8; 4096]].concat()).unwrap();
-            files.mark(&cell, &core, 0);
+            unsafe { files.mark(&cell, &core, 0) };
         }
-        let frozen = lock(&cell.core).freeze();
+        let frozen = unsafe { lock(&cell.core).freeze() };
         files.write_checkpoint(&cell, &frozen, wal.end(), false).unwrap();
         // The host goes down, and the server starts again: the session is read back by `load_session`.
         let by_id = [(t.id, t.clone())].into_iter().collect();
@@ -1327,7 +1348,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         // A number that no other test in this process gives a key: counts are of the whole process.
         (0..4000).for_each(|i| _ = hub.number(&format!("filler-{i}")));
         let t = hub.template("default").map_err(|e| e.1).unwrap();
@@ -1353,9 +1374,9 @@ mod tests {
             let mut core = lock(&cell.core);
             let data: Vec<u8> = (0..many).flat_map(|i| [i as u8 + 1; 4096]).collect();
             core.s.vm.place("/f", &data).unwrap();
-            files.mark(&cell, &core, 0);
+            unsafe { files.mark(&cell, &core, 0) };
         }
-        let frozen = lock(&cell.core).freeze();
+        let frozen = unsafe { lock(&cell.core).freeze() };
         files.write_checkpoint(&cell, &frozen, wal.end(), false).unwrap();
         let by_id = [(t.id, t.clone())].into_iter().collect();
         let before = snowglob_flake::held(cell.number).1;
@@ -1379,7 +1400,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
         let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "flood").map_err(|e| e.1).unwrap().0;
         let w = Wal::open(&dir, 0, 64 << 20).unwrap();
@@ -1437,7 +1458,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         // A number that no other test in this process gives a key: counts are of the whole process.
         (0..3000).for_each(|i| _ = hub.number(&format!("filler-{i}")));
         let t = hub.template("default").map_err(|e| e.1).unwrap();
@@ -1460,7 +1481,7 @@ mod tests {
             let mut core = lock(&cell.core);
             let data: Vec<u8> = (0..many).flat_map(|i| [i as u8 + 1; 4096]).collect();
             core.s.vm.place("/f", &data).unwrap();
-            assert!(files.commit(files.mark(&cell, &core, 0)));
+            assert!(files.commit(unsafe { files.mark(&cell, &core, 0) }));
         }
         // The server starts again, without a file of the session: all of it is in the log.
         let before = snowglob_flake::held(cell.number).1;
@@ -1479,7 +1500,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
         let mut cell = Cell::new(1, "a".into(), t.clone(), true, Hub::clone_template(&t, &[], 1, Some([1; 32]), None).0, Limits::default());
         let c = Arc::get_mut(&mut cell).unwrap();
@@ -1503,7 +1524,7 @@ mod tests {
             newest(&cell, &recs, &mut Pages::default()).expect("the session is lost");
         };
         lock(&cell.core).s.vm.place("/told", b"told").unwrap();
-        assert!(files.commit(files.mark(&cell, &lock(&cell.core), 0)));
+        assert!(files.commit(unsafe { files.mark(&cell, &lock(&cell.core), 0) }));
         // As `recover` does: made by the record of its making, then given its newest state.
         lock(&cell.ck).made = Some(made);
         read_back();
@@ -1512,7 +1533,7 @@ mod tests {
         lock(&cell.ck).pager.forget();
         let much: Vec<u8> = (0..512).flat_map(|i| [(i % 255) as u8 + 1; 4096]).collect();
         lock(&cell.core).s.vm.place("/much", &much).unwrap();
-        files.mark(&cell, &lock(&cell.core), 0);
+        unsafe { files.mark(&cell, &lock(&cell.core), 0) };
         read_back();
         assert_eq!(lock(&cell.core).s.vm.read_file("/told", 9).as_deref(), Ok(&b"told"[..]), "it was acknowledged");
     }
@@ -1530,7 +1551,7 @@ mod tests {
             let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
             let auth = crate::auth::Auth::open(None, "local", none).unwrap();
             let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-            hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+            unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
             let t = hub.template("default").map_err(|e| e.1).unwrap();
             let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
             let wal = Arc::new(fake::Log::default());
@@ -1548,10 +1569,10 @@ mod tests {
             let state = |first: u8, second: u8| {
                 let mut core = lock(&cell.core);
                 core.s.vm.place("/f", &[[first; 4096], [second; 4096]].concat()).unwrap();
-                files.mark(&cell, &core, 0)
+                unsafe { files.mark(&cell, &core, 0) }
             };
             state(1, 1);
-            let (frozen, at) = (lock(&cell.core).freeze(), wal.end());
+            let (frozen, at) = (unsafe { lock(&cell.core).freeze() }, wal.end());
             // Acknowledged: its first page is the one of the frozen state, the second one is new.
             let told = state(1, 2);
             assert!(files.commit(told));
@@ -1567,7 +1588,7 @@ mod tests {
                 let bad = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut core = lock(&cell.core);
                     core.s.vm.place("/work/poison-encode", b"x").unwrap();
-                    files.mark(&cell, &core, 0)
+                    unsafe { files.mark(&cell, &core, 0) }
                 }));
                 assert!(bad.is_err(), "the control: the image was not logged");
                 assert_eq!(cell.last_lsn.load(Relaxed), told, "nobody got a position for it");

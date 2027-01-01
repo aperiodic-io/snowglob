@@ -572,7 +572,7 @@ mod tests {
             };
             let had = run(&mut p, &mut m);
             assert_eq!(run(&mut p, &mut m), had, "control: nothing was copied");
-            let (mut c, kept) = (snowglob_flake::at_rest(|| m.clone()), snowglob_flake::at_rest(|| m.clone()));
+            let (mut c, kept) = (unsafe { snowglob_flake::at_rest(|| m.clone()) }, unsafe { snowglob_flake::at_rest(|| m.clone()) });
             let other = if copy_first { run(&mut q, &mut c) } else { 0 };
             assert_eq!(run(&mut p, &mut m), had, "the machine lost its process");
             let other = if copy_first { other } else { run(&mut q, &mut c) };

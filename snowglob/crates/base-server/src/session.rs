@@ -240,9 +240,14 @@ impl State {
             self.who
         }
     }
-    pub fn dup(&self) -> State {
+    /// Copy this state.
+    ///
+    /// # Safety
+    /// No guest of `self.vm` may run or begin while the copy is made.
+    pub unsafe fn dup(&self) -> State {
         State {
-            vm: self.vm.dup(),
+            // SAFETY: the caller keeps this machine at rest for the copy.
+            vm: unsafe { self.vm.dup() },
             cwd: self.cwd.clone(),
             env: self.env.clone(),
             env_dump: self.env_dump.clone(),
@@ -257,7 +262,11 @@ impl State {
             size: self.size,
         }
     }
-    pub fn encode(&self, base: &dyn Vm, out: &mut Vec<u8>, sink: &mut dyn crate::vm::PageSink) {
+    /// Encode this state.
+    ///
+    /// # Safety
+    /// No guest of `self.vm` or `base` may run or begin while their pages are read.
+    pub unsafe fn encode(&self, base: &dyn Vm, out: &mut Vec<u8>, sink: &mut dyn crate::vm::PageSink) {
         let mut e = Enc::default();
         e.s(&self.cwd).pairs(&self.env).u(self.rpc.map_or(0, |p| p as u64 + 1)).u(self.conns.len() as u64);
         self.conns.keys().for_each(|c| {
@@ -276,11 +285,16 @@ impl State {
             e.u(*p as u64).u(*on as u64);
         }
         let mut vm = Vec::new();
-        self.vm.encode(Some(base), &mut vm, sink);
+        // SAFETY: the caller keeps this machine and the base at rest while their pages are read.
+        unsafe { self.vm.encode(Some(base), &mut vm, sink) };
         e.b(&vm);
         out.extend_from_slice(&e.0);
     }
-    pub fn decode(base: &dyn Vm, d: &mut Dec, src: &mut dyn crate::vm::PageSource) -> Option<State> {
+    /// Decode a state beside a stopped base machine.
+    ///
+    /// # Safety
+    /// No guest of `base` may run or begin while its pages are read; the decoded machine has not run.
+    pub unsafe fn decode(base: &dyn Vm, d: &mut Dec, src: &mut dyn crate::vm::PageSource) -> Option<State> {
         let before = made();
         let (cwd, env) = (d.s()?, Arc::new(d.pairs()?));
         let rpc = d.u()?.checked_sub(1).map(|p| p as Pid);
@@ -291,7 +305,8 @@ impl State {
         let svcs = svcs.collect::<Option<_>>()?;
         let who = d.u()?;
         let timers = (0..d.u()?).map(|_| Some((d.n()?, d.yes()?))).collect::<Option<_>>()?;
-        let vm = base.decode(Some(base), d.b()?, src)?;
+        // SAFETY: the caller keeps the base at rest; the decoded machine has not run.
+        let vm = unsafe { base.decode(Some(base), d.b()?, src) }?;
         // What it shares with those read before it was not made again.
         let size = Size { had: made().wrapping_sub(before) >> 10, made: None };
         Some(State { conns, dials, names, svcs, timers, who, size, ..State::new(vm, cwd, env, rpc) })
@@ -465,13 +480,14 @@ pub enum Tap<'a> {
     Output(&'a [u8], u64),
     Exit(i32),
 }
-/// A consistent copy of a session. `lsn` is the log position of the parent that it shows.
+/// A consistent copy of a session, made between guest turns. `lsn` is the log position of the parent that it shows.
+/// Its fields are crate-private so safe outside callers cannot manufacture one from a running machine.
 pub struct Snap {
-    pub state: State,
-    pub carried: Carried,
-    pub lsn: u64,
+    pub(crate) state: State,
+    pub(crate) carried: Carried,
+    pub(crate) lsn: u64,
     /// What was its own when it was taken, in KiB: what each copy shares from the start. Counted before, as afterwards all of it is shared.
-    pub had_kib: u64,
+    pub(crate) had_kib: u64,
 }
 pub type Forked = Result<Box<Snap>, (u16, String)>;
 pub type FileOut = Result<Vec<u8>, i32>;
@@ -985,7 +1001,8 @@ impl Core {
         (self.sync_seen, self.unsaved) = (None, None);
         self.used = cell.used_ns.load(Relaxed);
         cell.used_saved.store(self.used, Relaxed);
-        self.gate = k.mark(cell, self, self.used);
+        // SAFETY: marks run between guest turns under the core lock, and the template's private machine has no guest CPUs.
+        self.gate = unsafe { k.mark(cell, self, self.used) };
         self.gate
     }
 
@@ -996,37 +1013,53 @@ impl Core {
 
     // ---- images ----
 
-    pub fn encode(&self, base: &dyn Vm, out: &mut Vec<u8>, sink: &mut dyn crate::vm::PageSink) {
+    /// Encode this session and its branches.
+    ///
+    /// # Safety
+    /// No guest of any of these machines or `base` may run or begin while their pages are read.
+    pub unsafe fn encode(&self, base: &dyn Vm, out: &mut Vec<u8>, sink: &mut dyn crate::vm::PageSink) {
         let mut e = Enc::default();
         e.u(self.epoch_off).u(self.spent).u(self.used).u(self.runnable as u64).u(0).u(self.branches.len() as u64);
         self.branches.keys().for_each(|k| {
             e.s(k);
         });
         out.extend_from_slice(&e.0);
-        self.s.encode(base, out, sink);
-        self.branches.values().for_each(|s| s.encode(base, out, sink));
+        // SAFETY: the caller keeps every machine and the base at rest while their pages are read.
+        unsafe {
+            self.s.encode(base, out, sink);
+            self.branches.values().for_each(|s| s.encode(base, out, sink));
+        }
     }
-    pub fn decode(base: &dyn Vm, inp: &[u8], src: &mut dyn crate::vm::PageSource) -> Option<Core> {
+    /// Decode a session beside a stopped base machine.
+    ///
+    /// # Safety
+    /// No guest of `base` may run or begin while its pages are read; the decoded machines have not run.
+    pub unsafe fn decode(base: &dyn Vm, inp: &[u8], src: &mut dyn crate::vm::PageSource) -> Option<Core> {
         let mut d = Dec(inp);
         let (off, spent, used, runnable, hist) = (d.u()?, d.u()?, d.u()?, d.yes()?, d.u()?);
         let names: Vec<String> = (0..d.u()?).map(|_| d.s()).collect::<Option<_>>()?;
-        let mut c = Core::new(State::decode(base, &mut d, src)?, 0);
+        // SAFETY: the caller keeps the base at rest; none of the decoded machines has run.
+        let mut c = Core::new(unsafe { State::decode(base, &mut d, src) }?, 0);
         (c.epoch_off, c.runnable, c.fresh, c.spent, c.used) = (off, runnable, false, spent, used);
         for _ in 0..hist {
-            c.history.push_back(State::decode(base, &mut d, src)?);
+            c.history.push_back(unsafe { State::decode(base, &mut d, src) }?);
         }
         for n in names {
-            c.branches.insert(n, State::decode(base, &mut d, src)?);
+            c.branches.insert(n, unsafe { State::decode(base, &mut d, src) }?);
         }
         Some(c)
     }
     /// A frozen copy for the checkpoint thread.
-    pub fn freeze(&mut self) -> Core {
+    ///
+    /// # Safety
+    /// No guest of this session or its history may run or begin while the copies are made.
+    pub unsafe fn freeze(&mut self) -> Core {
         self.work_since_ck = 0;
-        let mut c = Core::new(self.s.dup(), 0);
+        // SAFETY: the caller keeps every source machine at rest for these copies.
+        let mut c = Core::new(unsafe { self.s.dup() }, 0);
         (c.epoch_off, c.runnable, c.spent, c.used) = (self.epoch_off, self.runnable, self.spent, self.used);
-        c.history = self.history.iter().map(State::dup).collect();
-        c.branches = self.branches.iter().map(|(k, v)| (k.clone(), v.dup())).collect();
+        c.history = self.history.iter().map(|s| unsafe { s.dup() }).collect();
+        c.branches = self.branches.iter().map(|(k, v)| (k.clone(), unsafe { v.dup() })).collect();
         c
     }
 
@@ -1066,7 +1099,8 @@ impl Core {
             }
             // Whoever is to be ended gives its memory back, and needs no more to do so.
             if self.ending.is_some() && cell.hold.load(Acquire) == pause::WAIT {
-                self.come_back(hub, cell);
+                // SAFETY: `drive` holds the core lock between guest turns, and the storage layer holds the listed frames.
+                unsafe { self.come_back(hub, cell) };
                 cell.hold.store(pause::GO, Release);
             }
             let held = cell.held();
@@ -1174,7 +1208,8 @@ impl Core {
             self.enforce(hub, cell, ram);
             self.ended(hub, cell);
             if self.work_since_ck > hub.cfg.ckpt_work {
-                hub.checkpoint(cell, self);
+                // SAFETY: the slice and `settle` have returned with every guest parked, under the core lock.
+                unsafe { hub.checkpoint(cell, self) };
             }
         }
     }
@@ -1331,7 +1366,10 @@ impl Core {
         false
     }
     /// It stands still from now on, and its pages go to a file in `dir`. Gives KiB. After an error it is as before, but for `come_back`.
-    pub fn leave(&mut self, hub: &Hub, cell: &Cell, dir: &std::path::Path) -> std::io::Result<u64> {
+    ///
+    /// # Safety
+    /// No guest may run or begin, and the caller holds every frame passed to the storage layer and keeps other users away from it.
+    pub unsafe fn leave(&mut self, hub: &Hub, cell: &Cell, dir: &std::path::Path) -> std::io::Result<u64> {
         self.say(hub, cell);
         if self.deleted {
             return Ok(0);
@@ -1350,7 +1388,8 @@ impl Core {
         // A store has a reference to each page of a machine that is durable.
         let (mut sent, tables) = (None, self.s.vm.tables_kib());
         let vm = &mut self.s.vm;
-        let mut send = |held: &[u32]| sent = Some(vm.send_away(dir, held));
+        // SAFETY: the caller keeps the machine at rest and holds every frame handed to the storage layer.
+        let mut send = |held: &[u32]| sent = Some(unsafe { vm.send_away(dir, held) });
         match hub.keep().filter(|_| cell.durable) {
             None => send(&[]),
             Some(k) if k.holding(cell, &mut send) => {}
@@ -1366,13 +1405,18 @@ impl Core {
         // All it has is held by others too: copies of it, or its own undo history.
         r.and(if kib == 0 { Err(std::io::ErrorKind::WouldBlock.into()) } else { Ok(kib) })
     }
-    pub fn come_back(&mut self, hub: &Arc<Hub>, cell: &Arc<Cell>) {
+    /// Bring pages back after `leave`.
+    ///
+    /// # Safety
+    /// No guest may run or begin, and the caller holds every frame passed to the storage layer and keeps other users away from it.
+    pub unsafe fn come_back(&mut self, hub: &Arc<Hub>, cell: &Arc<Cell>) {
         let away = cell.away_kib.swap(0, Relaxed);
         for a in std::mem::take(&mut self.away) {
             let (vm, mut a) = (&mut self.s.vm, Some(a));
             let mut fetch = |held: &[u32]| {
                 if let Some(a) = a.take() {
-                    vm.fetch_back(a, held)
+                    // SAFETY: the caller keeps the machine at rest and holds every listed frame.
+                    unsafe { vm.fetch_back(a, held) }
                 }
             };
             // If it is being stored, pages that the store has too come back one by one, when somebody looks.
@@ -1465,7 +1509,8 @@ impl Core {
         hub.ram_kib.fetch_add(u.ram_kib.wrapping_sub(old), Relaxed);
         cell.disk_kib.store(u.disk_kib, Relaxed);
         if self.work_since_ck > hub.cfg.ckpt_work / 16 && self.fg.is_none() {
-            hub.checkpoint(cell, self);
+            // SAFETY: `settle` has parked every guest and `drive` holds the core lock.
+            unsafe { hub.checkpoint(cell, self) };
         }
         for b in self.bound.values_mut() {
             b.last_sleep_ns = since_ns(t);
@@ -1557,7 +1602,8 @@ impl Core {
         };
         const PS: &str = "for p in /proc/[0-9]*; do echo; tr '\\0\\n' '  ' < $p/cmdline | cut -c1-100; echo; cut -c1-160 $p/stat; done";
         for (what, first) in [("as it was", 0u64), ("2 s of running later", 2_000)] {
-            let mut copy = vm.dup();
+            // SAFETY: deadline checks run between guest turns while `drive` holds the core lock.
+            let mut copy = unsafe { vm.dup() };
             let t = Instant::now();
             while (t.elapsed().as_millis() as u64) < first {
                 copy.apply(&Input::Advance(vm.now() + since_ns(t)));
@@ -1644,7 +1690,8 @@ impl Core {
             }
             Msg::Park(r) => {
                 self.parked = self.fg.is_none() && self.ops.is_empty();
-                hub.checkpoint(cell, self);
+                // SAFETY: messages run between guest turns under the core lock.
+                unsafe { hub.checkpoint(cell, self) };
                 val(&r, crate::obj! {"parked" => self.parked, "vms_alive" => 0});
             }
             Msg::Status(r) => {
@@ -1715,7 +1762,8 @@ impl Core {
                     },
                 };
                 let had_kib = from.vm.own_kib() + from.vm.tables_kib();
-                let mut state = from.dup();
+                // SAFETY: messages run between guest turns under the core lock; this is the only construction of a `Snap`.
+                let mut state = unsafe { from.dup() };
                 // The clients are the parent's.
                 for conn in std::mem::take(&mut state.conns).into_keys() {
                     state.vm.apply(&Input::Close { conn });
@@ -1748,7 +1796,10 @@ impl Core {
             Msg::Used => {
                 self.mark(hub, cell);
             }
-            Msg::Checkpoint => hub.checkpoint(cell, self),
+            Msg::Checkpoint => {
+                // SAFETY: messages run between guest turns under the core lock.
+                unsafe { hub.checkpoint(cell, self) };
+            }
             Msg::Shrink => {
                 self.asked(hub, cell);
             }
@@ -1936,15 +1987,19 @@ impl Core {
         if self.returns > 0 {
             self.returns -= 1;
             // Only the newest: each costs processes.
-            self.history.iter_mut().rev().take(1).for_each(|s| s.vm.expect_return(false));
-            copy.vm.expect_return(true);
+            // SAFETY: operations run between guest turns while `drive` holds the core lock; these copies have no CPUs of their own.
+            unsafe {
+                self.history.iter_mut().rev().take(1).for_each(|s| s.vm.expect_return(false));
+                copy.vm.expect_return(true);
+            }
         }
         self.history.push_back(copy);
     }
     /// To go back to later.
     fn copy(&mut self, t: &Template) -> State {
         self.count();
-        State { size: Size { had: self.s.beyond(t), made: Some(self.made.0) }, ..self.s.dup() }
+        // SAFETY: operations run between guest turns while `drive` holds the core lock.
+        State { size: Size { had: self.s.beyond(t), made: Some(self.made.0) }, ..unsafe { self.s.dup() } }
     }
     fn restore(&mut self, hub: &Arc<Hub>, cell: &Arc<Cell>, s: State) {
         self.returns = RETURNS;
@@ -2097,14 +2152,16 @@ impl Core {
                 }
                 let t0 = Instant::now();
                 let mut copy = self.copy(&cell.template);
-                copy.vm.expect_return(true);
+                // SAFETY: this stopped copy has no CPUs; the operation runs between guest turns under the core lock.
+                unsafe { copy.vm.expect_return(true) };
                 self.branches.insert(name.clone(), copy);
                 let j = mark(self, Some(name), "branch", J::Null, t0);
                 let lsn = self.mark(hub, cell);
                 op.reply.send(Out::Val { r: Ok(j), lsn });
             }
             OpKind::Checkout(name, strict) => {
-                let Some(s) = self.branches.get(name).map(State::dup) else {
+                // SAFETY: saved branches have no CPUs, and checkout runs between guest turns under the core lock.
+                let Some(s) = self.branches.get(name).map(|s| unsafe { s.dup() }) else {
                     return fail(&op, 404, &format!("no branch named '{name}'"));
                 };
                 let l = s.vm.repeats();
@@ -2699,7 +2756,7 @@ fn parse_exports(b: &[u8]) -> Option<Vec<(String, String)>> {
 /// Stands in for a machine that has been handed to someone else.
 struct Nothing;
 impl Vm for Nothing {
-    fn dup(&self) -> Box<dyn Vm> {
+    unsafe fn dup(&self) -> Box<dyn Vm> {
         Box::new(Nothing)
     }
     fn apply(&mut self, _: &Input) -> i64 {
@@ -2732,9 +2789,9 @@ impl Vm for Nothing {
     fn usage(&self) -> crate::vm::Usage {
         Default::default()
     }
-    fn seal(&mut self) {}
-    fn encode(&self, _: Option<&dyn Vm>, _: &mut Vec<u8>, _: &mut dyn crate::vm::PageSink) {}
-    fn decode(&self, _: Option<&dyn Vm>, _: &[u8], _: &mut dyn crate::vm::PageSource) -> Option<Box<dyn Vm>> {
+    unsafe fn seal(&mut self) {}
+    unsafe fn encode(&self, _: Option<&dyn Vm>, _: &mut Vec<u8>, _: &mut dyn crate::vm::PageSink) {}
+    unsafe fn decode(&self, _: Option<&dyn Vm>, _: &[u8], _: &mut dyn crate::vm::PageSource) -> Option<Box<dyn Vm>> {
         None
     }
     fn any(&self) -> &dyn std::any::Any {
@@ -2745,6 +2802,7 @@ impl Vm for Nothing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Template publication below uses a scripted fake with no guest CPUs.
     /// One that does not begin to run within `START_PATIENCE` is ended without having run, and said so: never 124, and never
     /// begun later than its clients wait for.
     #[test]
@@ -2753,7 +2811,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::default())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::default()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::default()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
         let cell = hub.create(Some("busy"), &t, &[], Limits::default(), None, false, "owner").map_err(|e| e.1).unwrap().0;
         let taken: Vec<_> = (0..hub.sched.slots()).map(|_| hub.sched.slot(t.affinity, false).expect("a free place")).collect();
@@ -2790,7 +2848,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::default())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::default()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::default()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
         let cell = hub.create(Some("held"), &t, &[], Limits::default(), None, false, "owner").map_err(|e| e.1).unwrap().0;
         // Every place to run is taken, as by whoever holds them for the store: the command is started, and waits to run.
