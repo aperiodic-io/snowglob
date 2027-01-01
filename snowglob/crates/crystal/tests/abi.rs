@@ -1416,30 +1416,34 @@ fn save_and_restore_anywhere() {
     }
 }
 
+/// Stopped and continued while its threads compute, call the kernel (`stopstorm`) or wait for each other, for time and for signals
+/// (`stopwake`): each stored machine is read back, and debug builds look at the run queue after every call.
 #[test]
 fn save_and_restore_during_quick_stops() {
-    let Some(bin) = build("stopstorm") else { return };
-    let mut plain = Vm::new(machine(&bin));
-    assert_eq!(plain.exec(spawn(&["/t"])), 0);
-    let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), vec![], 0);
     let mut rnd = Rnd(seed());
-    m.spawn(spawn(&["/t"])).unwrap();
-    let begun = std::time::Instant::now();
-    while !m.processes().is_empty() {
-        assert!(begun.elapsed() < 2 * PATIENCE, "stopstorm hangs after {saved} saves");
-        let ns = if saved < 3000 { 20_000 + rnd.next() % 1_500_000 } else { 50_000_000 };
-        out.extend(run_for(&mut cpu, &mut m, ns));
-        if saved < 3000 {
-            let n = reload(&m);
-            assert!(image(&n) == image(&m), "stopstorm: re-encoding differs after {saved} saves");
-            m = n;
-            saved += 1;
+    for name in ["stopstorm", "stopwake"] {
+        let Some(bin) = build(name) else { return };
+        let mut plain = Vm::new(machine(&bin));
+        assert_eq!(plain.exec(spawn(&["/t"])), 0, "{name}");
+        let (mut cpu, mut m, mut out, mut saved) = (cpus(), machine(&bin), vec![], 0);
+        m.spawn(spawn(&["/t"])).unwrap();
+        let begun = std::time::Instant::now();
+        while !m.processes().is_empty() {
+            assert!(begun.elapsed() < 2 * PATIENCE, "{name} hangs after {saved} saves");
+            let ns = if saved < 3000 { 20_000 + rnd.next() % 1_500_000 } else { 50_000_000 };
+            out.extend(run_for(&mut cpu, &mut m, ns));
+            if saved < 3000 {
+                let n = reload(&m);
+                assert!(image(&n) == image(&m), "{name}: re-encoding differs after {saved} saves");
+                m = n;
+                saved += 1;
+            }
         }
+        out.extend(text(m.events()));
+        println!("{name}: saved {saved} times");
+        assert_eq!(saved, 3000, "{name}");
+        assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out), "{name}");
     }
-    out.extend(text(m.events()));
-    println!("stopstorm: saved {saved} times");
-    assert_eq!(saved, 3000);
-    assert_eq!(String::from_utf8_lossy(&plain.out), String::from_utf8_lossy(&out));
 }
 
 #[test]
