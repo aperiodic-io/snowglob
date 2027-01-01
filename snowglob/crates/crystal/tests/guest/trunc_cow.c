@@ -77,7 +77,13 @@ static void mapped_after_a_cut(void) {
     q[4096] = 'M';
     assert(!ftruncate(g, 4096) && !ftruncate(g, 2 * 4096));
     printf("mapped after a cut: %d\n", q[4096]);
-    assert(!munmap((void *)p, 2 * 4096) && !munmap((void *)q, 2 * 4096) && !close(f) && !close(g));
+    // Two private mappings of one file, one removed after a cut: the copy in the other goes all the same.
+    volatile char *r = mmap(0, 2 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, g, 0);
+    assert(r != MAP_FAILED && !ftruncate(f, 1) && !munmap((void *)q, 2 * 4096));
+    r[4096] = 'N';
+    assert(!ftruncate(g, 4096) && !ftruncate(g, 2 * 4096));
+    printf("the other mapping after a cut: %d\n", r[4096]);
+    assert(!munmap((void *)p, 2 * 4096) && !munmap((void *)r, 2 * 4096) && !close(f) && !close(g));
 }
 // The child copies a page, the parent cuts the file below it, the child reads the page.
 static void after_fork(void) {

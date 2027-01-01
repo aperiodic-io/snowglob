@@ -664,15 +664,16 @@ fn a_cut_takes_the_copies_from_every_mapping() {
     against_linux("trunc_more")
 }
 /// What a cut of a file that nobody maps costs while 9 address spaces hold many mappings: SNOWGLOB_HOLES (300) holes in each,
-/// SNOWGLOB_PAIRS (20,000) pairs of ftruncate up and down. A measurement, so ignored; it prints the time of one pair.
+/// SNOWGLOB_PAIRS (20,000) pairs of ftruncate up and down; SNOWGLOB_MIX=1: a private mapping of another file is made and removed
+/// before each pair. A measurement, so ignored; it prints the time of one pair.
 #[test]
 #[ignore]
 fn what_a_cut_costs_beside_many_mappings() {
     let Some(bin) = build("trunc_cost") else { return };
     let arg = |k: &str, d: &str| std::env::var(k).unwrap_or(d.into());
-    let (holes, pairs) = (arg("SNOWGLOB_HOLES", "300"), arg("SNOWGLOB_PAIRS", "20000"));
+    let (holes, pairs, mix) = (arg("SNOWGLOB_HOLES", "300"), arg("SNOWGLOB_PAIRS", "20000"), arg("SNOWGLOB_MIX", "0"));
     let mut vm = Vm::new(machine(&bin));
-    assert_eq!(vm.exec(spawn(&["/t", &holes, &pairs])), 0);
+    assert_eq!(vm.exec(spawn(&["/t", &holes, &pairs, &mix])), 0);
     assert_eq!(vm.out, b"done\n");
     eprint!("{}", String::from_utf8_lossy(&vm.err));
 }

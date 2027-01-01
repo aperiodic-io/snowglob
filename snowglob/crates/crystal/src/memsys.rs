@@ -54,10 +54,11 @@ impl K<'_> {
         let hit = self.mm().overlapping(s, e).to_vec();
         self.touch(&hit);
         let shm: Vec<u32> = hit.iter().filter(|v| v.shm != 0).map(|v| v.shm - 1).collect();
-        self.m.mms.get_mut(id).ok_or(Errno::ENOMEM)?.remove(s, e, &mut self.m.fs)?;
-        if self.m.xinos.is_some() || self.m.pinos.is_some() {
-            (self.m.xinos, self.m.pinos) = (None, None);
+        let gone = self.m.mms.get_mut(id).ok_or(Errno::ENOMEM)?.remove(s, e, &mut self.m.fs)?;
+        if self.m.xinos.is_some() {
+            self.m.xinos = None;
         }
+        self.m.maps_no_more(id, &gone);
         self.flush_range(s, e);
         self.m.recharge(id);
         self.m.shm_detached(&shm);
@@ -128,11 +129,11 @@ impl K<'_> {
         if v.prot & X != 0 {
             self.m.xinos = None;
         }
-        if v.ino != 0 && !v.shared() {
-            self.m.pinos = None;
-        }
         let mm = self.m.mms.get_mut(id).ok_or(Errno::ENOMEM)?;
         mm.insert(v, &mut self.m.fs)?;
+        if v.ino != 0 && !v.shared() {
+            self.m.maps_privately(id, &[v.ino]);
+        }
         self.m.recharge(id);
         Ok(())
     }

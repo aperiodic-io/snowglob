@@ -113,7 +113,8 @@ impl Machine {
         self.fs.incref(img.exe);
         let fsc = self.new_fsc(FsCtx { users: 1, cwd, root, umask: 0o22 });
         let mm = self.mms.insert(img.mm);
-        (self.xinos, self.pinos) = (None, None);
+        self.xinos = None;
+        self.space_came(mm);
         self.recharge(mm);
         let nofile = 4096;
         let mut rl = vec![(u64::MAX, u64::MAX); 16];
@@ -473,7 +474,7 @@ impl K<'_> {
             }
             let c = self.cpu.fork(self.m, id)?;
             let c = self.m.mms.insert(c);
-            self.m.pinos = None;
+            self.m.space_came(c);
             self.m.recharge(c);
             c
         };
