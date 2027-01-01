@@ -264,7 +264,8 @@ them, and once for the key that wrote them. Sessions made on the server's comman
 **The size of a state** (`--store files`). What a machine holds besides the pages of its memory and files (its processes and descriptors, and what its
 programs left unread in pipes, sockets and message queues) is stored in one record of at most 256 MiB, with the session's own details. A larger one is not
 stored, whatever the share: commands get 507 with `this could not be stored` and the size, as beyond the share. The machine goes on in memory and is stored
-again once its state is smaller; after a crash it is as it was last acknowledged. Sessions of others go on.
+again once its state is smaller; after a crash it is as it was last acknowledged. Sessions of others go on. A `fork` whose copies could not be stored for
+that reason, with their own names and network policies, gets 507 and makes none.
 
 **Expiry.** A session is deleted, like by `DELETE`, once it has not been used for `expires_after_s` seconds (an integer from 1 to 31,536,000, otherwise 400; null or
 missing: never). Everything that resets `idle_secs` is use: a command, file access, `branch`, `checkout`, `undo`, being forked, a connection to a service. While a command
@@ -455,6 +456,11 @@ There is room for 128 clients (fewer with few descriptors). Of one client 64 req
 beyond that the answer is `too many requests at once`. A request longer than 8 MiB ends the connection.
 
 ## Connections
+Up to 4096 new connections wait for the server to take them (fewer if `net.core.somaxconn` is lower). Requests without a valid key
+(none in the head, no `Authorization: Bearer` and no session cookie, or one that isn't valid), signing in to the console included,
+get at most half of the threads, and 503 beyond that, also behind another request on the same connection: the other half is for
+those with a key.
+
 A connection takes a thread only while a request runs. It must send a whole request, or its head if the body is over
 16 KiB, within 10 s, and may stay idle for 120 s. When there is no room for more, those without a valid key end first,
 from the address that has the most. When half of the threads are busy, requests without a valid key get 503; signing in

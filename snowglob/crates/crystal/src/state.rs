@@ -535,6 +535,7 @@ pub struct Msg {
     pub cred: (u32, u32, u32),
     pub way: crate::cmsg::Way,
     /// The socket whose send buffer it takes room in, with its `serial`: numbers are used again. 0, 0: nobody's.
+    /// `netlink::LATER` marks the end of a list that is under way.
     pub owner: (u32, u64),
 }
 codec!(struct Msg { data, from, files, cred, way, owner });

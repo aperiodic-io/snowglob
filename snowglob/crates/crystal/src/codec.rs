@@ -761,6 +761,12 @@ mod tests {
         f(&mut q);
         m.msgqs.insert(q);
     }
+    const MSG_MAX: usize = crate::sysv::MSG_MAX as usize;
+    /// `n` messages of `len` bytes, and nothing else.
+    fn fill(q: &mut crate::sysv::MsgQ, n: usize, len: usize) {
+        q.msgs = vec![(1, vec![0; len]); n].into();
+        q.bytes = n * len;
+    }
     /// A process whose count of pages at most is one more than it can map.
     fn most(m: &mut Machine, count: fn(&mut Proc) -> &mut crate::state::Count) {
         traced(m, |_, _| 0, 0);
@@ -922,6 +928,11 @@ mod tests {
             ("a System V queue that holds fewer bytes than it says", with(|m| msgq(m, |q| q.bytes = usize::MAX))),
             ("a System V queue with more room than msgctl gives", with(|m| msgq(m, |q| q.max = crate::sysv::MSG_BYTES + 1))),
             ("a System V queue without room", with(|m| msgq(m, |q| q.max = 0))),
+            // msgsnd refuses them, so msgrcv never has to give them (issue 282).
+            ("a System V message of type 0", with(|m| msgq(m, |q| q.msgs[0].0 = 0))),
+            ("a System V message of a type below 0", with(|m| msgq(m, |q| q.msgs[0].0 = -1))),
+            ("a System V message longer than MSG_MAX", with(|m| msgq(m, |q| fill(q, 1, MSG_MAX + 1)))),
+            ("a System V queue that holds more than any has room for", with(|m| msgq(m, |q| fill(q, 3, MSG_MAX)))),
             // `getrusage` multiplied it by 4 and stopped (issue 252).
             ("more pages at most than a process can map", with(|m| most(m, |p| &mut p.count))),
             ("more pages at most than a reaped child could map", with(|m| most(m, |p| &mut p.child_count))),
@@ -951,6 +962,13 @@ mod tests {
         assert!(with(|m| traced(m, |_, b| b, 19)) && with(|m| traced(m, |_, _| 0, 0)));
         assert!(with(|m| _ = m.pidns.insert(ns(1, 0))) && with(|m| m.files.get_mut(0).unwrap().refs = 2));
         assert!(with(|m| msgq(m, |_| ())) && with(|m| msgq(m, |q| q.max = 1)));
+        // The longest messages, in a queue whose room was made smaller after they came.
+        assert!(with(|m| {
+            msgq(m, |q| {
+                fill(q, 2, MSG_MAX);
+                (q.msgs[0].0, q.max) = (i64::MAX, 1);
+            })
+        }));
         assert!(with(|m| {
             traced(m, |_, _| 0, 0);
             let p = m.procs.iter().next().unwrap().0;
@@ -1269,10 +1287,149 @@ mod tests {
             lock(m, 20, 30, true, LockOwner::File(0));
             lock(m, 0, 30, true, LockOwner::Flock(0));
             m.two_with_key(0);
-            let t = block(m);
-            m.waiters.extend([(Chan::PipeR(0), t), (Chan::PipeR(0), t)]);
+            let t = m.tasks.iter().nth(1).unwrap().0;
+            asleep(m, t, call::READ, 0, &[Chan::PipeR(0), Chan::PipeR(0)]);
         }));
         assert!(with(|m| _ = memfd(m, true)), "a memfd with the mark of its own descriptor");
+    }
+    /// Calls as amd64 numbers them.
+    mod call {
+        pub const READ: u64 = 0;
+        pub const WRITE: u64 = 1;
+        pub const POLL: u64 = 7;
+        pub const NANOSLEEP: u64 = 35;
+        pub const GETPID: u64 = 39;
+        pub const CONNECT: u64 = 42;
+        pub const ACCEPT: u64 = 43;
+        pub const SENDTO: u64 = 44;
+        pub const CLONE: u64 = 56;
+        pub const WAIT4: u64 = 61;
+        pub const SEMOP: u64 = 65;
+        pub const MSGSND: u64 = 69;
+        pub const MSGRCV: u64 = 70;
+        pub const FLOCK: u64 = 73;
+        pub const SIGTIMEDWAIT: u64 = 128;
+        pub const FUTEX: u64 = 202;
+        pub const MQ_SEND: u64 = 242;
+        pub const MQ_RECEIVE: u64 = 243;
+        pub const OPENAT: u64 = 257;
+        pub const SPLICE: u64 = 275;
+    }
+    /// The thread `t` waits in the call `nr` with `arg` first, for `chans`. Its call holds file 0, both ends of pipe 0.
+    fn asleep(m: &mut Machine, t: u32, nr: u64, arg: u64, chans: &[Chan]) {
+        m.runq.retain(|x| *x != t);
+        m.files.get_mut(0).unwrap().refs += 1;
+        let x = m.tasks.get_mut(t).unwrap();
+        (x.run, x.in_sys, x.held) = (Run::Blocked, true, vec![(3, 0)]);
+        (x.regs.x[17], x.regs.x[10]) = (nr, arg);
+        m.waiters.extend(chans.iter().map(|&c| (c, t)));
+    }
+    /// Who is woken is who the list names: an entry of a thread that waits for something else leaves the one that waits for this
+    /// asleep for ever (issue 282). Here one thread waits, in a call and for what the example says, and the other runs.
+    #[test]
+    fn a_wait_that_its_thread_does_not_have_is_refused() {
+        use Chan::*;
+        /// Is a machine taken in which the first thread, `t`, waits like this, after `f`?
+        fn taken(nr: u64, arg: u64, chans: &[Chan], f: impl FnOnce(&mut Machine, u32)) -> bool {
+            with(|m| {
+                traced(m, |_, _| 0, 0);
+                // Each kind once, as number 0; a second pipe and a second queue, which the call does not wait for.
+                m.pipes.insert(crate::pipe::Pipe::open(1));
+                [0, 1].iter().for_each(|_| msgq(m, |_| ()));
+                let sems = vec![(0, 0); 2];
+                m.sems.insert(crate::sysv::SemSet { perm: Default::default(), sems, otime: 0, ctime: 0, waits: vec![] });
+                let t = m.tasks.iter().next().unwrap().0;
+                asleep(m, t, nr, arg, chans);
+                f(m, t);
+            })
+        }
+        /// The call holds a socket, number 0, instead.
+        fn sock(m: &mut Machine, t: u32) {
+            let s = m.socks.insert(Sock::new(1, 1, (0, 0, 0), 0));
+            let f = m.new_file(FileKind::Sock(s), 0, 0).unwrap();
+            m.tasks.get_mut(t).unwrap().held = vec![(3, f)];
+        }
+        fn nothing(_: &mut Machine, _: u32) {}
+        fn on_list(m: &mut Machine, v: Vec<(u32, u32, bool)>) {
+            m.sems.get_mut(0).unwrap().waits = v;
+        }
+        fn futex(m: &mut Machine, tid: u32) {
+            m.futexes.push(FutexWait { key: FutexKey { shared: false, space: 0, off: 64 }, tid, mask: 1, pi: 0 });
+        }
+        let mut pids = vec![];
+        with(|m| {
+            traced(m, |_, _| 0, 0);
+            pids = m.procs.keys();
+        });
+        let (me, other) = (pids[0], pids[1]);
+        let child = |of: u32| move |m: &mut Machine, t: u32| m.tasks.get_mut(t).unwrap().vfork = of;
+        let good = [
+            ("read of a pipe", taken(call::READ, 3, &[PipeR(0)], nothing)),
+            ("write to a pipe", taken(call::WRITE, 3, &[PipeW(0)], nothing)),
+            ("splice", taken(call::SPLICE, 3, &[PipeR(0)], nothing)),
+            ("poll of much", taken(call::POLL, 0, &[PipeR(1), PipeW(0), Exit(other), Signal(me), MqR(0)], nothing)),
+            ("poll of a file that is gone", taken(call::POLL, 0, &[PipeR(77)], nothing)),
+            ("poll of nothing", taken(call::POLL, 0, &[], nothing)),
+            ("nanosleep", taken(call::NANOSLEEP, 0, &[], nothing)),
+            ("accept", taken(call::ACCEPT, 3, &[SockR(0)], sock)),
+            ("sendto, for the queue of another", taken(call::SENDTO, 3, &[SockQ(0)], sock)),
+            ("connect, for the listener", taken(call::CONNECT, 3, &[SockW(0)], sock)),
+            ("open of a FIFO", taken(call::OPENAT, 0, &[Fifo(7)], nothing)),
+            ("wait4", taken(call::WAIT4, 0, &[Child(me)], nothing)),
+            ("flock", taken(call::FLOCK, 3, &[Lock], nothing)),
+            ("sigtimedwait", taken(call::SIGTIMEDWAIT, 0, &[Signal(me)], nothing)),
+            ("msgrcv", taken(call::MSGRCV, 1, &[MsgR(1)], nothing)),
+            ("msgsnd", taken(call::MSGSND, 1, &[MsgW(1)], nothing)),
+            ("semop", taken(call::SEMOP, 0, &[Sem(0)], |m, t| on_list(m, vec![(other, 0, true), (t, 1, false)]))),
+            ("futex", taken(call::FUTEX, 64, &[], futex)),
+            ("vfork", taken(call::CLONE, 0x4111, &[Vfork(other)], child(other))),
+        ];
+        let refused: Vec<&str> = good.iter().filter(|a| !a.1).map(|a| a.0).collect();
+        assert!(refused.is_empty(), "refused: {refused:#?}");
+        let bad = [
+            ("a wait for a message in read", taken(call::READ, 3, &[MsgR(0)], nothing)),
+            ("a wait for a pipe in msgrcv", taken(call::MSGRCV, 0, &[PipeR(0)], nothing)),
+            ("a wait for a pipe in nanosleep", taken(call::NANOSLEEP, 0, &[PipeR(0)], nothing)),
+            ("a wait for a pipe in futex", taken(call::FUTEX, 64, &[PipeR(0)], futex)),
+            ("a wait for a pipe in a call that never waits", taken(call::GETPID, 0, &[PipeR(0)], nothing)),
+            ("a wait for a message in poll", taken(call::POLL, 0, &[MsgR(0)], nothing)),
+            ("a wait for room in msgrcv", taken(call::MSGRCV, 0, &[MsgW(0)], nothing)),
+            ("a wait for a message in msgsnd", taken(call::MSGSND, 0, &[MsgR(0)], nothing)),
+            ("a wait for data in write", taken(call::WRITE, 3, &[PipeR(0)], nothing)),
+            ("a second wait, of another call", taken(call::READ, 3, &[PipeR(0), Lock], nothing)),
+            ("a receive in a send to a queue", taken(call::MQ_SEND, 3, &[MqRecv(0)], nothing)),
+            // The same call, for something else.
+            ("a wait for another queue", taken(call::MSGRCV, 0, &[MsgR(1)], nothing)),
+            ("a wait for a queue that is not there", taken(call::MSGRCV, 5, &[MsgR(5)], nothing)),
+            ("a wait for another pipe", taken(call::READ, 3, &[PipeR(1)], nothing)),
+            ("a wait for a queue that the call does not hold", taken(call::MQ_RECEIVE, 3, &[MqRecv(0)], nothing)),
+            ("a wait for a FIFO in read", taken(call::READ, 3, &[Fifo(0)], nothing)),
+            ("a wait for a socket that is not there", taken(call::SENDTO, 3, &[SockQ(9)], sock)),
+            ("a wait for another's children", taken(call::WAIT4, 0, &[Child(other)], nothing)),
+            ("a wait for another's signals", taken(call::SIGTIMEDWAIT, 0, &[Signal(other)], nothing)),
+            ("a poll for another's signals", taken(call::POLL, 0, &[Signal(other)], nothing)),
+            ("a wait for another vfork child", taken(call::CLONE, 0x4111, &[Vfork(me)], child(other))),
+            // Nothing would ever wake them: the entry that was theirs names somebody else, or is gone.
+            ("read without a wait", taken(call::READ, 3, &[], nothing)),
+            ("msgrcv without a wait", taken(call::MSGRCV, 0, &[], nothing)),
+            ("futex without a place", taken(call::FUTEX, 64, &[], nothing)),
+            (
+                "a wait outside of any call",
+                taken(call::NANOSLEEP, 0, &[], |m, t| {
+                    let x = m.tasks.get_mut(t).unwrap();
+                    (x.in_sys, x.held) = (false, vec![]);
+                }),
+            ),
+            // semctl counts who waits by this list.
+            ("semop that is not on the list of its set", taken(call::SEMOP, 0, &[Sem(0)], nothing)),
+            ("semop twice on the list", taken(call::SEMOP, 0, &[Sem(0)], |m, t| on_list(m, vec![(t, 0, true), (t, 1, false)]))),
+            ("a wait for a semaphore past the end", taken(call::SEMOP, 0, &[Sem(0)], |m, t| on_list(m, vec![(t, 2, false)]))),
+            // It is deaf to signals, and its next clone would make nobody and wait for this one.
+            ("a vfork child of a thread in read", taken(call::READ, 3, &[PipeR(0)], child(other))),
+            ("a vfork child of a thread that runs", taken(call::READ, 3, &[PipeR(0)], |m, _| child(7)(m, other))),
+        ];
+        let accepted: Vec<&str> = bad.iter().filter(|a| a.1).map(|a| a.0).collect();
+        assert!(accepted.is_empty(), "accepted: {accepted:#?}");
     }
     /// A name longer than a device's would be copied past the end of an `ifreq`; the rest no kernel can have made either.
     #[test]

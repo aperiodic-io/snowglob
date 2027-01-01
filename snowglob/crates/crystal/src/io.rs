@@ -2183,7 +2183,7 @@ impl K<'_> {
     }
 }
 /// Wait channel of an epoll set itself, for changes made by other threads.
-const EP_CHAN: u32 = 1 << 31;
+pub(crate) const EP_CHAN: u32 = 1 << 31;
 
 fn ep_ready(i: &EpItem, m: u32, rgen: u64, wgen: u64) -> u32 {
     let armed = i.events & 0x0fff_ffff;

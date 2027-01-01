@@ -126,7 +126,11 @@ fn signal_driven_io_is_as_in_linux() {
 /// The same, saved and read back at many moments: who has signal-driven I/O on, through which descriptor, and who set the owner.
 #[test]
 fn signal_driven_io_is_stored() {
-    let Some(bin) = build("sigio") else { return };
+    same_when_stored("sigio")
+}
+/// What a program prints is the same when its machine is saved and read back at many moments.
+fn same_when_stored(name: &str) {
+    let Some(bin) = build(name) else { return };
     let mut plain = Vm::new(machine(&bin));
     plain.exec(spawn(&["/t"]));
     // The program computes little: on a fast host it is over in 8 or 9 turns of 3 ms. Shorter turns until it was saved often
@@ -322,6 +326,60 @@ fn a_terminal_of_another_session_is_taken_only_with_the_right() {
 #[test]
 fn a_netlink_request_of_a_header_alone_is_answered_as_in_linux() {
     against_linux("nl_header_only")
+}
+/// Route netlink messages without NLM_F_REQUEST ask for nothing (issue #298): a program that sends one by mistake must not change
+/// its network here where it doesn't on Linux.
+#[test]
+fn a_netlink_message_that_is_no_request_does_nothing() {
+    against_linux("nl_no_request")
+}
+/// Types above the last one that route netlink has are refused, also as a header alone: who waits for the answer gets one.
+#[test]
+fn a_netlink_type_beyond_the_last_is_refused() {
+    against_linux("nl_beyond")
+}
+/// Programs tell by the error number whether they asked wrongly, for what isn't there, or for what the kernel can't do; and walk
+/// over an error by its length, which counts the padding.
+#[test]
+fn errors_of_route_netlink_are_as_in_linux() {
+    against_linux("nl_errors")
+}
+/// A change of a link that names nothing to change must not take lo down under the programs that use it.
+#[test]
+fn a_change_of_no_flag_by_netlink_leaves_lo_up() {
+    against_linux("nl_flags")
+}
+/// An answer and its acknowledgement are two datagrams: who reads one and stops would leave the other for the next request. And a
+/// second list asked for before the first is read gets EBUSY.
+#[test]
+fn route_netlink_answers_come_in_the_datagrams_of_linux() {
+    against_linux("nl_datagrams")
+}
+/// The same, saved and read back at many moments: a copy made while a list is under way still gets its end, and last.
+#[test]
+fn a_list_of_route_netlink_under_way_is_stored() {
+    same_when_stored("nl_datagrams")
+}
+/// One send takes what the send buffer holds, as Linux does, not 64 KiB.
+#[test]
+fn a_long_send_to_route_netlink_is_taken() {
+    against_linux("nl_long")
+}
+/// The work for a message of route netlink that needs no look at the addresses doesn't grow with them: 128 long sends in one call
+/// are over in a moment, also in a network with 62 addresses. With a list of them made for every message, they took
+/// more than ten times this bound.
+#[test]
+fn many_netlink_messages_take_little_work() {
+    let Some(bin) = build("nl_many") else { return };
+    for kind in ["0", "1", "2", "3"] {
+        let mut vm = Vm::new(machine(&bin));
+        let begun = std::time::Instant::now();
+        assert_eq!(vm.exec(spawn(&["/t", kind])), 0);
+        let took = begun.elapsed();
+        println!("kind {kind}: {took:?}");
+        assert_eq!(String::from_utf8_lossy(&vm.out), "addresses 62 sends 128\n", "kind {kind}");
+        assert!(took < std::time::Duration::from_secs(3), "kind {kind} took {took:?}");
+    }
 }
 /// A network of one's own has lo alone, also for who holds the address that the first network's other device has. What goes to
 /// a group there comes from the first address that isn't loopback's.
@@ -1604,11 +1662,22 @@ fn seed() -> u64 {
     s
 }
 
+/// Small mappings that the pool of the native engine gave out (crates/dome/stub/pool.h), taken away or replaced in every way a
+/// program can: one, a piece of one, two at once, from below the lowest, in a child, beside threads. What is left is what Linux leaves.
+#[test]
+fn small_mappings_are_taken_away_as_in_linux() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let before = snowglob_flurry::host::STATS.pools.load(Relaxed);
+    against_linux("poolunmap");
+    // Each step takes a pool away; without one the program would show nothing of it.
+    let pools = snowglob_flurry::host::STATS.pools.load(Relaxed) - before;
+    assert!(pools >= 10, "only {pools} pools were taken away");
+}
 /// A program doesn't notice that its machine is stopped, saved and read back again and again, at any moment.
 #[test]
 fn save_and_restore_anywhere() {
     let mut rnd = Rnd(seed());
-    for name in ["signals", "procs", "pipes"] {
+    for name in ["signals", "procs", "pipes", "poolunmap"] {
         let Some(bin) = build(name) else { return };
         let mut plain = Vm::new(machine(&bin));
         plain.exec(spawn(&["/t"]));
@@ -1829,6 +1898,60 @@ fn a_machine_that_ran_is_never_refused() {
     }
     println!("saved and read {saved} times");
     assert!(saved > 100, "{saved}");
+}
+/// A thread asleep in every kind of call that waits for something, and what each says when that has come.
+#[test]
+fn every_call_that_waits_ends() {
+    against_linux("asleep_in_all")
+}
+/// The same, saved and read at many moments, most of them with all of them asleep: each one's wait is taken for that of its call
+/// (issue 282), and is still there when what it waits for comes.
+#[test]
+fn a_thread_asleep_in_any_call_is_never_refused() {
+    never_refused("asleep_in_all", "end\n");
+}
+/// Killed while its threads stand still for a tracer, after some of their waits for a futex have ended: as on Linux, and never refused.
+#[test]
+fn killed_while_held_after_a_futex_wait() {
+    against_linux("killed_while_held");
+    never_refused("killed_while_held", "11: tracer 0, end 0\n");
+}
+/// Save and read a program after every turn: what it writes, to `last`, is what it writes without that.
+fn never_refused(name: &str, last: &str) {
+    let Some(bin) = build(name) else { return };
+    let mut plain = Vm::new(machine(&bin));
+    plain.exec(spawn(&["/t"]));
+    let want = String::from_utf8_lossy(&plain.out);
+    assert!(want.ends_with(last), "{want}");
+    let (mut cpu, mut rnd, mut saved, mut asleep) = (cpus(), Rnd(seed()), 0, 0);
+    for run in 0..3 {
+        let (mut m, mut out, mut idle) = (machine(&bin), vec![], 0);
+        m.spawn(spawn(&["/t"])).unwrap();
+        let begun = std::time::Instant::now();
+        while !m.processes().is_empty() {
+            assert!(begun.elapsed() < PATIENCE, "run {run} hangs after {saved} saves:\n{}", String::from_utf8_lossy(&out));
+            // Longer each time, so that a slow host gets to the end.
+            let most = 300_000 << (begun.elapsed().as_secs() / 2).min(10);
+            let r = cpu.run(&mut m, 20_000 + rnd.next() % most, &AtomicBool::new(false));
+            out.extend(text(m.events()));
+            (m, saved) = (reload(&m), saved + 1);
+            match r {
+                Run::Idle { wake_at: Some(t) } => {
+                    idle += 1;
+                    m.advance_to(t);
+                }
+                Run::Idle { wake_at: None } => {
+                    assert!(m.processes().is_empty(), "all asleep for ever in run {run}:\n{}", String::from_utf8_lossy(&out));
+                }
+                _ => {}
+            }
+        }
+        out.extend(text(m.events()));
+        assert_eq!(want, String::from_utf8_lossy(&out), "run {run}, after {saved} saves");
+        asleep += idle;
+    }
+    println!("saved {saved} times, {asleep} of them with every thread asleep");
+    assert!(asleep >= 6, "{asleep} of {saved}");
 }
 /// One number of a snapshot replaced by one that is likely to hurt, of whatever length. The machine has one of everything that our kernel
 /// keeps in tables, and uses it all once it goes on. FUZZ=0: every number and every replacement, PART=k/n of them.
