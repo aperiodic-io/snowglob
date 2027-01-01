@@ -177,7 +177,7 @@ with snowglob.machine(network={"allow": [{"preset": "pypi"}]}) as m:
 * As a service: the file goes to `/etc/snowglob-network.json`, readable by the user `snowglob`; add `--network /etc/snowglob-network.json` to `ExecStart=`.
 * In the container: `-v ./rules.json:/rules.json:ro -v snowglob-network:/data.network`, and the whole command after the image's name:
   `serve --listen 0.0.0.0:8787 --data /data --network /rules.json`. The file keeps its owner in the container, and is taken only
-  from root or the image's user (65532), and only if its group and others may not change it: first `sudo chown root: rules.json && chmod 644 rules.json`.
+  from root or the image's user (65532), and only if its group and others may not change it: first `chmod 644 rules.json && sudo chown root: rules.json`.
   With rootless Docker or Podman your own user is root in the container, so your own file is taken as it is.
 * Private addresses, plain connections, limits, secrets that a machine uses without seeing them, and the log: [NETWORK.md](NETWORK.md).
 
