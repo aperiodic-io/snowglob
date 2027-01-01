@@ -112,6 +112,14 @@ impl Api {
         if key.expires_unix.is_some() {
             return Some(fail(403, "demo tokens cannot use the console"));
         }
+        if matches!(
+            k,
+            Console::Usage | Console::Stats | Console::Sessions | Console::DeleteSession(_) | Console::Playground | Console::Burst
+        ) {
+            if let Err(e) = manager(&key) {
+                return Some(Err(e));
+            }
+        }
         let mine = |k: &&Arc<Key>| k.tenant == key.tenant && k.expires_unix.is_none();
         Some(match k {
             Console::Keys => manager(&key).map(|_| {

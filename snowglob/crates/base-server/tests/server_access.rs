@@ -1140,8 +1140,14 @@ fn only_a_key_that_may_manage_signs_in_and_manages() {
     for (method, path, body) in [
         ("GET", "/api/console/keys", ""),
         ("POST", "/api/console/keys", "{\"label\":\"x\"}"),
+        ("GET", "/api/console/usage", ""),
+        ("GET", "/api/console/stats", ""),
+        ("GET", "/api/console/sessions", ""),
+        ("POST", "/api/console/playground", "{\"code\":\"1\"}"),
+        ("POST", "/api/console/burst", "{\"count\":1}"),
         ("DELETE", "/v1/templates/none", ""),
         ("DELETE", "/api/console/templates/none", ""),
+        ("DELETE", "/api/console/sessions/mine", ""),
     ] {
         assert_eq!(p.call(method, path, body.as_bytes()).unwrap().0, 403, "a plain key: {method} {path}");
     }
