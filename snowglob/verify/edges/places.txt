@@ -196,6 +196,8 @@ flurry/guest.rs | 1 | proof a_piece_lies_in_its_page; the page was just looked u
     unsafe { Piece::new(at, va, n).copy_from(&b[..n]) };
 flurry/guest.rs | 1 | proof a_piece_lies_in_its_page; read once, into a copy
     unsafe { Piece::new(at, va, n) }.copy_to(&mut b[..n]);
+flurry/guest.rs | 2 | proof a_piece_lies_in_its_page: where the copy to or from a file begins and how long it is (`Fs::read_raw`, `write_raw`)
+    let (p, n) = unsafe { Piece::new(at, va, n) }.raw();
 crystal/memsys.rs | 1 | looked at once and only compared
     if self.peek(va)? != val {
 crystal/memsys.rs | 1 | only whether it may be written

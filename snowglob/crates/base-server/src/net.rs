@@ -1,8 +1,9 @@
 //! Wake-on-TCP: host sockets on behalf of guest ports, multiplexed by one thread.
 //!
-//! The thread that accepts or reads also drives the machine, and whoever holds a machine's output
-//! writes it to the socket directly, so an exchange with a sleeping machine needs no thread switch.
-//! Output that depends on a guest fsync waits for the log; the log thread releases it.
+//! The thread runs no machine: it serves the connections of all sessions, and a machine whose slice takes long (a call
+//! that hangs in the host, a read from a slow disk, a checkpoint) would hold up all of them. What comes in goes to the
+//! workers (`Cell::send_away`). Whoever holds a machine's output writes it to the socket directly. Output that depends on
+//! a guest fsync waits for the log; the log thread releases it.
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -447,7 +448,7 @@ fn accept(s: &Arc<Shared>, hub: &Arc<Hub>, token: u64, t0: Instant) {
             s.remove(token, false);
             continue;
         }
-        cell.send(hub, Msg::NetOpen { token, port, peer, t0 }, Mode::Net);
+        hand_over(hub, &cell, Msg::NetOpen { token, port, peer, t0 });
     }
 }
 fn conn_event(s: &Arc<Shared>, hub: &Arc<Hub>, token: u64, c: &Arc<Mutex<Conn>>, events: u32, buf: &mut [u8], t0: Instant) {
@@ -489,5 +490,15 @@ fn conn_event(s: &Arc<Shared>, hub: &Arc<Hub>, token: u64, c: &Arc<Mutex<Conn>>,
         }
     };
     drop(g);
-    cell.send(hub, m, Mode::Net);
+    hand_over(hub, &cell, m);
+}
+/// To a worker, which drives the machine if it sleeps. SNOWGLOB_NET_DRIVES=1, the control of a test: this thread drives it
+/// for a slice itself, as it did until January 2027, and whoever stalls there holds up every connection.
+fn hand_over(hub: &Arc<Hub>, cell: &Arc<Cell>, m: Msg) {
+    static DRIVES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *DRIVES.get_or_init(|| snowglob_flake::switch("SNOWGLOB_NET_DRIVES").is_ok()) {
+        cell.send(hub, m, Mode::Net);
+    } else {
+        cell.send_away(hub, m);
+    }
 }

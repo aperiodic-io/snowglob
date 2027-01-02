@@ -411,18 +411,77 @@ fn by_files() -> u64 {
 }
 /// The limit for open files. Set it at the start: threads that run guests may not ask.
 pub static FILES: AtomicU64 = AtomicU64::new(1024);
-/// Set `FILES` to the limit of this process as it is now.
+/// Set `FILES` to the limit of this process as it is now, and `TASKS` too (`know_tasks`).
 pub fn know_files() {
     // SAFETY: a plain struct that the call fills.
     let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) } == 0 {
         FILES.store(r.rlim_cur, Relaxed);
     }
+    know_tasks();
+}
+/// How many the limit for tasks allows: each has a thread for each lane and one for its helper. A quarter is left for the
+/// threads of the server and whatever else runs under the same limit. Issue 175: without it, machines that rest could keep
+/// confined processes until the control group of the service (`TasksMax` in packaging/snowglob.service) had no task left for
+/// anybody, the server's own threads and, with `--multi`, the other tenants' servers included.
+fn by_tasks() -> u64 {
+    match TASKS.load(Relaxed) {
+        0 => u64::MAX,
+        t => (t / 4 * 3 / (NCPU.load(Relaxed) + 1)).max(1),
+    }
+}
+/// The limit for tasks (threads) of this process: the lower of `RLIMIT_NPROC` and the nearest `pids.max` of its control group
+/// and those above it; `u64::MAX` if there is none, 0 while it is not known (`know_tasks`). Set it at the start, as `FILES`.
+pub static TASKS: AtomicU64 = AtomicU64::new(0);
+/// Whether `TASKS` was read. Until then machines that rest keep no more than they did before it was: `slots_native::take`.
+pub fn tasks_known() -> bool {
+    TASKS.load(Relaxed) != 0
+}
+/// Set `TASKS` to the limits of this process as they are now. If one of them can't be read, it stays unknown.
+pub fn know_tasks() {
+    if let Some((n, _)) = task_limit() {
+        TASKS.store(n.max(1), Relaxed);
+    }
+}
+/// The lower of `RLIMIT_NPROC` (as it is now) and the nearest `pids.max` of this process's control group, with what to raise;
+/// `u64::MAX` if neither limits. `None` if one of them can't be read. `snowglob check` says the same.
+pub fn task_limit() -> Option<(u64, &'static str)> {
+    // SAFETY: a plain struct that the call fills.
+    let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &mut r) } != 0 {
+        return None;
+    }
+    let own = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let pids = pids_max(&own, std::path::Path::new("/sys/fs/cgroup"), |p| std::fs::read_to_string(p).ok())?;
+    Some([(r.rlim_cur, "ulimit -u"), (pids, "pids.max of the control group")].into_iter().min().unwrap())
+}
+/// The lowest `pids.max` of the control group named in `own` (the text of /proc/self/cgroup) and those above it, under `root`, of
+/// version 2 or the `pids` hierarchy of version 1; `u64::MAX` for none. `None` if a `pids.max` that is there says something else
+/// than a number or `max`. A container that sees its own group at the top finds it at `root` itself.
+pub fn pids_max(own: &str, root: &std::path::Path, read: impl Fn(&std::path::Path) -> Option<String>) -> Option<u64> {
+    let (v1, v2) = (own.lines().find_map(|l| l.split_once(":pids:")), own.lines().find_map(|l| l.strip_prefix("0::")));
+    let (top, path) = match (v1, v2) {
+        (Some((_, p)), _) => (root.join("pids"), p),
+        (None, Some(p)) => (root.to_path_buf(), p),
+        (None, None) => return Some(u64::MAX),
+    };
+    let mut most = u64::MAX;
+    let mut at = top.join(path.trim().trim_start_matches('/'));
+    loop {
+        if let Some(t) = read(&at.join("pids.max")) {
+            let t = t.trim();
+            most = most.min(if t == "max" { u64::MAX } else { t.parse().ok()? });
+        }
+        if at == top || !at.pop() || !at.starts_with(&top) {
+            break;
+        }
+    }
+    Some(most)
 }
 /// How many confined processes there can be now.
 pub fn places() -> u64 {
     // Not kept: the first to ask may come before the limit and the number of CPUs are known.
-    let n = by_files().min(few());
+    let n = by_files().min(by_tasks()).min(few());
     if CAP_UNTIL.load(Relaxed) > clock() {
         n.min(CAP.load(Relaxed))
     } else {

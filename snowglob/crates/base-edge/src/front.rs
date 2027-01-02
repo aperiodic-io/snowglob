@@ -85,12 +85,8 @@ pub fn claim_keys(data: &Path, tenant: &str) -> io::Result<()> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    let mut n = [0u8; 16];
-    // Not /dev/urandom: a confined worker may open no such file.
-    // SAFETY: the buffer is ours and of this length.
-    if unsafe { libc::getrandom(n.as_mut_ptr().cast(), n.len(), 0) } != n.len() as isize {
-        return Err(io::Error::last_os_error());
-    }
+    // Not /dev/urandom: a confined worker may open no such file. The source of the keys' secrets, in the same process.
+    let n = crate::keys::random::<16>();
     let nonce: String = n.iter().map(|b| format!("{b:02x}")).collect();
     std::fs::File::options()
         .write(true)

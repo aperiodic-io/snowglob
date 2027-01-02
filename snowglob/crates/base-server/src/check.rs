@@ -8,6 +8,8 @@ use std::io;
 
 use libc::*;
 
+pub mod settings;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Is {
     Works,
@@ -18,6 +20,8 @@ pub enum Is {
     Impossible,
     /// It can't be tried without something that another line calls impossible: that one says what to do.
     Untried,
+    /// A setting of the host that leaves more open than snowglob needs (`settings`). Never a reason not to start.
+    Advice,
 }
 pub struct Finding {
     pub is: Is,
@@ -34,6 +38,7 @@ impl fmt::Display for Finding {
             Is::Open => "NO WALL",
             Is::Impossible => "IMPOSSIBLE",
             Is::Untried => "not tried",
+            Is::Advice => "advice",
         };
         write!(f, "{is:<11} {}{}{}", self.what, if self.why.is_empty() { "" } else { ": " }, self.why)
     }
@@ -126,6 +131,7 @@ pub fn signals_stay_at_home() -> io::Result<bool> {
     })
     .map(|v| v == 1)
 }
+const SIGNALS: &str = "other processes of this user are out of reach of signals";
 const LANDLOCK: &str = "files of this user stay out of reach of a server that a guest has taken over (Landlock)";
 const CALLS: &str = "our own process gives up most system calls before a guest runs (seccomp)";
 const CHILDREN: &str = "we can start processes";
@@ -210,12 +216,8 @@ fn walls(needs: &[Finding]) -> Vec<Finding> {
     if r == 0 {
         match signals_stay_at_home() {
             Ok(true) => {}
-            Ok(false) => v.push(finding(Is::Limited, "other processes of this user are out of reach of signals", NO_SCOPE)),
-            Err(e) => v.push(finding(
-                Is::Impossible,
-                "other processes of this user are out of reach of signals",
-                because(e.raw_os_error().unwrap_or(1)),
-            )),
+            Ok(false) => v.push(finding(Is::Limited, SIGNALS, NO_SCOPE)),
+            Err(e) => v.push(finding(Is::Impossible, SIGNALS, because(e.raw_os_error().unwrap_or(1)))),
         }
     }
     // SAFETY: a plain call.
@@ -524,18 +526,19 @@ fn limits() -> Vec<Finding> {
             ),
         )
     });
-    // A container sees its own control group at the top, of version 2 or 1.
-    let pids = ["/sys/fs/cgroup/pids.max", "/sys/fs/cgroup/pids/pids.max"]
-        .iter()
-        .find_map(|p| std::fs::read_to_string(p).ok()?.trim().parse().ok());
-    let pids = pids.unwrap_or(u64::MAX);
-    // Each has a lane, a helper.
-    let (tasks, name) = [(n(RLIMIT_NPROC), "ulimit -u"), (pids, "pids.max of the control group")].into_iter().min().unwrap();
-    if tasks / 2 < 1000 {
-        v.push(few(
-            tasks / 2,
-            format!("this user or container may have {tasks} threads, so about {} guest processes at a time; raise {name}", tasks / 2),
-        ));
+    // As `snowglob_flurry::host::places` with one CPU: each has a lane and a helper, and a quarter stays for the rest. The nearest
+    // `pids.max` of our control group and those above it, of version 2 or 1; a container sees its own group at the top.
+    match snowglob_flurry::host::task_limit() {
+        Some((tasks, name)) if tasks / 8 * 3 < 1000 => v.push(few(
+            tasks / 8 * 3,
+            format!("this user or container may have {tasks} threads, so about {} guest processes at a time; raise {name}", tasks / 8 * 3),
+        )),
+        Some(_) => {}
+        None => v.push(finding(
+            Is::Limited,
+            what,
+            "the limit of threads (ulimit -u, pids.max of the control group) can't be read, so at most 1,024 guest processes rest at a time",
+        )),
     }
     let clocks = std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/available_clocksource");
     if clocks.is_ok_and(|c| !c.split_whitespace().any(|c| c == "tsc")) {
@@ -551,8 +554,11 @@ pub fn host(sandbox: bool) -> Vec<Finding> {
     let walls = if sandbox { walls(&v) } else { vec![] };
     let stopped = v.iter().chain(&walls).any(|f| f.is == Is::Impossible);
     v.extend(if stopped { engine::untried_after(&v) } else { engine::trial() });
+    // A line above on Landlock, or on the signals that it keeps at home, has said what the one on its version would.
+    let said = walls.iter().any(|f| f.is != Is::Works && [LANDLOCK, SIGNALS].contains(&f.what));
     v.extend(walls);
     v.extend(limits());
+    v.extend(settings::advice(&settings::read()).into_iter().filter(|f| !(said && f.what == settings::LANDLOCK)));
     v
 }
 /// Before a server starts: says what is slower or limited, and refuses with the reason if it cannot work. The walls are

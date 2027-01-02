@@ -1694,4 +1694,23 @@ mod tests {
         }
         assert_eq!(STATS.refused.load(Relaxed) - before, 2, "each machine is refused");
     }
+    /// The nearest `pids.max` counts, and any lower one above it, of version 2 and of version 1's `pids`; `max` is none, and a file
+    /// that says something else is not known.
+    #[test]
+    fn the_lowest_pids_max_above_counts() {
+        use std::path::Path;
+        let files = |all: &'static [(&'static str, &'static str)]| {
+            move |p: &Path| all.iter().find(|(f, _)| Path::new(f) == p).map(|(_, v)| v.to_string())
+        };
+        let root = Path::new("/c");
+        let v2 = "0::/a/b/c\n";
+        assert_eq!(pids_max(v2, root, files(&[("/c/a/b/c/pids.max", "max\n"), ("/c/a/pids.max", "3000\n")])), Some(3000));
+        assert_eq!(pids_max(v2, root, files(&[("/c/a/b/c/pids.max", "500"), ("/c/a/pids.max", "3000")])), Some(500));
+        assert_eq!(pids_max(v2, root, files(&[("/c/a/b/c/pids.max", "max")])), Some(u64::MAX));
+        assert_eq!(pids_max("0::/\n", root, files(&[("/c/pids.max", "77")])), Some(77));
+        assert_eq!(pids_max(v2, root, files(&[("/c/a/b/pids.max", "many")])), None);
+        let v1 = "7:memory:/x\n4:pids:/x/y\n0::/\n";
+        assert_eq!(pids_max(v1, root, files(&[("/c/pids/x/pids.max", "900"), ("/c/a/pids.max", "1")])), Some(900));
+        assert_eq!(pids_max("", root, files(&[("/c/pids.max", "1")])), Some(u64::MAX));
+    }
 }

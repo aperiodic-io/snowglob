@@ -41,6 +41,11 @@ pub const O_TMPFILE: u32 = 0o20000000;
 const KEEP: u32 = O_ACCMODE | O_APPEND | O_NONBLOCK | O_DSYNC | 0o4000000 | O_DIRECT | O_NOATIME | O_NOFOLLOW | O_ASYNC | O_DIRECTORY;
 /// The device of what has no name and no type either: eventfd, epoll, timers, signals.
 const ANON_DEV: u64 = 0xe;
+/// `st_dev` of a file system of major 0 and this minor, as Linux writes it: the minor's low 8 bits, then 12 for the major, then
+/// the minor's other bits. `statx` and `/proc` give the minor as it is.
+fn encode_dev(minor: u64) -> u64 {
+    minor & 0xff | (minor & !0xff) << 12
+}
 
 pub const AT_FDCWD: i32 = -100;
 pub const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
@@ -638,7 +643,7 @@ impl K<'_> {
                         let n = self.m.new_file(FileKind::PosixMsgQ(q), keep, 0);
                         return n.inspect_err(|_| self.m.drop_posix_msgq(q));
                     }
-                    FileKind::Tty(t) => return self.open_tty(t, keep, f.ino),
+                    FileKind::Tty(t) => return self.open_tty(t, keep, f.ino, f.m),
                     FileKind::Epoll(_) | FileKind::Event(_) | FileKind::Timer(_) | FileKind::Ptm(_) => return Err(Errno::EACCES),
                     k => {
                         let n = self.m.new_file(k, keep, f.ino)?;
@@ -676,7 +681,9 @@ impl K<'_> {
                     self.m.rw(loc.m)?; // before permissions
                 }
                 if acc != 0 {
-                    if self.sys_write_denied(p) {
+                    // A read-only entry of /proc/sys (boot_id, ostype) says so before the mount does, to root too, as Linux's
+                    // sysctl_perm does.
+                    if self.sys_write_denied(p) || matches!(p, P::Sys(_)) && s.mode & 0o222 == 0 {
                         return Err(Errno::EACCES);
                     }
                     self.m.rw(loc.m)?;
@@ -779,12 +786,16 @@ impl K<'_> {
                     }
                     DEV_TTY | DEV_CONSOLE => {
                         let t = self.proc().tty.ok_or(Errno::ENXIO)?;
-                        return self.open_tty(t, keep, ino);
+                        return self.open_tty(t, keep, ino, NO_MOUNT);
                     }
                     DEV_PTMX => return self.open_ptmx(keep, ino, loc.m),
                     d if d >> 8 == PTS_MAJOR => {
-                        let t = (d & 0xff) as u32;
-                        let f = self.open_tty(t, keep, ino)?;
+                        // The terminal of that number in the devpts that the file is in, or in that of the machine.
+                        let own = self.m.mounts.get(loc.m).filter(|m| m.kind == crate::mount::DEVPTS);
+                        let dir = own.map_or(0, |m| m.top);
+                        let n = (d & 0xff) as u32;
+                        let t = self.m.ttys.iter().find(|(_, x)| x.dir == dir && x.host == 0 && x.n == n).map_or(u32::MAX, |x| x.0);
+                        let f = self.open_tty(t, keep, ino, loc.m)?;
                         if flags & O_NOCTTY == 0 {
                             self.maybe_ctty(t);
                         }
@@ -849,7 +860,7 @@ impl K<'_> {
             _ => (Kind::File, 0o600, 0),
         };
         let rdev = match f.kind {
-            FileKind::Tty(t) => PTS_MAJOR << 8 | t as u64,
+            FileKind::Tty(t) => self.m.tty_dev(t),
             FileKind::Ptm(_) => DEV_PTMX,
             FileKind::Null => DEV_NULL,
             _ => 0,
@@ -882,7 +893,7 @@ impl K<'_> {
         let s = &Stat { uid: self.vuid(s.uid), gid: self.vgid(s.gid), ..*s };
         let mut b = [0u8; crate::arch::STAT];
         let mut w = |o: usize, d: &[u8]| b[o..o + d.len()].copy_from_slice(d);
-        w(0, &dev.to_le_bytes());
+        w(0, &encode_dev(*dev).to_le_bytes());
         w(8, &s.ino.to_le_bytes());
         crate::arch::put_owner(s, if *dev == ANON_DEV { s.mode } else { s.st_mode() }, &mut w);
         w(48, &s.size.to_le_bytes());

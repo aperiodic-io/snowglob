@@ -317,10 +317,41 @@ fn descriptors_without_room_for_their_numbers_are_not_given() {
 fn a_message_sent_before_accept_says_who_sent_it() {
     against_linux("creds_before_accept")
 }
+/// One read of an AF_UNIX stream ends behind a message that passed descriptors, with MSG_PEEK as without, and with SO_PASSCRED
+/// never joins messages of different senders, as Linux's `unix_stream_read_generic` (issue 336, found by sockets/seq.py with
+/// seed 75383950: descriptors sent before accept and 10 bytes behind them were read as one).
+#[test]
+fn a_read_of_a_stream_ends_where_linux_ends_it() {
+    against_linux("stream_joins")
+}
 /// A filter given to all threads by one with no_new_privs gives them no_new_privs too.
 #[test]
 fn a_filter_for_all_threads_gives_them_no_new_privs() {
     against_linux("tsync_nnp")
+}
+/// A filter program shifts by the X register as Linux does, the count taken modulo 32, for every count a guest can put there;
+/// a shift by a constant of 32 or more is refused when the program is loaded.
+#[test]
+fn filter_shifts_by_x_are_as_in_linux() {
+    against_linux("filter_shift")
+}
+/// Strict mode leaves a thread the four calls by amd64's numbers, as Linux does, with the high half of the number ignored; none by
+/// the x32 numbers or by i386's with `syscall`. We have no 32-bit calls, as a Linux built without IA32_EMULATION (or started with
+/// ia32_emulation=off) has none: there `int $0x80` faults as `int $0x81` does, before any call, in strict mode or not. Where the
+/// host has them, they run, and strict mode leaves i386's four.
+#[test]
+fn strict_mode_leaves_the_calls_linux_leaves() {
+    #[rustfmt::skip]
+    let new_old = [
+        ("int $0x80: returned the pid", "int $0x80: SIGSEGV, code 128, trap 13, error 0x402, 0 bytes from the instruction"),
+        ("i386's getpid with int 0x80: no answer, signal 9", "i386's getpid with int 0x80: no answer, signal 11"),
+        ("amd64's read number with int 0x80: no answer, signal 9", "amd64's read number with int 0x80: no answer, signal 11"),
+        ("amd64's exit number with int 0x80: no answer, signal 9", "amd64's exit number with int 0x80: no answer, signal 11"),
+        ("i386's write with int 0x80: returned 0, exit 7", "i386's write with int 0x80: no answer, signal 11"),
+        ("i386's read with int 0x80: returned 0, exit 7", "i386's read with int 0x80: no answer, signal 11"),
+        ("i386's exit with int 0x80: no answer, exit 3", "i386's exit with int 0x80: no answer, signal 11"),
+    ];
+    against_linux_but("strict_numbers", &new_old)
 }
 /// A terminal that is another session's is taken away only with the right to, and a descriptor open only for writing can't make
 /// one the caller's without it.
@@ -541,6 +572,44 @@ fn a_hole_left_mapped_is_noticed() {
     };
     assert!(run(false), "without the fault");
     assert!(!run(true), "with it");
+}
+/// A file read into and written from a mapping of itself, whole pages and pieces, at the offset they come from and at another,
+/// through a shared, a private and a child's mapping. Our kernel stages the bytes of a file that the address space maps in a buffer,
+/// as the page at the guest's address may be the file's own, and the copy would read what it has just written.
+#[test]
+fn reads_and_writes_through_the_files_own_mapping() {
+    against_linux("selfmap")
+}
+/// Only written from a mapping of itself: the same for `write`.
+#[test]
+fn writes_from_the_files_own_mapping() {
+    against_linux("selfwrite")
+}
+/// The control of the two tests above: with the buffer left out (PK_ALIASDIRECT=1), a read of a page into itself, or a write of it
+/// from itself, goes straight between the file's page and the same page, and the check of fs's `read_raw` and `write_raw` stops it.
+/// The guest's output alone would not tell: a copy of a page onto itself gives the same bytes.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_the_buffer_left_out_a_copy_onto_the_files_own_page_is_noticed() {
+    let run = |test: &str, fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.env("RUST_BACKTRACE", "1");
+        if fault {
+            c.env("PK_ALIASDIRECT", "1");
+        }
+        let out = c.args(["--exact", test]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{test} {fault}: {}", text.lines().find(|l| l.contains("panicked") || l.contains("test result")).unwrap_or(""));
+        (out.status.success() && text.contains("1 passed"), text)
+    };
+    for (test, call) in [("reads_and_writes_through_the_files_own_mapping", "read_raw"), ("writes_from_the_files_own_mapping", "write_raw")]
+    {
+        let (passed, said) = run(test, false);
+        assert!(passed, "{test} without the fault: {said}");
+        let (passed, said) = run(test, true);
+        // Stopped by the check, in the call that the test makes first.
+        assert!(!passed && said.contains("overlaps the page of the file") && said.contains(call), "{test} with it: {said}");
+    }
 }
 /// A descriptor on its way over a socket is one holder of the file: handed out twice, a close frees the file under a
 /// process that still has it, and the next open reads through that descriptor.
@@ -768,6 +837,98 @@ fn set_id_bits_after_calls() {
         ("owner 2745 not-in-group chown to same owner: NOT RUN", "owner 2745 not-in-group chown to same owner: 0 , mode 745"),
     ];
     against_linux_but("setid_bits", if is_root { &[] } else { &new_old })
+}
+/// Mounts on the folder of a process in /proc and on its files come off when it is reaped, as in Linux: a process that gets the number
+/// later must find its own folder, not what somebody mounted on that of another.
+#[test]
+fn mounts_on_the_folder_of_a_process_go_with_it() {
+    against_linux("proc_mounts")
+}
+/// The device numbers of mounts: major 0 and one minor in stat, statx and mountinfo, above 255 too, and numbers that unmounts gave
+/// back come again, as in Linux, so that mounting and unmounting over and over never wraps a number round to that of a mount in use.
+#[test]
+fn devices_of_mounts_are_numbered_as_in_linux() {
+    against_linux("mount_devs")
+}
+/// A read-only remount refused with EBUSY while a mapping holds a file that was opened for writing through that mount, as in Linux:
+/// else a program could go on writing through its mapping into a mount that says it is read-only.
+#[test]
+fn a_read_only_remount_waits_for_mappings_of_files_open_for_writing() {
+    against_linux("remount_mapped")
+}
+/// The same, saved and read back at many moments: which mount a mapping holds is stored with it.
+#[test]
+fn a_read_only_remount_waits_for_mappings_when_stored() {
+    same_when_stored("remount_mapped")
+}
+/// TIOCGPTPEER and the numbers of terminals of a devpts of its own, as in Linux: each instance counts from 0, and the peer is the file of
+/// that instance, not one of the same number elsewhere.
+#[test]
+fn the_peer_of_a_terminal_of_a_devpts_of_its_own() {
+    against_linux("pty_peer")
+}
+/// /proc/sys/kernel/random/boot_id and uuid, compared with Linux.
+#[test]
+fn the_boot_id_is_as_in_linux() {
+    against_linux("boot_id")
+}
+/// boot_id in copies of a machine (`instantiate`, as fork, undo and checkout make them) and in one saved and read back: a copy goes on
+/// with the machine it came from, with its processes, files and time, and no boot happened in between, so it keeps that machine's boot_id,
+/// as Linux keeps it in a virtual machine restored from a snapshot. It learns that it is a copy from `/dev/sysgenid`
+/// (SECRETS_IN_COPIES.md). What it draws is its own: uuid is another in each copy. A machine made anew, from another seed, has another
+/// boot_id, so that the number says nothing of another machine but that it came from the same one.
+#[test]
+fn a_copy_keeps_the_boot_id_of_its_machine() {
+    let Some(bin) = build("boot_id") else { return };
+    // boot_id and one uuid, as the machine's program reads them.
+    let ids = |vm: &mut Vm| {
+        vm.out.clear();
+        assert_eq!(vm.exec(spawn(&["/t", "ids"])), 0);
+        let s = String::from_utf8(vm.out.clone()).unwrap();
+        let (b, u) = s.split_once('\n').unwrap();
+        (b.to_string(), u.trim_end().to_string())
+    };
+    let mut first = Vm::new(machine(&bin));
+    let (boot, uuid) = ids(&mut first);
+    let mut seen = vec![uuid];
+    for seed in 1..=3u8 {
+        let (b, u) = ids(&mut Vm::new(rest(|| first.m.instantiate([seed; 32]))));
+        assert_eq!(b, boot, "a copy has another boot_id than its machine");
+        assert!(!seen.contains(&u), "a copy drew a uuid that another machine drew: {u}");
+        seen.push(u);
+    }
+    let (b, _) = ids(&mut Vm::new(reload(&first.m)));
+    assert_eq!(b, boot, "saved and read back, the machine has another boot_id");
+    let (b, _) = ids(&mut first);
+    assert_eq!(b, boot, "the machine that was copied has another boot_id");
+    let mut fs = Fs::new();
+    put_file(&mut fs, "/t", &std::fs::read(&bin).unwrap(), 0o755);
+    let (b, _) = ids(&mut Vm::new(Machine::new(fs, Config { seed: [8; 32], ..config() })));
+    assert_ne!(b, boot, "a machine made anew from another seed has the boot_id of another");
+}
+/// The control of the test above: with the copies keeping the random numbers of their machine (PK_SAMEID=all), the test says that a copy
+/// drew what another drew.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_the_random_numbers_kept_in_copies_a_uuid_drawn_twice_is_noticed() {
+    let run = |fault: &str| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        let out = c.args(["--exact", "a_copy_keeps_the_boot_id_of_its_machine", "--include-ignored"]).env(fault, "all").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("drew a uuid that another machine drew"))
+    };
+    assert_eq!(run("NOTHING"), (true, false), "without the fault");
+    assert_eq!(run("PK_SAMEID"), (false, true), "with it");
+}
+/// A terminal of the host is the console, 5:1, in stat and in /proc/PID/stat, as on Linux, beside the first terminal of /dev/pts, 136:0:
+/// the two never have one number. Not compared with Linux: the host's side of a terminal has no counterpart there.
+#[test]
+fn a_terminal_of_the_host_is_the_console() {
+    let Some(bin) = build("console_dev") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    assert_eq!(vm.exec(Spawn { tty: true, ..spawn(&["/t"]) }), 0);
+    let out = String::from_utf8_lossy(&vm.out).replace('\r', "");
+    assert_eq!(out, "a terminal: 1, of the host: 5:1, its tty_nr 1281, of /dev/pts: 136:0\n");
 }
 /// arch_prctl with bases that are no program's, and ARCH_GET_FS to an address that isn't mapped (N5). A host with five levels of page
 /// tables takes bases up to 1 << 56, so 1 << 47 and the last page below it too (a runner of CI, 30 December 2026); ours has four, as the
@@ -1526,6 +1687,23 @@ fn listen_then_connect() {
     };
     let new_old: Vec<_> = said.lines().filter(|l| !l.contains("; bind: ")).map(|l| (refused(l), l)).collect();
     against_linux_but("listen_then_connect", &new_old.iter().map(|(n, o)| (n.as_str(), *o)).collect::<Vec<_>>())
+}
+
+/// A client that waits in connect for room at an AF_UNIX listener goes on waiting when the listener is shut down, as on Linux, and
+/// is refused only when it is closed; who polls the listener is woken.
+#[test]
+fn unix_listener_shutdown() {
+    against_linux("unix_listener_shutdown")
+}
+
+/// A blocking TCP connect to a listener whose queue is full stands as Linux's in SYN_SENT until it ends: poll says nothing, and each
+/// way the wait ends (room, the listener closed, SO_SNDTIMEO, a signal with and without SA_RESTART, shutdown, the end of a process
+/// that waited there) answers as Linux does. Before #332 the socket polled as a fresh one meanwhile, POLLOUT|POLLHUP; before #334 a
+/// process that died while it waited left the socket waiting for good. A first fix of that gave the listener a connection from a
+/// process whose socket was its own alone, which Linux never makes.
+#[test]
+fn tcp_connect_full() {
+    against_linux("tcp_connect_full")
 }
 
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.

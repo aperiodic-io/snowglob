@@ -7,6 +7,8 @@
 //! Safety contract for raw-pointer users (the software TLB): a pointer obtained through
 //! `PageMap::own_ptr` may be written only until the map is next cloned or modified. Anyone who
 //! clones a map must first drop cached writable translations into it.
+// Only for Miri, which runs on a nightly compiler: atomic accesses through a raw pointer (`raw::copy`).
+#![cfg_attr(miri, feature(core_intrinsics), allow(internal_features))]
 
 mod arena;
 #[cfg(feature = "hostile")]

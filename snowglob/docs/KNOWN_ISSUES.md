@@ -53,6 +53,29 @@ twice 212992 (`net.core.wmem_max`, `rmem_max`). Their bytes count as the machine
 Reproduce: `crates/crystal/tests/guest/sndbuf.c` compares the sizes with Linux (`a_send_buffer_is_told_as_it_is_given`); `bigbufs.c`
 fills 96 streams with the largest buffers (`large_socket_buffers_are_memory`, control `with_queues_uncounted_large_socket_buffers_are_noticed`).
 
+## A TCP connect at a full listener connects at once (2 January 2027, issue #332, open in part)
+
+Linux drops the SYN of a connect to a listener whose accept queue is full, and sends it again after a second, then two, then four:
+the connection is made at the first of those after `accept` made room. snowglob makes it as soon as there is room. What is the same
+since #332: while a blocking connect waits, the socket polls as Linux's in SYN_SENT (nothing); a second connect that may not wait hears
+`EALREADY`; `shutdown` ends the wait with `ECONNRESET`; closing the listener ends it with `ECONNREFUSED`; SO_SNDTIMEO ends it with
+`EINPROGRESS`; a signal with `EINTR`, or with SA_RESTART the wait goes on. What differs:
+
+* **A connect that doesn't wait**, one whose SO_SNDTIMEO ended, one that a signal ended, and one whose process ended (a fatal signal,
+  `exit_group`) on a socket that somebody else still has is let in at once (`EINPROGRESS`, and `poll` says `POLLOUT`); Linux's stays
+  in SYN_SENT until its next SYN finds room. (A socket that was the dying process's alone goes with it, and the listener hears
+  nothing, as on Linux; so does one on its way in a message to a socket of the process only. One on its way to such a socket inside a
+  message of another counts as somebody else's, and is let in.) `seq.py` allows this difference for the signal ("full listener"), and
+  only on the socket whose connect it ended, up to the next join.
+* **A thread that ends otherwise while its connect waits there**: the other threads at `execve`; a process ended by our kernel (out of
+  memory, a seccomp filter, the end of its PID namespace); a thread with a descriptor table of its own. Its wait ends, and when no
+  other call waits there, the socket is a fresh one again (`poll` says `POLLOUT|POLLHUP`, and the next connect starts anew). Linux's
+  SYN_SENT goes on and connects once there is room.
+* **When room is made**, a connect that waits returns at once; Linux's a second or more later.
+
+Reproduce: `crates/crystal/tests/guest/tcp_connect_full.c` (`tcp_connect_full` in `tests/abi.rs`) compares each way the wait ends with
+Linux, giving Linux's SYNs time; sequences #374 and #375 of `tests/native/sockets/seqs` were recorded on Linux.
+
 ## A thread can't leave a namespace alone (31 December 2026, open)
 
 A thread of several can unshare `CLONE_FS` and `CLONE_FILES`. `unshare` of a namespace or of `CLONE_SYSVSEM` in a process with several
@@ -162,15 +185,6 @@ yet checked in a recording that no witness was durable. Reproduce: from crates/b
 after `cargo build --release --workspace --bins --examples`; round 19 of `delta` is one: "g1003 is older: without [1013]", zeros in wal-000000000015f1ca, page 4,
 0 ms old. Repair in the search: excuse a loss younger than the witness, or look at the witness, and count those cases apart.
 
-## From about 550 busy machines on, every command runs into its time limit (25 December 2026, commit 8b13e73c)
-
-550 copies with a program that starts a process each second (`while sleep 1; do date > file; done`), on 4 CPUs: between 520 and 580 machines every command,
-also of idle machines, hits its limit of 30 s, for as long as they run; `/healthz` answers in 1 ms. The same with both stores and with the version
-before. 700 idle copies are no problem. Cause: 700 confined processes can be started in a second, all under one lock, and the queue of machines was first
-come first served. Since then the queue takes turns between keys, which helps only the machines of other keys than the busy one: those of one key, the
-busy key's idle machines too, still wait behind all of that key that are ready. Not measured again. Until repaired: fewer machines that start processes
-all the time, about 100 for each CPU.
-
 ## What a crash takes back (25 December 2026, commit 84e90c5)
 
 **What a crash takes back from clients of a service** that doesn't call `fsync`, in the default `delta`: up to 30 s of a busy machine's work, up
@@ -213,10 +227,27 @@ Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` 
   Eight calls with one copy each: 1.9 GiB while running, 9.6 GiB and 16 s at the next start. With 350 to 400 copies Linux killed the server
   at every start that was tried: the data is intact, but can't be opened on that host, only on one with more memory. Until the repair: make
   copies with few calls (`count`) and delete what isn't needed.
-* **More than about 1,000 running guest processes in all machines together, and everything gets slow.** Each needs a confined process of the host, and at most
-  1,024 of them are kept (fewer with a low `ulimit -n`); beyond that the one that rested longest gives way, so when more take turns than fit, all are rebuilt
-  all the time. With 5 sleeping processes per machine a command takes 14 ms at 200 machines, 520 ms at 250 and 6.4 s at 300, with 12.8 GiB free
-  (one run each). Nothing is lost; commands and connections may run into their time limits. Count processes, not machines.
+* **More running guest processes in all machines together than the host allows confined processes, and everything gets slow.** Each needs a confined
+  process of the host. Machines that rest keep theirs up to three quarters of what the host allows (the server says how many at its start: `at most N
+  confined processes`, fewer with a low `ulimit -n`, `ulimit -u` or `pids.max` of the control group, such as `TasksMax` of
+  packaging/snowglob.service: each takes a thread for each CPU of a session and one more, and a quarter stays for the rest; where
+  a limit can't be read, 1,024 as before); beyond that the one that rested longest gives way, so when more take turns than fit, all are rebuilt
+  all the time. Until the repair of issue 175 that was at most 1,024, whatever the host allowed: with 5 sleeping processes per machine a command took 14 ms
+  at 200 machines, 520 ms at 250 and 6.4 s at 300, with 12.8 GiB free (one run each, 25 December). On 2 January that didn't show any more, on main before
+  the repair either: 300 such machines on 4 CPUs of a 16-core host, commands to each in turn, 7 ms (p50) and 14 ms (p99) on both sides (one run each).
+  Nothing is lost; commands and connections may run into their time limits. Count processes, not machines.
+
+## With `--multi`, the tenants' servers share the limit for threads of the service (2 January 2027, #330, open)
+
+Each tenant's server reads the limit for threads (`ulimit -u`, and the nearest `pids.max` of its control group, `TasksMax=4096` in
+packaging/snowglob.service) and keeps its confined processes below three quarters of all of it, as if it were alone. The front
+splits memory among the tenants (crates/base-sched/src/split.rs), but not threads. So the resting processes of two or three busy
+tenants together can still use up the service's threads, and then every new thread of the group fails, those of the other
+tenants' servers included, until the engine notices the refusal (it then allows no more than it has for up to a second, longer
+each time). Each confined process takes a thread for each CPU of a session and one more. Not measured with `--multi`; found by
+reading, in the review of #330. Until repaired: with `--multi`, give the service a `TasksMax` that is several times what one tenant
+needs, or give each tenant's machines fewer processes. What would close it: let the front give each tenant's server its part of
+the threads, as it does for memory.
 
 ## Tests with time limits of their own can fail with many jobs at once (26 December 2026, commit not recorded)
 

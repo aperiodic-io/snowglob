@@ -42,7 +42,13 @@ static void handler(int sig,siginfo_t*i,void*c){
   // Each lane has its signal stack in its own control pages.
   ucontext_t*u=c;struct ctl*k=(struct ctl*)((unsigned long)__builtin_frame_address(0)&-(long)CTL_SIZE);unsigned long b;
   int code=i->si_code;ucontext_t*out=0;
-  if((sig==SIGSEGV||sig==SIGBUS)&&k->in_pool){
+  if(sig==SIGSYS&&i->si_arch!=AUDIT_ARCH_X86_64){
+    // A 32-bit call (`int $0x80`, or one made in a 32-bit code segment). Our kernel has none, as Linux built without
+    // IA32_EMULATION has none: there the gate of vector 0x80 is missing, and the instruction faults before any call is made
+    // (arch/x86/kernel/idt.c, `ia32_idt`), with the error code of that vector, 0x80*8+2, at the instruction. Taken as a call
+    // of ours, its number and arguments would be read from the registers of the 64-bit calls, and a wrong call made.
+    greg_t*g=u->uc_mcontext.gregs;g[REG_RIP]-=2;g[REG_TRAPNO]=13;g[REG_ERR]=0x80*8+2;sig=SIGSEGV;code=0x80/*SI_KERNEL*/;
+  }else if((sig==SIGSEGV||sig==SIGBUS)&&k->in_pool){
     // Another lane made our kernel take the pool away while this one was at work in it. Give up: our kernel answers the call,
     // and we return through the frame of the call, not through this one.
     k->in_pool=0;u=out=(void*)k->call;sig=SIGSYS;code=k->call_code;

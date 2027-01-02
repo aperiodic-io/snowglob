@@ -734,6 +734,11 @@ pub mod fake {
                     let data = std::mem::take(b);
                     // A crash in the background, when no command runs that could be undone.
                     assert!(!data.starts_with(b"panic"), "a client asked for it");
+                    // `stall MS` holds this slice for MS ms of the host's time, as a call that hangs in the host or a read from a slow disk.
+                    let stall = data.strip_prefix(b"stall ").and_then(|r| std::str::from_utf8(r).ok()?.trim().parse().ok());
+                    if let Some(ms) = stall {
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                    }
                     // The log file makes every echoed line durable state that tests can check.
                     self.files.entry("/work/log".into()).or_default().extend_from_slice(&data);
                     // What a client says to a service without a sync starts with this.

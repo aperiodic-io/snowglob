@@ -897,6 +897,10 @@ impl Machine {
             self.cur = 0;
         }
         if let Some(t) = gone {
+            // The first thread's places stay as long as its process.
+            if t.tid != t.pid {
+                self.unmount_on_proc(t.pid, t.tid);
+            }
             self.trace_ended(&t, status);
         }
     }
@@ -909,6 +913,7 @@ impl Machine {
         }
         let spawned = self.procs.get(pid).is_some_and(|p| p.spawned);
         let exit_cwd = if spawned { self.fscs.get(fsc).and_then(|c| self.path_seen(c.cwd, c.root).ok()).map(|p| p.0) } else { None };
+        self.connect_ends(tid);
         self.drop_fdt(fdt, pid);
         self.reap_task(tid, status);
         self.wake(Chan::Vfork(tid));
@@ -989,6 +994,7 @@ impl Machine {
             if let Some(head) = self.tasks.get(t).map(|t| t.robust).filter(|&r| r != 0) {
                 self.robust_exit(mm, self.vpid(ns, t), head);
             }
+            self.connect_ends(t);
             if let Some(task) = self.tasks.get(t) {
                 let (fsc, fdt) = (task.fsc, task.fdt);
                 if spawned && exit_cwd.is_none() {
@@ -1154,6 +1160,7 @@ impl Machine {
     pub fn reap_proc(&mut self, pid: Pid) {
         if let Some(p) = self.procs.remove(pid) {
             self.forget_reaped(|_, p| p == pid);
+            self.unmount_on_proc(pid, 0);
             if p.left.as_ref().is_some_and(|c| c.cred().groups.len() > FREE_GROUPS) || p.texts().iter().any(|t| text_bytes(t) > 0) {
                 self.count_tables();
             }

@@ -36,9 +36,10 @@ text changed need a row that a person wrote; `unsafe-list.py --update` adds it a
 **How to read the last column.** It names a test, a proof or a switch (`PK_...`, the control of a test) that fails when the invariant
 is broken, or the process of the test ends. A test that only runs the code without looking at what the invariant protects is named after
 "exercised by", and the row counts as **by reading only**; so does a row whose check covers one part of the invariant (the bounds of a
-piece, say) and not another (that its page is live): the row names the check for the part it covers. Nothing here has run under Miri, a sanitizer or a race checker
-([SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4), so a row "covered" by a test says that the test would notice a wrong result, not undefined
-behaviour that happens to give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not
+piece, say) and not another (that its page is live): the row names the check for the part it covers. Until 2 January 2027 nothing here
+had run under Miri; since then the tests in the set of `scripts/miri.sh` do ([SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4), and a row that
+says "under Miri" names undefined behaviour that Miri would report. Nothing has run under a sanitizer or a race checker, so any other row
+"covered" by a test says that the test would notice a wrong result, not undefined behaviour that happens to give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not
 confirm either way.
 
 **How this was written.** On 1 January 2027, at 670b5a8 of main: each site's `SAFETY` comment or `# Safety` section, where there is one,
@@ -64,20 +65,19 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**501 sites** in 67 files: 42 with a test, a proof or a switch named beside them, 459 by reading only or not settled by reading.
+**516 sites** in 68 files: 76 with a test, a proof or a switch named beside them, 440 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
 | `Door::open` | block | `63636a5e` | a plain call and a new descriptor | by reading only |
-| `Door::look` | block | `74579b01` | `evs` has room for 64 events | by reading only |
+| `Door::look` | block | `a008709e` | `evs` has room for as many events as the call is told: its own length (`evs.len()`) | by reading only |
 
 ## crates/base-edge/src/front.rs
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `claim_keys` | block | `a5c3f481` | the buffer is ours and of this length | by reading only |
 | `peer_gone` | block | `4ad3b69a` | one valid pollfd entry referring to an open socket | by reading only |
 
 ## crates/base-server/src/api/mod.rs
@@ -128,6 +128,12 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `limits` | block | `e0ec65f4` | fills a local structure | by reading only |
 | `command` | block | `8b620454` | fills a local structure | by reading only |
 | `command` | block | `2d2eac0b` | the kernel ends these strings with a zero | by reading only |
+
+## crates/base-server/src/check/settings.rs
+
+| Where | Kind | Mark | Invariant | Checked by |
+|---|---|---|---|---|
+| `call` | block | `29666c1f` | its callers in `tried` pass numbers, or pointers to their own arrays and strings (perf's and BPF's attributes, the instructions, the licence) that live across the call; each call is made in a child of `ask` | by reading only |
 
 ## crates/base-server/src/front.rs
 
@@ -528,21 +534,33 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
 | `slots` | block | `b16fe156` | the caller holds a reference to node `n` (or `n` is 0, the empty node), and nobody changes a node it does not own alone | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `matches_model`, `clone_isolates_writes` |
-| `own` | fn | `2f2b6706` | `slot` owns its reference and the caller has it alone; a shared node is copied first, so the node returned is this tree's alone (no `# Safety` section states it) | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `clone_isolates_writes` |
-| `Tree::slot_mut` | block | `65b3eec4` | `top` is a local slot; the old root's reference moves into the new node | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
-| `Tree::slot_mut` | block | `10a0dda4` | `s` belongs to this tree, borrowed alone, and every node above it was just made unique by `own` | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `clone_isolates_writes` |
+| `slots_mut` | fn | `0b1fa269` | the caller has node `n` alone, and the tree that holds it borrowed alone | by reading only: at each caller, of which `set_child` is under proof `verify/map`; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `slots_mut` | block | `2e6ee696` | as the caller says: `n` is a node of the slab, ours alone | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `set_child` | fn | `4e5916d3` | the caller has node `n` alone; a reference that the slot held has been taken over, and one that `v` is moves in | proof `verify/map` (`own`, `leaf_mut`, `put`: every caller, counts exact and the node ours alone); `unmapped_places_leave_no_nodes` |
+| `set_child` | block | `2c26bb86` | as the caller says | proof `verify/map` (`leaf_mut`, `put`) |
+| `new_node` | block | `5836a82a` | the node was just allocated, so nobody else has it, and it has room for 64 slots | by reading only: that the slab gives a cell nobody has is assumed by the proof (`verify/map`, ASSUMPTIONS.md); `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `own` | fn | `e20c9d13` | `slot` owns its reference and the caller has the tree alone; a shared node is copied first, so the node is this tree's alone afterwards (its `# Safety` section) | proof `verify/map` (`own`: the node has one reference afterwards and every count is exact); `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `clone_isolates_writes` |
+| `Tree::slot_mut` | block | `ee2ebe0d` | `leaf_mut` made the leaf and every node above it this tree's alone, and the tree is borrowed alone | proof `verify/map` (`leaf_mut`); `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `clone_isolates_writes` |
 | `Tree::clear` | block | `a74776cf` | the tree is borrowed alone (`&mut self`), so `own`'s condition holds for the root | `unmapped_places_leave_no_nodes` |
-| `clear` | fn | `66bcbdbd` | as `own`: `slot` owns its reference and the caller has it alone (no `# Safety` section states it) | `unmapped_places_leave_no_nodes`; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `Tree::leaf_mut` | block | `8942856b` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::leaf_mut` | block | `55680f8f` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::leaf_mut` | block | `0dedf286` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::leaf_mut` | block | `861b6a45` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::leaf_mut` | block | `a7d2defa` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::put` | fn | `85e419d8` | `f` is a frame of which the caller gives up one reference (its `# Safety` section) | proof `verify/map` (`insert`, the one caller, passes `into_raw` of a `Frame`) |
+| `Tree::put` | block | `5435d8d9` | the leaf is ours alone (`leaf_mut`); what the slot held goes to the caller, `f` comes in with its reference | proof `verify/map` (`put`) |
+| `clear` | fn | `24e86c71` | as `own`: `slot` owns its reference and the caller has the tree alone (no `# Safety` section states it) | `unmapped_places_leave_no_nodes`; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
 | `pick` | block | `89ed0e69` | `Frame` is `#[repr(transparent)]` over `u32`, and a slot above `HOLE` owns one reference, so the reference lives as long as the slot | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
 | `PageMap::get_mut` | fn | `02ad2865` | the page is in memory and nobody else reads or writes it while the reference lives (no guest writes it) | by reading only: at each caller; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) writes through it |
 | `PageMap::get_mut` | block | `4d23cbfe` | `own_ptr` made the page this map's alone; the caller keeps other readers and writers away | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
 | `PageMap::own_ptr` | block | `99268121` | the slot holds a frame (filled just above), `Frame` is a transparent `u32`, and writing the handle through `own_ptr` keeps the slot's one reference | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `a_copy_of_a_fork_point_owns_only_what_it_writes` |
+| `PageMap::insert` | block | `a4a7f78e` | `f` was a `Frame`, whose reference `into_raw` hands over | proof `verify/map` (`insert`) |
 
 ## crates/flake/src/raw.rs
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `copy` | fn | `4f4b96f2` | `n` bytes at `src` are readable and `n` at `dst` writable; overlap gives unspecified bytes but no fault. One `rep movsb`, so each source byte is read once, also while a guest writes it | by reading only for the caller's pointers; that each byte is read once while a guest writes: `a_page_that_a_guest_writes` |
+| `copy` | fn | `670d28b6` | `n` bytes at `src` are readable and `n` at `dst` writable; overlap gives unspecified bytes but no fault. One `rep movsb`, so each source byte is read once, also while a guest writes it. Under Miri and Kani a loop of one-byte atomic accesses stands in for it; Miri's goes through the raw pointers, as a `&AtomicU8` would ask for the right to write at `src` | by reading only for the caller's pointers and for the instruction; that each byte is read once while a guest writes: `a_page_that_a_guest_writes`, also under Miri (`scripts/miri.sh`), with the loop in place of the instruction |
 | `clear` | fn | `730fa476` | `n` bytes at `dst` are writable | by reading only |
 
 ## crates/flake/src/slab.rs
@@ -614,9 +632,11 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `word` | block | `cb24d03f` | aligned to 4 (checked above), inside a live page; for reading the word may be a copy's too, and only `load` is used then | by reading only; exercised by `what_is_given_for_reading_is_a_copys_too` |
 | `Reach::piece` | block | `33a4abd0` | `page` gives a live page | by reading only that `page` gives a live page; the piece's bounds: Kani `a_piece_lies_in_its_page` |
 | `Reach::load_file` | block | `95c350ca` | a live page of this machine alone; the file system was only read since | by reading only |
-| `Reach::load_file` | block | `69824c18` | as above, and the `n` bytes from there lie in that page, which is none of the file's (no overlap) | by reading only |
+| `Reach::load_file` | block | `4d35252e` | a live page, this machine's alone as it was asked for writing | by reading only that the page lives and is this machine's alone; the piece's bounds: Kani `a_piece_lies_in_its_page` |
+| `Reach::load_file` | block | `194ac38d` | as above: `n` writable bytes of that page from `p`, which are a piece's; the page may be the file's own only if this address space maps the file, and then the branch above takes a buffer | by reading only that the page lives and is this machine's alone; the piece's bounds: Kani `a_piece_lies_in_its_page`; the overlap with the file's page: `a_read_into_the_files_own_page_stops`, and the branch by `reads_and_writes_through_the_files_own_mapping`, control `PK_ALIASDIRECT` |
 | `Reach::store_file` | block | `4d35252e` | a live page; nothing changed since | by reading only |
-| `Reach::store_file` | block | `b984b59e` | as above, and the page is none of the file's | by reading only |
+| `Reach::store_file` | block | `4d35252e` | a live page | by reading only that the page lives; the piece's bounds: Kani `a_piece_lies_in_its_page` |
+| `Reach::store_file` | block | `d0dad5d2` | as above: `n` readable bytes of that page from `p`, which are a piece's; none of the file's, as in `load_file` | by reading only that the page lives; the piece's bounds: Kani `a_piece_lies_in_its_page`; the overlap: `a_write_from_the_files_own_page_stops`, and the branch by `writes_from_the_files_own_mapping`, control `PK_ALIASDIRECT` |
 | `Reach::put` | block | `06dc51d9` | a live page, this machine's alone as it was asked for writing | by reading only that the page lives and is this machine's alone; the piece's bounds: Kani `a_piece_lies_in_its_page` |
 | `Reach::put` | block | `083715b8` | as above | by reading only; the bytes: Kani `a_piece_is_written_whole` |
 | `Reach::put_partial` | block | `a839c8c8` | a live page, this machine's alone as it was asked for writing | by reading only that the page lives and is this machine's alone; the piece's bounds: Kani `a_piece_lies_in_its_page` |
@@ -701,6 +721,8 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `unsafe impl Sync for Stub` | impl | `bc6ab519` | as `Send` (no `SAFETY` comment) | by reading only |
 | `know_files` | block | `7e2fd4b6` | `rlimit` is plain numbers, all zeros valid | by reading only |
 | `know_files` | block | `8635ebda` | the call fills a struct of ours | by reading only |
+| `task_limit` | block | `7e2fd4b6` | `rlimit` is plain numbers, all zeros valid | by reading only |
+| `task_limit` | block | `db847cc0` | the call fills a struct of ours | by reading only; its result is read in `a_low_ulimit_u_bounds_the_confined_processes` |
 | `Host::hear` | block | `6cc27006` | the kernel fills no more than the lengths given | by reading only; exercised by `a_start_comes_from_the_process_that_the_parent_named` |
 | `Host::end` | block | `453aebaf` | 4 bytes of a live array | by reading only |
 | `Host::start` | block | `57fb3ed5` | 16 bytes of a live array | by reading only; exercised by `a_start_comes_from_the_process_that_the_parent_named` |
@@ -719,14 +741,15 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `Slots::all` | block | `b1d1729c` | `K` holds the reference to the CPU of slot `cur`; `Slots` reaches only the others through the raw pointer | not settled by reading; exercised by `nobody_gets_the_processes_of_another_machine` |
+| `Slots::all` | block | `b1d1729c` | `K` holds the reference to the CPU of slot `cur`; `Slots` reaches only the others through the raw pointer. The `&mut` to the whole list that reaching them makes covers the boxes' pointers, not the CPUs behind them | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU |
 | `Slots::keys` | block | `bfeee948` | nothing else refers to the keys while `Slots` lives | by reading only |
-| `Slots::at` | block | `96ac1363` | `i` is not the current slot, whose CPU `K` holds | not settled by reading; exercised by `nobody_gets_the_processes_of_another_machine` |
+| `Slots::at` | block | `96ac1363` | `i` is not the current slot, whose CPU `K` holds | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU |
+| `Slots::at` | block | `96ac1363` | planted, built only with `cfg(snowglob_miri_control)`: a second reference to the current CPU, written while `cpu` lives. Undefined behaviour on purpose | the control of `the_current_cpu_stays_valid_while_the_others_are_reached` in `scripts/miri.sh`, which fails unless Miri reports it under both models |
 | `Slots::bind` | block | `4f058b5f` | nothing else refers to these fields while `Slots` lives | by reading only |
 | `Slots::look` | block | `4d5d2933` | nothing else refers to the field | by reading only |
 | `Slots::looks` | block | `c0a07854` | nothing else refers to the field | by reading only |
-| `Slots::switch` | block | `49c0595f` | adding a slot moves no CPU: they are boxed, so references to them stay valid | by reading only |
-| `Slots::switch` | block | `96ac1363` | the CPU moves from slot `cur` to slot `i`, and nobody else holds either | not settled by reading; exercised by `a_machine_keeps_its_process_after_a_copy_and_the_copy_does_not_get_it` |
+| `Slots::switch` | block | `49c0595f` | adding a slot moves no CPU: they are boxed, so references to them stay valid | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU (the list grows twenty times while one CPU is handed out) |
+| `Slots::switch` | block | `96ac1363` | the CPU moves from slot `cur` to slot `i`, and nobody else holds either | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU |
 | `Slots::switch` | block | `12d95226` | nothing else refers to the field | by reading only |
 
 ## crates/flurry/src/smp.rs
@@ -796,18 +819,16 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `Fs::read_at` | block | `c33e93d3` | a slice is `len` writable bytes of ours, disjoint from the file's frames | by reading only |
-| `Fs::read_raw` | fn | `d89d2519` | `dst` has `len` writable bytes, disjoint from the file's own frames; a caller whose address space maps the file (`maps_ino`) goes through a buffer instead | by reading only |
-| `Fs::write_at` | block | `d959aca0` | a slice is `len` readable bytes of ours | by reading only |
-| `Fs::write_raw` | fn | `0d7dc2d4` | `src` has `len` readable bytes, disjoint from the file's own frames; a caller whose address space maps the file goes through a buffer and `write_at` | by reading only |
-| `Fs::page_mut` | fn | `afb2be2b` | no guest or other thread may read or write the page while the returned slice is in use | by reading only |
-| `Fs::page_mut` | block | `dbc5d565` | a live page of this file system alone, and `self` stays borrowed; the caller keeps other readers and writers away | by reading only |
+| `Fs::read_at` | block | `c33e93d3` | a slice is `len` writable bytes of ours, disjoint from the file's frames | the slice by its type (no `&mut` to a frame of the file lives while `self` is borrowed); each copy that would overlap the page of the file it reads stops (`apart`): `a_read_into_the_files_own_page_stops` |
+| `Fs::read_raw` | fn | `86e37aaf` | `dst` has `len` writable bytes. That none of them lies in the page of the file that a copy reads is no longer the caller's to keep: `apart` stops such a copy. Still, a caller whose address space maps the file (`maps_ino`) goes through a buffer | by reading only that flurry's page is live (`Reach::load_file`). The length is a slice's at `read_at` and a piece's at `load_file` (Kani `a_piece_lies_in_its_page`). The overlap is checked: `apart` stops it (`a_read_into_the_files_own_page_stops`), and crystal's choice of the buffer is tested by `reads_and_writes_through_the_files_own_mapping`, whose control `PK_ALIASDIRECT` leaves the buffer out and is stopped there (`with_the_buffer_left_out_a_copy_onto_the_files_own_page_is_noticed`) |
+| `Fs::write_at` | block | `d959aca0` | a slice is `len` readable bytes of ours | the slice by its type; a copy from a page of the file into that page stops (`apart` in `write_raw`): `a_write_from_the_files_own_page_stops` |
+| `Fs::write_raw` | fn | `8e25fa7c` | `src` has `len` readable bytes. That none of them lies in the page of the file that a copy writes is no longer the caller's to keep: `apart` stops such a copy (a whole page goes to a new frame, `Frame::from_raw`). Still, a caller whose address space maps the file goes through a buffer and `write_at` | by reading only that flurry's page is live (`Reach::store_file`). The length is a slice's at `write_at` and a piece's at `store_file` (Kani `a_piece_lies_in_its_page`). The overlap is checked: `apart` stops it (`a_write_from_the_files_own_page_stops`), and crystal's choice of the buffer is tested by `writes_from_the_files_own_mapping`, whose control `PK_ALIASDIRECT` leaves the buffer out and is stopped there (`with_the_buffer_left_out_a_copy_onto_the_files_own_page_is_noticed`) |
 | `Fs::freeze_except` | block | `acb2b198` | `may_copy` above refuses a machine whose guests may write these pages | by reading only (the caller's rest); `may_copy` ends a copy, or a read of its pages, made on a thread that works for a running machine: `a_copy_beside_a_turn_ends_the_machine`, control `PK_COPYASIDE` |
 | `Fs::freeze_except` | block | `f1b8ec2b` | as above | by reading only (the caller's rest); `may_copy` ends a copy, or a read of its pages, made on a thread that works for a running machine: `a_copy_beside_a_turn_ends_the_machine`, control `PK_COPYASIDE` |
 | `Fs::freeze_except` | block | `9db698d6` | both frames are of a machine that `may_copy` let through: no guest may write them while they are compared (the `SAFETY` comment stands above, at the first call) | by reading only (the caller's rest); `may_copy` ends a copy, or a read of its pages, made on a thread that works for a running machine: `a_copy_beside_a_turn_ends_the_machine`, control `PK_COPYASIDE` |
 | `Fs::freeze_except` | block | `f1b8ec2b` | both frames are of a machine that `may_copy` let through: no guest may write them while they are compared (the `SAFETY` comment stands above, at the first call) | by reading only (the caller's rest); `may_copy` ends a copy, or a read of its pages, made on a thread that works for a running machine: `a_copy_beside_a_turn_ends_the_machine`, control `PK_COPYASIDE` |
-| `clear` | block | `74c309ed` | within one page | by reading only |
-| `clear` | block | `df0f9f5d` | as above, and the page belongs to this map alone | by reading only |
+| `clear` | block | `74c309ed` | within one page | an `assert!` in `clear` before the copy: `a_piece_across_a_page_is_not_cleared`; the random sequences of `tests/props.rs` (`hostile_arguments`, `epoch_tracks_moved_pages`) cut and punch holes at any offset through it, and stop there when a caller's arithmetic crosses a page (tried once by hand, with `punch_hole` given one byte more) |
+| `clear` | block | `df0f9f5d` | as above, and the page belongs to this map alone | the bound as above; that `own_ptr` gives a page of this map alone, `clone_isolates_writes` in flake (also under Miri, `scripts/miri.sh`), which fails if a write through it reaches the copy it came from |
 
 ## crates/net/src/addr.rs
 
@@ -853,23 +874,24 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `unsafe impl Send for Buf` | impl | `dc7ac62b` | `Buf` owns its allocation alone; no reference to it escapes but through `&`/`&mut self` | by reading only |
-| `unsafe impl Sync for Buf` | impl | `b13ee91c` | as `Send`: shared access is through `&self` and reads only | by reading only |
-| `Buf::with_capacity` | block | `57ee98a4` | non-zero size | by reading only |
-| `Buf::extend` | block | `2e5fa2fb` | just reserved; the regions belong to different objects | by reading only |
-| `Buf::zeroes` | block | `0ce04634` | just reserved | by reading only |
-| `Buf::deref` | block | `ed596568` | the first `len` bytes are initialised | by reading only |
-| `Buf::deref_mut` | block | `295ddf2f` | as above, and unique | by reading only |
-| `Buf::drop` | block | `cade9bd1` | allocated with this layout | by reading only |
+| `unsafe impl Send for Buf` | impl | `dc7ac62b` | `Buf` owns its allocation alone; no reference to it escapes but through `&`/`&mut self` | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `it_goes_to_another_thread_and_is_read_by_two` makes a buffer on one thread, grows it, and reads and drops it on another; its control `PK_BUFTWICE` lets a second buffer own the allocation for a moment, and Miri finds the use after it was given back |
+| `unsafe impl Sync for Buf` | impl | `b13ee91c` | as `Send`: shared access is through `&self` and reads only | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): the same test reads one buffer on two threads at once; its control `PK_BUFRACY` writes in `deref`, and Miri reports the data race |
+| `Buf::with_capacity` | block | `57ee98a4` | non-zero size | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `an_empty_buffer_has_a_page`, whose control `PK_BUFEMPTY` asks for no bytes |
+| `Buf::extend` | block | `2e5fa2fb` | just reserved; the regions belong to different objects (`&mut self` and `d` can't be the same) | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `it_grows_and_keeps_what_it_has`, whose control `PK_BUFSHORT` never grows, so that the copy goes past the end |
+| `Buf::zeroes` | block | `0ce04634` | just reserved | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `zeroes_make_it_grow`, control `PK_BUFSHORT` |
+| `Buf::deref` | block | `c44fc5bd` | planted, only in builds with the feature hostile and with the switch `PK_BUFRACY`: a write through `&self`. Undefined behaviour on purpose when another thread reads | the control of `it_goes_to_another_thread_and_is_read_by_two` in `scripts/miri.sh`, which fails unless Miri reports the data race under both models |
+| `Buf::deref` | block | `ed596568` | the first `len` bytes are initialised | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `what_it_shows_was_written`, which reads every byte; its control `PK_BUFUNWRITTEN` counts one byte that was not written |
+| `Buf::deref_mut` | block | `295ddf2f` | as above, and unique (`&mut self`) | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `what_it_shows_can_be_changed`, control `PK_BUFUNWRITTEN` |
+| `Buf::drop` | block | `cade9bd1` | allocated with this layout | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): every test of io.rs ends with it; the control `PK_BUFHALF` remembers half the capacity, and Miri refuses the layout given back (`it_grows_and_keeps_what_it_has`) |
 
 ## crates/storage/src/shared.rs
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `register_fork_handler` | block | `ce9579bf` | `pthread_atfork` with a function of ours that lives as long as the program (no `SAFETY` comment) | by reading only |
-| `random` | block | `0d14cf77` | the pointer and length describe the rest of a live array | by reading only |
-| `crc32c` | block | `a48d33a6` | the feature was just checked | by reading only |
-| `page_sum` | block | `f936d098` | just checked | by reading only |
+| `register_fork_handler` | block | `ce9579bf` | `pthread_atfork` with a function of ours that lives as long as the program: an item, `'static` by its type | that it was taken and runs in each child: `random_pool_is_not_shared_after_fork`, whose control switches the reset off (`RESET_ON_FORK`) and must see the child draw the parent's numbers |
+| `random` | block | `00f2d626` | the pointer and length are those of the rest of a live array (`rest`) | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `random_never_repeats`, whose control `PK_RANDLONG` asks for 64 bytes more: Miri's getrandom writes them, and Miri refuses the access past the pool |
+| `crc32c` | block | `a48d33a6` | the feature was just checked | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): Miri's processor has no SSE4.2 and calls the use of the instruction there undefined behaviour: `a_checksum_uses_the_instruction_only_where_the_processor_has_it`, whose control `PK_CRCBLIND` uses it without asking |
+| `page_sum` | block | `f936d098` | just checked | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): as `crc32c`: `a_page_sum_uses_the_instruction_only_where_the_processor_has_it`, control `PK_CRCBLIND` |
 
 ## crates/storage/src/staged.rs
 
@@ -881,7 +903,6 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `nonce` | block | `b29842fc` | the buffer is ours and as long as we say | by reading only |
 | `forget` | block | `57e3501b` | plain call on a descriptor we own. It is advice: if it fails, the page cache answers again | by reading only |
 | `Tree::create_with` | block | `c5d65485` | plain call on a descriptor we own | by reading only |
 
@@ -889,10 +910,10 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `crc_hard` | fn | `255cc0b0` | `#[target_feature(enable = "sse4.2")]`: callers check that the processor has it | by reading only |
+| `crc_hard` | fn | `255cc0b0` | `#[target_feature(enable = "sse4.2")]`: callers check that the processor has it | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): its one caller, `crc32c`, in `crc_vectors_and_agreement`; Miri's processor has none, and the control `PK_CRCBLIND` calls it without asking |
 | `crc_hard` | fn | `a4d4f0ab` | `#[target_feature(enable = "crc")]` on aarch64 (not a host that snowglob claims): callers check that the processor has it | by reading only |
-| `crc32c` | block | `89b542de` | the feature was just detected | by reading only |
-| `crc32c` | block | `89b542de` | the feature was just detected | by reading only |
+| `crc32c` | block | `89b542de` | the feature was just detected (the first: SSE4.2 on x86-64) | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `crc_vectors_and_agreement`, control `PK_CRCBLIND`, as for `crc_hard` |
+| `crc32c` | block | `89b542de` | the feature was just detected (the second: `crc` on aarch64, not a host that snowglob claims; nothing here builds for it) | by reading only |
 
 ## crates/storage/src/wal.rs
 
