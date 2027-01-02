@@ -542,7 +542,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `copy` | fn | `4f4b96f2` | `n` bytes at `src` are readable and `n` at `dst` writable; overlap gives unspecified bytes but no fault. One `rep movsb`, so each source byte is read once, also while a guest writes it | by reading only for the caller's pointers; that each byte is read once while a guest writes: `a_page_that_a_guest_writes` |
+| `copy` | fn | `670d28b6` | `n` bytes at `src` are readable and `n` at `dst` writable; overlap gives unspecified bytes but no fault. One `rep movsb`, so each source byte is read once, also while a guest writes it. Under Miri and Kani a loop of one-byte atomic accesses stands in for it; Miri's goes through the raw pointers, as a `&AtomicU8` would ask for the right to write at `src` | by reading only for the caller's pointers and for the instruction; that each byte is read once while a guest writes: `a_page_that_a_guest_writes`, also under Miri (`scripts/miri.sh`), with the loop in place of the instruction |
 | `clear` | fn | `730fa476` | `n` bytes at `dst` are writable | by reading only |
 
 ## crates/flake/src/slab.rs
