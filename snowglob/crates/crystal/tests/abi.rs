@@ -793,6 +793,12 @@ fn set_id_bits_after_calls() {
     ];
     against_linux_but("setid_bits", if is_root { &[] } else { &new_old })
 }
+/// Mounts on the folder of a process in /proc and on its files come off when it is reaped, as in Linux: a process that gets the number
+/// later must find its own folder, not what somebody mounted on that of another.
+#[test]
+fn mounts_on_the_folder_of_a_process_go_with_it() {
+    against_linux("proc_mounts")
+}
 /// arch_prctl with bases that are no program's, and ARCH_GET_FS to an address that isn't mapped (N5). A host with five levels of page
 /// tables takes bases up to 1 << 56, so 1 << 47 and the last page below it too (a runner of CI, 30 December 2026); ours has four, as the
 /// machines it runs, and refuses them.

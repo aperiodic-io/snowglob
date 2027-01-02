@@ -81,6 +81,16 @@ impl P {
         };
         (i as usize) < of
     }
+    /// The process whose place this is, and the thread, or 0 where it is the whole process's.
+    pub fn whose(&self) -> Option<(u32, u32)> {
+        match *self {
+            P::Pid(p) | P::PidFile(p, _) | P::TaskDir(p) | P::Net(p) | P::NetFile(p, _) | P::NsDir(p) | P::Ns(p, _) => Some((p, 0)),
+            P::FdDir(p, t) | P::Fd(p, t, _) | P::FdInfoDir(p, t) | P::FdInfo(p, t, _) | P::Task(p, t) | P::TaskFile(p, t, _) => {
+                Some((p, t))
+            }
+            P::Root | P::File(_) | P::SelfLink | P::ThreadSelf | P::Sys(_) => None,
+        }
+    }
 }
 /// /proc/sys as paths; directories end in '/'.
 const SYS: &[(&str, &str)] = &[

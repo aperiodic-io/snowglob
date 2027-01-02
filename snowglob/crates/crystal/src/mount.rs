@@ -343,6 +343,21 @@ impl Machine {
         }
     }
 
+    /// The process `pid` was reaped, or only its thread `tid` if that is not 0: what is mounted on their places in /proc comes off
+    /// in every namespace, as by a lazy unmount, as Linux forgets those entries. Else a process that gets the number later would
+    /// find somebody else's mount on its own folder.
+    pub fn unmount_on_proc(&mut self, pid: u32, tid: u32) {
+        let on = |m: &Mount| match m.point {
+            At::Proc(p) => p.whose().is_some_and(|(p, t)| p == pid && (tid == 0 || t == tid)),
+            At::Fs(_) => false,
+        };
+        let gone: Vec<u32> = self.mounts.iter().filter(|(k, m)| m.parent != *k && m.ns != NONE && on(m)).map(|m| m.0).collect();
+        if !gone.is_empty() {
+            gone.into_iter().for_each(|x| self.detach(x));
+            self.sweep();
+        }
+    }
+
     // ---- following paths ----
     /// What is mounted on this place, if anything, and on that.
     pub fn onto(&self, mut l: Loc) -> Loc {
