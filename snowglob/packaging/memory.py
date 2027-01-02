@@ -173,8 +173,9 @@ time.sleep(1000)
 X
 python3 /work/many.py"""
 FILL = {"processes": MANY, "files": f"head -c {a.each << 20} /dev/urandom > /work/big && echo full && sleep 60",
-        # The program is there before the copy, and has its memory already.
-        "rewrite": "kill -USR1 $(cat /work/pid); sleep 60",
+        # The program is there before the copy, and has its memory already. It says "full" as the others do, once it went through unharmed:
+        # without a word, a command that did was taken for one refused without a reason (night run 53226787811, 8 times).
+        "rewrite": "kill -USR1 $(cat /work/pid) && sleep 60 && echo full",
         "fill": "python3 -c \"import os,time\nb=[os.urandom(1<<20) for _ in range(%d)]\nprint('full',flush=True)\ntime.sleep(60)\"" % a.each}[a.how]
 HOLD = f"""cat > /work/hold.py <<'X'
 import os, signal
