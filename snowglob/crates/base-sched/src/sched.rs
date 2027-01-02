@@ -26,10 +26,22 @@ pub type Job = Box<dyn FnOnce() + Send>;
 const IDLE: u8 = 0;
 const SPIN: u8 = 1;
 const CLAIMED: u8 = 2;
+/// The spinner sleeps until shortly before the next message is due (`Sched::dozer`): `LEAD` before it, as a thread
+/// takes some tens of µs to wake up, and the kernel may wake a timer 50 µs late.
+const DOZE: u8 = 3;
+const LEAD: u64 = 120_000;
 /// How long after [`Sched::warm`] a worker that has nothing to do spins before it sleeps, at most. A thread that sleeps takes 20 µs
 /// and more to wake up on a virtual machine, where it waits for the host to run its CPU again; a client that sends every
 /// millisecond or faster finds one awake.
 pub const WARM: Duration = Duration::from_millis(1);
+/// What one server's spinner may take of a core: `SPIN_BUDGET` in each `SPIN_WINDOW`, refilled evenly (a token bucket), so a
+/// quarter of one core at most, whatever the clients send; once it is spent, workers sleep as they did before. A client that
+/// sends every 500 µs already costs the server a third of a core without any spin (servicetrips), and one that sends back to
+/// back more than a core: the spin adds less than the traffic that causes it. Time spent dozing is not counted.
+pub const SPIN_WINDOW: Duration = Duration::from_millis(100);
+pub const SPIN_BUDGET: Duration = Duration::from_millis(25);
+/// Less budget than this left, and the worker sleeps.
+const MIN_SPIN: u64 = 50_000;
 /// How long to spin after a message that came `gap` ns after the one before: twice as long, up to [`WARM`]; not at all after a
 /// longer gap, or on one core, where the spinner would only hold up whoever brings the work.
 pub fn warm_for(gap: u64) -> u64 {
@@ -273,12 +285,22 @@ pub struct Sched<M: Machine> {
     slots: Vec<Mutex<Option<M::Slot>>>,
     /// Threads that wait for a slot. They go before threads that come later.
     waiting: AtomicUsize,
-    /// `IDLE`, `SPIN` while a worker without work looks for some without sleeping, `CLAIMED` once somebody gave it work: [`Sched::warm`].
+    /// `IDLE`, `SPIN` while a worker without work looks for some without sleeping, `DOZE` while it sleeps until shortly before the
+    /// next message is due, `CLAIMED` once somebody gave it work: [`Sched::warm`].
     spin: AtomicU8,
     /// The last [`Sched::warm`], in nanoseconds after `born`; 0 for never.
     warm: AtomicU64,
     /// For how long after it a worker spins, in ns: [`warm_for`].
     warm_for: AtomicU64,
+    /// What is left to spin of [`SPIN_BUDGET`], in ns, and when it was counted (ns after `born`). Only the spinner changes them.
+    credit: AtomicU64,
+    credit_at: AtomicU64,
+    /// [`SPIN_BUDGET`]; a test lifts it, as a control.
+    budget: AtomicU64,
+    /// The last gap between two [`Sched::warm`], in ns.
+    gap: AtomicU64,
+    /// The spinner, while it dozes.
+    dozer: Mutex<Option<std::thread::Thread>>,
     line: Mutex<()>,
     freed: Condvar,
     make: MakeSlot<M::Slot>,
@@ -334,6 +356,11 @@ impl<M: Machine> Sched<M> {
             spin: AtomicU8::new(IDLE),
             warm: AtomicU64::new(0),
             warm_for: AtomicU64::new(0),
+            credit: AtomicU64::new(0),
+            credit_at: AtomicU64::new(0),
+            budget: AtomicU64::new(SPIN_BUDGET.as_nanos() as u64),
+            gap: AtomicU64::new(0),
+            dozer: Mutex::default(),
             line: Mutex::default(),
             freed: Condvar::new(),
             make,
@@ -445,9 +472,15 @@ impl<M: Machine> Sched<M> {
     /// A worker for what was just queued: the one that spins, if one does and nobody gave it work yet, else one that sleeps.
     fn wake_one(&self) {
         // After the queue's lock was let go: the worker that sees `CLAIMED` takes that lock and finds the work.
-        if self.spin.compare_exchange(SPIN, CLAIMED, SeqCst, Relaxed).is_err() {
-            self.cv.notify_one();
+        if self.spin.compare_exchange(SPIN, CLAIMED, SeqCst, Relaxed).is_ok() {
+            return;
         }
+        if self.spin.compare_exchange(DOZE, CLAIMED, SeqCst, Relaxed).is_ok() {
+            // Set before `DOZE` was.
+            lock(&self.dozer).iter().for_each(std::thread::Thread::unpark);
+            return;
+        }
+        self.cv.notify_one();
     }
     /// Work for the workers is coming from clients that wait for it, one message after the other: a service's connection. For a
     /// while after this ([`warm_for`] the time since the last call), one worker that has nothing to do looks for work without
@@ -456,7 +489,13 @@ impl<M: Machine> Sched<M> {
     pub fn warm(&self) {
         let now = self.since_born(Instant::now()).max(1);
         let last = self.warm.swap(now, Relaxed);
-        self.warm_for.store(if last == 0 { 0 } else { warm_for(now.saturating_sub(last)) }, Relaxed);
+        let gap = if last == 0 { u64::MAX } else { now.saturating_sub(last) };
+        self.gap.store(gap, Relaxed);
+        self.warm_for.store(warm_for(gap), Relaxed);
+    }
+    /// When the next message comes if it keeps to the last gap, in ns after `born`.
+    fn next_message(&self) -> u64 {
+        self.warm.load(Relaxed).saturating_add(self.gap.load(Relaxed))
     }
     /// Whether a worker spins now after [`Sched::warm`].
     pub fn warm_now(&self) -> bool {
@@ -465,8 +504,19 @@ impl<M: Machine> Sched<M> {
     fn is_warm(&self, now: u64) -> bool {
         now.saturating_sub(self.warm.load(Relaxed)) < self.warm_for.load(Relaxed)
     }
-    /// Spin while warm, until work is given, a timer is due or the server stops. Called without the queue's lock.
+    /// What is left of the spinner's budget at `now`, in ns.
+    fn credit(&self, now: u64) -> u64 {
+        let budget = self.budget.load(Relaxed);
+        let window = SPIN_WINDOW.as_nanos() as u64;
+        let earned = (now.saturating_sub(self.credit_at.load(Relaxed)) as u128 * budget as u128 / window as u128) as u64;
+        self.credit.load(Relaxed).saturating_add(earned).min(budget)
+    }
+    /// Spin while warm, until work is given, a timer is due, the server stops or the budget is spent ([`SPIN_BUDGET`]). Called
+    /// without the queue's lock, by the one worker that set `SPIN`.
     fn spin(&self) {
+        let start = self.since_born(Instant::now());
+        let credit = self.credit(start);
+        let mut dozed = 0;
         loop {
             for _ in 0..64 {
                 if self.spin.load(Relaxed) != SPIN {
@@ -477,10 +527,32 @@ impl<M: Machine> Sched<M> {
             // A thread woken on this core, such as the client, runs now and not at the end of the spin.
             std::thread::yield_now();
             let now = self.since_born(Instant::now());
-            if self.spin.load(Relaxed) != SPIN || !self.is_warm(now) || now >= self.due.load(Relaxed) || self.quit.load(Relaxed) {
+            if self.spin.load(Relaxed) != SPIN
+                || !self.is_warm(now)
+                || now - start - dozed >= credit
+                || now >= self.due.load(Relaxed)
+                || self.quit.load(Relaxed)
+            {
                 break;
             }
+            // The next message is still far if it keeps to the last gap: doze until shortly before it, awake to any that comes.
+            let wake = self.next_message().saturating_sub(LEAD).min(self.due.load(Relaxed));
+            if wake > now + LEAD {
+                *lock(&self.dozer) = Some(std::thread::current());
+                if self.spin.compare_exchange(SPIN, DOZE, SeqCst, Relaxed).is_err() {
+                    break;
+                }
+                std::thread::park_timeout(Duration::from_nanos(wake - now));
+                let back = self.since_born(Instant::now());
+                dozed += back - now;
+                if self.spin.compare_exchange(DOZE, SPIN, SeqCst, Relaxed).is_err() {
+                    break;
+                }
+            }
         }
+        let end = self.since_born(Instant::now());
+        self.credit.store(credit.saturating_sub(end - start - dozed), Relaxed);
+        self.credit_at.store(end, Relaxed);
         // Whoever claimed it sees the queue's lock free after this; if nobody did, whoever comes now wakes a sleeper.
         self.spin.store(IDLE, SeqCst);
     }
@@ -536,7 +608,9 @@ impl<M: Machine> Sched<M> {
                 }
                 return Some(w);
             }
-            if self.is_warm(self.since_born(now)) && self.spin.compare_exchange(IDLE, SPIN, SeqCst, Relaxed).is_ok() {
+            // With less left than a trip takes, sleep: spinning for it would not save a wake-up.
+            let at = self.since_born(now);
+            if self.is_warm(at) && self.credit(at) >= MIN_SPIN && self.spin.compare_exchange(IDLE, SPIN, SeqCst, Relaxed).is_ok() {
                 drop(q);
                 self.spin();
                 q = lock(&self.q);
@@ -911,6 +985,62 @@ mod tests {
         std::thread::sleep(WARM * 2);
         s.warm();
         assert!(!s.warm_now(), "nor does one after a long gap");
+    }
+
+    /// A client that sends every 500 µs, or whose gaps are 300 and 590 µs in turn (so that the guess of the next message is always
+    /// wrong and the spinner wakes too early), can't make the workers spin for more than [`SPIN_BUDGET`] of each [`SPIN_WINDOW`].
+    /// Their CPU time, read from the kernel, stays below a quarter of a core plus 0.15 for the machines they run and their
+    /// wake-ups (about 0.11 here without any spin). The control lifts the budget in the engine, and the same test must find the
+    /// workers' CPU above it.
+    #[test]
+    fn a_client_cannot_make_the_workers_spin_beyond_the_budget() {
+        let share = SPIN_BUDGET.as_secs_f64() / SPIN_WINDOW.as_secs_f64();
+        let regular = workers_cpu(SPIN_BUDGET, &[500]);
+        let uneven = workers_cpu(SPIN_BUDGET, &[300, 590]);
+        let lifted = workers_cpu(Duration::from_secs(3600), &[300, 590]);
+        println!("workers' CPU per second: every 500 µs {regular:.3}, 300/590 µs {uneven:.3}, with the budget lifted {lifted:.3}");
+        assert!(regular < share + 0.15 && uneven < share + 0.15, "the workers took {regular:.3} and {uneven:.3} of a core");
+        assert!(lifted > share + 0.1, "the control found nothing: {lifted:.3} of a core without the budget");
+    }
+    /// The CPU time of two workers per second of a client that sends with these gaps (µs) for 2 s, with this budget.
+    fn workers_cpu(budget: Duration, gaps: &[u64]) -> f64 {
+        let s: Arc<Sched<Timed>> = Arc::new(Sched::new(2, Box::new(|| ())));
+        s.budget.store(budget.as_nanos() as u64, SeqCst);
+        let tids = Arc::new(Mutex::new(Vec::new()));
+        let w: Vec<_> = (0..2)
+            .map(|_| {
+                let (s, tids) = (s.clone(), tids.clone());
+                std::thread::spawn(move || {
+                    lock(&tids).push(std::path::Path::new("/proc").join(std::fs::read_link("/proc/thread-self").unwrap()));
+                    s.work(|m| lock(&m.ran).push(Instant::now()))
+                })
+            })
+            .collect();
+        wait_for("the workers", || lock(&tids).len() == 2);
+        let cpu = || -> u64 {
+            let one = |t: &std::path::PathBuf| {
+                std::fs::read_to_string(t.join("schedstat")).unwrap().split(' ').next().unwrap().parse::<u64>().unwrap()
+            };
+            lock(&tids).iter().map(one).sum()
+        };
+        let m = timed(0);
+        let (t0, cpu0) = (Instant::now(), cpu());
+        let mut next = t0;
+        for gap in gaps.iter().cycle() {
+            if t0.elapsed() > Duration::from_secs(2) {
+                break;
+            }
+            s.warm();
+            s.enqueue(m.clone());
+            next += Duration::from_micros(*gap);
+            while Instant::now() < next {
+                std::hint::spin_loop();
+            }
+        }
+        let got = (cpu() - cpu0) as f64 / t0.elapsed().as_nanos() as f64;
+        s.stop();
+        w.into_iter().for_each(|w| w.join().unwrap());
+        got
     }
 
     struct Keyed(Arc<Armed>, u16, usize);
