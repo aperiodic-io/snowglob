@@ -350,6 +350,18 @@ mod proofs {
         kani::cover!(!mod_x && k == 0);
     }
 
+    #[kani::proof]
+    fn filter_load_checks_jumps() {
+        let (code, _) = forms([0x15, 0x25, 0x35, 0x45][kani::any::<u8>() as usize & 3]);
+        let (jt, jf, k) = (kani::any::<u8>() as usize, kani::any::<u8>() as usize, kani::any::<u32>());
+        let end = instruction(0x06, 0, 0, ALLOW);
+        assert!(valid(&[instruction(code, jt, jf, k), end, end]) == (jt < 2 && jf < 2));
+        assert!(valid(&[instruction(0x05, jt, jf, k), end, end]) == (k < 2));
+        kani::cover!(jt == 1 && jf == 1 && k == 1);
+        kani::cover!(jt == 2);
+        kani::cover!(k == 2);
+    }
+
     fn condition(code: u16, a: u32, x: u32, k: u32) -> bool {
         let v = source(code, x, k);
         match code {
@@ -368,6 +380,7 @@ mod proofs {
         let r = step(instruction(code, jt, jf, k), &[0; 16], &mut s);
         let offset = if condition(code, a, x, k) { jt } else { jf };
         assert!(r.is_none() && s.at as u64 == at as u64 + 1 + offset as u64);
+        assert!(s.at <= at + left);
     }
 
     fn conditional(base: u16) {
@@ -411,6 +424,7 @@ mod proofs {
         let mut s = State { a: kani::any(), x: kani::any(), m: [0; 16], at };
         let r = step(instruction(0x05, 0, 0, k), &[0; 16], &mut s);
         assert!(r.is_none() && s.at as u64 == at as u64 + 1 + k as u64);
+        assert!(s.at <= at + left);
         kani::cover!(k == 0);
         kani::cover!(k > 0);
     }
