@@ -18,7 +18,7 @@ A piece says for which file, which sizes and under which [assumptions](ASSUMPTIO
 | Tool | Version | From |
 |---|---|---|
 | Verus, Z3 | 0.2026.12.23, 4.16.0 | built from source; Z3 from PyPI |
-| Kani | 0.69.0 | crates.io and its GitHub release |
+| Kani, Z3 | 0.69.0, 4.16.0 | crates.io and Kani's GitHub release; Z3 from PyPI. Crystal's arithmetic proofs use Z3 |
 | TLC (TLA+) | 1.8.0, cc8aa01 | built from source. It takes the place of Quint, which fetches its checker from a GitHub release while running, without a hash of ours |
 
 **A proof whose inputs are unchanged isn't run again.** Each keeps its answer by the contents of everything it reads, its command, its program and the prover: `edges/kani.py` in `~/.cache/snowglob-kani`, `heart.py` with its planted faults and `pages/run.py` in `~/.cache/snowglob-proofs` ([proven.py](proven.py), `SNOWGLOB_PROOF_CACHE`). Kept is only what was as expected, and it is judged again each time; the output says "(as before)". `--no-cache` or `SNOWGLOB_PROOFS_ANEW=1` asks the prover again. `edges/kani-test.py` and `proven-test.py` (step `tools` of `check.sh`) try what must change the key. `heart.py` compares the text of the shipped files with the doors on every run, kept or not.
