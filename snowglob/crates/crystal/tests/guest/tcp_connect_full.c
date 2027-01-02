@@ -3,9 +3,11 @@
 // snowglob's socket stood as a fresh one meanwhile, POLLOUT|POLLHUP (the random sequences of tests/native/sockets, seed 29761193).
 // Then each way the wait ends: accept makes room; the listener is closed (the next SYN gets a RST); SO_SNDTIMEO ends it
 // (EINPROGRESS, and the connection goes on); a signal interrupts it (EINTR, and it goes on; with SA_RESTART it waits on);
-// shutdown ends it (ECONNRESET). Where the connection goes on, what a connect and poll say once it had time to be made.
+// shutdown ends it (ECONNRESET); a process that waits there on a socket it shares is killed (and it goes on). Where the connection
+// goes on, what a connect and poll say once it had time to be made.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -14,6 +16,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static struct sockaddr_in to;
@@ -40,8 +43,8 @@ static void *dial(void *x) {
     done = 1;
     return 0;
 }
-// A listener with room for one and one in its queue already, and a client that waits to connect to it.
-static void wait_at_full(const char *what, int timeo_ms) {
+// A listener with room for one and one in its queue already, and a client socket.
+static void full(void) {
     l = socket(AF_INET, SOCK_STREAM, 0);
     to = (struct sockaddr_in){.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     socklen_t n = sizeof to;
@@ -49,6 +52,10 @@ static void wait_at_full(const char *what, int timeo_ms) {
     first = socket(AF_INET, SOCK_STREAM, 0);
     if (connect(first, (void *)&to, sizeof to)) printf("first: %s\n", strerrorname_np(errno));
     waiter = socket(AF_INET, SOCK_STREAM, 0);
+}
+// The same, and a thread that waits to connect to it.
+static void wait_at_full(const char *what, int timeo_ms) {
+    full();
     struct timeval tv = {0, timeo_ms * 1000};
     if (timeo_ms) setsockopt(waiter, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     done = err = 0;
@@ -83,6 +90,53 @@ static void end(void) {
     printf("\n");
     pthread_join(t, 0);
     close(waiter), close(first);
+}
+
+// A child process waits to connect on the same socket, and is killed; `also`: a thread of ours waits there too, and a signal ends
+// its wait after that; `ends`: a thread of the child's waits, and the child ends (exit_group) with it. Before the fix the socket
+// counted the child's call as waiting for good: it polled as nothing and a connect that may not wait heard EALREADY, whatever came.
+static void *child_dial(void *x) {
+    (void)x;
+    connect(waiter, (void *)&to, sizeof to);
+    return 0;
+}
+static void killed(const char *what, int also, int ends) {
+    full();
+    pid_t p = fork();
+    if (!p) {
+        if (ends) {
+            pthread_t c;
+            pthread_create(&c, 0, child_dial, 0);
+            usleep(600000);
+            _exit(0);
+        }
+        connect(waiter, (void *)&to, sizeof to);
+        _exit(0);
+    }
+    done = err = 0;
+    if (also) pthread_create(&t, 0, dial, 0);
+    usleep(300000);
+    printf("%s: poll 0x%x", what, mask(waiter));
+    if (!ends) kill(p, SIGKILL);
+    waitpid(p, 0, 0);
+    printf(", gone");
+    if (also) {
+        usleep(300000);
+        printf(", poll 0x%x", mask(waiter));
+        pthread_kill(t, SIGUSR1);
+        then("a signal to the thread");
+        pthread_join(t, 0);
+    }
+    int a = accept(l, 0, 0);
+    usleep(2500000);
+    int b = accept4(l, 0, 0, SOCK_NONBLOCK);
+    printf("; room made: poll 0x%x, the listener has it: %s", mask(waiter), call(b));
+    close(a), close(b);
+    int f = fcntl(waiter, F_GETFL);
+    fcntl(waiter, F_SETFL, f | O_NONBLOCK);
+    printf(", a connect that may not wait: %s", call(connect(waiter, (void *)&to, sizeof to)));
+    printf(", and again: %s, poll 0x%x\n", call(connect(waiter, (void *)&to, sizeof to)), mask(waiter));
+    close(l), close(waiter), close(first);
 }
 
 int main(void) {
@@ -125,5 +179,9 @@ int main(void) {
     then("then the connect");
     printf(", poll 0x%x", mask(waiter));
     end();
+
+    killed("killed", 0, 0);
+    killed("killed, and a thread too", 1, 0);
+    killed("a thread of a process that ends", 0, 1);
     return 0;
 }

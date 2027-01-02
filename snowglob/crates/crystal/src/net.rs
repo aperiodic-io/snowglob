@@ -11,7 +11,7 @@ use snowglob_fs::{Errno, Kind};
 use crate::cmsg::*;
 use crate::guest::Iov;
 use crate::io::*;
-use crate::kern::{Machine, Res, BLOCK, K, MAX_FILES, MORE};
+use crate::kern::{regs, Machine, Res, BLOCK, K, MAX_FILES, MORE};
 use crate::mcast::group;
 use crate::netlink::{nl_addr, NETLINK};
 use crate::ports::*;
@@ -553,6 +553,28 @@ impl Machine {
     fn accept_room(&self, l: u32) -> bool {
         self.socks.get(l).is_some_and(|s| s.accept.len() <= s.backlog)
     }
+    /// A thread ends (`exit_task`, `exit_group`) while its connect may sleep at a full listener: that call waits there no more, and when
+    /// no call does the mark goes (#334). The socket is then a fresh one, where Linux's SYN_SENT would go on and connect once there is
+    /// room (docs/KNOWN_ISSUES.md); a process that ends lets its threads in first (`connects_end`).
+    pub(crate) fn connect_ends(&mut self, tid: u32) {
+        let Some(t) = self.tasks.get(tid).filter(|t| t.in_sys) else { return };
+        let x = &t.regs.x;
+        let (nr, a) = crate::arch::translate(x[17], [x[10], x[11], x[12], x[13], x[14], x[15]]);
+        if nr != 203 {
+            return;
+        }
+        // The file it looked up for the call, or, after a stop let go of that (`stop_calls`), the one its number has now.
+        let held = t.held.iter().find(|h| h.0 == a[0]).map(|h| h.1);
+        let file = held.or_else(|| self.fdts.get(t.fdt)?.fds.get(a[0] as u32 as usize).copied().flatten().map(|f| f.file));
+        let Some(FileKind::Sock(id)) = file.and_then(|f| self.files.get(f)).map(|f| f.kind.clone()) else { return };
+        let Some(s) = self.socks.get_mut(id) else { return };
+        if let Some(n) = s.opt(PRIVATE, WAITING) {
+            s.opts.retain(|o| (o.0, o.1) != (PRIVATE, WAITING));
+            if n > 1 {
+                s.opts.push((PRIVATE, WAITING, n.saturating_sub(1)));
+            }
+        }
+    }
 }
 
 impl Sock {
@@ -846,6 +868,30 @@ impl K<'_> {
         let _ = self.sleepers(id, n.saturating_sub(1));
         if n == 1 && !restarts {
             let _ = self.connect(fd, va, len, true);
+        }
+    }
+    /// The process ends, by a fatal signal or exit_group, while threads of it sleep in connect at a full listener: as after EINTR,
+    /// each socket is let in when the last call there ends, so that its SYN_SENT goes on as Linux's does (#334). Those threads are
+    /// then out of their calls, and `connect_ends` passes them by. One with a descriptor table of its own is left to it.
+    pub fn connects_end(&mut self) {
+        let (me, fdt) = (self.m.cur, self.task().fdt);
+        let args = |x: &[u64; 32]| crate::arch::translate(x[17], [x[10], x[11], x[12], x[13], x[14], x[15]]);
+        let mut calls = Vec::new();
+        if self.task().in_sys {
+            calls.push((me, args(&regs!(self).x)));
+        }
+        for t in self.proc().threads.clone() {
+            if let Some(task) = self.m.tasks.get(t).filter(|task| t != me && task.in_sys && task.fdt == fdt) {
+                calls.push((t, args(&task.regs.x)));
+            }
+        }
+        for (t, (nr, a)) in calls {
+            if nr == 203 {
+                self.connect_interrupted(a[0], a[1], a[2], false);
+                if let Some(task) = self.m.tasks.get_mut(t) {
+                    task.in_sys = false;
+                }
+            }
         }
     }
     /// How many calls sleep in connect on this socket at a full listener; none takes the mark away.

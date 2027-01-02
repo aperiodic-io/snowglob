@@ -525,6 +525,7 @@ impl K<'_> {
                             return false;
                         }
                         crate::trace!("[{pid}] killed by signal {}", s.sig);
+                        self.connects_end();
                         self.m.exit_group(pid, s.sig); // no core file, so no bit for one
                         let _ = d;
                         return false;
