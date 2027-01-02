@@ -57,9 +57,9 @@ unsafe fn slots_mut(n: u32) -> &'static mut Slots {
 // What the proof knows of the two slabs, nodes and frames: each of these is one call to them, and the proof takes what it says for granted
 // (ASSUMPTIONS.md). The store that they name exists for the proof only.
 
-/// Slot `i` of node `n`; node 0 reads as zeros.
+/// Slot `i` of node `n`; node 0 reads as zeros. Of a node not in use nothing is known.
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => with Tracked(st): Tracked<&Store>
-    requires i < FAN ensures r == st.child(n, i as int)))]
+    requires i < FAN ensures n == 0 || st.kids.contains_key(n) ==> r == st.child(n, i as int)))]
 #[inline]
 fn child(n: u32, i: usize) -> u32 {
     slots(n)[i]
