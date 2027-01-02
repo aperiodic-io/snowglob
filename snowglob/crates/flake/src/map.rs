@@ -751,6 +751,8 @@ impl PageMap {
     pub fn insert(&mut self, idx: u64, f: Frame) {
         #[cfg(verus_keep_ghost)]
         proof_decl! { let tracked mut st = entry(self); }
+        // Before `f` gives up its reference: a panic drops it, and nothing is kept by nobody.
+        in_range(idx);
         let f = f.into_raw();
         // SAFETY: the reference of `f` moves into the map.
         let old = unsafe {
@@ -1018,6 +1020,18 @@ mod waits {
             assert_ne!(unsafe { b.get_mut(0) }.as_ptr(), at.cast_const().cast(), "{n} pages: written in place");
             crate::end_limbo();
         }
+    }
+    #[test]
+    fn a_page_number_that_is_too_high_keeps_the_frame_whole() {
+        let mut m = PageMap::new();
+        let f = Frame::zeroed();
+        let kept = f.clone();
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.insert(MAX_PAGES, f)));
+        std::panic::set_hook(hook);
+        assert!(r.is_err(), "a page number from MAX_PAGES on is refused");
+        assert_eq!(crate::arena::count_raw(kept.index()), 1, "the refused frame is given back, not kept by nobody");
     }
     #[test]
     fn a_shared_page_waits_when_its_whole_map_goes() {
