@@ -13,7 +13,7 @@ use crate::hub::{state, state_since_large, Hub};
 use crate::image::{ImageFile, Pager};
 use crate::obj;
 use crate::registry::Registry;
-use crate::room::{count_on, share_pages, Seen, Whose};
+use crate::room::{count_on, Seen, Shared, Whose};
 use crate::session::Cell;
 use crate::session::{Carried, Env, Snap, State};
 use crate::share::Share;
@@ -173,16 +173,12 @@ impl Template {
     ) -> io::Result<Option<Result<Template, u64>>> {
         match ImageFile::read(p) {
             // SAFETY: the only callers pass the hub's unused factory and sealed templates from `known`.
-            Ok((_file, meta, mut pages)) => {
-                // What this file names is shared with every other file read at this start that names it.
-                share_pages(&mut pages, seen);
-                Ok(unsafe { Template::decode(kind, &meta, &mut pages, known, number) })
-            }
+            Ok((_file, meta, mut pages)) => Ok(unsafe { Template::decode(kind, &meta, &mut pages, known, number, seen) }),
             Err(e) if wal::from_host(&e) => Err(wal::cannot_read(p, &e)),
             Err(_) => Ok(None),
         }
     }
-    /// Decode a template beside a stopped base machine.
+    /// Decode a template beside a stopped base machine. Its pages are shared with what else its key has in `seen`.
     ///
     /// # Safety
     /// No guest of `base` may run or begin while its pages are read; the decoded machine has not run. `kind` supplies the decoder under
@@ -193,6 +189,7 @@ impl Template {
         pages: &mut dyn PageSource,
         known: &HashMap<u64, Arc<Template>>,
         number: &dyn Fn(&str) -> u16,
+        seen: &Seen,
     ) -> Option<Result<Template, u64>> {
         let mut d = Dec(meta);
         let format = d.s()?;
@@ -224,8 +221,9 @@ impl Template {
         let owner = d.s()?;
         let number = number(&owner);
         let _counted = count_on(number);
+        let mut shared = Shared { from: pages, seen, number };
         // SAFETY: the caller keeps the base at rest; the decoded machine has not run.
-        let mut vm = unsafe { kind.decode(base.as_ref().map(|b| b.vm()), d.b()?, &mut Whose { from: pages, number }) }?;
+        let mut vm = unsafe { kind.decode(base.as_ref().map(|b| b.vm()), d.b()?, &mut Whose { from: &mut shared, number }) }?;
         // The pages of a fork point stay where they are shared with its base.
         // SAFETY: the decoded machine has no CPUs, and the caller keeps its base at rest.
         unsafe {

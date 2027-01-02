@@ -277,7 +277,7 @@ fn readback() {
     });
     let read = || {
         let (_, meta, mut pages) = snowglob_storage::image::ImageFile::read_cold(&path, |_| 0).unwrap();
-        snowglob_base_server::room::share_pages(&mut pages, &seen);
+        snowglob_base_server::room::share_pages(&mut pages, &seen, 0);
         (meta, pages)
     };
     let (m1, mut p1) = read();

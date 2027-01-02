@@ -242,11 +242,12 @@ as a whole, never single files. Method: `snowglob/arch/faults/report.md` on a br
 Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` (the restart also with the default store: 10.5 GiB and 14.5 s); scripts in `snowglob/bench/demos/pg100` on a branch since removed.
 
 * **A restart loses the sharing of copies.** Repaired on 2 January 2027 (issue #176, store `files`, #363): pages read at a start are shared by
-  their contents — one frame for each distinct page, however many sessions and templates name it, and compared byte by byte before a page
-  is shared — so copies keep across the restart what they shared while running, with the usual copy-on-write when one of them writes.
+  their contents — one frame for each distinct page of a key, however many of its sessions and copy points name it, and compared byte by
+  byte before a page is shared; never between keys, as a page counts on one — so copies keep across the restart what they shared while running, with the usual copy-on-write when one of them writes.
   Before, each file read gave its pages frames of their own. Since 31 December 2026 a session of the default store keeps its pages on the
   disk until they are looked at (`ImageFile::read_cold`); a template file larger than `--image-in-memory-mib` still does, a smaller one is
-  read whole, and what two files name the same is now one frame either way. The next checkpoint takes those pages over into its file and
+  read whole. A page that two sessions' files have is read from one of them; when that one is deleted or replaced, it is read from the
+  other, so the deleted file is gone at once. Pages of a template file that stay on the disk are not shared by their contents. The next checkpoint takes those pages over into its file and
   closes the one before, all of them or none. None, where a copy has one that is in no newer file (the original changed it since or was
   deleted, and it belongs to the copy point, which no session stores again): then the old file stays open without a name until such pages
   were read or nobody needs them, and a later checkpoint takes the rest. However many checkpoints follow, that is at most one such file
