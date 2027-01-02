@@ -141,7 +141,7 @@ impl<'a> Client<'a> {
         }
         let scheme = if net.plain_http && host != "registry-1.docker.io" { "http" } else { "https" };
         Ok(Client {
-            http: Http::new(net, timeout, own),
+            http: Http::new(net, timeout, own, host),
             base: format!("{scheme}://{host}/v2/{}", r.repository),
             repo: &r.repository,
             creds,

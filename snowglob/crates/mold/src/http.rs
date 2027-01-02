@@ -1,9 +1,9 @@
 //! HTTP with the network policy applied: every hop is checked, redirects are followed by hand and
 //! never carry credentials to another origin.
 use crate::error::{Error, Result};
-use crate::reference::{clip, valid_host};
+use crate::reference::clip;
 use std::io::Read;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 use ureq::http::{header, Uri};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
@@ -14,6 +14,7 @@ use ureq::{Agent, Proxy};
 pub(crate) type Response = ureq::http::Response<ureq::Body>;
 
 const MAX_REDIRECTS: usize = 5;
+/// Registries that are used behind a proxy without a name service of one's own, see [`NetPolicy::proxy_guards`].
 const KNOWN: &[&str] = &[
     "docker.io",
     "ghcr.io",
@@ -38,7 +39,8 @@ pub struct NetPolicy {
     /// send a pull to, their blobs or their token servers, unless those are listed too: they are judged as any other.
     pub private_origins: Vec<String>,
     /// The operator's HTTPS proxy refuses such addresses by itself. Without that, a name that only the proxy can look up is
-    /// refused, unless that destination is a well-known registry, the mirror, or on the registry allowlist.
+    /// refused, unless it is a well-known registry, or the registry that the pull starts at and the operator named: the mirror, or one
+    /// on the list above. Where another registry sends a pull, its blobs and its token server, those two are judged as any other.
     pub proxy_guards: bool,
     /// Talk plain HTTP to the registry. Credentials are then sent in clear text.
     pub plain_http: bool,
@@ -65,7 +67,8 @@ pub(crate) struct Http {
     proxied: Option<(Agent, Proxy)>,
     allow_private: bool,
     origins: Vec<(String, u16)>,
-    known: Vec<String>,
+    /// The registry this pull starts at, if the operator named it: its name need not be looked up here.
+    first: Option<(String, u16)>,
     proxy_guards: bool,
     plain_http: bool,
     own: Option<Vec<IpAddr>>,
@@ -101,19 +104,9 @@ fn canonical_host(host: &str) -> String {
     }
 }
 
-fn is_known(known: &[String], uri: &Uri) -> bool {
+fn is_known(uri: &Uri) -> bool {
     let (_, host, port) = origin(uri);
-    let host = canonical_host(&host);
-    known.iter().any(|name| {
-        if !valid_host(name) {
-            return false;
-        }
-        let scheme = uri.scheme_str().unwrap_or("https");
-        parse(&format!("{scheme}://{name}/")).ok().is_some_and(|u| {
-            let (_, other, other_port) = origin(&u);
-            other_port == port && canonical_host(&other) == host
-        })
-    })
+    port == 443 && KNOWN.contains(&canonical_host(&host).as_str())
 }
 
 impl Resolver for Guard {
@@ -127,7 +120,7 @@ impl Resolver for Guard {
         let mut ok = self.empty();
         let here = self.allow_private || is_origin(&self.origins, uri);
         for a in all.iter() {
-            if here || may_reach_with(a.ip(), self.own.as_deref()) {
+            if here || may_reach(a.ip(), self.own.as_deref()) {
                 ok.push(*a);
             }
         }
@@ -157,15 +150,12 @@ fn roots(policy: &NetPolicy) -> RootCerts {
 }
 
 impl Http {
-    pub fn new(policy: &NetPolicy, timeout: Option<Duration>, own: Option<Vec<IpAddr>>) -> Http {
+    /// `registry`: the host that the pull starts at. `own`: this host's addresses, if they can't be listed any more.
+    pub fn new(policy: &NetPolicy, timeout: Option<Duration>, own: Option<Vec<IpAddr>>, registry: &str) -> Http {
         let tls = TlsConfig::builder().root_certs(roots(policy)).build();
         let origins: Vec<_> = policy.private_origins.iter().filter_map(|r| origin_of(r, policy.plain_http)).collect();
-        let known: Vec<String> = KNOWN
-            .iter()
-            .map(|s| s.to_string())
-            .chain(policy.registries.iter().flatten().cloned())
-            .chain(policy.docker_mirror.iter().cloned())
-            .collect();
+        let mut named = policy.registries.iter().flatten().chain(policy.docker_mirror.iter());
+        let first = named.any(|n| n.eq_ignore_ascii_case(registry)).then(|| origin_of(registry, policy.plain_http)).flatten();
         let agent = |proxy: Option<Proxy>, guard: bool| {
             let cfg = Agent::config_builder()
                 .proxy(proxy)
@@ -188,7 +178,7 @@ impl Http {
             proxied: Proxy::try_from_env().map(|p| (agent(Some(p.clone()), false), p)),
             allow_private: policy.allow_private,
             origins,
-            known,
+            first,
             proxy_guards: policy.proxy_guards,
             plain_http: policy.plain_http,
             own,
@@ -250,13 +240,12 @@ impl Http {
             return Ok(&self.direct);
         };
         if !self.allow_private && !is_origin(&self.origins, uri) {
-            let unseen = self.proxy_guards || snowglob_flake::switch("PK_PROXYTRUST").is_ok() || is_known(&self.known, uri);
+            let unseen = self.proxy_guards
+                || snowglob_flake::switch("PK_PROXYTRUST").is_ok()
+                || is_known(uri)
+                || is_origin(self.first.as_slice(), uri);
             let host = uri.host().unwrap_or("").trim_matches(['[', ']']);
-            if let Some(own) = self.own.as_deref() {
-                check_for_proxy_with_own(host, unseen, Some(own))?;
-            } else {
-                check_for_proxy(host, unseen)?;
-            }
+            check_for_proxy(host, unseen, self.own.as_deref())?;
         }
         Ok(agent)
     }
@@ -264,11 +253,7 @@ impl Http {
 
 /// The proxy looks the name up itself and has the last word (it may get another answer than we do); refuse what we can see.
 /// No answer is normal behind a proxy, but then nobody has checked the name: `unseen` says whether that will do.
-fn check_for_proxy(host: &str, unseen: bool) -> Result<()> {
-    check_for_proxy_with_own(host, unseen, None)
-}
-
-fn check_for_proxy_with_own(host: &str, unseen: bool, own: Option<&[IpAddr]>) -> Result<()> {
+fn check_for_proxy(host: &str, unseen: bool, own: Option<&[IpAddr]>) -> Result<()> {
     let unknown = || {
         Error::Policy(format!(
             "{host} cannot be looked up here, only by the proxy, so nobody checks that it is no private address. \
@@ -278,7 +263,7 @@ fn check_for_proxy_with_own(host: &str, unseen: bool, own: Option<&[IpAddr]>) ->
     match (host, 443u16).to_socket_addrs() {
         Ok(a) => {
             let all: Vec<_> = a.collect();
-            if all.iter().any(|a| !may_reach_with(a.ip(), own)) {
+            if all.iter().any(|a| !may_reach(a.ip(), own)) {
                 Err(Error::Policy(format!("{host} resolves to a private address or to this host")))
             } else if all.is_empty() && !unseen {
                 Err(unknown())
@@ -341,22 +326,51 @@ fn transport(uri: &Uri, e: ureq::Error) -> Error {
     Error::Transport(format!("{}: {e}", uri.host().unwrap_or("")))
 }
 
-fn may_reach(ip: IpAddr) -> bool {
-    let Ok(own) = snowglob_flake::own_addresses() else { return false };
-    reach(ip, |a| own.contains(&a))
-}
-
-fn may_reach_with(ip: IpAddr, own: Option<&[IpAddr]>) -> bool {
-    match own {
-        Some(own) => reach(ip, |a| own.contains(&a)),
-        None => may_reach(ip),
-    }
+/// Whether a pull may go to `ip`, where `own` are the addresses of this host's interfaces, or they are listed now. Listing misses an
+/// address that is ours by a route alone, and asking misses a second one on an interface where `ip_nonlocal_bind` is set, so an
+/// address is ours if either says so.
+fn may_reach(ip: IpAddr, own: Option<&[IpAddr]>) -> bool {
+    let listed;
+    let own = match own {
+        Some(own) => own,
+        None => match snowglob_flake::own_addresses() {
+            Ok(v) => {
+                listed = v;
+                &listed
+            }
+            Err(_) => return false,
+        },
+    };
+    reach(ip, |a| own.contains(&a) || is_own(a))
 }
 fn reach(ip: IpAddr, own: impl Fn(IpAddr) -> bool) -> bool {
     // The address a packet goes to, and the one a tunnel takes it on to, if any.
     let (plain, carried) = (snowglob_seal::addr::plain(ip), snowglob_seal::addr::carried(snowglob_seal::addr::plain(ip)));
     is_public(ip) && !own(ip) && !own(plain) && !carried.is_some_and(|a| own(a.into()))
 }
+
+/// Whether `ip` belongs to this host, public or not: what listens there may take a connection from here for a trusted one.
+/// The kernel is asked: it binds a socket only to its own addresses. Nothing is sent. A public address that a router in
+/// front translates to this host is not found out.
+fn is_own(ip: IpAddr) -> bool {
+    // Where `ip_nonlocal_bind` is set, every address can be bound, one from the documentation too. Then the way there tells:
+    // from itself leads only to one of our own (though a second address on an interface may be missed).
+    let nobody: IpAddr =
+        if ip.is_ipv4() { Ipv4Addr::new(192, 0, 2, 1).into() } else { Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into() };
+    match UdpSocket::bind((ip, 0)) {
+        Ok(s) if UdpSocket::bind((nobody, 0)).is_ok() => {
+            drop(s);
+            let any: IpAddr = if ip.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+            let from = UdpSocket::bind((any, 0)).and_then(|s| s.connect((ip, 9)).and_then(|()| s.local_addr()));
+            from.is_ok_and(|a| a.ip() == ip)
+        }
+        Ok(_) => true,
+        // Not ours, or no such protocol here. Anything else is no answer, and so a refusal.
+        Err(e) => !matches!(e.raw_os_error(), Some(EADDRNOTAVAIL | EAFNOSUPPORT)),
+    }
+}
+const EAFNOSUPPORT: i32 = 97;
+const EADDRNOTAVAIL: i32 = 99;
 
 /// Whether `ip` is an address of the internet: the broker's rules for a guest that permits nothing (`snowglob_seal::addr`).
 pub fn is_public(ip: IpAddr) -> bool {
@@ -436,38 +450,44 @@ mod tests {
 
     #[test]
     fn own_addresses_are_listed() {
+        // 127.0.0.2 is on no list of interfaces, and still it is this host.
+        assert!(is_own("127.0.0.1".parse().unwrap()));
+        assert!(is_own("127.0.0.2".parse().unwrap()) || std::fs::read("/proc/sys/net/ipv4/ip_nonlocal_bind").is_ok_and(|v| v != b"0\n"));
         let own = snowglob_flake::own_addresses().unwrap();
         assert!(own.contains(&"127.0.0.1".parse().unwrap()));
-        assert!(!may_reach("127.0.0.1".parse().unwrap()));
-        assert!(!may_reach("127.0.0.2".parse().unwrap()));
+        assert!(!may_reach("127.0.0.1".parse().unwrap(), None));
+        assert!(!may_reach("127.0.0.2".parse().unwrap(), None));
         for a in ["1.1.1.1", "2606:4700::1111"] {
-            assert!(!own.contains(&a.parse().unwrap()), "{a}");
+            assert!(!own.contains(&a.parse().unwrap()) && !is_own(a.parse().unwrap()), "{a}");
         }
         // Set by hand for a run in a network namespace of its own, where this host has a public address.
         for a in std::env::var("OWN").unwrap_or_default().split_whitespace() {
             let ip = a.parse().unwrap();
-            assert!(is_public(ip) && own.contains(&ip) && !may_reach(ip), "{a}");
+            assert!(is_public(ip) && own.contains(&ip) && !may_reach(ip, None), "{a}");
+        }
+        // The same for an address that is ours by a route alone: no list of interfaces has it.
+        for a in std::env::var("ROUTED").unwrap_or_default().split_whitespace() {
+            let ip = a.parse().unwrap();
+            assert!(is_public(ip) && !own.contains(&ip) && !may_reach(ip, None) && !may_reach(ip, Some(&own)), "{a}");
         }
     }
 
     #[test]
     fn captured_addresses_are_used() {
         let captured = vec!["8.7.6.5".parse().unwrap()];
-        let http = Http::new(&NetPolicy::default(), None, Some(captured.clone()));
+        let http = Http::new(&NetPolicy::default(), None, Some(captured.clone()), "ghcr.io");
         assert_eq!(http.own.as_deref(), Some(captured.as_slice()));
-        assert!(!may_reach_with("8.7.6.5".parse().unwrap(), Some(&captured)));
-        assert!(may_reach_with("1.1.1.1".parse().unwrap(), Some(&captured)));
-        assert!(matches!(check_for_proxy_with_own("8.7.6.5", false, Some(&captured)), Err(Error::Policy(_))));
-        assert!(check_for_proxy_with_own("1.1.1.1", false, Some(&captured)).is_ok());
+        assert!(!may_reach("8.7.6.5".parse().unwrap(), Some(&captured)));
+        assert!(may_reach("1.1.1.1".parse().unwrap(), Some(&captured)));
+        assert!(matches!(check_for_proxy("8.7.6.5", false, Some(&captured)), Err(Error::Policy(_))));
+        assert!(check_for_proxy("1.1.1.1", false, Some(&captured)).is_ok());
     }
 
-    /// A public address of this host is not reached: `own_addresses_are_listed` again, in a network namespace of its own where
-    /// 8.7.6.5 is a second address on lo, with ip_nonlocal_bind set. (a review: nothing else asked `may_reach` for an address of
-    /// this host, and with it always true no test failed). As root only.
-    #[test]
-    fn a_public_address_of_this_host_is_not_reached() {
+    /// `own_addresses_are_listed` again, in a network namespace of its own that `setup` (Python) prepares: 8.7.6.4 and 8.7.6.5 are on
+    /// lo, the second as a second address. As root only.
+    fn in_a_namespace(setup: &str, env: &str) {
         // SIOCSIFFLAGS up on lo, SIOCSIFADDR 8.7.6.4 on lo:0 and 8.7.6.5 on lo:1.
-        const LO: &str = "import socket,fcntl,struct\nopen('/proc/sys/net/ipv4/ip_nonlocal_bind','w').write('1')\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n\
+        const LO: &str = "import socket,fcntl,struct\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n\
             fcntl.ioctl(s,0x8914,struct.pack('16sh14x',b'lo',0x49))\n\
             fcntl.ioctl(s,0x8916,struct.pack('16sH2s4s8x',b'lo:0',socket.AF_INET,b'\\0\\0',socket.inet_aton('8.7.6.4')))\n\
             fcntl.ioctl(s,0x8916,struct.pack('16sH2s4s8x',b'lo:1',socket.AF_INET,b'\\0\\0',socket.inet_aton('8.7.6.5')))\n";
@@ -477,11 +497,30 @@ mod tests {
             return crate::not_run::not_run("needs root for a network namespace of its own");
         }
         let exe = std::env::current_exe().unwrap();
-        let script = format!("python3 -I -c \"$LO\" && OWN=8.7.6.5 '{}' --exact http::tests::own_addresses_are_listed", exe.display());
-        let out = std::process::Command::new("unshare").args(["-rn", "sh", "-c", &script]).env("LO", LO).output();
+        let script = format!("python3 -I -c \"$LO\" && {env} '{}' --exact http::tests::own_addresses_are_listed", exe.display());
+        let out = std::process::Command::new("unshare").args(["-rn", "sh", "-c", &script]).env("LO", format!("{LO}{setup}")).output();
         let Ok(out) = out else { return crate::not_run::not_run("unshare is missing") };
         let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success() && text.contains("1 passed"), "{text}");
+    }
+    /// A public address of this host is not reached, a second one of an interface either, with ip_nonlocal_bind set (a review:
+    /// nothing else asked `may_reach` for an address of this host, and with it always true no test failed).
+    #[test]
+    fn a_public_address_of_this_host_is_not_reached() {
+        in_a_namespace("open('/proc/sys/net/ipv4/ip_nonlocal_bind','w').write('1')\n", "OWN=8.7.6.5");
+    }
+    /// Nor is one that a route alone makes ours (`ip route add local 8.8.4.0/24 dev lo`), whatever ip_nonlocal_bind says.
+    #[test]
+    fn an_address_that_is_ours_by_a_route_is_not_reached() {
+        const ROUTE: &str = "n=socket.socket(socket.AF_NETLINK,socket.SOCK_RAW,0)\n\
+            at=lambda t,d: struct.pack('HH',4+len(d),t)+d\n\
+            b=struct.pack('BBBBBBBBI',2,24,0,0,255,3,254,2,0)+at(1,socket.inet_aton('8.8.4.0'))+at(4,struct.pack('I',socket.if_nametoindex('lo')))\n\
+            n.send(struct.pack('IHHII',16+len(b),24,0x405,1,0)+b)\n\
+            assert struct.unpack('i',n.recv(4096)[16:20])[0]==0\n";
+        for bind in ["0", "1"] {
+            let setup = format!("{ROUTE}open('/proc/sys/net/ipv4/ip_nonlocal_bind','w').write('{bind}')\n");
+            in_a_namespace(&setup, "OWN=8.7.6.5 ROUTED=8.8.4.4");
+        }
     }
     /// A public address of this host, by itself and wrapped into others that lead to it. The host knows only the first as its own.
     #[test]
@@ -500,30 +539,44 @@ mod tests {
 
     #[test]
     fn names_that_only_the_proxy_can_look_up() {
-        assert!(check_for_proxy("registry.invalid", true).is_ok());
-        assert!(matches!(check_for_proxy("registry.invalid", false), Err(Error::Policy(_))));
+        assert!(check_for_proxy("registry.invalid", true, None).is_ok());
+        assert!(matches!(check_for_proxy("registry.invalid", false, None), Err(Error::Policy(_))));
         for seen in ["localhost", "127.0.0.1", "169.254.169.254", "168.63.129.16", "::ffff:10.0.0.1"] {
-            assert!(matches!(check_for_proxy(seen, true), Err(Error::Policy(_))), "{seen}");
+            assert!(matches!(check_for_proxy(seen, true, None), Err(Error::Policy(_))), "{seen}");
         }
-        assert!(check_for_proxy("1.1.1.1", false).is_ok());
+        assert!(check_for_proxy("1.1.1.1", false, None).is_ok());
     }
 
     #[test]
     fn known_destinations_are_exact() {
-        let known = vec!["listed.invalid".to_string(), "docker.io".to_string()];
-        for (url, expected) in [
-            ("https://listed.invalid/", true),
-            ("https://LISTED.invalid:443/", true),
-            ("https://listed.invalid:8443/", false),
-            ("https://other.invalid/", false),
-            ("https://registry-1.docker.io/", true),
-            ("https://registry-1.docker.io:8443/", false),
+        let allowed = |registry: &str, url: &str| {
+            let policy = NetPolicy {
+                registries: Some(vec!["listed.invalid".into(), "ported.invalid:8443".into(), "docker.io".into()]),
+                docker_mirror: Some("mirror.invalid".into()),
+                ..Default::default()
+            };
+            let (http, uri) = (Http::new(&policy, None, None, registry), parse(url).unwrap());
+            is_known(&uri) || is_origin(http.first.as_slice(), &uri)
+        };
+        for (registry, url, expected) in [
+            ("listed.invalid", "https://listed.invalid/", true),
+            ("LISTED.invalid", "https://LISTED.invalid:443/", true),
+            ("listed.invalid", "https://listed.invalid:8443/", false),
+            ("listed.invalid", "https://other.invalid/", false),
+            ("other.invalid", "https://other.invalid/", false),
+            ("listed.invalid", "https://registry-1.docker.io/", true),
+            ("listed.invalid", "https://registry-1.docker.io:8443/", false),
+            ("ported.invalid:8443", "https://ported.invalid:8443/", true),
+            ("ported.invalid:8443", "https://ported.invalid/", false),
+            ("mirror.invalid", "https://mirror.invalid/", true),
+            // Named by the operator, but not where this pull starts: another registry sends it there.
+            ("other.invalid", "https://mirror.invalid/", false),
+            ("other.invalid", "https://listed.invalid/", false),
+            ("registry-1.docker.io", "https://listed.invalid/", false),
+            ("listed.invalid", "https://ported.invalid:8443/", false),
         ] {
-            assert_eq!(is_known(&known, &parse(url).unwrap()), expected, "{url}");
+            assert_eq!(allowed(registry, url), expected, "{registry} {url}");
         }
-        let with_port = vec!["listed.invalid:8443".to_string()];
-        assert!(is_known(&with_port, &parse("https://listed.invalid:8443/").unwrap()));
-        assert!(!is_known(&with_port, &parse("https://listed.invalid/").unwrap()));
     }
 
     #[test]
@@ -536,13 +589,24 @@ mod tests {
         const CHILD: &str = "SNOWGLOB_TEST_PROXY_DESTINATIONS";
         if std::env::var_os(CHILD).is_some() {
             let policy = NetPolicy { registries: Some(vec!["listed.invalid".into()]), ..Default::default() };
-            let http = Http::new(&policy, None, None);
+            let http = Http::new(&policy, None, None, "listed.invalid");
             assert!(matches!(http.get("https://unknown.invalid/", &[], None), Err(Error::Policy(_))));
             assert!(matches!(http.get("https://127.0.0.1/", &[], None), Err(Error::Policy(_))));
             let _ = http.get("https://listed.invalid/", &[], None);
             assert!(http.agent_for(&parse("https://other.invalid/").unwrap()).is_err());
             assert!(http.agent_for(&parse("https://listed.invalid:8443/").unwrap()).is_err());
-            let guards = Http::new(&NetPolicy { proxy_guards: true, ..Default::default() }, None, None);
+            // A name that the operator listed or a mirror, where another registry sends the pull.
+            let mirror = NetPolicy { docker_mirror: Some("mirror.invalid".into()), ..policy.clone() };
+            for registry in ["ghcr.io", "mirror.invalid"] {
+                let http = Http::new(&mirror, None, None, registry);
+                assert!(http.agent_for(&parse("https://listed.invalid/").unwrap()).is_err(), "{registry}");
+                assert_eq!(http.agent_for(&parse("https://mirror.invalid/").unwrap()).is_ok(), registry == "mirror.invalid");
+            }
+            // On the list is no word that it may be this host.
+            let mut req = crate::PullRequest::new("localhost/a/b:t".to_string());
+            req.net.registries = Some(vec!["localhost".into()]);
+            assert!(matches!(crate::pull(&req), Err(Error::Policy(_))));
+            let guards = Http::new(&NetPolicy { proxy_guards: true, ..Default::default() }, None, None, "unknown.invalid");
             assert!(guards.agent_for(&parse("https://unknown.invalid/").unwrap()).is_ok());
             return;
         }
@@ -589,7 +653,13 @@ mod tests {
         let (ok, text, seen) = run(false);
         assert!(ok, "{text} {seen:?}");
         assert!(seen.iter().any(|l| l.contains("listed.invalid")), "{seen:?}");
-        assert!(!seen.iter().any(|l| l.contains("unknown.invalid") || l.contains("other.invalid") || l.contains("127.0.0.1")), "{seen:?}");
+        assert!(
+            !seen.iter().any(|l| l.contains("unknown.invalid")
+                || l.contains("other.invalid")
+                || l.contains("localhost")
+                || l.contains("127.0.0.1")),
+            "{seen:?}"
+        );
         if cfg!(feature = "hostile") {
             let (ok, text, seen) = run(true);
             assert!(!ok && seen.iter().any(|l| l.contains("unknown.invalid")), "{text} {seen:?}");

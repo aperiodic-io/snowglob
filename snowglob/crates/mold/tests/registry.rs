@@ -254,6 +254,10 @@ fn a_listed_registry_still_pulls() {
     req.net.registries = Some(vec![host.clone()]);
     pull(&req).unwrap();
     assert!(!log.lock().unwrap().is_empty());
+    // Also where only the operator's word on this one host lets it be private.
+    req.net.allow_private = false;
+    req.net.private_origins = vec![host];
+    pull(&req).unwrap();
 }
 
 #[test]
