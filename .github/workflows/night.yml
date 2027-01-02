@@ -378,8 +378,9 @@ jobs:
           path: snowglob/target/last-night-sha
           key: night-sha-${{ github.sha }}
 
-  # The unsafe code that makes no host call, under Miri with Stacked Borrows and Tree Borrows, and the planted second reference that
-  # Miri must find (scripts/miri.sh). On the nightly compiler the script pins, with its Miri; a missing Miri (exit 77) fails here.
+  # The unsafe code that makes no host call, under Miri with Stacked Borrows and Tree Borrows, and the faults planted for its controls
+  # that Miri must find (scripts/miri.sh names them). On the nightly compiler the script pins, with its Miri; a missing Miri (exit 77)
+  # fails here.
   miri:
     if: inputs.job == '' || inputs.job == 'miri'
     runs-on: ubuntu-latest
