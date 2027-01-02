@@ -81,6 +81,13 @@ class Group:
         files = sum(int(stat.get("total_" + k) or stat[k]) for k in ("active_file", "inactive_file"))
         return (int(self.now.read_text()) - files) >> 20
 
+    def swapped(self):
+        """MiB of the group's memory that Linux wrote to swap at most (cgroup v2), or None where the kernel doesn't say."""
+        try:
+            return int((self.d / "memory.swap.peak").read_text()) >> 20
+        except (OSError, ValueError):
+            return None
+
     def kills(self):
         return int(re.search(r"^oom_kill (\d+)", self.events.read_text(), re.M)[1])
 
@@ -264,7 +271,7 @@ with tempfile.TemporaryDirectory() as data:
         # the first are done, a minute each. The check below says how many it saw.
         waiting = sum(t.is_alive() for t in threads)
         alive = p.poll() is None
-        print(f"memory: {start} MiB before, at most {most} of {a.mib}; Linux ended {group.kills()} processes; "
+        print(f"memory: {start} MiB before, at most {most} of {a.mib}; Linux ended {group.kills()} processes; swapped at most {group.swapped()} MiB; "
               f"the neighbour: {answers} answers, slowest {slowest * 1000:.0f} ms", flush=True)
         for w, k in why.most_common(6):
             print(f"memory:   the attacker, {k} times: {w}")
