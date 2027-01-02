@@ -41,7 +41,8 @@ pub(super) fn may_run_guests() -> bool {
 pub static NCPU: AtomicU64 = AtomicU64::new(1);
 static LIVE: AtomicU64 = AtomicU64::new(0);
 /// Whether the process behind the bell that ends it is gone, with its memory. Waits up to `ms` for that. It alone has the other end of
-/// the pipe, and closes its files after its memory.
+/// the pipe, in the descriptor table of each of its threads, and a thread closes its files after it has given up the memory. So the pipe
+/// is closed when the last thread is through with both (stub/stub.c, `child`; `only_the_helper_has_the_memory_and_every_thread_the_end_pipe`).
 pub(super) fn gone(end: &OwnedFd, ms: i32) -> bool {
     let mut p = libc::pollfd { fd: end.as_raw_fd(), events: 0, revents: 0 };
     // SAFETY: one valid entry.
