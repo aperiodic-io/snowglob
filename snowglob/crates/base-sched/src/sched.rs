@@ -2,7 +2,7 @@
 //! that finds a free slot runs the machine itself, so the common path has no thread hand-off; the
 //! worker threads pick up long runs, timers and everything that found no slot.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{fence, AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{fence, AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,26 @@ pub trait Machine: Send + Sync + Sized + 'static {
 }
 
 pub type Job = Box<dyn FnOnce() + Send>;
+
+/// States of `Sched::spin`.
+const IDLE: u8 = 0;
+const SPIN: u8 = 1;
+const CLAIMED: u8 = 2;
+/// How long after [`Sched::warm`] a worker that has nothing to do spins before it sleeps, at most. A thread that sleeps takes 20 µs
+/// and more to wake up on a virtual machine, where it waits for the host to run its CPU again; a client that sends every
+/// millisecond or faster finds one awake.
+pub const WARM: Duration = Duration::from_millis(1);
+/// How long to spin after a message that came `gap` ns after the one before: twice as long, up to [`WARM`]; not at all after a
+/// longer gap, or on one core, where the spinner would only hold up whoever brings the work.
+pub fn warm_for(gap: u64) -> u64 {
+    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let warm = WARM.as_nanos() as u64;
+    if gap >= warm || *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get())) < 2 {
+        0
+    } else {
+        (2 * gap).min(warm)
+    }
+}
 enum Work<M> {
     Machine(Arc<M>),
     Job(Job),
@@ -253,6 +273,12 @@ pub struct Sched<M: Machine> {
     slots: Vec<Mutex<Option<M::Slot>>>,
     /// Threads that wait for a slot. They go before threads that come later.
     waiting: AtomicUsize,
+    /// `IDLE`, `SPIN` while a worker without work looks for some without sleeping, `CLAIMED` once somebody gave it work: [`Sched::warm`].
+    spin: AtomicU8,
+    /// The last [`Sched::warm`], in nanoseconds after `born`; 0 for never.
+    warm: AtomicU64,
+    /// For how long after it a worker spins, in ns: [`warm_for`].
+    warm_for: AtomicU64,
     line: Mutex<()>,
     freed: Condvar,
     make: MakeSlot<M::Slot>,
@@ -305,6 +331,9 @@ impl<M: Machine> Sched<M> {
             born: Instant::now(),
             slots,
             waiting: AtomicUsize::new(0),
+            spin: AtomicU8::new(IDLE),
+            warm: AtomicU64::new(0),
+            warm_for: AtomicU64::new(0),
             line: Mutex::default(),
             freed: Condvar::new(),
             make,
@@ -411,7 +440,49 @@ impl<M: Machine> Sched<M> {
         q.ready.push(c);
         self.queued.fetch_add(1, Relaxed);
         drop(q);
-        self.cv.notify_one();
+        self.wake_one();
+    }
+    /// A worker for what was just queued: the one that spins, if one does and nobody gave it work yet, else one that sleeps.
+    fn wake_one(&self) {
+        // After the queue's lock was let go: the worker that sees `CLAIMED` takes that lock and finds the work.
+        if self.spin.compare_exchange(SPIN, CLAIMED, SeqCst, Relaxed).is_err() {
+            self.cv.notify_one();
+        }
+    }
+    /// Work for the workers is coming from clients that wait for it, one message after the other: a service's connection. For a
+    /// while after this ([`warm_for`] the time since the last call), one worker that has nothing to do looks for work without
+    /// sleeping, so the next message needn't wait for a thread to wake up. Without such messages, or with long gaps between them,
+    /// no worker spins.
+    pub fn warm(&self) {
+        let now = self.since_born(Instant::now()).max(1);
+        let last = self.warm.swap(now, Relaxed);
+        self.warm_for.store(if last == 0 { 0 } else { warm_for(now.saturating_sub(last)) }, Relaxed);
+    }
+    /// Whether a worker spins now after [`Sched::warm`].
+    pub fn warm_now(&self) -> bool {
+        self.is_warm(self.since_born(Instant::now()))
+    }
+    fn is_warm(&self, now: u64) -> bool {
+        now.saturating_sub(self.warm.load(Relaxed)) < self.warm_for.load(Relaxed)
+    }
+    /// Spin while warm, until work is given, a timer is due or the server stops. Called without the queue's lock.
+    fn spin(&self) {
+        loop {
+            for _ in 0..64 {
+                if self.spin.load(Relaxed) != SPIN {
+                    break;
+                }
+                std::hint::spin_loop();
+            }
+            // A thread woken on this core, such as the client, runs now and not at the end of the spin.
+            std::thread::yield_now();
+            let now = self.since_born(Instant::now());
+            if self.spin.load(Relaxed) != SPIN || !self.is_warm(now) || now >= self.due.load(Relaxed) || self.quit.load(Relaxed) {
+                break;
+            }
+        }
+        // Whoever claimed it sees the queue's lock free after this; if nobody did, whoever comes now wakes a sleeper.
+        self.spin.store(IDLE, SeqCst);
     }
     /// Run something on a worker thread, without holding up the machines that are waiting.
     pub fn job(&self, j: Job) {
@@ -420,7 +491,7 @@ impl<M: Machine> Sched<M> {
         // Under the lock, as in `enqueue`: a worker counts it off under the lock, and so never before it was counted on.
         self.queued.fetch_add(1, Relaxed);
         drop(q);
-        self.cv.notify_one();
+        self.wake_one();
     }
     pub fn wake_at(&self, t: Instant, k: Kind, c: &Arc<M>) {
         let mut q = lock(&self.q);
@@ -464,6 +535,12 @@ impl<M: Machine> Sched<M> {
                     self.cv.notify_one();
                 }
                 return Some(w);
+            }
+            if self.is_warm(self.since_born(now)) && self.spin.compare_exchange(IDLE, SPIN, SeqCst, Relaxed).is_ok() {
+                drop(q);
+                self.spin();
+                q = lock(&self.q);
+                continue;
             }
             let until = q.timers.next().unwrap_or(now + Duration::from_secs(1));
             *q.watch.entry(until).or_default() += 1;
@@ -779,6 +856,61 @@ mod tests {
         assert!(late < Duration::from_millis(100), "the second timer rang {late:?} late");
         s.stop();
         w.into_iter().for_each(|w| w.join().unwrap());
+    }
+
+    /// While messages come less than [`WARM`] apart, one worker spins and takes what comes without being woken, and it sleeps again
+    /// once [`WARM`] has passed without a message: an idle server spins no worker. Two machines that come while one worker spins
+    /// both run at once: the second one does not wait for the first, which holds its worker.
+    #[test]
+    fn a_worker_spins_only_while_warm() {
+        let (s, w) = workers(2);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(s.spin.load(SeqCst), IDLE, "nobody called warm");
+        // Messages half of `WARM` apart: the worker that runs this one spins after it.
+        let one = timed(0);
+        let t0 = Instant::now();
+        'found: loop {
+            assert!(t0.elapsed() < Duration::from_secs(10), "waited 10 s for a spinner");
+            s.warm();
+            s.enqueue(one.clone());
+            let t1 = Instant::now();
+            while t1.elapsed() < WARM / 2 {
+                if s.spin.load(SeqCst) == SPIN {
+                    break 'found;
+                }
+            }
+        }
+        let (stuck, other) = (timed(1000), timed(0));
+        let t0 = Instant::now();
+        s.warm();
+        s.enqueue(stuck.clone());
+        s.enqueue(other.clone());
+        wait_for("both machines", || !lock(&stuck.ran).is_empty() && !lock(&other.ran).is_empty());
+        let took = t0.elapsed();
+        assert!(took < Duration::from_millis(200), "the second machine waited {took:?}");
+        wait_for("the spinner to sleep", || s.spin.load(SeqCst) == IDLE && !s.warm_now());
+        std::thread::sleep(WARM * 5);
+        assert_eq!(s.spin.load(SeqCst), IDLE, "a worker spins with no message for {:?}", WARM * 5);
+        s.stop();
+        w.into_iter().for_each(|w| w.join().unwrap());
+    }
+
+    /// After messages that came close together a worker spins for twice the gap, at most `WARM`; after a gap of `WARM` or more
+    /// not at all, so a client that sends now and then costs no spinning.
+    #[test]
+    fn spin_after_short_gaps_only() {
+        let (us, warm) = (1000, WARM.as_nanos() as u64);
+        assert_eq!([0, 50 * us, 400 * us, 600 * us, warm - 1].map(warm_for), [0, 100 * us, 800 * us, warm, warm]);
+        assert_eq!([warm, warm + 1, 2 * warm, u64::MAX].map(warm_for), [0; 4]);
+        let s: Sched<Nobody> = Sched::new(2, Box::new(|| ()));
+        assert!(!s.warm_now(), "never warmed");
+        s.warm();
+        assert!(!s.warm_now(), "one message alone does not warm");
+        s.warm();
+        assert!(s.warm_now(), "a second one right after it does");
+        std::thread::sleep(WARM * 2);
+        s.warm();
+        assert!(!s.warm_now(), "nor does one after a long gap");
     }
 
     struct Keyed(Arc<Armed>, u16, usize);

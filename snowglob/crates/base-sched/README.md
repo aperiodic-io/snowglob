@@ -25,6 +25,14 @@ Two parts, both without input or output where they decide:
   `may_store`. The control is `SNOWGLOB_STORE_ALL=1` in a build with `hostile`. With it, 40 s and 90 s runs: 471 to 618 ms. Not limited by it:
   a machine that somebody looks at is stored before its answer (`show`), in the request of whoever asked. Four requests of one
   key at the same moment, each for a large machine that was not stored yet, could still hold all four slots. Not measured.
+* Waking up: the thread that reads the connections to services hands each message for a sleeping machine to a worker (issue
+  #335), and a worker that sleeps takes 20 µs and more to wake up on a virtual machine. While messages come less than `WARM`
+  (1 ms) apart, `Sched::warm` keeps one worker that has nothing to do spinning for twice the last gap (`warm_for`), and the
+  connections thread polls as long: work given to it (`wake_one`) needs no wake-up. After a longer gap, with no messages and on
+  one core nothing spins (`a_worker_spins_only_while_warm`, `spin_after_short_gaps_only`). The spinner yields on each round,
+  so a thread woken on its core waits for no spin. A worker that sleeps until the first timer watches the timers; another one
+  is woken only if none does (`timers_ring_on_time_while_a_worker_is_stuck`). The cost and the gain: `examples/servicetrips.rs`
+  of the server, and the pull request that closed #335.
 * [`room`](src/room.rs): memory. How much the host has left (`Room` looks at `/proc` and the control groups on a thread of its
   own), and who may have more of it at `--tenant-mib` and `--key-memory-mib`: `usage` adds up what was counted, `judge` and
   `judge_running` decide, `may_come` says whether a new machine may come and wait, `Full::blame` who has to give something back,

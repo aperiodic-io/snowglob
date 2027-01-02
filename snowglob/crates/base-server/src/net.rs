@@ -370,8 +370,9 @@ fn run(s: &Arc<Shared>, hub: &Arc<Hub>, _: crate::foreign::Strict) {
     let mut last = Instant::now();
     let mut swept = Instant::now();
     while !hub.sched.quit.load(Relaxed) {
-        // Right after some traffic more is likely; polling briefly avoids a wake-up from idle.
-        let spin = last.elapsed() < spin_budget();
+        // Right after some traffic more is likely; polling briefly avoids a wake-up from idle. While a client of a service sends
+        // message after message, as long as a worker spins (`Sched::warm`).
+        let spin = last.elapsed() < spin_budget() || hub.sched.warm_now();
         // SAFETY: `evs` has room for the number of events given.
         let n = unsafe { libc::epoll_wait(s.ep.as_raw_fd(), evs.as_mut_ptr(), 64, if spin { 0 } else { 500 }) };
         let t0 = Instant::now();
@@ -499,6 +500,8 @@ fn hand_over(hub: &Arc<Hub>, cell: &Arc<Cell>, m: Msg) {
     if *DRIVES.get_or_init(|| snowglob_flake::switch("SNOWGLOB_NET_DRIVES").is_ok()) {
         cell.send(hub, m, Mode::Net);
     } else {
+        // Its client likely waits for the answer, and sends the next message after it: keep a worker from falling asleep.
+        hub.sched.warm();
         cell.send_away(hub, m);
     }
 }
