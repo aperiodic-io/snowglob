@@ -69,42 +69,86 @@ Open: the budgets in PERF.md measured again on a quiet machine, and the release 
 
 ## Isolation, beyond the release gate
 
-Proposed on 2 January 2027; nobody has taken these items yet unless a link says so. Two kinds of fault are enough for an escape today:
-a bug of the host kernel that a worker can reach, and a counting mistake in our engine, since all sessions of a tenant share one memory
-file. The times are estimates.
+Proposed on 2 January 2027: options, not commitments. None of it replaces the release gate, and all costs are estimates or
+not known. Two facts are behind it: the host kernel is the only thing behind both walls, and all sessions of a tenant share one
+memory file ([SECURITY_REVIEW.md](SECURITY_REVIEW.md)).
 
-**Under way:** the memory file for the helper thread only ([pull request 368](https://github.com/leader0-hq/snowglob/pull/368)) · exact
-reference counts, proven ([issue 350](https://github.com/leader0-hq/snowglob/issues/350)) · coverage-guided fuzzing of the decoders
-([pull request 359](https://github.com/leader0-hq/snowglob/pull/359)) · sanitizers at night
-([pull request 365](https://github.com/leader0-hq/snowglob/pull/365)).
+### New isolation designs
 
-1. **Days each.**
-   * A test for each of the [four faults](https://xint.io/blog/4-vulnerabilities-that-enabled-a-gvisor-escape) behind the gVisor escape of
-     December 2026: a mapping left behind after a failed set-up, two return values taken on trust, a file opened before its type was
-     checked. Reading our code found no equivalent; nobody has attacked it with them in mind.
-   * `snowglob check` also warns of 32-bit system calls, `vsyscall`, and kernels without the fix of
-     [CVE-2026-89603](https://osv.dev/vulnerability/CVE-2026-89603).
-   * A host user for each tenant, where root starts the server.
-   * An alarm for the operator when a filter kills a worker.
-   * `mseal` on the stub's mappings, and keys in `memfd_secret`, where the kernel has them.
-2. **Weeks.** Fuzzing of the host kernel through the calls that a worker may make · fuzzing of sequences of system calls against our
-   kernel · mutation testing, which finds tests that pass whatever the code does.
-3. **Proofs, after the reference counts.** What a worker has mapped is never more than the page map allows · from any registers of a
-   guest only our own host calls leave the process (`dome/stub/stub.c`) · every raw pointer into guest memory stays inside its frame.
-4. **Designs, each to be measured before it becomes the default.**
-   * *Sealed generations:* a copy closes its parent's memory file for writing for good, and each copy writes to a file of its own. Linux
-     refuses the seal while a writable mapping is left, so a page that we forgot to protect becomes a refused copy. A test program
-     outside of snowglob showed this on Linux 6.18. Open: freed pages of a sealed file, and long chains of copies.
-   * *A process for each session's kernel,* apart from HTTP and keys, storage and network, each with only the descriptors it needs.
-   * *A small memory keeper,* last: one process that owns all memory files, small enough to be proven whole.
-5. **Budget.** A bounty, after the independent review.
+**A virtual machine without devices or a guest kernel.** The guest's code runs in a hardware virtual machine with no disk, network
+card or Linux inside; its only way out is a call to our server. The confined process and its filters stay around it.
+* *Stops:* an escape through one host kernel bug that a worker can reach; an attacker would need a KVM bug and then a second one.
+  It is the only design here that holds against a guest that can make any system call.
+* *Does not cover:* hosts without `/dev/kvm`, as on many cloud machines, so it can only be an option. KVM joins the trusted code.
+* *Tried:* nothing of ours. [Hyperlight](https://github.com/hyperlight-dev/hyperlight) runs small virtual machines of this kind;
+  running unmodified Linux programs in one, with our kernel answering, is new.
+* *Start and stop:* [SECURITY_REVIEW.md](SECURITY_REVIEW.md) accepts the host kernel as the only backstop, and that decision has to
+  change first. Then a trial on a host with `/dev/kvm`; stop if starting or trapping costs too much.
 
-**Not decided.** [SECURITY_REVIEW.md](SECURITY_REVIEW.md) rules both out today, and neither starts before that is changed:
-* *A virtual machine without devices or a guest kernel around the worker,* as an option on hosts with `/dev/kvm`. It is the only item
-  here that could stop a guest that can make any system call, and it adds KVM to what is trusted. Against it: the host kernel is accepted as what
-  stands behind both walls. Not tried; its cost is unknown.
-* *Less speculation for each worker, and core scheduling for each tenant.* Against it: timing between tenants is out of scope. The cost isn't
-  measured, and core scheduling alone doesn't close leaks between two threads of a core.
+**Sealed generations.** When a machine is copied, its memory file is sealed against writing for good, and each copy writes to a
+file of its own. The host kernel then lets nobody make a shared page writable again.
+* *Stops:* a forgotten write right to a page that copies share: it becomes a refused copy, not a leak. Mistakes within the file
+  that a machine still writes to are not covered.
+* *Open problem:* Linux refuses the seal (`EBUSY`) while any shared mapping made from a writable descriptor is left, even a
+  read-only one. A private mapping, or a read-only one made from a read-only descriptor, doesn't stop it. Our server keeps one
+  memory file for all sessions of a tenant and maps it writable (`crates/flake/src/bits.rs`). The design therefore needs a file
+  for each machine and another way for the server to reach memory, which we don't have.
+* *Costs:* freed pages of a sealed file come back only with the whole file, so long-lived machines need compaction; each level of
+  copying adds a file, so long chains need merging.
+* *Tried:* how Linux 6.18 treats the seal, with test programs outside snowglob. Nothing inside snowglob.
+* *Start and stop:* not before the open problem has an answer. Then behind a switch, and the default only after measuring copies,
+  restarts and memory.
+
+**One kernel process for each session.** Today one process holds the kernels and memory of all of a tenant's sessions. Split it:
+a confined process for each session's kernel and engine, others for HTTP and keys, storage and network, each with only the
+descriptors it needs.
+* *Stops:* a fault in one session's kernel reaching other sessions' kernels, keys, storage or the network.
+* *Does not cover:* host kernel bugs. Other sessions' memory stays within reach as long as they share one memory file.
+* *Costs:* more processes and memory, and one more hop for some calls.
+* *Tried:* design only.
+* *Start and stop:* first measure how many sessions fit with a process each; don't split if that is too few.
+
+**A small, proven memory keeper.** One tiny process owns all memory files and decides who gets which; session processes ask it
+and can't take memory. It runs under one lock and knows nothing about Linux, so that all of it can be proven.
+* *Stops:* the aim is that even a taken-over session can't reach another's memory, as long as the host kernel holds.
+* *Needs:* a process and memory files of its own for each session, from the two designs above.
+* *Costs:* about 1,500 lines to write and prove (estimate).
+* *Tried:* design only. [Atmosphere](https://mars-research.github.io/doc/2025-sosp-atmo.pdf), a microkernel of this shape,
+  was proven.
+* *Start and stop:* after 1.0 and last, once the split shows what it must do.
+
+The virtual machine and the memory keeper are options for after 1.0. Suggested order: first the two trials (the virtual machine, and
+sessions per host), then sealed generations, the keeper last.
+
+### Proofs of what keeps guests apart
+
+An estimated 15% of the shipped code can be proven usefully, and it holds most of what separates guests (counted on 2 January 2027;
+the split is our estimate). Today's [proofs](../verify/README.md) are real but cover little of it. In order:
+1. **Exact reference counts:** a frame of memory is free only when nobody can reach it. The proofs of the page map cover part of
+   this.
+2. **Page map to real mappings:** a worker never has more mapped than the page map allows, also between steps. The hardest, as
+   several CPUs work at once; under a lock first.
+3. **The gate:** whatever is in a guest's registers, only our own two host calls leave the process; checked on the compiled code.
+4. **Guest memory and registers:** every raw pointer stays inside its frame for as long as it is used.
+5. **Decisions and decoders:** addresses, network rules, credentials, passed descriptors, archives. Each is useful by itself.
+
+* *Stops:* mistakes of our own in the proven code. Items 1 and 2 decide whether one guest can reach another's memory.
+* *Does not cover:* the host kernel, the processor, timing channels, the compiler or mistakes in what we specify. It would not make
+  "snowglob is verified" true.
+* *Costs:* for items 1 to 4, roughly 15,000 lines of proof and over a person-year. That scales Atmosphere's rate and is likely low,
+  as our code doesn't run under one lock. Agents can write part of the proofs; specifications stay human work.
+
+### Continuous adversarial testing
+
+Attack our own walls all the time, not once before a release.
+* **Fuzzing the host kernel** through the calls that a worker may make, to find bugs that a guest could reach (2 to 4 weeks).
+* **Coverage-guided fuzzing** of decoders and of sequences of system calls against our kernel (1 to 2 weeks, then always on),
+  with mutation testing and sanitizers, which find empty tests and races.
+* **Outside review and a bounty**, for what we can't see ourselves; the bounty needs a budget and follows the independent review.
+
+* *Stops:* crashes, wrong answers and holes in code that no proof covers. Passing tests never show that none are left.
+* *Tried:* random tests with fixed seeds exist. No full review has been done. Fuzzing of the host kernel has not been tried.
+* *Stop:* none; it goes on as long as the product does.
 
 ## Benchmark angles
 Clone vs first output vs total time (crossover with KVM) · tail latency under open-loop load · noisy
