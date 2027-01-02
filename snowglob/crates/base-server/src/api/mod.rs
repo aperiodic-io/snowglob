@@ -69,7 +69,7 @@ fn manager(k: &Key) -> Result<(), Fail> {
     if k.may_manage() {
         Ok(())
     } else {
-        fail(403, "this key may not manage its tenant: sign-in, keys and templates are for keys made with \"manage\"")
+        fail(403, "this key may not manage its tenant: the console, keys and changes of templates are for keys made with \"manage\"")
     }
 }
 /// Building and deleting templates manages the tenant; listing and reading them doesn't.
