@@ -7,6 +7,7 @@
 // there and the instruction faults before any call is made (arch/x86/kernel/idt.c): SIGSEGV, as for `int $0x81`.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/seccomp.h>
 #include <setjmp.h>
 #include <signal.h>
