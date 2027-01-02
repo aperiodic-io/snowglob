@@ -126,6 +126,7 @@ abi tests/abi.rs leftovers
 abi tests/abi.rs leftovers2
 abi tests/abi.rs list_access
 abi tests/abi.rs listen_then_connect
+abi tests/abi.rs listener_shutdown_wakes
 abi tests/abi.rs maps_are_shown_to_who_may_look
 abi tests/abi.rs maps_text
 abi tests/abi.rs mqattack2

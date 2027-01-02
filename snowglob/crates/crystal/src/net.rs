@@ -1277,6 +1277,9 @@ impl K<'_> {
             if rd {
                 // The end of listening: whoever waits is told, whoever was not accepted yet is turned away, and the socket can be used again.
                 self.m.stop_listening(id);
+            } else {
+                // Linux wakes who waits for news of it (`sk_state_change`): edge-triggered epoll tells what is still there once more.
+                self.m.stir(id);
             }
             return Ok(0);
         }
