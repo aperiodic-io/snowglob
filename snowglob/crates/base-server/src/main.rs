@@ -202,6 +202,15 @@ fn of_tenant(data: Option<PathBuf>, tenant: Option<String>) -> PathBuf {
         None => dir,
     }
 }
+/// Whether an origin, as `public_origin` writes it, names this host itself.
+fn on_this_host(origin: &str) -> bool {
+    let host = origin.split_once("://").map_or(origin, |o| o.1);
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(v6),
+        None => host.split(':').next().unwrap_or(host),
+    };
+    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback())
+}
 
 fn main() {
     // Started by a server for itself, with an empty environment and only the broker's arguments.
@@ -414,6 +423,15 @@ fn main() {
                     "the console {w} is for others too: say with --public-url where their browsers find it, such as \
                      --public-url https://snowglob.example.com, or listen on 127.0.0.1"
                 ));
+            }
+            // The owner's decision of 2 January 2027: in 1.0 strangers get no machines. Said, not refused: visitors may be one's own people.
+            let reached =
+                !o.listen.ip().is_loopback() || !cfg.proxies.is_empty() || cfg.public.as_deref().is_some_and(|u| !on_this_host(u));
+            if cfg.demo && reached && o.worker.is_none() {
+                eprintln!(
+                    "snowglob: --demo lets anybody who reaches the console run programs here, without a key. 1.0 is not for strangers' code: \
+                     open it only to people whose code you trust (docs/LIMITS.md, \"Whose code\")"
+                );
             }
             let multi = a.flag("--multi");
             a.done();
