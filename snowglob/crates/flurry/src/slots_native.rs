@@ -367,6 +367,14 @@ impl<'a> Slots<'a> {
     /// The CPU of slot `i`, `cpu` being the current one.
     pub(crate) fn at<'b>(&'b mut self, i: usize, cpu: &'b mut Cpu) -> &'b mut Cpu {
         if i == self.cur {
+            // Planted for the control of the Miri step (scripts/miri.sh): a second reference to the current CPU, written through while
+            // `cpu` is live. Miri must refuse it.
+            #[cfg(snowglob_miri_control)]
+            {
+                // SAFETY: none; this is the fault.
+                let again: &mut Cpu = unsafe { &mut (&mut (*self.all).cpus)[i] };
+                again.stamp = again.stamp.wrapping_add(0);
+            }
             cpu
         } else {
             // SAFETY: not the current one.
@@ -579,6 +587,41 @@ mod tests {
             let left = kept.mms.get(id).unwrap().stamp.name();
             assert!(other != had && left != had && left != other, "{had}, {other}, {left}: two have one name");
         }
+    }
+    /// `Slots` hands out the current slot's CPU as a `&mut` and reaches the other slots through a raw pointer to the whole
+    /// `Procs`: `&mut (*all).cpus` and an index into it, which makes a `&mut` to the list while the one to the current CPU is live
+    /// (`at`, `switch`, and `add`, which may move the list). That is sound only because the CPUs are boxed: the reference to the
+    /// list covers the boxes' pointers, not the CPUs behind them. Under Miri, with Stacked Borrows and with Tree Borrows
+    /// (scripts/miri.sh), this catches a change that lets the two overlap; its control is `cfg(snowglob_miri_control)` in `at`.
+    #[test]
+    fn the_current_cpu_stays_valid_while_the_others_are_reached() {
+        let (mut p, mut t) = (Procs::new(), TlbState::new());
+        let (mut cpu, mut s) = Slots::all(&mut p, &mut t, 0);
+        // Each new address space takes a new slot: the list grows, may move, and `cpu` moves to the new CPU.
+        for stamp in 1..=20u64 {
+            s.select(&mut cpu, stamp, 0);
+            assert_eq!(cpu.stamp, stamp);
+            // While `cpu` is live, write every other CPU through `at`, then `cpu` again.
+            for i in 0..s.keys().len() {
+                let before = cpu.stamp;
+                let c = s.at(i, cpu);
+                c.stamp = c.stamp.wrapping_add(0);
+                c.flush_tlb();
+                cpu.stamp = before;
+            }
+            cpu.flush_tlb();
+        }
+        // Back to an address space that has its slot: `cpu` moves to an older CPU.
+        s.select(&mut cpu, 3, 0);
+        let cur = s.cur;
+        assert_eq!((cpu.stamp, s.keys()[cur].stamp), (3, 3));
+        // Take another's process, and all of them (another machine's files), with `cpu` live across both.
+        s.end(7, cpu);
+        assert_eq!(s.keys().iter().filter(|k| k.stamp == 7).count(), 0);
+        s.bind(&mut Mm::new(), 1, cpu);
+        cpu.stamp = 0;
+        assert!(s.keys().iter().all(|k| k.stamp == 0));
+        assert_eq!(p.cpus.len(), 20, "one CPU for each address space");
     }
     /// A thread that only takes machines away never runs one, and nobody asks for its list.
     #[test]

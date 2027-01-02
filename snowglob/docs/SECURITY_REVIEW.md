@@ -191,8 +191,15 @@ acknowledged work; availability.
 | **server: libc, descriptors, processes, sandbox** | `base-server/src/{serve,front,net,run}.rs`, `dome/src/{sandbox,walls,zygote}.rs` | async-signal-safe between fork and exec; structures match the kernel ABI |
 | **store: buffers** | `storage/src/*` | owns its allocation; reserved before writing |
 
-Nothing here has run under Miri, a sanitizer or a race checker. Each site of these areas, with the invariant it rests on and where that
-is checked: [UNSAFE.md](UNSAFE.md); the boundaries and entry points: [THREAT_MODEL.md](THREAT_MODEL.md), [ATTACK_SURFACE.md](ATTACK_SURFACE.md).
+Under Miri (since 2 January 2027; `scripts/miri.sh`, step `miri` of `check.sh full` and the job `miri` of the night): the tests of
+the `unsafe` code that makes no host call, with Stacked Borrows and with Tree Borrows, and a planted second reference to a CPU
+that Miri must find. That is flake's frames, page map and slab on a heap backing, fs's codec, storage's buffer, checksums and log
+records, and flurry's CPU slots, guest memory copies, address spaces and page tracking without a confined process; the script
+lists each part it leaves out and why: system calls, memfd arenas, mmap and seccomp (all of dome), files, and tests too large
+for an interpreter. Where an instruction has no meaning for Miri (`rep movsb` in `flake/src/raw.rs`, the cycle counter), Miri
+runs a stand-in, and what the instruction does itself is not checked. Nothing has run under a sanitizer or a race checker. Each
+site of these areas, with the invariant it rests on and where that is checked: [UNSAFE.md](UNSAFE.md); the boundaries and entry
+points: [THREAT_MODEL.md](THREAT_MODEL.md), [ATTACK_SURFACE.md](ATTACK_SURFACE.md).
 
 ## 5. Known weaknesses and open findings
 

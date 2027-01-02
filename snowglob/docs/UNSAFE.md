@@ -36,9 +36,10 @@ text changed need a row that a person wrote; `unsafe-list.py --update` adds it a
 **How to read the last column.** It names a test, a proof or a switch (`PK_...`, the control of a test) that fails when the invariant
 is broken, or the process of the test ends. A test that only runs the code without looking at what the invariant protects is named after
 "exercised by", and the row counts as **by reading only**; so does a row whose check covers one part of the invariant (the bounds of a
-piece, say) and not another (that its page is live): the row names the check for the part it covers. Nothing here has run under Miri, a sanitizer or a race checker
-([SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4), so a row "covered" by a test says that the test would notice a wrong result, not undefined
-behaviour that happens to give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not
+piece, say) and not another (that its page is live): the row names the check for the part it covers. Until 2 January 2027 nothing here
+had run under Miri; since then the tests in the set of `scripts/miri.sh` do ([SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4), and a row that
+says "under Miri" names undefined behaviour that Miri would report. Nothing has run under a sanitizer or a race checker, so any other row
+"covered" by a test says that the test would notice a wrong result, not undefined behaviour that happens to give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not
 confirm either way.
 
 **How this was written.** On 1 January 2027, at 670b5a8 of main: each site's `SAFETY` comment or `# Safety` section, where there is one,
@@ -64,7 +65,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**502 sites** in 68 files: 42 with a test, a proof or a switch named beside them, 460 by reading only or not settled by reading.
+**503 sites** in 68 files: 47 with a test, a proof or a switch named beside them, 456 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -548,7 +549,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `copy` | fn | `4f4b96f2` | `n` bytes at `src` are readable and `n` at `dst` writable; overlap gives unspecified bytes but no fault. One `rep movsb`, so each source byte is read once, also while a guest writes it | by reading only for the caller's pointers; that each byte is read once while a guest writes: `a_page_that_a_guest_writes` |
+| `copy` | fn | `670d28b6` | `n` bytes at `src` are readable and `n` at `dst` writable; overlap gives unspecified bytes but no fault. One `rep movsb`, so each source byte is read once, also while a guest writes it. Under Miri and Kani a loop of one-byte atomic accesses stands in for it; Miri's goes through the raw pointers, as a `&AtomicU8` would ask for the right to write at `src` | by reading only for the caller's pointers and for the instruction; that each byte is read once while a guest writes: `a_page_that_a_guest_writes`, also under Miri (`scripts/miri.sh`), with the loop in place of the instruction |
 | `clear` | fn | `730fa476` | `n` bytes at `dst` are writable | by reading only |
 
 ## crates/flake/src/slab.rs
@@ -725,14 +726,15 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `Slots::all` | block | `b1d1729c` | `K` holds the reference to the CPU of slot `cur`; `Slots` reaches only the others through the raw pointer | not settled by reading; exercised by `nobody_gets_the_processes_of_another_machine` |
+| `Slots::all` | block | `b1d1729c` | `K` holds the reference to the CPU of slot `cur`; `Slots` reaches only the others through the raw pointer. The `&mut` to the whole list that reaching them makes covers the boxes' pointers, not the CPUs behind them | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU |
 | `Slots::keys` | block | `bfeee948` | nothing else refers to the keys while `Slots` lives | by reading only |
-| `Slots::at` | block | `96ac1363` | `i` is not the current slot, whose CPU `K` holds | not settled by reading; exercised by `nobody_gets_the_processes_of_another_machine` |
+| `Slots::at` | block | `96ac1363` | `i` is not the current slot, whose CPU `K` holds | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU |
+| `Slots::at` | block | `96ac1363` | planted, built only with `cfg(snowglob_miri_control)`: a second reference to the current CPU, written while `cpu` lives. Undefined behaviour on purpose | the control of `the_current_cpu_stays_valid_while_the_others_are_reached` in `scripts/miri.sh`, which fails unless Miri reports it under both models |
 | `Slots::bind` | block | `4f058b5f` | nothing else refers to these fields while `Slots` lives | by reading only |
 | `Slots::look` | block | `4d5d2933` | nothing else refers to the field | by reading only |
 | `Slots::looks` | block | `c0a07854` | nothing else refers to the field | by reading only |
-| `Slots::switch` | block | `49c0595f` | adding a slot moves no CPU: they are boxed, so references to them stay valid | by reading only |
-| `Slots::switch` | block | `96ac1363` | the CPU moves from slot `cur` to slot `i`, and nobody else holds either | not settled by reading; exercised by `a_machine_keeps_its_process_after_a_copy_and_the_copy_does_not_get_it` |
+| `Slots::switch` | block | `49c0595f` | adding a slot moves no CPU: they are boxed, so references to them stay valid | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU (the list grows twenty times while one CPU is handed out) |
+| `Slots::switch` | block | `96ac1363` | the CPU moves from slot `cur` to slot `i`, and nobody else holds either | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU |
 | `Slots::switch` | block | `12d95226` | nothing else refers to the field | by reading only |
 
 ## crates/flurry/src/smp.rs
