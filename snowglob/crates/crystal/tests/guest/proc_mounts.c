@@ -50,7 +50,23 @@ static void *thread(void *w) {
     while (!go_on) usleep(1000);
     return 0;
 }
-int main(void) {
+static int tp[2], go[2];
+// Calls exec once told to; the new program waits to be told again, on the same pipe.
+static void *execer(void *x) {
+    int tid = gettid();
+    char b, fd[16];
+    write(tp[1], &tid, sizeof tid);
+    read(go[0], &b, 1);
+    snprintf(fd, sizeof fd, "%d", go[0]);
+    execl("/proc/self/exe", "t", "wait", fd, (char *)0);
+    return 0;
+}
+int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "wait")) {
+        char b;
+        read(atoi(argv[2]), &b, 1);
+        return 0;
+    }
     setvbuf(stdout, 0, _IONBF, 0);
     if (unshare(CLONE_NEWNS)) return puts("no mount namespace"), 1;
     if (mount(0, "/", 0, MS_REC | MS_PRIVATE, 0)) return puts("no private mounts"), 1;
@@ -98,7 +114,6 @@ int main(void) {
     printf("listed after it was reaped: %d\n", listed(path));
 
     // The folder of a thread of a child goes when the thread does, and the child's stays.
-    int tp[2], go[2];
     if (pipe(tp) || pipe(go)) return 2;
     c = fork();
     if (!c) {
@@ -122,6 +137,28 @@ int main(void) {
     int n = 0;
     while (listed(path) && n++ < 2000) usleep(1000);
     printf("listed after the thread ended, the first thread's: %d %d\n", listed(path), listed(file));
+    write(go[1], "x", 1);
+    waitpid(c, 0, 0);
+    printf("listed after the child was reaped: %d\n", listed(file));
+
+    // A thread that is not the first calls exec: it takes the first thread's number, and its old folder goes, as when it ends.
+    if (pipe(tp) || pipe(go)) return 2;
+    c = fork();
+    if (!c) {
+        pthread_t t;
+        pthread_create(&t, 0, execer, 0);
+        pause();
+        _exit(1);
+    }
+    if (read(tp[0], &tid, sizeof tid) != sizeof tid) return 2;
+    snprintf(path, sizeof path, "/proc/%d/task/%d", c, tid);
+    snprintf(file, sizeof file, "/proc/%d/task/%d", c, c);
+    say("tmpfs on the folder of a thread that will exec", mount("t", path, "tmpfs", 0, 0));
+    say("tmpfs on the folder of the first thread", mount("t", file, "tmpfs", 0, 0));
+    write(go[1], "x", 1);
+    n = 0;
+    while (listed(path) && n++ < 2000) usleep(1000);
+    printf("listed after the thread called exec, the first thread's: %d %d\n", listed(path), listed(file));
     write(go[1], "x", 1);
     waitpid(c, 0, 0);
     printf("listed after the child was reaped: %d\n", listed(file));

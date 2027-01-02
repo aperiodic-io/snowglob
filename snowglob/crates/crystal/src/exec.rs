@@ -517,6 +517,9 @@ impl K<'_> {
                 // Whom it traces knows it by its new number, and so do the children it made.
                 self.m.trace_renumber(tid, pid);
                 self.m.parent_renumber(pid, tid);
+                // Its old number is gone, as when a thread ends: what was mounted on its places in /proc comes off, as in Linux,
+                // where the old leader is released with that number. The first thread's places now show this one and keep theirs.
+                self.m.unmount_on_proc(pid, tid);
             }
         }
         // As Linux: a table of one's own, then close-on-exec. The thread may have the process's number by now.
