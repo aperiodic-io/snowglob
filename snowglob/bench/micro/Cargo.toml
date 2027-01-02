@@ -1,0 +1,16 @@
+[package]
+name = "microbench"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+snowglob-flake = { path = "../../crates/flake" }
+snowglob-flurry = { path = "../../crates/flurry" }
+snowglob-fs = { path = "../../crates/fs" }
+snowglob-crystal = { path = "../../crates/crystal" }
+
+[profile.release]
+debug = true
+overflow-checks = false
