@@ -57,6 +57,19 @@ pub fn limits(budget: u64, said: &[u64], cap: u64, grow: u64, floor: u64) -> Vec
     out
 }
 
+/// The limit of each worker when what it has now may not be taken back. `needed` is reserved first; only what remains is
+/// distributed as `limits` distributes spare room.
+pub fn reserving(budget: u64, needed: &[u64], cap: u64, grow: u64) -> Vec<u64> {
+    let base: Vec<u64> = needed.iter().map(|&n| n.min(cap)).collect();
+    let reserved = base.iter().fold(0u64, |sum, &n| sum.saturating_add(n));
+    if reserved > budget {
+        return limits(budget, &base, cap, 0, 0);
+    }
+    let room: Vec<u64> = base.iter().map(|&base| grow.min(cap.saturating_sub(base))).collect();
+    let extra = limits(budget - reserved, &room, cap, 0, 0);
+    base.into_iter().zip(extra).map(|(base, extra)| base.saturating_add(extra).min(cap)).collect()
+}
+
 /// Whether another worker may start, which holds at least `floor` as soon as it is there: its program, its template and its spare
 /// frames, which nobody judges. Only if each of all, the new one too, could have that much, so that no tenant is held below what it
 /// needs to answer at all.
@@ -166,6 +179,42 @@ mod tests {
         let own = std::fs::read_to_string("/proc/self/status").unwrap();
         assert!(measured(&own).is_some_and(|k| k > 0), "{own}");
     }
+    /// A share may grow, but distributing spare room must not take back what a worker has now.
+    #[test]
+    fn spare_capacity_never_takes_back_a_current_need() {
+        let needed = [1, 100];
+        assert_eq!(reserving(101, &needed, 1000, 64), needed);
+        let given = reserving(201, &needed, 1000, 64);
+        assert!(given.iter().zip(needed).all(|(&g, n)| g >= n), "{given:?}");
+        assert!(given.iter().sum::<u64>() <= 201, "{given:?}");
+        assert_eq!(reserving(1000, &[100], 1000, 64), [164], "only one growth allowance is given");
+        assert_eq!(reserving(50, &[100], 1000, 64), [50], "an impossible budget stays within itself");
+        assert!(reserving(100, &[], 1000, 64).is_empty());
+    }
+
+    #[test]
+    fn reserving_never_exceeds_the_budget_cap_or_growth_allowance() {
+        let mut rnd = rnd();
+        for _ in 0..100_000 {
+            let n = rnd(20) as usize;
+            let cap = 1 + rnd(4096);
+            let budget = rnd(8192);
+            let grow = rnd(128);
+            let needed: Vec<u64> = (0..n).map(|_| if rnd(10) == 0 { u64::MAX - rnd(9) } else { rnd(2 * cap) }).collect();
+            let given = reserving(budget, &needed, cap, grow);
+            let base: Vec<u64> = needed.iter().map(|&n| n.min(cap)).collect();
+            let reserved = base.iter().fold(0u64, |sum, &n| sum.saturating_add(n));
+            assert_eq!(given.len(), n);
+            assert!(given.iter().fold(0u64, |sum, &n| sum.saturating_add(n)) <= budget, "{budget} {needed:?} {cap}: {given:?}");
+            for (&given, &base) in given.iter().zip(&base) {
+                assert!(given <= base.saturating_add(grow).min(cap), "{given} of {base}, grow {grow}, cap {cap}");
+                if reserved <= budget {
+                    assert!(given >= base, "{given} below the need {base}: {budget} {needed:?} {cap} {grow}");
+                }
+            }
+        }
+    }
+
     /// With 1.5 GiB and workers that need 192 MiB each at least, seven may be there and an eighth is refused.
     #[test]
     fn a_worker_is_refused_while_the_others_could_not_keep_what_they_need() {

@@ -50,6 +50,29 @@ pub fn files() -> usize {
         usize::try_from(r.rlim_cur).unwrap_or(usize::MAX)
     }
 }
+fn tasks_for(live: u64, each: u64) -> u64 {
+    live.saturating_mul(each).div_ceil(3).saturating_mul(4)
+}
+
+fn tasks_needed() -> u64 {
+    let each = snowglob_flurry::host::NCPU.load(std::sync::atomic::Ordering::Relaxed) + 1;
+    tasks_for(snowglob_flurry::host::live(), each)
+}
+
+fn task_share(current: u64, needed: u64, requested: u64) -> u64 {
+    if requested < crate::front::TASK_FLOOR || requested < current && needed > requested {
+        current
+    } else {
+        requested.max(1)
+    }
+}
+
+fn give_tasks(requested: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let current = snowglob_flurry::host::TASKS.load(Relaxed);
+    snowglob_flurry::host::TASKS.store(task_share(current, tasks_needed(), requested), Relaxed);
+}
+
 /// Block termination signals in this thread and all it starts, allow many descriptors, and take
 /// orphaned descendants back from the host's PID 1. Call it before starting helpers or confining
 /// the process: the setting is not inherited by the helpers, which keep their own wait rules.
@@ -350,6 +373,14 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         let mut tag = [0; crate::front::TAG];
         io::Read::read_exact(&mut &*l, &mut tag)?;
         cfg.tag = String::from_utf8_lossy(&tag).into_owned();
+        if !crate::front::no_split() {
+            let mut part = Default::default();
+            match crate::front::recv_link(l, &mut part) {
+                Some(crate::front::FromFront::Tasks(n)) => give_tasks(n),
+                Some(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "the first word from the front is not a task share")),
+                None => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the front gave no task share")),
+            }
+        }
     }
     let l = if link.is_none() { Some(listen(o.listen)?) } else { None };
     let at = l.as_ref().map_or(Ok(o.listen), |l| l.local_addr())?;
@@ -487,7 +518,9 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     // The control, PK_NOSPLIT=1: as before, it tells nothing, and counts all spare frames that may be.
     if let Some(l) = link.as_ref().filter(|_| !crate::front::no_split()) {
         let (l, h) = (l.try_clone()?, hub.clone());
-        std::thread::Builder::new().name("tell".into()).spawn(move || crate::front::tell(l, || h.holds()))?;
+        std::thread::Builder::new().name("tell".into()).spawn(move || {
+            crate::front::tell(l, || (h.holds(), tasks_needed(), snowglob_flurry::host::TASKS.load(std::sync::atomic::Ordering::Relaxed)))
+        })?;
     }
     std::thread::Builder::new().name("accept".into()).spawn(move || match (l, link) {
         (Some(l), _) => pool.accept(l),
@@ -497,6 +530,7 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
                 match m {
                     crate::front::FromFront::Connection(s) => pool.enter(s),
                     crate::front::FromFront::Limit(kib) => given.give(kib),
+                    crate::front::FromFront::Tasks(n) => give_tasks(n),
                 }
             }
             gone.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -529,6 +563,21 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_task_share_never_drops_below_the_current_need() {
+        assert_eq!(super::task_share(512, 600, 256), 512, "a reduction below the need is refused");
+        assert_eq!(super::task_share(512, 0, 64), 512, "a reduction below the minimum is refused");
+        assert_eq!(super::task_share(512, 128, 256), 256, "a safe reduction is applied");
+        assert_eq!(super::task_share(128, 128, 256), 256, "an increase is applied");
+        for each in 2..=9 {
+            for live in 0..1000 {
+                let needed = super::tasks_for(live, each);
+                let allowed = (needed / 4 * 3 / each).max(1);
+                assert!(allowed >= live, "{live} processes of {each} tasks need {needed}, which allows {allowed}");
+            }
+        }
+    }
+
     /// Connections that come faster than one thread accepts them wait in the listener's queue. A full queue drops a new one, whose
     /// client tries again only a second later: so the queue holds more than a burst of clients at once.
     #[test]

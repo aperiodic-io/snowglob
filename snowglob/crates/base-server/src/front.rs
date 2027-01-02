@@ -9,9 +9,9 @@
 //! listens to anybody, has no right to start programs, and workers do not inherit its filter: with the native engine
 //! they could not live under one. The starter hears nothing but names of tenants.
 //!
-//! The front alone sees all workers, so it splits the host's memory among them (crates/base-sched/src/split.rs): each says how much it
-//! holds, eight bytes, every `ROUND`, and each gets a limit for all it holds back. A worker starts only if there is room for what one
-//! holds at least. Whatever a worker writes is hostile: it is clamped there, read once a round and no more than `HEARD` of it, without
+//! The front alone sees all workers, so it splits the host's memory and limit for tasks among them (crates/base-sched/src/split.rs):
+//! each says what it holds and needs, 24 bytes, every `ROUND`, and each gets limits back. A worker starts only if there is room for
+//! what one holds and needs at least. Whatever a worker writes is hostile: it is clamped there, read once a round and no more than `HEARD` of it, without
 //! waiting, and a descriptor that comes with it is never taken (`recv` without a place for one). Besides, the front reads what Linux
 //! shows of each worker in /proc/PID/status, which the starter opens for it, since the front may read no /proc but its own: a worker
 //! is taken to hold no less than that, and no more than it was given last (`split::worth`).
@@ -57,6 +57,11 @@ struct View {
     /// The limit it was given last, and what it was taken to hold then (`worth`), KiB: for the threads that route, which may not read.
     given: Arc<AtomicU64>,
     held: Arc<AtomicU64>,
+    /// Tasks its confined processes need, the share it acknowledges, the last share acknowledged, and a sent share not acknowledged yet.
+    task_needed: Arc<AtomicU64>,
+    task_ack: Arc<AtomicU64>,
+    task_given: Arc<AtomicU64>,
+    task_pending: Arc<AtomicU64>,
     /// Its link is closed: it holds nothing any more. Not what it says, which may be 0 while it holds much.
     gone: Arc<AtomicBool>,
 }
@@ -78,6 +83,9 @@ struct Front {
     room: snowglob_base_sched::room::Room,
     /// The limit for all of one worker, KiB: --tenant-mib, or half of the host.
     cap: u64,
+    /// The service's limit for tasks, and the lock that keeps shares and their acknowledgements in step with a worker start.
+    tasks: u64,
+    task_lock: Mutex<()>,
 }
 
 /// How often workers say what they hold, and get their limits.
@@ -86,13 +94,18 @@ pub const ROUND: Duration = Duration::from_millis(20);
 const GROW: u64 = 64 << 10;
 /// What a worker holds at least before it said anything, KiB: its spare frames and some.
 const FLOOR: u64 = snowglob_base_sched::room::SPARE + (64 << 10);
+/// Tasks of share a worker always keeps, and the most spare share asked for in one round.
+pub(crate) const TASK_FLOOR: u64 = 128;
+const TASK_GROW: u64 = 128;
 /// What the front sends a worker is always this long, so that none is read in parts: a kind, and a number.
 pub const FRAME: usize = 9;
 /// A connection, which comes as the descriptor.
 pub const CONNECTION: u8 = 1;
 /// The limit for all, KiB.
 pub const LIMIT: u8 = 2;
-/// PK_NOSPLIT=1, the control: each worker judges by itself and counts all spare frames that may be, and any may start, as before.
+/// The share of the service's limit for tasks.
+pub const TASKS: u8 = 3;
+/// PK_NOSPLIT=1, the control: each worker judges by itself and counts all spare frames and tasks that may be, and any may start, as before.
 pub(crate) fn no_split() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OFF.get_or_init(|| snowglob_flake::switch("PK_NOSPLIT").is_ok())
@@ -107,12 +120,21 @@ fn frame(kind: u8, n: u64) -> [u8; FRAME] {
     f[1..].copy_from_slice(&n.to_le_bytes());
     f
 }
-/// How much of what a worker said since the last round is read at most, bytes. A worker writes eight at a time, which the kernel
-/// keeps together, so this being a multiple of eight keeps the order; one that writes otherwise only confuses what it says itself.
-const HEARD: usize = 4096;
+/// A worker's report: memory in KiB, the task share its confined processes need, and the task share it has applied.
+const REPORT: usize = 24;
+fn report_frame(memory: u64, needed: u64, ack: u64) -> [u8; REPORT] {
+    let mut b = [0; REPORT];
+    b[..8].copy_from_slice(&memory.to_le_bytes());
+    b[8..16].copy_from_slice(&needed.to_le_bytes());
+    b[16..].copy_from_slice(&ack.to_le_bytes());
+    b
+}
+/// How much of what a worker said since the last round is read at most, bytes. A worker writes one whole report at a time, which
+/// the kernel keeps together, so this being a multiple of `REPORT` keeps the order; one that writes otherwise only confuses itself.
+const HEARD: usize = REPORT * 128;
 /// The last of what a worker said since the last round, clamped to `cap`: 0 once it is gone, its last word if it said nothing.
 /// Whether it is gone: a worker that is there may say 0 as well, and is still taken at what Linux shows of it.
-fn hear(from: &UnixStream, said: &AtomicU64, cap: u64) -> bool {
+fn hear(from: &UnixStream, said: &AtomicU64, needed: &AtomicU64, ack: &AtomicU64, cap: u64) -> bool {
     let mut b = [0u8; HEARD];
     // SAFETY: a valid descriptor and buffer. Without a place for them, descriptors that come along are closed by the kernel.
     let n = unsafe { libc::recv(from.as_raw_fd(), b.as_mut_ptr().cast(), HEARD, libc::MSG_DONTWAIT) };
@@ -121,15 +143,23 @@ fn hear(from: &UnixStream, said: &AtomicU64, cap: u64) -> bool {
     match n {
         0 => {
             said.store(0, Relaxed);
+            needed.store(0, Relaxed);
+            ack.store(0, Relaxed);
             return true;
         }
         _ if lost => {
             said.store(0, Relaxed);
+            needed.store(0, Relaxed);
+            ack.store(0, Relaxed);
             return true;
         }
-        n if n >= 8 => {
-            let last = n as usize / 8 * 8;
-            said.store(u64::from_le_bytes(b[last - 8..last].try_into().unwrap()).min(cap), Relaxed);
+        n if n >= REPORT as isize => {
+            let last = n as usize / REPORT * REPORT;
+            let r = &b[last - REPORT..last];
+            let word = |at| u64::from_le_bytes(r[at..at + 8].try_into().unwrap());
+            said.store(word(0).min(cap), Relaxed);
+            needed.store(word(8), Relaxed);
+            ack.store(word(16), Relaxed);
         }
         _ => {}
     }
@@ -189,10 +219,49 @@ fn starter(front: UnixStream, root: &Path, args: &[String], seal: &[u8; 32]) {
     all.values_mut().for_each(|c| _ = c.wait());
 }
 
+fn task_budget(total: u64, workers: usize) -> u64 {
+    let with_next = (workers as u64).saturating_add(1).saturating_mul(TASK_FLOOR);
+    if total >= with_next {
+        total - TASK_FLOOR
+    } else {
+        total
+    }
+}
+
+fn task_reserved(v: &View) -> u64 {
+    v.task_given.load(Relaxed).max(v.task_pending.load(Relaxed)).max(v.task_needed.load(Relaxed))
+}
+
+fn send_frame(v: &View, kind: u8, n: u64) -> bool {
+    let f = frame(kind, n);
+    // SAFETY: a valid descriptor and buffer.
+    let sent = unsafe { libc::send(v.tell.as_raw_fd(), f.as_ptr().cast(), FRAME, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+    if sent > 0 && sent < FRAME as isize {
+        // SAFETY: a valid descriptor.
+        unsafe { libc::shutdown(v.tell.as_raw_fd(), libc::SHUT_RDWR) };
+    }
+    sent == FRAME as isize
+}
+
 impl Front {
+    fn task_left(&self, tenant: &str) -> u64 {
+        let reserved = self.views(Some(tenant)).iter().map(task_reserved).fold(0, u64::saturating_add);
+        self.tasks.saturating_sub(reserved)
+    }
+
     /// Start a worker with the starter `s`, which is let go once the worker is counted: whoever asks next whether one more fits
     /// counts this one.
     fn start(&self, s: std::sync::MutexGuard<UnixStream>, tenant: &str, slot: &Slot) -> io::Result<Worker> {
+        if !no_split() {
+            let _guard = lock(&self.task_lock);
+            let left = self.task_left(tenant);
+            if left < TASK_FLOOR {
+                return Err(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    format!("the server is short of threads for another tenant: {left} tasks left, which needs {TASK_FLOOR}"),
+                ));
+            }
+        }
         send(&s, tenant.as_bytes(), None)?;
         let mut b = [0; 256];
         let link: UnixStream = match recv(&s, &mut b) {
@@ -204,11 +273,42 @@ impl Front {
             Some((_, fd)) => fd.map(|fd| Arc::new(std::fs::File::from(fd))),
             None => return Err(io::Error::other("no more workers are started")),
         };
+        let (old_tasks, tasks) = if no_split() {
+            (0, 0)
+        } else {
+            let _guard = lock(&self.task_lock);
+            let left = self.task_left(tenant);
+            if left < TASK_FLOOR {
+                return Err(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    format!("the server is short of threads for another tenant: {left} tasks left, which needs {TASK_FLOOR}"),
+                ));
+            }
+            let given = left.min(TASK_FLOOR + TASK_GROW);
+            send(&link, &frame(TASKS, given), None)?;
+            (self.tasks, given)
+        };
         // Until it says what it holds, it holds what one does at least.
         let floor = self.floor();
         let (said, held, tell) = (Arc::new(AtomicU64::new(floor)), Arc::new(AtomicU64::new(floor)), Arc::new(link.try_clone()?));
         let given = Arc::new(AtomicU64::new(u64::MAX));
-        *lock(&slot.view) = Some(View { said, tell, since: Instant::now(), status, given, held, gone: Arc::default() });
+        let task_needed = Arc::new(AtomicU64::new(TASK_FLOOR.min(tasks)));
+        let task_ack = Arc::new(AtomicU64::new(old_tasks));
+        let task_given = Arc::new(AtomicU64::new(old_tasks));
+        let task_pending = Arc::new(AtomicU64::new(tasks));
+        *lock(&slot.view) = Some(View {
+            said,
+            tell,
+            since: Instant::now(),
+            status,
+            given,
+            held,
+            task_needed,
+            task_ack,
+            task_given,
+            task_pending,
+            gone: Arc::default(),
+        });
         drop(s);
         Ok(Worker { link: Some(link), started: Instant::now(), row: 0 })
     }
@@ -229,6 +329,43 @@ impl Front {
         let total = self.room.total.unwrap_or(u64::MAX);
         snowglob_base_sched::split::budget(total, self.room.reserve, heap, beyond, held, self.cap)
     }
+    fn split_tasks(&self, views: &[View]) {
+        let _guard = lock(&self.task_lock);
+        for v in views {
+            let (given, pending, ack) = (v.task_given.load(Relaxed), v.task_pending.load(Relaxed), v.task_ack.load(Relaxed));
+            if pending == 0 {
+                continue;
+            }
+            if ack == pending {
+                v.task_given.store(pending, Relaxed);
+                v.task_pending.store(0, Relaxed);
+            } else if ack == given && pending < given {
+                v.task_pending.store(0, Relaxed);
+            }
+        }
+        let budget = task_budget(self.tasks, views.len());
+        let needed: Vec<u64> = views.iter().map(|v| v.task_needed.load(Relaxed).max(TASK_FLOOR).min(budget)).collect();
+        let wanted = snowglob_base_sched::split::reserving(budget, &needed, budget, TASK_GROW);
+        let mut reserved = views.iter().map(task_reserved).fold(0, u64::saturating_add);
+        for (v, &wanted) in views.iter().zip(&wanted) {
+            if v.task_pending.load(Relaxed) != 0 {
+                continue;
+            }
+            let given = v.task_given.load(Relaxed);
+            let mut target = wanted;
+            if target > given {
+                target = given.saturating_add(budget.saturating_sub(reserved)).min(target);
+            }
+            if target == given || !send_frame(v, TASKS, target) {
+                continue;
+            }
+            v.task_pending.store(target, Relaxed);
+            if target > given {
+                reserved = reserved.saturating_add(target - given);
+            }
+        }
+    }
+
     /// Give each worker its part of the host.
     fn split(&self) {
         if no_split() {
@@ -251,7 +388,7 @@ impl Front {
                 };
                 let mut view = lock(&slot.view);
                 let Some(v) = view.as_ref() else { continue };
-                if !v.gone.load(Relaxed) && !hear(&v.tell, &v.said, self.cap) {
+                if !v.gone.load(Relaxed) && !hear(&v.tell, &v.said, &v.task_needed, &v.task_ack, self.cap) {
                     continue;
                 }
                 v.gone.store(true, Relaxed);
@@ -267,17 +404,9 @@ impl Front {
         let (budget, floor) = (self.budget(&held), self.floor());
         for (v, l) in views.iter().zip(snowglob_base_sched::split::limits(budget, &held, self.cap, GROW, floor)) {
             v.given.store(l, Relaxed);
-            // Not to wait for one that doesn't read: it gets the next.
-            let f = frame(LIMIT, l);
-            // SAFETY: a valid descriptor and buffer.
-            let n = unsafe { libc::send(v.tell.as_raw_fd(), f.as_ptr().cast(), FRAME, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
-            // Linux sends so few bytes whole or not at all. Were one cut, what follows would be read out of step: the link ends,
-            // and the next connection starts another worker.
-            if n > 0 && n < FRAME as isize {
-                // SAFETY: a valid descriptor.
-                unsafe { libc::shutdown(v.tell.as_raw_fd(), libc::SHUT_RDWR) };
-            }
+            send_frame(v, LIMIT, l);
         }
+        self.split_tasks(&views);
     }
     /// Hand a connection to the tenant's worker. `start` one if there is none; otherwise the answer is whether there was one.
     fn give(&self, tenant: &str, s: &TcpStream, start: bool) -> io::Result<bool> {
@@ -397,6 +526,7 @@ pub(crate) fn recv(from: &UnixStream, b: &mut [u8]) -> Option<(usize, Option<Own
 pub enum FromFront {
     Connection(Foreign<TcpStream>),
     Limit(u64),
+    Tasks(u64),
 }
 /// The next message from the front; `None` when the front is gone. What is not whole yet waits in `part`.
 pub fn recv_link(link: &UnixStream, part: &mut (Vec<u8>, Option<OwnedFd>)) -> Option<FromFront> {
@@ -413,17 +543,19 @@ pub fn recv_link(link: &UnixStream, part: &mut (Vec<u8>, Option<OwnedFd>)) -> Op
         match (f[0], fd) {
             (CONNECTION, Some(fd)) => return Some(FromFront::Connection(Foreign::new(fd.into()))),
             (LIMIT, None) => return Some(FromFront::Limit(n)),
+            (TASKS, None) => return Some(FromFront::Tasks(n)),
             _ => {}
         }
     }
 }
 /// Tell the front what this worker holds, every round, until it is gone.
-pub fn tell(link: UnixStream, holds: impl Fn() -> u64) {
+pub fn tell(link: UnixStream, report: impl Fn() -> (u64, u64, u64)) {
     loop {
-        let b = holds().to_le_bytes();
+        let (memory, needed, ack) = report();
+        let b = report_frame(memory, needed, ack);
         // SAFETY: a valid descriptor and buffer. Not to wait for the front: it reads the next.
-        let n = unsafe { libc::send(link.as_raw_fd(), b.as_ptr().cast(), 8, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
-        if n < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EPIPE) {
+        let n = unsafe { libc::send(link.as_raw_fd(), b.as_ptr().cast(), REPORT, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+        if n > 0 && n != REPORT as isize || n < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EPIPE) {
             return;
         }
         std::thread::sleep(ROUND);
@@ -519,6 +651,9 @@ pub fn run(
     }
     // What it reads of the host is opened before it may open nothing.
     let room = snowglob_base_sched::room::Room::new(memory_arg(&args, "--memory-reserve-mib"));
+    let tasks = snowglob_flurry::host::task_limit()
+        .map(|(n, _)| n.max(1))
+        .ok_or_else(|| io::Error::other("the limit of threads can't be read, so --multi can't split it among tenants"))?;
     // As main.rs gives each worker.
     let cap = memory_arg(&args, "--tenant-mib").map_or(room.total.map_or(u64::MAX, |t| t / 2).min(8 << 20), |m| m.saturating_mul(1 << 10));
     if let Some(lax) = sandbox {
@@ -537,7 +672,7 @@ pub fn run(
     // Behind the proxies of `--proxy` the client is who they say.
     let tenants = Tenants::new(root, seal).trusting(proxies(&args));
     tenants.sweep();
-    let f = Arc::new(Front { tenants, workers: Mutex::default(), starter: Mutex::new(ours), room, cap });
+    let f = Arc::new(Front { tenants, workers: Mutex::default(), starter: Mutex::new(ours), room, cap, tasks, task_lock: Mutex::new(()) });
     let h = f.clone();
     std::thread::Builder::new().name("split".into()).spawn(move || loop {
         h.split();
@@ -627,51 +762,52 @@ mod tests {
     #[test]
     fn what_a_worker_says_is_clamped_and_takes_nothing_of_the_front() {
         let (front, worker) = UnixStream::pair().unwrap();
-        let said = AtomicU64::new(0);
-        (&worker).write_all(&u64::MAX.to_le_bytes()).unwrap();
-        hear(&front, &said, 1000);
-        assert_eq!(said.load(Relaxed), 1000);
-        // Eight bytes that bring a descriptor along: the number counts, the descriptor is closed by the kernel, so that the other end
+        let (said, needed, ack) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+        (&worker).write_all(&report_frame(u64::MAX, 77, 888)).unwrap();
+        hear(&front, &said, &needed, &ack, 1000);
+        assert_eq!((said.load(Relaxed), needed.load(Relaxed), ack.load(Relaxed)), (1000, 77, 888));
+        // A report that brings a descriptor along: the numbers count, the descriptor is closed by the kernel, so that the other end
         // of its pair sees that nobody has it any more.
         let (ours, theirs) = UnixStream::pair().unwrap();
-        send(&worker, &7u64.to_le_bytes(), Some(ours.as_raw_fd())).unwrap();
+        send(&worker, &report_frame(7, 8, 9), Some(ours.as_raw_fd())).unwrap();
         drop(ours);
-        hear(&front, &said, 1000);
-        assert_eq!(said.load(Relaxed), 7);
+        hear(&front, &said, &needed, &ack, 1000);
+        assert_eq!((said.load(Relaxed), needed.load(Relaxed), ack.load(Relaxed)), (7, 8, 9));
         theirs.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         assert_eq!((&theirs).read(&mut [0]).unwrap(), 0, "the front kept the descriptor");
-        // A flood, more than `HEARD` at once: one round reads no more than that, takes the last whole number of it, and comes back at
+        // A flood, more than `HEARD` at once: one round reads no more than that, takes the last whole report of it, and comes back at
         // once; the next goes on where it stopped.
-        let flood: Vec<u8> = (1..=1000u64).flat_map(u64::to_le_bytes).collect();
+        let flood: Vec<u8> = (1..=1000u64).flat_map(|n| report_frame(n, n + 1, n + 2)).collect();
         (&worker).write_all(&flood).unwrap();
         let t = Instant::now();
-        hear(&front, &said, u64::MAX);
+        hear(&front, &said, &needed, &ack, u64::MAX);
         let first = said.load(Relaxed);
-        assert!((1..=(HEARD / 8) as u64).contains(&first) && t.elapsed() < Duration::from_millis(100), "{first} {:?}", t.elapsed());
-        hear(&front, &said, u64::MAX);
+        assert!((1..=(HEARD / REPORT) as u64).contains(&first) && t.elapsed() < Duration::from_millis(100), "{first} {:?}", t.elapsed());
+        assert_eq!((needed.load(Relaxed), ack.load(Relaxed)), (first + 1, first + 2));
+        hear(&front, &said, &needed, &ack, u64::MAX);
         let next = said.load(Relaxed);
-        assert!(next > first && next <= first + (HEARD / 8) as u64, "{first} {next}");
+        assert!(next > first && next <= first + (HEARD / REPORT) as u64, "{first} {next}");
         // Nothing new: the last word stays. Gone: it holds nothing.
         let (front, worker) = UnixStream::pair().unwrap();
         said.store(5, Relaxed);
-        hear(&front, &said, 1000);
+        hear(&front, &said, &needed, &ack, 1000);
         assert_eq!(said.load(Relaxed), 5);
-        assert!(!hear(&front, &said, 1000), "there, saying nothing new");
+        assert!(!hear(&front, &said, &needed, &ack, 1000), "there, saying nothing new");
         drop(worker);
-        assert!(hear(&front, &said, 1000), "gone");
-        assert_eq!(said.load(Relaxed), 0);
+        assert!(hear(&front, &said, &needed, &ack, 1000), "gone");
+        assert_eq!((said.load(Relaxed), needed.load(Relaxed), ack.load(Relaxed)), (0, 0, 0));
     }
     /// A worker that ends before it read all the front sent it is gone all the same: Linux then says ECONNRESET rather than nothing.
     /// Taken for one that is there and quiet, it would be counted at its last word for good, and others would get less room for it.
     #[test]
     fn a_worker_that_ends_with_messages_unread_is_gone() {
         let (front, worker) = UnixStream::pair().unwrap();
-        let said = AtomicU64::new(0);
-        (&worker).write_all(&(1u64 << 20).to_le_bytes()).unwrap();
+        let (said, needed, ack) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+        (&worker).write_all(&report_frame(1 << 20, 0, 0)).unwrap();
         (&front).write_all(&frame(LIMIT, 1)).unwrap();
         drop(worker);
         // Its last word first, at the next round that it is gone.
-        let gone = hear(&front, &said, u64::MAX) || hear(&front, &said, u64::MAX);
+        let gone = hear(&front, &said, &needed, &ack, u64::MAX) || hear(&front, &said, &needed, &ack, u64::MAX);
         assert!(gone && said.load(Relaxed) == 0, "gone: {gone}, holds {}", said.load(Relaxed));
     }
     /// A worker that is there and says it holds nothing is still taken at no less than what Linux shows of it, as `split::worth` has
@@ -680,7 +816,7 @@ mod tests {
     #[test]
     fn review3_a_worker_that_says_nothing_is_taken_at_what_linux_shows() {
         let (front, worker) = UnixStream::pair().unwrap();
-        (&worker).write_all(&0u64.to_le_bytes()).unwrap();
+        (&worker).write_all(&report_frame(0, TASK_FLOOR, 512)).unwrap();
         let own = std::fs::read_to_string("/proc/self/status").unwrap();
         let measured = snowglob_base_sched::split::measured(&own).unwrap();
         assert!(measured > 0, "Linux shows memory of this process");
@@ -693,11 +829,25 @@ mod tests {
             starter: Mutex::new(UnixStream::pair().unwrap().0),
             room: snowglob_base_sched::room::Room::new(None),
             cap: 1 << 30,
+            tasks: 1024,
+            task_lock: Mutex::new(()),
         };
         let status = Some(Arc::new(std::fs::File::open(&shown).unwrap()));
         std::fs::remove_file(&shown).unwrap();
         let (said, held, given) = (Arc::new(AtomicU64::new(FLOOR)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
-        let v = View { said, tell: Arc::new(front), since: Instant::now(), status, given, held, gone: Arc::default() };
+        let v = View {
+            said,
+            tell: Arc::new(front),
+            since: Instant::now(),
+            status,
+            given,
+            held,
+            task_needed: Arc::new(AtomicU64::new(TASK_FLOOR)),
+            task_ack: Arc::new(AtomicU64::new(512)),
+            task_given: Arc::new(AtomicU64::new(512)),
+            task_pending: Arc::new(AtomicU64::new(0)),
+            gone: Arc::default(),
+        };
         let slot = Arc::new(Slot::default());
         *lock(&slot.view) = Some(v.clone());
         lock(&f.workers).insert("t".into(), slot);
@@ -712,7 +862,15 @@ mod tests {
         let mut room = snowglob_base_sched::room::Room::new(Some(0));
         (room.total, room.reserve) = (Some(kib), 0);
         let root = std::env::temp_dir().join(format!("snowglob-front-slow-{}", std::process::id()));
-        let f = Front { tenants: Tenants::new(root, [0; 32]), workers: Mutex::default(), starter: Mutex::new(ours), room, cap: 1 << 30 };
+        let f = Front {
+            tenants: Tenants::new(root, [0; 32]),
+            workers: Mutex::default(),
+            starter: Mutex::new(ours),
+            room,
+            cap: 1 << 30,
+            tasks: 1 << 20,
+            task_lock: Mutex::new(()),
+        };
         let starter = std::thread::spawn(move || {
             let (mut b, mut ends) = ([0; 256], vec![]);
             while recv(&theirs, &mut b).is_some() {
@@ -731,6 +889,131 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         TcpStream::connect(l.local_addr().unwrap()).unwrap()
     }
+
+    fn task_view(given: u64, needed: u64) -> (View, UnixStream) {
+        let (front, worker) = UnixStream::pair().unwrap();
+        let view = View {
+            said: Arc::new(AtomicU64::new(0)),
+            tell: Arc::new(front),
+            since: Instant::now(),
+            status: None,
+            given: Arc::new(AtomicU64::new(0)),
+            held: Arc::new(AtomicU64::new(0)),
+            task_needed: Arc::new(AtomicU64::new(needed)),
+            task_ack: Arc::new(AtomicU64::new(given)),
+            task_given: Arc::new(AtomicU64::new(given)),
+            task_pending: Arc::new(AtomicU64::new(0)),
+            gone: Arc::default(),
+        };
+        (view, worker)
+    }
+
+    fn task_front(total: u64) -> Front {
+        let root = std::env::temp_dir().join(format!("snowglob-front-tasks-{}", std::process::id()));
+        Front {
+            tenants: Tenants::new(root, [0; 32]),
+            workers: Mutex::default(),
+            starter: Mutex::new(UnixStream::pair().unwrap().0),
+            room: snowglob_base_sched::room::Room::new(Some(0)),
+            cap: 1 << 30,
+            tasks: total,
+            task_lock: Mutex::new(()),
+        }
+    }
+
+    fn sent_tasks(worker: &UnixStream) -> Option<u64> {
+        worker.set_nonblocking(true).unwrap();
+        let mut part = Default::default();
+        match recv_link(worker, &mut part) {
+            Some(FromFront::Tasks(n)) => Some(n),
+            Some(_) => panic!("a message other than a task share"),
+            None => None,
+        }
+    }
+
+    #[test]
+    fn a_task_share_is_freed_only_after_it_is_acknowledged() {
+        let f = task_front(2000);
+        let (a, a_worker) = task_view(1800, 1600);
+        let (b, b_worker) = task_view(128, 128);
+        let views = [a.clone(), b.clone()];
+        assert_eq!(task_budget(2000, 2), 1872);
+        assert_eq!(task_budget(2 * TASK_FLOOR - 1, 1), 2 * TASK_FLOOR - 1);
+        assert_eq!(task_budget(3 * TASK_FLOOR, 3), 3 * TASK_FLOOR, "no reserve where the minimum fills the limit");
+        assert_eq!(task_budget(3 * TASK_FLOOR, 2), 2 * TASK_FLOOR, "one minimum stays for the next tenant");
+        let (growing, _) = task_view(100, 200);
+        assert_eq!(task_reserved(&growing), 200, "the latest need is reserved as well as the applied share");
+
+        f.split_tasks(&views);
+        assert_eq!(sent_tasks(&a_worker), Some(1672));
+        assert_eq!(sent_tasks(&b_worker), None, "an increase may not spend an unacknowledged reduction");
+        assert_eq!((a.task_given.load(Relaxed), a.task_pending.load(Relaxed)), (1800, 1672));
+
+        a.task_needed.store(1700, Relaxed);
+        a.task_ack.store(1800, Relaxed);
+        f.split_tasks(&views);
+        assert_eq!(sent_tasks(&a_worker), Some(1722), "the refusal is answered with a share above the new need");
+        assert_eq!(sent_tasks(&b_worker), None);
+
+        a.task_ack.store(1722, Relaxed);
+        f.split_tasks(&views);
+        assert_eq!(sent_tasks(&a_worker), None);
+        assert_eq!(sent_tasks(&b_worker), Some(150), "the acknowledged reduction frees share for the neighbour");
+        assert_eq!(a.task_given.load(Relaxed), 1722);
+
+        f.split_tasks(&views);
+        assert_eq!(sent_tasks(&a_worker), None);
+        assert_eq!(sent_tasks(&b_worker), None, "a stale acknowledgement does not release an increase");
+        assert_eq!(b.task_pending.load(Relaxed), 150);
+
+        b.task_ack.store(150, Relaxed);
+        f.split_tasks(&views);
+        assert_eq!(sent_tasks(&a_worker), None);
+        assert_eq!(sent_tasks(&b_worker), None);
+        let reserved = views.iter().map(task_reserved).fold(0, u64::saturating_add);
+        assert_eq!((reserved, f.tasks - reserved), (1872, TASK_FLOOR));
+    }
+
+    #[test]
+    fn a_new_tenant_waits_for_a_task_share() {
+        let (mut f, starter) = slow_front(1 << 30);
+        Arc::get_mut(&mut f).unwrap().tasks = 2 * TASK_FLOOR;
+        assert!(f.give("a", &connection(), true).unwrap());
+        let second = f.give("b", &connection(), true);
+        assert!(second.is_err(), "the second tenant got a share: {second:?}");
+        assert!(second.unwrap_err().to_string().contains("short of threads"), "the refusal says why");
+        drop(f);
+        assert_eq!(starter.join().unwrap().len(), 1, "a tenant refused for tasks is not spawned");
+    }
+
+    #[test]
+    fn a_start_waits_for_the_first_task_acknowledgement() {
+        let (mut f, starter) = slow_front(1 << 30);
+        Arc::get_mut(&mut f).unwrap().tasks = 1024;
+        assert!(f.give("a", &connection(), true).unwrap());
+        let slot = lock(&f.workers)["a"].clone();
+        let view = lock(&slot.view).clone().unwrap();
+        assert_eq!(task_reserved(&view), 1024, "the old whole limit stays reserved until the first answer");
+        assert!(f.give("b", &connection(), true).is_err(), "no second worker starts before the first answer");
+
+        view.task_ack.store(TASK_FLOOR + TASK_GROW, Relaxed);
+        f.split_tasks(&f.views(None));
+        assert_eq!(task_reserved(&view), TASK_FLOOR + TASK_GROW);
+        assert!(f.give("b", &connection(), true).unwrap(), "the acknowledged remainder admits the next tenant");
+        drop(f);
+        assert_eq!(starter.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn the_control_gives_a_new_tenant_the_whole_task_limit() {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "front::tests::a_new_tenant_waits_for_a_task_share", "--nocapture", "--test-threads=1"]);
+        let o = c.env("PK_NOSPLIT", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && said.contains("the second tenant got a share: Ok(true)"), "{said}");
+    }
+
     /// Room for one worker is room for one, however many tenants come at once: whether one more fits is asked and answered with the
     /// start of the one admitted, before the next is asked about (rule 5).
     #[test]
@@ -848,9 +1131,23 @@ mod tests {
             starter: Mutex::new(UnixStream::pair().unwrap().0),
             room: snowglob_base_sched::room::Room::new(None),
             cap: 1 << 30,
+            tasks: 1024,
+            task_lock: Mutex::new(()),
         };
         let (said, held, given) = (Arc::new(AtomicU64::new(FLOOR)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
-        let v = View { said, tell: Arc::new(front), since: Instant::now(), status: None, given, held, gone: Arc::default() };
+        let v = View {
+            said,
+            tell: Arc::new(front),
+            since: Instant::now(),
+            status: None,
+            given,
+            held,
+            task_needed: Arc::new(AtomicU64::new(TASK_FLOOR)),
+            task_ack: Arc::new(AtomicU64::new(512)),
+            task_given: Arc::new(AtomicU64::new(512)),
+            task_pending: Arc::new(AtomicU64::new(0)),
+            gone: Arc::default(),
+        };
         let slot = Arc::new(Slot::default());
         *lock(&slot.view) = Some(v);
         *lock(&slot.w) = Some(Worker { link: Some(link), started: Instant::now(), row: 0 });
@@ -874,6 +1171,7 @@ mod tests {
             while let Some(m) = recv_link(&worker, &mut part) {
                 got.push(match m {
                     FromFront::Limit(n) => format!("limit {n}"),
+                    FromFront::Tasks(n) => format!("tasks {n}"),
                     FromFront::Connection(_) => "connection".into(),
                 });
             }
@@ -885,12 +1183,14 @@ mod tests {
         (&front).write_all(&frame(CONNECTION, 0)).unwrap();
         let (ours, theirs) = UnixStream::pair().unwrap();
         send(&front, &frame(LIMIT, 2), Some(ours.as_raw_fd())).unwrap();
+        send(&front, &frame(TASKS, 2), Some(ours.as_raw_fd())).unwrap();
         let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let c = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
         send(&front, &frame(CONNECTION, 0), Some(c.as_raw_fd())).unwrap();
+        (&front).write_all(&frame(TASKS, 4)).unwrap();
         (&front).write_all(&frame(LIMIT, 3)).unwrap();
         drop((front, ours, c));
-        assert_eq!(w.join().unwrap(), ["limit 1099511627776", "connection", "limit 3"]);
+        assert_eq!(w.join().unwrap(), ["limit 1099511627776", "connection", "tasks 4", "limit 3"]);
         theirs.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         assert_eq!((&theirs).read(&mut [0]).unwrap(), 0, "the worker kept the descriptor of a limit");
     }

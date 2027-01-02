@@ -237,18 +237,6 @@ Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` 
   the repair either: 300 such machines on 4 CPUs of a 16-core host, commands to each in turn, 7 ms (p50) and 14 ms (p99) on both sides (one run each).
   Nothing is lost; commands and connections may run into their time limits. Count processes, not machines.
 
-## With `--multi`, the tenants' servers share the limit for threads of the service (2 January 2027, #330, open)
-
-Each tenant's server reads the limit for threads (`ulimit -u`, and the nearest `pids.max` of its control group, `TasksMax=4096` in
-packaging/snowglob.service) and keeps its confined processes below three quarters of all of it, as if it were alone. The front
-splits memory among the tenants (crates/base-sched/src/split.rs), but not threads. So the resting processes of two or three busy
-tenants together can still use up the service's threads, and then every new thread of the group fails, those of the other
-tenants' servers included, until the engine notices the refusal (it then allows no more than it has for up to a second, longer
-each time). Each confined process takes a thread for each CPU of a session and one more. Not measured with `--multi`; found by
-reading, in the review of #330. Until repaired: with `--multi`, give the service a `TasksMax` that is several times what one tenant
-needs, or give each tenant's machines fewer processes. What would close it: let the front give each tenant's server its part of
-the threads, as it does for memory.
-
 ## Tests with time limits of their own can fail with many jobs at once (26 December 2026, commit not recorded)
 
 Memory for 20 jobs on 4 CPUs is not CPU time for 20. A project whose tests allow a program 10 s to start had one test fail in 6 of 20 jobs, none in Docker: with 20 at once a start costs 1.5 times as much processor time here.

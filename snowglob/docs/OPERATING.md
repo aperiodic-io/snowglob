@@ -97,6 +97,12 @@ much of it was in a file (`stood still N ms for memory`).
   Within one team `--key-memory-mib N` limits each key. All visitors of `--demo` count as one key.
 * The front splits the host among the tenants' processes (`crates/base-sched/src/split.rs`): each says what it holds every 20 ms and gets a limit back. One that holds little may always grow up to an even part, while those that hold
   the most give back.
+* The front splits the service's limit for threads too: the lower of `ulimit -u` and the nearest `pids.max`, including `TasksMax` of the service. `--multi` refuses to start where that limit can't be read. Each worker reports what its
+  confined processes need and gets a share every 20 ms; three quarters of the share bounds those processes, and the rest stays for the servers, the front and their helpers. A worker keeps at least 128 tasks of share and may ask for 128
+  more at a time. When the whole limit allows it, 128 tasks stay unallocated for the next tenant.
+* A new worker gets its share before it recovers sessions or builds a template: up to 256 tasks of what is unallocated, and at least 128, otherwise its requests get 503 and may be tried again. An existing share is never reduced below
+  what that worker last reported needing; the worker refuses a reduction below its current need, and the front gives the freed share to another tenant only after the reduction is acknowledged. A stopped worker's share returns to the
+  pool at the next round. Raise `TasksMax` when the tenants' reported needs and the 128-task minimum for another tenant fill it.
 * A tenant whose process isn't running yet is started only if the host has room for what one holds at least (for `python:3.12-alpine` about 136 MiB with its spare frames). Otherwise its requests get 503,
   "the server is short of memory for another tenant", until there is. With 1.5 GiB that is ten tenants at once.
 * What is left of a tenant's part for its machines is small when many share a host: with 1.5 GiB and eight tenants each part is about 150 MiB, and an idle `python:3.12-alpine` tenant holds about 77 MiB of it (its template,
