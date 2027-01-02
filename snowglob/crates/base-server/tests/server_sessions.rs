@@ -804,9 +804,9 @@ fn slow_strangers_hold_up_nobody() {
         let kinds = [
             ("nothing", String::new()),
             ("half a head", "GET /v1/sessions HTTP/1.1\r\nHost: x\r\n".into()),
-            ("half a body", "POST /api/console/login HTTP/1.1\r\nContent-Length: 50\r\n\r\n{".into()),
-            ("an endless body", "POST /api/console/login HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n".into()),
-            ("a refused body", "PUT /v1/sessions/a/files?path=x HTTP/1.1\r\nContent-Length: 999999\r\n\r\n".into()),
+            ("half a body", "POST /api/console/login HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n\r\n{".into()),
+            ("an endless body", "POST /api/console/login HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n".into()),
+            ("a refused body", "PUT /v1/sessions/a/files?path=x HTTP/1.1\r\nHost: x\r\nContent-Length: 999999\r\n\r\n".into()),
             ("idle after a request", many(1)),
             ("reads nothing", many(300)),
         ];

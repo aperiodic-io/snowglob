@@ -62,7 +62,7 @@ to a repository. A backup of machines needs snowglob to be read.
 | free disk | the disk of `DATA` | below 15%. Below 5% (at most 256 MiB) commands get 507 |
 | memory | of the whole service, confined processes included: `systemctl status snowglob` | near `--tenant-mib` (8 GiB unless you set it) plus 1 GiB. `memory_left_kib` in `GET /api/console/stats` is what machines may still take; at 0 new ones get 503 |
 | machines | `GET /v1/sessions` | the number only grows: somebody never deletes. `--idle-timeout S` deletes unused ones |
-| work | `GET /api/console/stats` with a key; `GET /api/console/usage` with a key | `errors_total` or `rate_limited_total` jump |
+| work | `GET /api/console/stats` and `GET /api/console/usage`, both with a key that may manage (`snowglob keys manager LABEL`) | `errors_total` or `rate_limited_total` jump |
 | connections of the host | `nf_conntrack_count` and `nf_conntrack_max` in `/proc/sys/net/netfilter`, if they are there; `table full` in `dmesg` | above 80%. With a firewall (Docker brings one) Linux remembers each connection for two minutes. When that table is full, new clients wait 1, 2 or 4 s for a connection, `/healthz` included, and snowglob never hears of them. Have clients keep connections (our SDKs do) or raise the limit |
 | machines that crash | `crashes_total` in `GET /api/console/stats`, `crashes` of each in `GET /v1/sessions`, both since the start | one machine again and again: somebody attacks, or has found a fault of ours. Please report the line `machine NAME crashed: ...` |
 | the log of the service | lines that begin with `snowglob:` | any. `template ... failed`, `nearly full`, `cannot be written`, `recovered ... failed` need you |
@@ -173,7 +173,7 @@ All of these take `--data DATA` and run as the same user as the server:
 
 | command | the key |
 |---|---|
-| `snowglob keys add LABEL` | does the work of its tenant (sessions, commands, files), but may not manage it: no console sign-in, no keys, no building or deleting of templates |
+| `snowglob keys add LABEL` | does the work of its tenant (sessions, commands, files), but may not manage it: no console (sign-in, `stats` and `usage` included), no keys, no building or deleting of templates |
 | `snowglob keys manager LABEL` | may manage, too |
 | `snowglob keys admin LABEL` | an admin token; may manage, too |
 | `snowglob keys list` | lists them and says which is which |
