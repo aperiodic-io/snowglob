@@ -11,15 +11,14 @@
 //!   of which acquires;
 //! * the same page with two lanes writing it at once, one with an older table than the other (`Go::load` runs without the
 //!   machine's lock): what decides how the guest reads may only grow;
-//! * smp.rs: the futex machine lock around `st`, Bell's expected-count wake-up, and two CPUs parking before the host takes the
-//!   machine back. The lock and Bell have separate models; the parking model uses Loom's mutex for the state and park/unpark for
-//!   the waits, so it does not repeat the custom lock's state machine;
-//! * base-sched.rs: a waiter joining the slot line while the owner returns the slot, including both SeqCst fences and the condvar;
-//! * watchdog.rs and native.rs: `kick`, `act` and `over` across two turns with the same end, and the `ASLEEP`/end store-buffering
-//!   protocol. Loom has no futex, so expected-count loops or park/unpark stand for its wait and wake. The ASLEEP model makes the
-//!   SeqCst boundaries explicit because Loom 0.7 does not fully model SeqCst accesses.
+//! * smp.rs: the machine's lock with its sleep and wake; `Bell`; and `freeze`, which has two CPUs park, and `thaw`;
+//! * base-sched's sched.rs: a waiter joining the line for a slot while its owner returns it, with both SeqCst fences; and the idle
+//!   worker that spins or dozes and is claimed by whoever brings work;
+//! * watchdog.rs and native.rs: `kick`, `act` and `over` across two turns with the same end; and `ASLEEP`, by which a lane wakes the
+//!   watchdog.
 //!
-//! These are models of the host-side C11 accesses, not of guest/kernel shared pages, descriptor reuse, or the host futex itself.
+//! Loom has no futex: `Futex` stands for it. Not in here: pages shared with guests, what the kernel does with a signal or a
+//! descriptor, timeouts, the crew and the alarms, several slots, the scheduler's timers and the spinner's budget.
 //! Keep the orderings here equal to those in the sources; scripts/ordering.sh compares them.
 use loom::cell::UnsafeCell;
 use loom::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering, Ordering::*};
@@ -320,19 +319,50 @@ fn two_writers(grow: bool) {
     new.join().unwrap();
 }
 
-/// flurry/src/smp.rs: the futex word is a lock around `st`, not just a counter. The fast CAS and the contended swap both
-/// acquire, and the unlock releases; the model leaves the futex wait as a yield, which does not change the C11 accesses.
-#[derive(Clone, Copy)]
-struct LockOrders {
-    acquire: Ordering,
-    release: Ordering,
+/// A futex as the kernel keeps it: whether the word still has the expected value is looked at, and the sleep begun, under a lock that
+/// the wake takes too. There are no timeouts here: where the source has one, it must not be what saves a lost wake.
+struct Futex {
+    queue: Mutex<()>,
+    woken: Condvar,
 }
-impl LockOrders {
-    const NOW: LockOrders = LockOrders { acquire: Acquire, release: Release };
+impl Futex {
+    fn new() -> Futex {
+        Futex { queue: Mutex::new(()), woken: Condvar::new() }
+    }
+    fn wait(&self, word: &AtomicU32, val: u32) {
+        let q = self.queue.lock().unwrap();
+        if word.load(Relaxed) == val {
+            drop(self.woken.wait(q).unwrap());
+        }
+    }
+    fn wake(&self, all: bool) {
+        let _q = self.queue.lock().unwrap();
+        if all {
+            self.woken.notify_all();
+        } else {
+            self.woken.notify_one();
+        }
+    }
+}
+
+/// flurry/src/smp.rs: the machine's lock around `st`, with its sleep: 0 free, 1 held, 2 held and somebody may sleep.
+#[derive(Clone, Copy)]
+struct LockRules {
+    fast: Ordering,
+    spin: Ordering,
+    swap: Ordering,
+    release: Ordering,
+    /// What a thread that is about to sleep leaves in the word, and what `unlock` must find there to wake one.
+    contended: u32,
+    wakes_on: u32,
+}
+impl LockRules {
+    const NOW: LockRules = LockRules { fast: Acquire, spin: Acquire, swap: Acquire, release: Release, contended: 2, wakes_on: 2 };
 }
 struct MachineLock {
-    o: LockOrders,
+    o: LockRules,
     word: AtomicU32,
+    futex: Futex,
     st: UnsafeCell<u64>,
 }
 // SAFETY: `st` is accessed only while `word` says that this thread owns the machine lock; loom checks that premise.
@@ -340,45 +370,44 @@ unsafe impl Sync for MachineLock {}
 unsafe impl Send for MachineLock {}
 impl MachineLock {
     fn lock(&self) {
-        if self.word.compare_exchange(0, 1, self.o.acquire, Relaxed).is_ok() {
+        if self.word.compare_exchange(0, 1, self.o.fast, Relaxed).is_ok() {
             return;
         }
-        while self.word.swap(2, self.o.acquire) != 0 {
-            thread::yield_now();
+        // `lock_slow`, with one turn of its spin.
+        if self.word.load(Relaxed) == 0 && self.word.compare_exchange(0, 1, self.o.spin, Relaxed).is_ok() {
+            return;
+        }
+        while self.word.swap(self.o.contended, self.o.swap) != 0 {
+            self.futex.wait(&self.word, self.o.contended);
         }
     }
     fn unlock(&self) {
-        self.word.swap(0, self.o.release);
+        if self.word.swap(0, self.o.release) == self.o.wakes_on {
+            self.futex.wake(false);
+        }
     }
-    fn read(&self) -> u64 {
-        // SAFETY: the caller holds the machine lock.
-        self.st.with(|p| unsafe { *p })
-    }
-    fn write(&self, v: u64) {
-        // SAFETY: the caller holds the machine lock.
-        self.st.with_mut(|p| unsafe { *p = v })
+    fn count(&self) {
+        self.lock();
+        // SAFETY: under the lock; checked by loom.
+        self.st.with_mut(|p| unsafe { *p += 1 });
+        self.unlock();
     }
 }
-fn machine_lock(o: LockOrders) {
-    let m = Arc::new(MachineLock { o, word: AtomicU32::new(0), st: UnsafeCell::new(0) });
-    let worker = |m: Arc<MachineLock>| {
-        thread::spawn(move || {
-            m.lock();
-            let old = m.read();
-            m.write(old + 1);
-            assert_eq!(m.read(), old + 1, "the machine state changed inside its lock");
-            m.unlock();
+fn machine_lock(o: LockRules) {
+    let m = Arc::new(MachineLock { o, word: AtomicU32::new(0), futex: Futex::new(), st: UnsafeCell::new(0) });
+    let others: Vec<_> = (0..2)
+        .map(|_| {
+            let m = m.clone();
+            thread::spawn(move || m.count())
         })
-    };
-    let a = worker(m.clone());
-    let b = worker(m.clone());
-    a.join().unwrap();
-    b.join().unwrap();
-    assert_eq!(m.read(), 2, "a machine turn was lost");
+        .collect();
+    m.count();
+    others.into_iter().for_each(|t| t.join().unwrap());
+    // SAFETY: nobody else is left; checked by loom.
+    assert_eq!(m.st.with(|p| unsafe { *p }), 3, "a turn with the machine was lost");
 }
 
-/// `Bell` is the expected-count futex protocol in smp.rs. Loom has no futex, so `wait` spins on the same acquire load;
-/// the cell is the state published before `ring` and read after the wake, which is what the Release/Acquire pair orders.
+/// `Bell` in smp.rs: counts wake-ups, and sleeps only while the count is the one seen before looking.
 #[derive(Clone, Copy)]
 struct BellOrders {
     ring: Ordering,
@@ -390,116 +419,145 @@ impl BellOrders {
 struct Bell {
     o: BellOrders,
     ticks: AtomicU32,
-    published: UnsafeCell<u64>,
+    futex: Futex,
 }
-// SAFETY: the cell is published by `ring` and read only after `wait` observes a new tick; loom checks that pair.
-unsafe impl Sync for Bell {}
-unsafe impl Send for Bell {}
 impl Bell {
     fn new(o: BellOrders) -> Bell {
-        Bell { o, ticks: AtomicU32::new(0), published: UnsafeCell::new(0) }
+        Bell { o, ticks: AtomicU32::new(0), futex: Futex::new() }
     }
     fn now(&self) -> u32 {
         self.ticks.load(self.o.now)
     }
     fn wait(&self, seen: u32) {
-        while self.now() == seen {
-            thread::yield_now();
-        }
+        self.futex.wait(&self.ticks, seen);
     }
-    fn wait_park(&self, seen: u32) {
-        while self.now() == seen {
-            thread::park();
-        }
-    }
-    fn ring_count(&self) {
+    fn ring(&self) {
         self.ticks.fetch_add(1, self.o.ring);
-    }
-    fn ring(&self, v: u64) {
-        // SAFETY: checked by loom.
-        self.published.with_mut(|p| unsafe { *p = v });
-        self.ring_count();
-    }
-    fn read(&self) -> u64 {
-        // SAFETY: checked by loom.
-        self.published.with(|p| unsafe { *p })
+        self.futex.wake(true);
     }
 }
+struct Rung {
+    bell: Bell,
+    news: UnsafeCell<u64>,
+}
+// SAFETY: `news` is written before the ring and read only once the count has moved; loom checks that premise.
+unsafe impl Sync for Rung {}
+unsafe impl Send for Rung {}
 fn bell_wakeup(o: BellOrders) {
-    let b = Arc::new(Bell { o, ticks: AtomicU32::new(0), published: UnsafeCell::new(0) });
+    let b = Arc::new(Rung { bell: Bell::new(o), news: UnsafeCell::new(0) });
     let t = {
         let b = b.clone();
-        thread::spawn(move || b.ring(7))
+        thread::spawn(move || {
+            // SAFETY: checked by loom.
+            b.news.with_mut(|p| unsafe { *p = 7 });
+            b.bell.ring();
+        })
     };
-    b.wait(0);
-    assert_eq!(b.read(), 7, "a CPU woke before the state it was rung for");
+    while b.bell.now() == 0 {
+        b.bell.wait(0);
+    }
+    // SAFETY: checked by loom.
+    assert_eq!(b.news.with(|p| unsafe { *p }), 7, "a CPU woke before the state it was rung for");
     t.join().unwrap();
 }
 
-/// `freeze` and `finish`: CPUs publish their parked bits under the machine lock and ring the host; the host rings their
-/// bells and takes the machine back only when every CPU is parked. The bits and the hand-back flag share the lock's cell.
-struct ParkedMachine {
-    st: Mutex<u64>,
-    host: Bell,
-    cpus: [Bell; 2],
+/// smp.rs: `freeze` asks two CPUs to park, waits until both have, and has the machine for itself until `thaw`. A CPU looks at its
+/// bell, then under the lock at what to do, and sleeps only if the bell has not rung since. The machine's lock has a model of its
+/// own, so here it is Loom's mutex. A CPU that leaves its thread (`away`, `queued`) is not in here.
+#[derive(Clone, Copy)]
+struct ParkRules {
+    /// How many CPUs must have parked.
+    all: u32,
+    /// `freeze` and `vcpu` look at the bell before they look at the machine.
+    host_seen_first: bool,
+    cpu_seen_first: bool,
+    /// Who rings: `freeze` and `thaw` the CPUs, a CPU that parks the host.
+    freeze_rings: bool,
+    thaw_rings: bool,
+    cpu_rings: bool,
 }
-fn machine_parking(bo: BellOrders, all: bool) {
-    const PARK: u64 = 1 << 2;
-    const HANDED_BACK: u64 = 1 << 3;
-    let m = Arc::new(ParkedMachine { st: Mutex::new(PARK), host: Bell::new(bo), cpus: std::array::from_fn(|_| Bell::new(bo)) });
-    let host_thread = thread::current();
-    let cpu = |i: usize| {
-        let m = m.clone();
-        let host_thread = host_thread.clone();
-        thread::spawn(move || {
-            let seen = m.cpus[i].now();
-            let mut st = m.st.lock().unwrap();
-            assert!(*st & PARK != 0, "a CPU parked without the host's request");
-            *st |= 1 << i;
-            drop(st);
-            m.host.ring_count();
-            host_thread.unpark();
-            m.cpus[i].wait_park(seen);
-            assert_eq!(m.cpus[i].read(), 100 + i as u64, "a CPU woke without its wake-up state");
-            let st = m.st.lock().unwrap();
-            assert!(*st & (1 << i) != 0, "a parked CPU lost its bit");
-            drop(st);
+impl ParkRules {
+    const NOW: ParkRules =
+        ParkRules { all: 2, host_seen_first: true, cpu_seen_first: true, freeze_rings: true, thaw_rings: true, cpu_rings: true };
+}
+#[derive(Default)]
+struct Parking {
+    park: bool,
+    parked: u32,
+    quit: bool,
+}
+struct Parked {
+    st: Mutex<Parking>,
+    host: Bell,
+    bells: [Bell; 2],
+}
+fn machine_parking(r: ParkRules) {
+    let m = Arc::new(Parked {
+        st: Mutex::new(Parking::default()),
+        host: Bell::new(BellOrders::NOW),
+        bells: std::array::from_fn(|_| Bell::new(BellOrders::NOW)),
+    });
+    let cpus: Vec<_> = (0..2)
+        .map(|i| {
+            let m = m.clone();
+            thread::spawn(move || loop {
+                let mut seen = m.bells[i].now();
+                let mut st = m.st.lock().unwrap();
+                if st.quit {
+                    return;
+                }
+                if st.park {
+                    st.parked |= 1 << i;
+                    if r.cpu_rings {
+                        m.host.ring();
+                    }
+                }
+                drop(st);
+                if !r.cpu_seen_first {
+                    seen = m.bells[i].now();
+                }
+                // `Next::Park`, or `Next::Idle` where there is nothing to do.
+                m.bells[i].wait(seen);
+            })
         })
-    };
-    let a = cpu(0);
-    let b = cpu(1);
-    while m.host.now() < if all { 2 } else { 1 } {
-        thread::park();
+        .collect();
+    // `freeze`.
+    m.st.lock().unwrap().park = true;
+    if r.freeze_rings {
+        m.bells.iter().for_each(Bell::ring);
     }
-    for (i, bell) in m.cpus.iter().enumerate() {
-        bell.ring(100 + i as u64);
-        if i == 0 {
-            a.thread().unpark();
-        } else {
-            b.thread().unpark();
+    loop {
+        let mut seen = m.host.now();
+        let n = m.st.lock().unwrap().parked;
+        if n.count_ones() >= r.all {
+            break;
         }
+        if !r.host_seen_first {
+            seen = m.host.now();
+        }
+        m.host.wait(seen);
     }
-    let mut st = m.st.lock().unwrap();
-    assert_eq!(*st & 0b11, 0b11, "the machine was handed back before every CPU parked");
-    *st |= HANDED_BACK;
-    drop(st);
-    a.join().unwrap();
-    b.join().unwrap();
-    let st = m.st.lock().unwrap();
-    assert_eq!(*st & (PARK | HANDED_BACK | 0b11), PARK | HANDED_BACK | 0b11);
-    drop(st);
+    assert_eq!(m.st.lock().unwrap().parked, 0b11, "the machine was handed back before every CPU parked");
+    // `thaw`; the CPUs find the end of the machine as their next work.
+    *m.st.lock().unwrap() = Parking { park: false, parked: 0, quit: true };
+    if r.thaw_rings {
+        m.bells.iter().for_each(Bell::ring);
+    }
+    cpus.into_iter().for_each(|t| t.join().unwrap());
 }
 
-/// base-sched.rs: a slot is returned while another thread is joining the line for it. The two SeqCst fences are the
+/// base-sched's sched.rs: a slot is returned while another thread is joining the line for it. The two SeqCst fences are the
 /// store-buffering barrier between the waiter's count and its last try_lock, and between the giver's unlock and its look at
 /// that count. Loom's condvar supplies the same atomic sleep-and-release of `line` as the real one.
 #[derive(Clone, Copy)]
-struct SlotOrders {
+struct SlotRules {
     wait_fence: bool,
     drop_fence: bool,
+    /// The giver takes the line's lock before it notifies: then the waiter sleeps already, or has yet to try.
+    through_line: bool,
 }
-impl SlotOrders {
-    const NOW: SlotOrders = SlotOrders { wait_fence: true, drop_fence: true };
+impl SlotRules {
+    const NOW: SlotRules = SlotRules { wait_fence: true, drop_fence: true, through_line: true };
 }
 struct Slot {
     free: AtomicBool,
@@ -510,7 +568,7 @@ struct Slot {
 fn take_slot(s: &Slot) -> bool {
     s.free.compare_exchange(true, false, Acquire, Relaxed).is_ok()
 }
-fn slot_handoff(o: SlotOrders) {
+fn slot_handoff(o: SlotRules) {
     let s = Arc::new(Slot { free: AtomicBool::new(false), line: Mutex::new(()), freed: Condvar::new(), waiting: AtomicUsize::new(0) });
     let waiter = {
         let s = s.clone();
@@ -534,44 +592,167 @@ fn slot_handoff(o: SlotOrders) {
             drop(line);
         })
     };
-    // `SlotGuard::drop`: release the slot first, then look for a waiter and notify under `line`.
+    // `SlotGuard::drop`: release the slot first, then look for a waiter and notify it.
     s.free.store(true, Release);
     if o.drop_fence {
         fence(SeqCst);
     }
     if s.waiting.load(Relaxed) > 0 {
-        drop(s.line.lock().unwrap());
+        if o.through_line {
+            drop(s.line.lock().unwrap());
+        }
         s.freed.notify_one();
     }
     waiter.join().unwrap();
 }
 
+/// base-sched's sched.rs: a worker without work that stays awake (`SPIN`) or dozes (`DOZE`), and whoever queues work and claims it
+/// (`CLAIMED`) instead of waking a sleeper. The queue's lock orders what is in the queue, so the claims themselves need no more than
+/// being atomic, and the controls are steps of the protocol, not orderings. There are no timeouts: a doze lasts until it is ended.
+#[derive(Clone, Copy)]
+struct IdleRules {
+    /// The spinner dozes; without it, it is no longer warm after one look and goes to sleep.
+    doze: bool,
+    /// It looks at the queue again after the spin.
+    look_again: bool,
+    /// It says who it is before `DOZE`.
+    named_first: bool,
+    /// Whoever claims a dozing worker wakes it.
+    unpark: bool,
+    /// Work is given by a compare-and-swap, not by a look.
+    claim: bool,
+}
+impl IdleRules {
+    const NOW: IdleRules = IdleRules { doze: true, look_again: true, named_first: true, unpark: true, claim: true };
+}
+const IDLE: u32 = 0;
+const SPIN: u32 = 1;
+const CLAIMED: u32 = 2;
+const DOZE: u32 = 3;
+struct Workers {
+    r: IdleRules,
+    /// How many machines are ready.
+    q: Mutex<u32>,
+    cv: Condvar,
+    spin: AtomicU32,
+    dozer: Mutex<Option<thread::Thread>>,
+    /// How many have been taken: a machine holds its worker until all have.
+    taken: Mutex<u32>,
+    all: Condvar,
+}
+impl Workers {
+    fn claim(&self, from: u32) -> bool {
+        if self.r.claim {
+            self.spin.compare_exchange(from, CLAIMED, SeqCst, Relaxed).is_ok()
+        } else {
+            self.spin.load(SeqCst) == from
+        }
+    }
+    fn enqueue(&self) {
+        *self.q.lock().unwrap() += 1;
+        // `wake_one`.
+        if self.claim(SPIN) {
+            return;
+        }
+        if self.claim(DOZE) {
+            if self.r.unpark {
+                self.dozer.lock().unwrap().iter().for_each(|t| t.unpark());
+            }
+            return;
+        }
+        self.cv.notify_one();
+    }
+    fn spin(&self) {
+        while self.r.doze && self.spin.load(Relaxed) == SPIN {
+            if self.r.named_first {
+                *self.dozer.lock().unwrap() = Some(thread::current());
+            }
+            if self.spin.compare_exchange(SPIN, DOZE, SeqCst, Relaxed).is_err() {
+                break;
+            }
+            if !self.r.named_first {
+                *self.dozer.lock().unwrap() = Some(thread::current());
+            }
+            thread::park();
+            if self.spin.compare_exchange(DOZE, SPIN, SeqCst, Relaxed).is_err() {
+                break;
+            }
+        }
+        self.spin.store(IDLE, SeqCst);
+    }
+    /// `next`, and then the machine runs until `machines` of them have been taken.
+    fn work(&self, machines: u32) {
+        let mut q = self.q.lock().unwrap();
+        let mut warm = true;
+        while *q == 0 {
+            if warm && self.spin.compare_exchange(IDLE, SPIN, SeqCst, Relaxed).is_ok() {
+                drop(q);
+                self.spin();
+                warm = self.r.doze;
+                q = self.q.lock().unwrap();
+                if self.r.look_again {
+                    continue;
+                }
+            }
+            q = self.cv.wait(q).unwrap();
+        }
+        *q -= 1;
+        drop(q);
+        let mut n = self.taken.lock().unwrap();
+        *n += 1;
+        self.all.notify_all();
+        while *n < machines {
+            n = self.all.wait(n).unwrap();
+        }
+    }
+}
+/// As many machines as workers come one after the other: each must get a worker, although the others hold theirs.
+fn idle_worker(r: IdleRules, workers: u32) {
+    let s = Arc::new(Workers {
+        r,
+        q: Mutex::new(0),
+        cv: Condvar::new(),
+        spin: AtomicU32::new(IDLE),
+        dozer: Mutex::new(None),
+        taken: Mutex::new(0),
+        all: Condvar::new(),
+    });
+    let w: Vec<_> = (0..workers)
+        .map(|_| {
+            let s = s.clone();
+            thread::spawn(move || s.work(workers))
+        })
+        .collect();
+    (0..workers).for_each(|_| s.enqueue());
+    w.into_iter().for_each(|t| t.join().unwrap());
+}
+
 /// flurry/src/watchdog.rs: `kick` claims an `end` with `act`, and the lane's `over` cannot finish while that claim is
 /// ACTING. Two turns have the same end and different bells, so reading the bell before `act` can ring the previous turn.
 #[derive(Clone, Copy)]
-struct TurnOrders {
-    lane_end: Ordering,
-    kick_end: Ordering,
+struct TurnRules {
     act: Ordering,
     act_store: Ordering,
     over: Ordering,
-    bell: Ordering,
+    /// `over` leaves a turn alone that the watchdog holds.
+    waits: bool,
+    /// `kick` reads the bell before `act`.
+    early: bool,
 }
-impl TurnOrders {
-    const NOW: TurnOrders = TurnOrders { lane_end: SeqCst, kick_end: SeqCst, act: SeqCst, act_store: SeqCst, over: AcqRel, bell: Acquire };
+impl TurnRules {
+    const NOW: TurnRules = TurnRules { act: SeqCst, act_store: SeqCst, over: AcqRel, waits: true, early: false };
 }
 struct WatchTurn {
-    o: TurnOrders,
+    o: TurnRules,
     end: AtomicU64,
     bell: AtomicI32,
-    end_bell: AtomicI32,
-    missed: AtomicU64,
-    rung: AtomicI32,
-    state: UnsafeCell<u64>,
+    /// What the numbers of the turn stand for: the lane changes it between two turns, the watchdog uses it while it holds one.
+    state: UnsafeCell<i32>,
 }
-// SAFETY: `state` is the lane's turn data, published by `end` and read only while `act` owns that turn; loom checks it.
+// SAFETY: `state` is the lane's, and the watchdog's only between its claim and its closing store; loom checks that premise.
 unsafe impl Sync for WatchTurn {}
 unsafe impl Send for WatchTurn {}
+const ACTING: u64 = u64::MAX - 1;
 impl WatchTurn {
     fn act(&self, end: u64, next: u64, f: impl FnOnce()) {
         if self.end.compare_exchange(end, ACTING, self.o.act, Relaxed).is_ok() {
@@ -582,7 +763,7 @@ impl WatchTurn {
     fn over(&self) {
         loop {
             let end = self.end.load(Relaxed);
-            if end != ACTING && self.end.compare_exchange_weak(end, u64::MAX, self.o.over, Relaxed).is_ok() {
+            if (end != ACTING || !self.o.waits) && self.end.compare_exchange_weak(end, u64::MAX, self.o.over, Relaxed).is_ok() {
                 return;
             }
             if end == ACTING {
@@ -590,107 +771,86 @@ impl WatchTurn {
             }
         }
     }
-    fn kick(&self, early: bool) {
-        let end = self.end.load(self.o.kick_end);
-        let seen = early.then(|| self.bell.load(self.o.bell));
-        // The pause in the real test between looking at `end` and claiming it with `act`.
-        thread::yield_now();
-        if 10 > end && self.bell.load(self.o.bell) >= 0 {
-            self.act(end, 1_000_000, || {
-                let bell = seen.unwrap_or_else(|| self.bell.load(self.o.bell));
-                self.missed.fetch_add(1, Relaxed);
-                self.rung.store(bell, Relaxed);
-                // SAFETY: checked by loom; `act` owns this turn until `over` can finish.
+    fn kick(&self, now: u64) {
+        let end = self.end.load(SeqCst);
+        let seen = self.o.early.then(|| self.bell.load(Acquire));
+        // No yield here, where the real test has its pause: Loom then lets the lane go first, and the watchdog never acts in the
+        // first of the two turns.
+        if now > end && self.bell.load(Acquire) >= 0 {
+            self.act(end, now + 1_000_000, || {
+                let bell = seen.unwrap_or_else(|| self.bell.load(Acquire));
+                // SAFETY: checked by loom.
                 let state = self.state.with(|p| unsafe { *p });
-                assert_eq!(bell as u64, state, "the watchdog rang the bell of another turn");
+                assert_eq!(bell, state, "the watchdog rang the bell of another turn");
             });
         }
     }
     fn run_turn(&self, bell: i32) {
-        // SAFETY: the lane owns its turn data until `over`.
-        self.state.with_mut(|p| unsafe { *p = bell as u64 });
+        // SAFETY: between two turns; checked by loom.
+        self.state.with_mut(|p| unsafe { *p = bell });
         self.bell.store(bell, Relaxed);
-        self.end_bell.store(bell, Relaxed);
-        self.missed.store(0, Relaxed);
-        self.end.store(5, self.o.lane_end);
+        self.end.store(5, SeqCst);
         self.over();
     }
 }
-const ACTING: u64 = u64::MAX - 1;
-fn watchdog_turn(o: TurnOrders, early: bool) {
-    let t = Arc::new(WatchTurn {
-        o,
-        end: AtomicU64::new(u64::MAX),
-        bell: AtomicI32::new(-1),
-        end_bell: AtomicI32::new(-1),
-        missed: AtomicU64::new(0),
-        rung: AtomicI32::new(-1),
-        state: UnsafeCell::new(0),
-    });
-    let lane = {
-        let t = t.clone();
-        thread::spawn(move || {
-            t.run_turn(100);
-            t.run_turn(101);
-        })
-    };
+fn watchdog_turn(o: TurnRules) {
+    let t = Arc::new(WatchTurn { o, end: AtomicU64::new(u64::MAX), bell: AtomicI32::new(-1), state: UnsafeCell::new(-1) });
     let dog = {
         let t = t.clone();
-        thread::spawn(move || t.kick(early))
+        thread::spawn(move || t.kick(10))
     };
-    lane.join().unwrap();
+    t.run_turn(100);
+    t.run_turn(101);
     dog.join().unwrap();
-    assert_eq!(t.end.load(SeqCst), u64::MAX, "a watchdog left a turn claimed");
+    assert_eq!(t.end.load(SeqCst), u64::MAX, "a turn that is over was left claimed");
 }
 
-/// `ASLEEP` and the end word form the other store-buffering pattern: the watchdog publishes its sleep before looking for
-/// work, and the lane publishes work before looking at `ASLEEP`. SeqCst makes at least one look see the other's write.
+/// watchdog.rs and native.rs: the watchdog says that it sleeps, then looks for a turn; the lane stores its turn, then looks whether the
+/// watchdog sleeps. One of them must see the other.
 #[derive(Clone, Copy)]
-struct SleepOrders {
+struct SleepRules {
     asleep_store: Ordering,
-    asleep_load: Ordering,
-    asleep_clear: Ordering,
     watch_end: Ordering,
     lane_end: Ordering,
+    asleep_load: Ordering,
+    /// The lane takes `ASLEEP` back before it wakes: the watchdog may not sleep yet, and must then find another value.
+    clears: bool,
 }
-impl SleepOrders {
-    const NOW: SleepOrders =
-        SleepOrders { asleep_store: SeqCst, asleep_load: SeqCst, asleep_clear: SeqCst, watch_end: SeqCst, lane_end: SeqCst };
+impl SleepRules {
+    const NOW: SleepRules = SleepRules { asleep_store: SeqCst, watch_end: SeqCst, lane_end: SeqCst, asleep_load: SeqCst, clears: true };
 }
-fn sleep_boundary(o: Ordering) {
-    // Loom 0.7 does not fully model SeqCst accesses; the fence is the boundary those accesses have in the source.
-    if o == SeqCst {
+/// Loom 0.7 treats SeqCst accesses as AcqRel, so the order of a SeqCst store before a SeqCst load is a fence here. Only if both are:
+/// C11 promises nothing for a pair of which one is weaker.
+fn store_then_load(store: Ordering, load: Ordering) {
+    if store == SeqCst && load == SeqCst {
         fence(SeqCst);
     }
 }
-fn watchdog_sleep(o: SleepOrders) {
-    let end = Arc::new(AtomicU64::new(u64::MAX));
-    let asleep = Arc::new(AtomicU32::new(0));
+fn watchdog_sleep(o: SleepRules) {
+    let s = Arc::new((AtomicU64::new(u64::MAX), AtomicU32::new(0), Futex::new()));
     let dog = {
-        let (end, asleep) = (end.clone(), asleep.clone());
+        let s = s.clone();
         thread::spawn(move || {
+            let (end, asleep, futex) = &*s;
             asleep.store(1, o.asleep_store);
-            sleep_boundary(o.asleep_store);
-            sleep_boundary(o.watch_end);
+            store_then_load(o.asleep_store, o.watch_end);
             if end.load(o.watch_end) == u64::MAX {
-                // The futex wait in `watch`; the lane's unpark is its wake.
-                thread::park();
+                futex.wait(asleep, 1);
             }
-            asleep.store(0, o.asleep_store);
-            sleep_boundary(o.asleep_store);
+            asleep.store(0, SeqCst);
         })
     };
-    // `Go::run`: publish the turn, then wake a watchdog that published its sleep.
+    // `Go::run`.
+    let (end, asleep, futex) = &*s;
     end.store(5, o.lane_end);
-    sleep_boundary(o.lane_end);
-    sleep_boundary(o.asleep_load);
+    store_then_load(o.lane_end, o.asleep_load);
     if asleep.load(o.asleep_load) == 1 {
-        asleep.store(0, o.asleep_clear);
-        sleep_boundary(o.asleep_clear);
-        dog.thread().unpark();
+        if o.clears {
+            asleep.store(0, SeqCst);
+        }
+        futex.wake(false);
     }
     dog.join().unwrap();
-    assert_eq!(end.load(SeqCst), 5, "the turn was lost while the watchdog slept");
 }
 
 fn main() {
@@ -751,16 +911,36 @@ fn main() {
         ),
         ("native.rs: two lanes, the page only grows", Box::new(|| bounded(|| two_writers(true))), ""),
         ("page: two lanes with plain stores, as before", Box::new(|| bounded(|| two_writers(false))), "new bit with the old mode"),
-        ("smp.rs: the machine lock", Box::new(|| loom::model(|| machine_lock(LockOrders::NOW))), ""),
+        ("smp.rs: the machine lock", Box::new(|| bounded(|| machine_lock(LockRules::NOW))), ""),
         (
-            "machine lock: relaxed acquire",
-            Box::new(|| loom::model(|| machine_lock(LockOrders { acquire: Relaxed, ..LockOrders::NOW }))),
+            "machine lock: relaxed first try",
+            Box::new(|| bounded(|| machine_lock(LockRules { fast: Relaxed, ..LockRules::NOW }))),
+            "Causality violation",
+        ),
+        (
+            "machine lock: relaxed try while spinning",
+            Box::new(|| bounded(|| machine_lock(LockRules { spin: Relaxed, ..LockRules::NOW }))),
+            "Causality violation",
+        ),
+        (
+            "machine lock: relaxed try before sleeping",
+            Box::new(|| bounded(|| machine_lock(LockRules { swap: Relaxed, ..LockRules::NOW }))),
             "Causality violation",
         ),
         (
             "machine lock: relaxed release",
-            Box::new(|| loom::model(|| machine_lock(LockOrders { release: Relaxed, ..LockOrders::NOW }))),
+            Box::new(|| bounded(|| machine_lock(LockRules { release: Relaxed, ..LockRules::NOW }))),
             "Causality violation",
+        ),
+        (
+            "machine lock: a sleeper leaves no mark",
+            Box::new(|| bounded(|| machine_lock(LockRules { contended: 1, ..LockRules::NOW }))),
+            "deadlock",
+        ),
+        (
+            "machine lock: unlock wakes without a mark only",
+            Box::new(|| bounded(|| machine_lock(LockRules { wakes_on: 1, ..LockRules::NOW }))),
+            "deadlock",
         ),
         ("smp.rs: Bell wakes with its state", Box::new(|| loom::model(|| bell_wakeup(BellOrders::NOW))), ""),
         (
@@ -773,59 +953,130 @@ fn main() {
             Box::new(|| loom::model(|| bell_wakeup(BellOrders { now: Relaxed, ..BellOrders::NOW }))),
             "Causality violation",
         ),
-        ("smp.rs: every CPU parked before hand-back", Box::new(|| bounded(|| machine_parking(BellOrders::NOW, true))), ""),
-        ("parking: hand back after one CPU", Box::new(|| bounded(|| machine_parking(BellOrders::NOW, false))), "before every CPU parked"),
-        ("watchdog.rs: act, over and kick hold one turn", Box::new(|| bounded(|| watchdog_turn(TurnOrders::NOW, false))), ""),
-        ("watchdog: the bell read before act", Box::new(|| bounded(|| watchdog_turn(TurnOrders::NOW, true))), "another turn"),
+        ("smp.rs: freeze has every CPU parked, thaw wakes them", Box::new(|| within(2, || machine_parking(ParkRules::NOW))), ""),
+        (
+            "parking: handed back after one CPU",
+            Box::new(|| within(2, || machine_parking(ParkRules { all: 1, ..ParkRules::NOW }))),
+            "before every CPU parked",
+        ),
+        (
+            "parking: the host looks at its bell last",
+            Box::new(|| within(2, || machine_parking(ParkRules { host_seen_first: false, ..ParkRules::NOW }))),
+            "deadlock",
+        ),
+        (
+            "parking: a CPU looks at its bell last",
+            Box::new(|| within(2, || machine_parking(ParkRules { cpu_seen_first: false, ..ParkRules::NOW }))),
+            "deadlock",
+        ),
+        (
+            "parking: freeze rings nobody",
+            Box::new(|| within(2, || machine_parking(ParkRules { freeze_rings: false, ..ParkRules::NOW }))),
+            "deadlock",
+        ),
+        (
+            "parking: thaw rings nobody",
+            Box::new(|| within(2, || machine_parking(ParkRules { thaw_rings: false, ..ParkRules::NOW }))),
+            "deadlock",
+        ),
+        (
+            "parking: a parked CPU does not ring",
+            Box::new(|| within(2, || machine_parking(ParkRules { cpu_rings: false, ..ParkRules::NOW }))),
+            "deadlock",
+        ),
+        ("watchdog.rs: act, over and kick hold one turn", Box::new(|| bounded(|| watchdog_turn(TurnRules::NOW))), ""),
+        (
+            "watchdog: the bell read before act",
+            Box::new(|| bounded(|| watchdog_turn(TurnRules { early: true, ..TurnRules::NOW }))),
+            "another turn",
+        ),
         (
             "watchdog: relaxed act",
-            Box::new(|| bounded(|| watchdog_turn(TurnOrders { act: Relaxed, act_store: Relaxed, ..TurnOrders::NOW }, false))),
+            Box::new(|| bounded(|| watchdog_turn(TurnRules { act: Relaxed, ..TurnRules::NOW }))),
             "Causality violation",
         ),
-        ("watchdog.rs: ASLEEP cannot lose a wake", Box::new(|| loom::model(|| watchdog_sleep(SleepOrders::NOW))), ""),
         (
-            "ASLEEP: relaxed watchdog side",
-            Box::new(|| loom::model(|| watchdog_sleep(SleepOrders { asleep_store: Relaxed, watch_end: Relaxed, ..SleepOrders::NOW }))),
+            "watchdog: relaxed closing store of act",
+            Box::new(|| bounded(|| watchdog_turn(TurnRules { act_store: Relaxed, ..TurnRules::NOW }))),
+            "Causality violation",
+        ),
+        (
+            "watchdog: relaxed over",
+            Box::new(|| bounded(|| watchdog_turn(TurnRules { over: Relaxed, ..TurnRules::NOW }))),
+            "Causality violation",
+        ),
+        (
+            "watchdog: over does not wait for act",
+            Box::new(|| bounded(|| watchdog_turn(TurnRules { waits: false, ..TurnRules::NOW }))),
+            "left claimed",
+        ),
+        ("watchdog.rs: ASLEEP cannot lose a wake", Box::new(|| loom::model(|| watchdog_sleep(SleepRules::NOW))), ""),
+        (
+            "ASLEEP: relaxed store of ASLEEP",
+            Box::new(|| loom::model(|| watchdog_sleep(SleepRules { asleep_store: Relaxed, ..SleepRules::NOW }))),
             "deadlock",
         ),
         (
-            "ASLEEP: relaxed lane side",
-            Box::new(|| {
-                loom::model(|| {
-                    watchdog_sleep(SleepOrders { asleep_load: Relaxed, asleep_clear: Relaxed, lane_end: Relaxed, ..SleepOrders::NOW })
-                })
-            }),
+            "ASLEEP: relaxed look at the end",
+            Box::new(|| loom::model(|| watchdog_sleep(SleepRules { watch_end: Relaxed, ..SleepRules::NOW }))),
             "deadlock",
         ),
         (
-            "ASLEEP: all orderings relaxed",
-            Box::new(|| {
-                loom::model(|| {
-                    watchdog_sleep(SleepOrders {
-                        asleep_store: Relaxed,
-                        asleep_load: Relaxed,
-                        asleep_clear: Relaxed,
-                        watch_end: Relaxed,
-                        lane_end: Relaxed,
-                    })
-                })
-            }),
+            "ASLEEP: relaxed store of the end",
+            Box::new(|| loom::model(|| watchdog_sleep(SleepRules { lane_end: Relaxed, ..SleepRules::NOW }))),
             "deadlock",
         ),
-        ("base-sched.rs: the slot hand-off", Box::new(|| loom::model(|| slot_handoff(SlotOrders::NOW))), ""),
+        (
+            "ASLEEP: relaxed look at ASLEEP",
+            Box::new(|| loom::model(|| watchdog_sleep(SleepRules { asleep_load: Relaxed, ..SleepRules::NOW }))),
+            "deadlock",
+        ),
+        (
+            "ASLEEP: left as it is by the lane",
+            Box::new(|| loom::model(|| watchdog_sleep(SleepRules { clears: false, ..SleepRules::NOW }))),
+            "deadlock",
+        ),
+        ("sched.rs: the slot hand-off", Box::new(|| loom::model(|| slot_handoff(SlotRules::NOW))), ""),
         (
             "slot: no fence after joining the line",
-            Box::new(|| loom::model(|| slot_handoff(SlotOrders { wait_fence: false, ..SlotOrders::NOW }))),
+            Box::new(|| loom::model(|| slot_handoff(SlotRules { wait_fence: false, ..SlotRules::NOW }))),
             "deadlock",
         ),
         (
             "slot: no fence after returning the slot",
-            Box::new(|| loom::model(|| slot_handoff(SlotOrders { drop_fence: false, ..SlotOrders::NOW }))),
+            Box::new(|| loom::model(|| slot_handoff(SlotRules { drop_fence: false, ..SlotRules::NOW }))),
             "deadlock",
         ),
         (
-            "slot: neither SeqCst fence",
-            Box::new(|| loom::model(|| slot_handoff(SlotOrders { wait_fence: false, drop_fence: false }))),
+            "slot: notified without the line's lock",
+            Box::new(|| loom::model(|| slot_handoff(SlotRules { through_line: false, ..SlotRules::NOW }))),
+            "deadlock",
+        ),
+        ("sched.rs: an idle worker that dozes is claimed", Box::new(|| loom::model(|| idle_worker(IdleRules::NOW, 1))), ""),
+        (
+            "idle worker: claimed but not woken",
+            Box::new(|| loom::model(|| idle_worker(IdleRules { unpark: false, ..IdleRules::NOW }, 1))),
+            "deadlock",
+        ),
+        (
+            "idle worker: dozes before it says who it is",
+            Box::new(|| loom::model(|| idle_worker(IdleRules { named_first: false, ..IdleRules::NOW }, 1))),
+            "deadlock",
+        ),
+        (
+            "sched.rs: an idle worker that cools down",
+            Box::new(|| loom::model(|| idle_worker(IdleRules { doze: false, ..IdleRules::NOW }, 1))),
+            "",
+        ),
+        (
+            "idle worker: sleeps without another look",
+            Box::new(|| loom::model(|| idle_worker(IdleRules { doze: false, look_again: false, ..IdleRules::NOW }, 1))),
+            "deadlock",
+        ),
+        ("sched.rs: two machines, one idle worker", Box::new(|| bounded(|| idle_worker(IdleRules::NOW, 2))), ""),
+        (
+            "idle worker: a look instead of a claim",
+            Box::new(|| bounded(|| idle_worker(IdleRules { claim: false, ..IdleRules::NOW }, 2))),
             "deadlock",
         ),
     ];
@@ -849,8 +1100,11 @@ fn main() {
 /// Three threads with a loop between them: every interleaving with at most 3 preemptions, as loom suggests for models of this size
 /// (unbounded, it did not end in ten minutes). Every reordering that the C11 model allows is still tried within them.
 fn bounded(f: fn()) {
+    within(3, f);
+}
+fn within(preemptions: usize, f: fn()) {
     let mut b = loom::model::Builder::new();
-    b.preemption_bound = Some(3);
+    b.preemption_bound = Some(preemptions);
     b.check(f);
 }
 /// Both models of slab.rs.

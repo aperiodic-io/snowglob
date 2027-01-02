@@ -74,9 +74,9 @@ def problems(text):
 
 def ci_problems(text):
     selections = re.findall(r"scripts/check\.sh fast --only ([^\s\\]+)", text)
-    needed = {"night", "native-runner"}
+    needed = {"night", "native-runner", "ordering-lines"}
     if not any(needed <= set(s.split(",")) for s in selections):
-        return ["ci: lint does not run night and native-runner"]
+        return ["ci: lint does not run night, native-runner and ordering-lines"]
     return []
 
 
@@ -128,10 +128,10 @@ def main(argv):
         found = problems(planted)
         print(f"{'ok   ' if found else 'WRONG'} {name}: {found[0] if found else 'not found'}")
         wrong += not found
-    planted_ci = CI_WORKFLOW.read_text().replace(",night,native-runner", "", 1)
-    found = ci_problems(planted_ci)
-    print(f"{'ok   ' if found else 'WRONG'} ci lint: {found[0] if found else 'not found'}")
-    wrong += not found
+    for gone in (",night,native-runner", ",ordering-lines"):
+        found = ci_problems(CI_WORKFLOW.read_text().replace(gone, "", 1))
+        print(f"{'ok   ' if found else 'WRONG'} ci lint without {gone[1:]}: {found[0] if found else 'not found'}")
+        wrong += not found
     print("ALL FOUND" if not wrong else f"{wrong} NOT FOUND")
     return bool(wrong)
 
