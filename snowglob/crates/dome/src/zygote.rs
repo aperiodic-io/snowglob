@@ -211,26 +211,64 @@ mod tests {
         // Nor its own twice.
         assert!(held.len() <= 4, "the zygote has more than it was given: {held:?} (status {st})");
     }
-    /// With the restriction asked for, the zygote runs with it, and so does everything that it starts; without, it doesn't (the control).
-    #[test]
-    fn the_zygote_has_restricted_branches_only_when_asked() {
-        if let Err(e) = can_restrict_branches() {
-            crate::not_run::not_run(&format!("the host refuses to restrict indirect branches: {e}"));
-            return;
+    /// `prctl(PR_SET_SPECULATION_CTRL)` answers EPERM from now on, as on a host whose mitigation for processes is switched off.
+    fn no_speculation_control() {
+        let (eperm, ok) = (0x0005_0000 | libc::EPERM as u32, 0x7fff_0000);
+        let prog = [
+            libc::sock_filter { code: 0x20, jt: 0, jf: 0, k: 0 },
+            libc::sock_filter { code: 0x15, jt: 0, jf: 3, k: libc::SYS_prctl as u32 },
+            libc::sock_filter { code: 0x20, jt: 0, jf: 0, k: 16 },
+            libc::sock_filter { code: 0x15, jt: 0, jf: 1, k: PR_SET_SPECULATION_CTRL as u32 },
+            libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: eperm },
+            libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: ok },
+        ];
+        let fp = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_ptr().cast_mut() };
+        // SAFETY: the program lives across the call, which copies it.
+        unsafe {
+            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+            assert_eq!(libc::prctl(libc::PR_SET_SECCOMP, 2, &fp as *const _ as libc::c_ulong, 0, 0), 0);
         }
+    }
+    /// With the restriction asked for, the zygote runs with it, and so does everything that it starts; where the host refuses it (some
+    /// do, and the planted refusal shows it everywhere), the zygote doesn't run. Without it the zygote runs unrestricted (the control).
+    /// In a process of its own for the planted refusal, as the fault stays.
+    #[test]
+    fn the_zygote_has_restricted_branches_only_when_asked_or_does_not_run() {
+        const ALONE: &str = "SNOWGLOB_TEST_NO_SPECULATION_CONTROL";
+        const NAME: &str = "zygote::tests::the_zygote_has_restricted_branches_only_when_asked_or_does_not_run";
+        if std::env::var_os(ALONE).is_some() {
+            no_speculation_control();
+            assert!(can_restrict_branches().is_err(), "the planted refusal");
+        } else {
+            let me = std::env::current_exe().unwrap();
+            let o = std::process::Command::new(me).args(["--exact", NAME, "--test-threads=1", "--nocapture"]).env(ALONE, "1").output();
+            let o = o.unwrap();
+            let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success() && out.contains("1 passed"), "with the refusal:\n{out}");
+        }
+        let allowed = can_restrict_branches().is_ok();
         let fds = ["/dev/null"; 3].map(|p| std::fs::File::open(p).unwrap());
         for ask in [false, true] {
             let (link, pid) = spawn(fds.each_ref().map(|f| f.as_raw_fd()), ask).unwrap();
-            // Its first word comes once it runs its program.
+            // Its first word comes once it runs its program; none comes from one that doesn't run.
             let mut hello = [0i64; 2];
             // SAFETY: a buffer of that size.
-            assert_eq!(unsafe { libc::recv(link.as_raw_fd(), hello.as_mut_ptr().cast(), 16, 0) }, 16);
-            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
-            let line = status.lines().find(|l| l.starts_with("SpeculationIndirectBranch:")).expect("Linux 5.17 or later says it");
-            assert_eq!(line.contains("force disabled"), ask, "asked {ask}: {line}");
+            let heard = unsafe { libc::recv(link.as_raw_fd(), hello.as_mut_ptr().cast(), 16, 0) };
+            let runs = !ask || allowed;
+            assert_eq!(heard, if runs { 16 } else { 0 }, "asked {ask}, allowed {allowed}");
+            // Where the host allows nothing, its status says nothing about what was asked.
+            if runs && allowed {
+                let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+                let line = status.lines().find(|l| l.starts_with("SpeculationIndirectBranch:")).expect("Linux 5.17 or later says it");
+                assert_eq!(line.contains("force disabled"), ask, "asked {ask}: {line}");
+            }
             drop(link);
+            let mut st = 0;
             // SAFETY: our own child.
-            unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+            assert_eq!(unsafe { libc::waitpid(pid, &mut st, 0) }, pid);
+            if !runs {
+                assert_eq!(libc::WEXITSTATUS(st), 98, "ended before its program");
+            }
         }
     }
     /// A host that gives no more processes refuses the zygote with the error, and the process that asked goes on (issue 100, 7.7:

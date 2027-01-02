@@ -472,7 +472,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 |---|---|---|---|---|
 | `memory_file` | block | `bea64127` | a constant name | by reading only |
 | `memory_file` | block | `68045d99` | a constant name; before Linux 6.3 the flag is unknown | by reading only |
-| `restrict_own_branches` | block | `156c8c73` | a system call that takes numbers only, no pointer | `the_zygote_has_restricted_branches_only_when_asked` |
+| `restrict_own_branches` | block | `156c8c73` | a system call that takes numbers only, no pointer | `the_zygote_has_restricted_branches_only_when_asked_or_does_not_run` |
 | `spawn` | block | `d9913b34` | a new descriptor (checked above), owned once | by reading only |
 | `spawn` | block | `f1ee8b23` | the bytes live across the call | by reading only |
 | `spawn` | block | `11182062` | the call fills two numbers of a live array | by reading only |
