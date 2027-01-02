@@ -8,7 +8,8 @@ be sound, and where that is checked.
 base-edge, base-sched, base-server, crystal, dome, flake, flurry, fs, glint, mold, net, seal and storage. The script reads this from the
 manifests and fails when its list differs. It also fails on a module of the program taken from outside its crate's `src/` by `#[path]` or
 `include!`; the two files that build scripts generate (the console's file table and the constants of `dome/stub/abi.h`) are named in the
-script, and it fails if their `build.rs` has the word `unsafe`. Not listed: tests (items under `#[cfg(test)]`, `#[cfg(kani)]` or
+script, and it fails if their `build.rs` has the word `unsafe`. A `mod x;` of the program whose file it can't find fails too, as does
+one whose path is set under `cfg_attr` (which file that is depends on the build). Not listed: tests (items under `#[cfg(test)]`, `#[cfg(kani)]` or
 `#[cfg(verus_keep_ghost)]`, files that only a test module names, `tests/` folders), `pk` and `agent` (programs
 for tests and measurements, not shipped), `fuzz/`, `bench/`, and the C code of the helper inside a worker (`crates/dome/stub/`), which
 has no `unsafe` keyword and is covered by its own filter (`crates/dome/stub/calls.h`) and the tests of `crates/dome/src/stub.rs`.

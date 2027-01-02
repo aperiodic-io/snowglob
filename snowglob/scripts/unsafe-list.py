@@ -21,7 +21,8 @@ the top of the file that are not those of the rows.
 its old text behind TODO), and the counts are written. Only then read and fill in what it added.
 --plant is the control: each fault, put into a copy of the sources, must be found: a new block, a block moved to another function, a
 block whose text changed, a block in a file without a section, a row that names nothing in the sources, one that says TODO, and
-counts that are wrong, a crate of the program missing from CRATES, a module or an `include!` from outside src/, a generated include that
+counts that are wrong, a crate of the program missing from CRATES, a module whose file isn't there (also one whose path is set under `cfg_attr`), a
+module or an `include!` from outside src/, a generated include that
 INCLUDES doesn't name or whose build.rs says `unsafe`, a change in what a macro wraps in `unsafe`, and a file of the program beside a
 test module of its name. A block in a test module, in a comment or in a string, and one moved within its function, must not be.
 --count prints the counts.
@@ -125,7 +126,10 @@ def modules(root, f):
     out = []
     for m in MOD.finditer(text):
         built = not re.search(r"#\[cfg\(" + NOT_BUILT + r"\)\]", m[1])
-        if p := PATH.search(m[1]):
+        if re.search(r"#\[cfg_attr\([^\]]*\bpath\s*=", m[1]):
+            # Which file it is depends on the build: name none, so that the check fails.
+            out.append((f"{here}/{m[2]} (a path under cfg_attr)", built))
+        elif p := PATH.search(m[1]):
             out.append((os.path.normpath(os.path.join(os.path.dirname(f), p[1])), built))
         else:
             out.append((f"{here}/{m[2]}.rs" if os.path.exists(os.path.join(root, f"{here}/{m[2]}.rs")) else f"{here}/{m[2]}/mod.rs", built))
@@ -286,6 +290,8 @@ def outside(root, files):
         for t, built in modules(root, f):
             if built and not t.startswith(src):
                 out.append(f"{f}: a module of the program in {t}, outside {src}: not looked at for `unsafe`")
+            elif built and not os.path.exists(os.path.join(root, t)):
+                out.append(f"{f}: a module of the program in {t}, which is not there: where its file is can't be told, so it isn't looked at for `unsafe`")
         raw = open(os.path.join(root, f)).read()
         if "include!" not in raw:
             continue
@@ -495,6 +501,9 @@ def plant():
     run("a crate of the program that CRATES doesn't name", edit("crates/base-server/Cargo.toml",
         lambda t: t.replace("[dependencies]\n", "[dependencies]\nagent = { path = \"../agent\" }\n", 1)), "is not what")
     run("a module of the program outside src/", edit(f, lambda t: t + "\n#[path = \"../../noise.rs\"]\nmod planted_outside;\n"), "outside")
+    run("a module whose file isn't there", edit(f, lambda t: t + "\nmod planted_missing;\n"), "which is not there")
+    run("a module whose path is set under cfg_attr", edit(f, lambda t: t + '\n#[cfg_attr(not(test), path = "auth.rs")]\nmod planted_attr;\n'),
+        "which is not there")
     run("code included from outside src/", edit(f, lambda t: t + "\ninclude!(\"../../../verify/place/spec.rs\");\n"), "outside")
     run("generated code that INCLUDES doesn't name", edit(f, lambda t: t + '\ninclude!(concat!(env!("OUT_DIR"), "/planted.rs"));\n'), "outside")
     run("a build.rs that writes `unsafe` into what is included", edit("crates/flurry/build.rs", lambda t: t + "\n// unsafe\n"), "has the word")
