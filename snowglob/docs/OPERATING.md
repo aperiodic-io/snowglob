@@ -196,9 +196,10 @@ All of these take `--data DATA` and run as the same user as the server:
 * A published port of a machine is open to everybody who reaches the address in `--expose` (127.0.0.1 unless you set it).
 * The server speaks plain HTTP and listens on this host only. For others put a proxy with TLS before it. All clients then have the proxy's
   address, so let it take in whole requests before it passes them on (nginx does by default) and limit connections there.
-* `--demo` gives strangers a token without a key, in the console, so it needs `--console` and is refused without it. A visitor reaches only what that token made. **The other way there is no wall:** every key of
+* `--demo` gives visitors a token without a key, in the console, so it needs `--console` and is refused without it. A visitor reaches only what that token made. **The other way there is no wall:** every key of
   the same tenant lists, reads, uses and deletes the sessions of visitors like all others. Tell visitors not to type in secrets, or give the
-  demo a server of its own to which nobody else has a key.
+  demo a server of its own to which nobody else has a key. Don't open it to the internet: whoever reaches it runs programs on your host, and
+  1.0 claims no isolation for strangers' code. The start says so when others than this host can reach it.
 
 ### The web console
 

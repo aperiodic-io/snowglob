@@ -223,8 +223,8 @@ acknowledged work. Checked against main at 4e64370 on 29 December 2026.
 
 **Open now** (faults; this is the second reason for the "trusted code only" advice, and unlike the first it is meant to go
 away). Of the severity-A points that the 25 December version of this page named, none is open any more (see "Repaired"
-below); points of the outside reviews that this page never named were not checked again for it. Whether `--multi` and
-`--demo` may now be given to strangers is not decided here.
+below); points of the outside reviews that this page never named were not checked again for it. In 1.0, strangers
+get neither `--multi` nor `--demo` (decided on 2 January 2027, for the two reasons named here).
 
 - **Rows 1 to 8 of `SECURITY_FINDINGS.md`:** with `--multi` the tenants' limits together can exceed the host's memory (1); one
   log buffer for the whole server, without a share per session (2); the tree store's check of a change by instruction count
