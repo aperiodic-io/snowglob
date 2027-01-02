@@ -115,6 +115,20 @@ that one, as on Linux; until #366 it was refused with `EADDRNOTAVAIL`. What diff
 
 Reproduce: `crates/crystal/tests/guest/connect_over_closed.c` (`connect_over_closed` in `tests/abi.rs`) gives Linux time for both.
 
+## An AF_UNIX socket that only its own receive queue holds is never freed (2 January 2027, issue #367, open)
+
+One end of an AF_UNIX connection is sent as a descriptor (`SCM_RIGHTS`) into its own receive queue, and its last descriptor
+outside is closed, by a `close` call or by its slot being used again. Nobody can reach that socket any more: only a message
+in its own queue holds it. Linux's garbage collector for AF_UNIX sockets finds such circles and frees them, and the other end
+reads the end of the stream. snowglob has no such collector: the socket stays until the machine ends, counted against its
+limits, and the other end never hears of it (`recv` says `EAGAIN`, and a blocking one waits for ever). `seq.py` allows the
+difference ("circle") where a descriptor was sent and then closed, by a `close` line or by its slot being used again.
+
+Reproduce: `tests/native/sockets/seq.py -f FILE` with the lines of issue #367; seen in the random sequences, seed 264077245,
+3000 sequences, 1 differs (CI job `hostile (sockets and control)`).
+
+What would close it: free such circles as Linux does.
+
 ## A thread can't leave a namespace alone (31 December 2026, open)
 
 A thread of several can unshare `CLONE_FS` and `CLONE_FILES`. `unshare` of a namespace or of `CLONE_SYSVSEM` in a process with several
