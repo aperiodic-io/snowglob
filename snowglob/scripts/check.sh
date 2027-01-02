@@ -254,7 +254,7 @@ controls() {
         opening_a_whole_long_log_is_noticed a_log_that_changes_between_recovery_reads_is_refused \
         share::a_refused_first_state_without_one_before_it_is_noticed \
         a_panic_behind_the_walls_prints_named_frames a_server_that_does_not_know_what_it_was_started_with_does_not_start \
-        internal_errors_share_the_envelope the_control_finds_the_keys_in_a_pipe without_its_walls_a_process_of_the_helper_runs_on || rc=1
+        internal_errors_share_the_envelope the_control_finds_the_keys_in_a_pipe without_its_walls_a_process_of_the_helper_runs_on ephemeral_listener_controls_are_noticed || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
         outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed tmpl::tests::tuning_through_a_link_is_noticed \
         keep::tests::a_share_for_each_session_is_noticed front::tests::a_front_that_reads_the_tenants_data_is_noticed \
