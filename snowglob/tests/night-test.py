@@ -32,6 +32,9 @@ def step(text, name):
 
 def problems(text):
     out = []
+    ordering = step(job(text, "ordering"), "The ordering models and their controls")
+    if "scripts/ordering.sh" not in ordering or "ulimit -c 0" not in ordering:
+        out.append("ordering: the night job does not run the models and their controls with core dumps disabled")
     perf = step(job(text, "perf-gate"), "Keep this night's commit for the next")
     if CHOWN not in perf or perf.index(CHOWN) > perf.index("mkdir -p target/last-night-sha"):
         out.append("perf-gate: target is not handed back before the cache directory is written")
@@ -90,6 +93,7 @@ def remove_setup(text, name):
 
 def controls(text):
     return [
+        ("ordering", text.replace("scripts/ordering.sh", "true", 1)),
         ("perf-gate", remove_last(text, f"          {CHOWN} 2> /dev/null || true\n")),
         ("memory", remove_last(text, f"          {SCORE} || exit 1\n")),
         ("memory fail-closed", text.replace(f"{SCORE} || exit 1", SCORE, 1)),
