@@ -41,6 +41,11 @@ pub const O_TMPFILE: u32 = 0o20000000;
 const KEEP: u32 = O_ACCMODE | O_APPEND | O_NONBLOCK | O_DSYNC | 0o4000000 | O_DIRECT | O_NOATIME | O_NOFOLLOW | O_ASYNC | O_DIRECTORY;
 /// The device of what has no name and no type either: eventfd, epoll, timers, signals.
 const ANON_DEV: u64 = 0xe;
+/// `st_dev` of a file system of major 0 and this minor, as Linux writes it: the minor's low 8 bits, then 12 for the major, then
+/// the minor's other bits. `statx` and `/proc` give the minor as it is.
+fn encode_dev(minor: u64) -> u64 {
+    minor & 0xff | (minor & !0xff) << 12
+}
 
 pub const AT_FDCWD: i32 = -100;
 pub const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
@@ -882,7 +887,7 @@ impl K<'_> {
         let s = &Stat { uid: self.vuid(s.uid), gid: self.vgid(s.gid), ..*s };
         let mut b = [0u8; crate::arch::STAT];
         let mut w = |o: usize, d: &[u8]| b[o..o + d.len()].copy_from_slice(d);
-        w(0, &dev.to_le_bytes());
+        w(0, &encode_dev(*dev).to_le_bytes());
         w(8, &s.ino.to_le_bytes());
         crate::arch::put_owner(s, if *dev == ANON_DEV { s.mode } else { s.st_mode() }, &mut w);
         w(48, &s.size.to_le_bytes());

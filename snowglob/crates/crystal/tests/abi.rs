@@ -799,6 +799,12 @@ fn set_id_bits_after_calls() {
 fn mounts_on_the_folder_of_a_process_go_with_it() {
     against_linux("proc_mounts")
 }
+/// The device numbers of mounts: major 0 and one minor in stat, statx and mountinfo, above 255 too, and numbers that unmounts gave
+/// back come again, as in Linux, so that mounting and unmounting over and over never wraps a number round to that of a mount in use.
+#[test]
+fn devices_of_mounts_are_numbered_as_in_linux() {
+    against_linux("mount_devs")
+}
 /// arch_prctl with bases that are no program's, and ARCH_GET_FS to an address that isn't mapped (N5). A host with five levels of page
 /// tables takes bases up to 1 << 56, so 1 << 47 and the last page below it too (a runner of CI, 30 December 2026); ours has four, as the
 /// machines it runs, and refuses them.

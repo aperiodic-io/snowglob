@@ -46,6 +46,8 @@ const DEV_FIRST: u32 = 0x15;
 pub const M_ROOT: u32 = 0;
 const CGROUP_DEV: u32 = 0x17;
 const SHM_DEV: u32 = 0x18;
+/// The first number of a file system mounted in the machine.
+const DEV_NEW: u32 = 0x20;
 
 #[derive(Clone)]
 pub struct Mount {
@@ -189,6 +191,13 @@ impl Machine {
     }
     pub fn dev_of(&self, m: u32) -> u64 {
         self.mounts.get(m).map_or(0x15, |m| m.dev as u64)
+    }
+    /// The device number of a new file system: the lowest that no mount has, as Linux gives them out again. So mounting and
+    /// unmounting over and over never runs a number round to that of a mount in use; with at most `MOUNT_MAX` mounts the
+    /// numbers stay below `DEV_NEW + MOUNT_MAX`, far below the 2^20 minors that Linux has.
+    fn free_dev(&self) -> u32 {
+        let used: BTreeSet<u32> = self.mounts.iter().map(|m| m.1.dev).collect();
+        (DEV_NEW..).find(|d| !used.contains(d)).unwrap_or(DEV_NEW)
     }
 
     // ---- working folder and root ----
@@ -825,7 +834,7 @@ impl K<'_> {
                 }
             }
         }
-        let dev = 0x20 + self.m.next_serial().wrapping_sub(0xf000_0100);
+        let dev = self.m.free_dev();
         let source = src.unwrap_or(b"none".to_vec()).into();
         let ns = self.proc().ns.mnt;
         let m = Mount {
