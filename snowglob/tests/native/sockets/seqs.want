@@ -5958,3 +5958,26 @@ connect 1 10 0 -> 0 | 0:1 1:4
 bg connect 0 10 0 -> waits | 0:1 1:4
 shutdown 0 2 -> 0 | 0:2011 1:4
 join -> asleep | 0:2011 1:4
+#374
+sock 0 2 1 0 -> 0 | 0:14
+listen 0 0 -> 0 | 0:0
+sock 1 2 1 1 -> 0 | 0:0 1:14
+connect 1 10 0 -> EINPROGRESS | 0:1 1:4
+sock 1 2 1 1 -> 0 | 0:1 1:14
+bg connect 1 10 0 -> waits | 0:1 1:0
+poll 1 4 0 -> 0 0 | 0:1 1:0
+connect 1 10 0 -> EINTR | 0:1 1:0
+shutdown 1 2 -> 0 | 0:1 1:1c
+join -> back: ECONNRESET | 0:1 1:14
+#375
+sock 0 2 1 0 -> 0 | 0:14
+listen 0 0 -> 0 | 0:0
+sock 1 2 1 0 -> 0 | 0:0 1:14
+connect 1 10 0 -> 0 | 0:1 1:4
+sock 2 2 1 0 -> 0 | 0:1 1:4 2:14
+bg connect 2 10 0 -> waits | 0:1 1:4 2:0
+name 2 1 -> ENOTCONN | 0:1 1:4 2:0
+connect 2 10 0 -> EINTR | 0:1 1:4 2:0
+shutdown 2 2 -> 0 | 0:1 1:4 2:1c
+join -> back: ECONNRESET | 0:1 1:4 2:14
+close 1 -> 0 | 0:1 2:14
