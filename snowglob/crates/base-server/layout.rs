@@ -262,6 +262,9 @@ const SAME: &[(u64, u64)] = &[
     (0xd47a_906a_abff_9b2b, 0xb008_aa86_7d3b_c1d1),
     // 1 January 2027, #304: the head of a state in the log is made in `log_head`, and its variable is called `e` there, not `head`.
     (0xcb5f_40f8_7f0e_883f, 0x676d_7314_6119_6bc8),
+    // 2 January 2027: `Machine::encode` and `decode` first ask whether the machine rests, and a machine that is read has a field that is not
+    // stored (`driven`).
+    (0x0e87_936a_785b_591e, 0xfe0b_4c04_2cc6_7ca7),
 ];
 /// The name of the layout that is stored now. A change of what is stored gets a new one, here, in the same change. A change that only
 /// writes the same bytes in another way (another name for a variable, a writer moved into a function) keeps it, with an entry in `SAME`,
