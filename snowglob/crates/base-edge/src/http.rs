@@ -341,7 +341,11 @@ impl Chunks {
                         return if rest.len() > 256 { Err(BAD) } else { Ok((at, false)) };
                     };
                     let line = std::str::from_utf8(&rest[..e]).map_err(|_| BAD)?;
-                    let size = line.split(';').next().unwrap_or("");
+                    if line.bytes().any(|c| c.is_ascii_control() && c != b'\t') {
+                        return Err(BAD);
+                    }
+                    // Space and tab may stand before the `;` of an extension (RFC 9112, 7.1.1), nowhere else beside the size.
+                    let size = line.split_once(';').map_or(line, |(size, _)| size.trim_end_matches([' ', '\t']));
                     if size.is_empty() || size.len() > 8 || !size.bytes().all(|c| c.is_ascii_hexdigit()) {
                         return Err(BAD);
                     }
@@ -1381,6 +1385,34 @@ mod tests {
             let t = format!("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\na\r\n0\r\n\r\n");
             let o = talk(t.as_bytes(), usize::MAX);
             assert!(o.starts_with("HTTP/1.1 400 "), "{size:?} -> {o}");
+        }
+    }
+
+    /// RFC 9112, 7.1.1: space and tab may stand before the `;` of an extension, and only there.
+    #[test]
+    fn space_before_a_chunk_extension_is_accepted() {
+        for line in ["1 ;x=y", "1\t;x", "1 \t ; x = y", "1;x=\"a\tb\""] {
+            let t = format!("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{line}\r\na\r\n0 ;z\r\n\r\n");
+            let o = talk(t.as_bytes(), usize::MAX);
+            assert!(o.starts_with("HTTP/1.1 200 ") && o.ends_with("POST / [1]"), "{line:?} -> {o}");
+        }
+        for line in [" 1;x", "\t1;x", " ;x", ";x", "1\u{a0};x", "1 1;x"] {
+            let t = format!("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{line}\r\na\r\n0\r\n\r\n");
+            let o = talk(t.as_bytes(), usize::MAX);
+            assert!(o.starts_with("HTTP/1.1 400 "), "{line:?} -> {o}");
+        }
+    }
+
+    /// The line with a chunk's size is text: of the control bytes only tab may stand in it.
+    #[test]
+    fn a_chunk_size_line_holds_no_control_bytes() {
+        for c in (0..0x20).chain([0x7f]).map(|c: u8| c as char) {
+            for line in [format!("1;x{c}y"), format!("1;x{c}")] {
+                let t = format!("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{line}\r\na\r\n0\r\n\r\n");
+                let o = talk(t.as_bytes(), usize::MAX);
+                let want = if c == '\t' { "HTTP/1.1 200 " } else { "HTTP/1.1 400 " };
+                assert!(o.starts_with(want), "{line:?} -> {o}");
+            }
         }
     }
 
