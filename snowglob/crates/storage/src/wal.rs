@@ -472,19 +472,19 @@ pub fn read_with(dir: &Path, mut f: impl FnMut(u64, &[u8])) -> io::Result<Found>
 
 fn read_inner(dir: &Path, mut f: impl FnMut(u64, &[u8])) -> io::Result<Found> {
     let (segs, id) = (segments(dir)?, read_id(dir)?);
-    // A log that was given a number has its marks, and a second witness soon. Without the number it would get a new one, and then
-    // segments of another log or a hole would pass as its own. A crash can't lose it: it is written before the first segment.
+    // A log has its number before its first segment, so a crash can't leave one without it. If bytes in a segment or in the second
+    // witness say that there is a log, readable or not, a new number would let segments of another log or a hole pass as its own.
     let missing = || {
         let m = format!(
-            "{} is missing, while the log in {} has marks of one. Nothing was changed. It names this log, so that a hole in it is \
+            "{} is missing, while there is a log in {}. Nothing was changed. It names this log, so that a hole in it is \
              noticed: restore the directory from a copy",
             dir.join(ID_NAME).display(),
             dir.display()
         );
         io::Error::new(io::ErrorKind::InvalidData, m)
     };
-    // The control of a test (PK_WALID=missing, or damaged, which takes it for none): a log without its number is read as one that
-    // never had one, as before.
+    // The control of a test (PK_WALID=missing, or damaged, which takes it for none): a log without its number is read as a
+    // new one and gets another, as before.
     let lax = snowglob_flake::switch("PK_WALID").is_ok();
     if id.is_none()
         && !lax
@@ -1612,6 +1612,10 @@ mod tests {
         };
         assert_eq!(e.kind(), io::ErrorKind::InvalidData);
         assert!(e.to_string().contains("wal-id") && e.to_string().contains("is missing"), "{e}");
+        assert!(
+            e.to_string().contains("there is a log in") && !e.to_string().contains("marks"),
+            "it claims what this log doesn't have: {e}"
+        );
         assert_eq!(snapshot(&d), before, "a refused log was changed");
         let new = tmp("number-new");
         let w = start(&new).unwrap();
