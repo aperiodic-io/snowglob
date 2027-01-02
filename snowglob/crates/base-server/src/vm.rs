@@ -19,15 +19,16 @@ impl Slot {
     }
 }
 /// Call it on the main thread before there are others and before the process confines itself.
-pub fn prepare() {
+pub fn prepare() -> std::io::Result<()> {
     // Where the host can't do it, `snowglob check` and `serve --multi` say so.
-    crate::sandbox::only_our_own();
+    let _ = crate::sandbox::only_our_own()?;
     {
         // PK_PLAN=1, for measurements: children of a fork without a copy of what their parent last wrote (docs/perf/stops.md).
         let plan = snowglob_flurry::mem::switch("PK_PLAN").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
         snowglob_flurry::host::PLAN_FORK.store(plan, std::sync::atomic::Ordering::Relaxed);
         snowglob_flurry::host::start();
     }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,8 +114,13 @@ impl Away {
     }
 }
 
+/// Host-only access to a machine.
 pub trait Vm: Send + Sync {
-    fn dup(&self) -> Box<dyn Vm>;
+    /// Copy the machine.
+    ///
+    /// # Safety
+    /// No guest of this machine may run or begin while the copy is made.
+    unsafe fn dup(&self) -> Box<dyn Vm>;
     /// Apply one input. Pid, connection id or accepted bytes; negative errno on failure.
     fn apply(&mut self, i: &Input) -> i64;
     /// Whether `Input::Connect` has to wait until the guest accepts: nothing is refused, and nothing changes.
@@ -152,15 +158,23 @@ pub trait Vm: Send + Sync {
         false
     }
     fn usage(&self) -> Usage;
-    fn seal(&mut self);
+    /// Fold the machine into shared base layers.
+    ///
+    /// # Safety
+    /// No guest of this machine may run or begin while its pages are read.
+    unsafe fn seal(&mut self);
     /// Can `seal_lightly` take the place of `seal`? Only if few files differ from the base: whatever is stored of a copy looks through them.
     fn is_light(&self) -> bool {
         false
     }
     /// `seal`, but files stay what differs from the base, so the cost doesn't follow the size of the image. Snapshots of copies refer to one or
     /// to the other: who loads a machine has to do the same as who stored it.
-    fn seal_lightly(&mut self) {
-        self.seal()
+    ///
+    /// # Safety
+    /// No guest of this machine may run or begin while its pages are read.
+    unsafe fn seal_lightly(&mut self) {
+        // SAFETY: the caller upholds this method's identical rest contract.
+        unsafe { self.seal() }
     }
     /// What it takes itself, written files included, in KiB.
     fn own_kib(&self) -> u64 {
@@ -172,19 +186,40 @@ pub trait Vm: Send + Sync {
     }
     /// Its own pages to a file in `dir` until somebody looks at them, or until what this gives is given to `fetch_back`. `None`: it has no way to.
     /// `held`: see `snowglob_crystal::Machine::send_away`.
-    fn send_away(&mut self, _dir: &std::path::Path, _held: &[u32]) -> Option<(Away, std::io::Result<()>)> {
+    ///
+    /// # Safety
+    /// No guest may run or begin, and the caller holds every listed frame and keeps other users away from them.
+    unsafe fn send_away(&mut self, _dir: &std::path::Path, _held: &[u32]) -> Option<(Away, std::io::Result<()>)> {
         None
     }
-    fn fetch_back(&mut self, _: Away, _held: &[u32]) {}
+    /// Bring pages back from `send_away`.
+    ///
+    /// # Safety
+    /// No guest may run or begin, and the caller holds every listed frame and keeps other users away from them.
+    unsafe fn fetch_back(&mut self, _: Away, _held: &[u32]) {}
     /// `seal`, for a machine that many will start from.
-    fn seal_template(&mut self) {
-        self.seal()
+    ///
+    /// # Safety
+    /// No guest of this machine may run or begin while its pages are read.
+    unsafe fn seal_template(&mut self) {
+        // SAFETY: the caller upholds this method's identical rest contract.
+        unsafe { self.seal() }
     }
     /// A machine will probably start from this one, a snapshot, soon (`false`: or not after all).
-    fn expect_return(&mut self, _yes: bool) {}
-    fn encode(&self, base: Option<&dyn Vm>, out: &mut Vec<u8>, sink: &mut dyn PageSink);
+    ///
+    /// # Safety
+    /// No guest of this machine may run or begin while the copy is prepared.
+    unsafe fn expect_return(&mut self, _yes: bool) {}
+    /// Encode the machine and its pages.
+    ///
+    /// # Safety
+    /// No guest of this machine or `base` may run or begin while their pages are read.
+    unsafe fn encode(&self, base: Option<&dyn Vm>, out: &mut Vec<u8>, sink: &mut dyn PageSink);
     /// `self` is any machine of the same kind; `base` as given to `encode`.
-    fn decode(&self, base: Option<&dyn Vm>, inp: &[u8], src: &mut dyn PageSource) -> Option<Box<dyn Vm>>;
+    ///
+    /// # Safety
+    /// No guest of `base` may run or begin while its pages are read; the decoded machine has not run.
+    unsafe fn decode(&self, base: Option<&dyn Vm>, inp: &[u8], src: &mut dyn PageSource) -> Option<Box<dyn Vm>>;
     fn any(&self) -> &dyn std::any::Any;
 }
 
@@ -273,8 +308,9 @@ pub fn put(fs: &mut snowglob_fs::Fs, path: &str, data: &[u8]) -> Result<(), snow
     Ok(())
 }
 impl Vm for Real {
-    fn dup(&self) -> Box<dyn Vm> {
-        Box::new(Real(snowglob_flake::at_rest(|| self.0.clone())))
+    unsafe fn dup(&self) -> Box<dyn Vm> {
+        // SAFETY: the caller upholds this method's rest contract.
+        Box::new(Real(unsafe { snowglob_flake::at_rest(|| self.0.clone()) }))
     }
     fn connect_waits(&self, port: u16, peer: std::net::SocketAddr) -> bool {
         self.0.connect_waits(port, peer)
@@ -411,14 +447,16 @@ impl Vm for Real {
         let u = self.0.usage();
         Usage { procs: u.procs, ram_kib: u.mem_frames as u64 * 4, disk_kib: u.fs_bytes / 1024, files: u.fs_inodes }
     }
-    fn seal(&mut self) {
-        self.0.seal()
+    unsafe fn seal(&mut self) {
+        // SAFETY: the caller upholds this method's rest contract.
+        unsafe { snowglob_flake::at_rest(|| self.0.seal()) }
     }
     fn is_light(&self) -> bool {
         self.0.fs().changed() <= 4096
     }
-    fn seal_lightly(&mut self) {
-        self.0.branch_point()
+    unsafe fn seal_lightly(&mut self) {
+        // SAFETY: the caller upholds this method's rest contract.
+        unsafe { snowglob_flake::at_rest(|| self.0.branch_point()) }
     }
     #[cfg(feature = "native")]
     fn tables_kib(&self) -> u64 {
@@ -429,32 +467,42 @@ impl Vm for Real {
         self.0.own_pages() as u64 * 4
     }
     #[cfg(feature = "native")]
-    fn send_away(&mut self, dir: &std::path::Path, held: &[u32]) -> Option<(Away, std::io::Result<()>)> {
-        Some(self.0.send_away(dir, held))
+    unsafe fn send_away(&mut self, dir: &std::path::Path, held: &[u32]) -> Option<(Away, std::io::Result<()>)> {
+        self.0.check_rest();
+        // SAFETY: the caller upholds the rest contract; `only_mine` selects frames no other machine holds.
+        Some(unsafe { snowglob_flake::at_rest(|| self.0.send_away(dir, held)) })
     }
     #[cfg(feature = "native")]
-    fn fetch_back(&mut self, a: Away, held: &[u32]) {
-        self.0.fetch_back(a, held)
+    unsafe fn fetch_back(&mut self, a: Away, held: &[u32]) {
+        self.0.check_rest();
+        // SAFETY: the caller upholds the rest contract and holds the listed frames.
+        unsafe { snowglob_flake::at_rest(|| self.0.fetch_back(a, held)) }
     }
-    fn seal_template(&mut self) {
-        self.0.lay_out();
+    unsafe fn seal_template(&mut self) {
+        self.0.check_rest();
+        // SAFETY: the caller upholds this method's rest contract.
+        unsafe { snowglob_flake::at_rest(|| self.0.lay_out()) };
         // Whoever runs it would end it too, but the caller goes on with it before that.
         assert!(!self.0.is_unread(), "a page of the machine could not be read");
     }
-    fn expect_return(&mut self, yes: bool) {
+    unsafe fn expect_return(&mut self, yes: bool) {
+        self.0.check_rest();
         if yes {
             // It is planned on a copy.
-            snowglob_flake::at_rest(|| self.0.expect_return())
+            // SAFETY: the caller upholds this method's rest contract.
+            unsafe { snowglob_flake::at_rest(|| self.0.expect_return()) }
         } else {
             self.0.forget_return()
         }
     }
-    fn encode(&self, base: Option<&dyn Vm>, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
-        self.0.encode(base.and_then(real), out, sink)
+    unsafe fn encode(&self, base: Option<&dyn Vm>, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
+        // SAFETY: the caller keeps both machines at rest while their pages are read.
+        unsafe { snowglob_flake::at_rest(|| self.0.encode(base.and_then(real), out, sink)) }
     }
-    fn decode(&self, base: Option<&dyn Vm>, inp: &[u8], src: &mut dyn PageSource) -> Option<Box<dyn Vm>> {
+    unsafe fn decode(&self, base: Option<&dyn Vm>, inp: &[u8], src: &mut dyn PageSource) -> Option<Box<dyn Vm>> {
         // What it has in common with `base` is copied from there.
-        Some(Box::new(Real(snowglob_flake::at_rest(|| snowglob_crystal::Machine::decode(base.and_then(real), inp, src))?)))
+        // SAFETY: the caller keeps the base at rest; the decoded machine has not run.
+        Some(Box::new(Real(unsafe { snowglob_flake::at_rest(|| snowglob_crystal::Machine::decode(base.and_then(real), inp, src)) }?)))
     }
     fn any(&self) -> &dyn std::any::Any {
         self
@@ -470,6 +518,12 @@ pub mod fake {
     use super::*;
     use crate::wal::{Dec, Enc};
     use std::collections::BTreeMap;
+
+    fn page_bytes(f: &snowglob_flake::Frame) -> [u8; snowglob_flake::PAGE_SIZE] {
+        let mut p = [0; snowglob_flake::PAGE_SIZE];
+        assert!(f.peek(&mut p), "a page of an image could not be read");
+        p
+    }
 
     thread_local! {
         /// How many machines this thread has copied.
@@ -615,7 +669,7 @@ pub mod fake {
         }
     }
     impl Vm for Fake {
-        fn dup(&self) -> Box<dyn Vm> {
+        unsafe fn dup(&self) -> Box<dyn Vm> {
             COPIES.set(COPIES.get() + 1);
             Box::new(Fake { shared: self.held.len(), ..self.clone() })
         }
@@ -684,6 +738,11 @@ pub mod fake {
                     let data = std::mem::take(b);
                     // A crash in the background, when no command runs that could be undone.
                     assert!(!data.starts_with(b"panic"), "a client asked for it");
+                    // `stall MS` holds this slice for MS ms of the host's time, as a call that hangs in the host or a read from a slow disk.
+                    let stall = data.strip_prefix(b"stall ").and_then(|r| std::str::from_utf8(r).ok()?.trim().parse().ok());
+                    if let Some(ms) = stall {
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                    }
                     // The log file makes every echoed line durable state that tests can check.
                     self.files.entry("/work/log".into()).or_default().extend_from_slice(&data);
                     // What a client says to a service without a sync starts with this.
@@ -749,8 +808,8 @@ pub mod fake {
             let alone = if std::sync::Arc::strong_count(&self.held) > 1 { 0 } else { self.held.len() - self.shared };
             4 + alone as u64 * 4
         }
-        fn seal(&mut self) {}
-        fn encode(&self, _: Option<&dyn Vm>, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
+        unsafe fn seal(&mut self) {}
+        unsafe fn encode(&self, _: Option<&dyn Vm>, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
             assert!(!self.files.contains_key("/work/poison-encode"), "an encoder with a bug");
             let mut e = Enc(std::mem::take(out));
             e.u(self.icount).u(self.now).u(self.next).u(self.rng).u(self.files.len() as u64);
@@ -760,7 +819,10 @@ pub mod fake {
             for (k, v) in &self.files {
                 e.s(k).u(v.len() as u64);
                 let old = kept.entry(k.clone()).or_default();
-                let same = |f: &snowglob_flake::Frame, c: &[u8]| f.bytes()[..c.len()] == *c && f.bytes()[c.len()..].iter().all(|b| *b == 0);
+                let same = |f: &snowglob_flake::Frame, c: &[u8]| {
+                    let p = page_bytes(f);
+                    p[..c.len()] == *c && p[c.len()..].iter().all(|b| *b == 0)
+                };
                 let new = |(i, c)| old.get(i).filter(|f| same(f, c)).cloned().unwrap_or_else(|| snowglob_flake::Frame::from_slice(c));
                 let l: Vec<_> = v.chunks(4096).enumerate().map(new).collect();
                 l.iter().for_each(|f| _ = e.u(sink.page(f)));
@@ -782,7 +844,7 @@ pub mod fake {
             }
             *out = e.0;
         }
-        fn decode(&self, _: Option<&dyn Vm>, inp: &[u8], src: &mut dyn PageSource) -> Option<Box<dyn Vm>> {
+        unsafe fn decode(&self, _: Option<&dyn Vm>, inp: &[u8], src: &mut dyn PageSource) -> Option<Box<dyn Vm>> {
             let mut d = Dec(inp);
             let mut f = Fake {
                 icount: d.u()?,
@@ -798,7 +860,15 @@ pub mod fake {
                 let mut l = vec![];
                 for _ in 0..n.div_ceil(4096) {
                     l.push(src.page(d.u()?)?);
-                    v.extend_from_slice(l.last()?.bytes());
+                    // Brought in, as a real machine's decoder does: a page of a session read back counts on its key, and one that the
+                    // disk doesn't give ends the decoder (`load_session`).
+                    // Of a file with this name they stay on the disk, as most pages of a real machine do that nobody looks at.
+                    if k.ends_with("/unread") {
+                        v.extend_from_slice(&page_bytes(l.last()?));
+                        continue;
+                    }
+                    // SAFETY: a page of the source that only this decoder holds; nobody writes it meanwhile.
+                    v.extend_from_slice(unsafe { l.last()?.bytes() });
                 }
                 v.truncate(n);
                 assert!(k != "/work/poison", "a decoder with a bug");
@@ -903,25 +973,78 @@ mod tests {
     /// engine. On 27 December 2026 `expect_return`, and with it each branch of a session, would have ended the server.
     #[test]
     fn nothing_the_server_does_with_a_machine_at_rest_is_refused_as_a_copy() {
-        let mut m: Box<dyn super::Vm> = Box::new(super::Real(small()));
-        m.seal_template();
-        let mut copy = m.dup();
-        for yes in [true, false, true] {
-            copy.expect_return(yes);
+        // SAFETY: `small` has never run and this test starts no CPUs, so no guest can write these machines. No `at_rest` around it: each
+        // method has to say so by itself, and one around all of them would hide a method that doesn't.
+        unsafe {
+            let mut m: Box<dyn super::Vm> = Box::new(super::Real(small()));
+            m.seal_template();
+            let mut copy = m.dup();
+            for yes in [true, false, true] {
+                copy.expect_return(yes);
+            }
+            copy.seal();
+            copy.seal_lightly();
+            assert_eq!((copy.repeats().len(), copy.processes().len()), (0, 1));
+            copy.place("/new", b"x").unwrap();
+            for base in [None, Some(&*m)] {
+                let (mut out, mut pages) = (vec![], crate::image::Pages::default());
+                copy.encode(base, &mut out, &mut Keep(&mut pages));
+                let mut back = m.decode(base, &out, &mut pages).unwrap();
+                assert_eq!(back.read_file("/new", 9).unwrap(), b"x");
+                back.expect_return(true);
+                back.dup().expect_return(true);
+            }
+            assert!(m.read_file("/new", 9).is_err());
         }
-        copy.seal();
-        copy.seal_lightly();
-        assert_eq!((copy.repeats().len(), copy.processes().len()), (0, 1));
-        copy.place("/new", b"x").unwrap();
-        for base in [None, Some(&*m)] {
+    }
+    /// Each door of `Real` asks the machine's own mark (`check_rest`) before it copies, stores or moves pages, whatever the thread was told:
+    /// here every door is told that the machine rests (`at_rest`), and the mark says otherwise. The state is made by calling `System::begin`
+    /// directly, which no path of the server can reach: during a real run the engine holds the machine and `Real` a stand-in. So this shows
+    /// only that no door forgets to ask; that the mark catches a real copy inside a run is the control `PK_COPYRUN` (tests/copies.rs).
+    #[test]
+    fn each_door_of_the_server_refuses_a_machine_inside_a_run() {
+        use super::Vm;
+        use snowglob_flurry::smp::System;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let refused = |what: &str, f: &mut dyn FnMut()| {
+            let e = catch_unwind(AssertUnwindSafe(f)).err().unwrap_or_else(|| panic!("{what} let a machine inside a run through"));
+            let said = e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_default();
+            assert!(said.contains("runs"), "{what}: {said}");
+        };
+        let dir = std::env::temp_dir().join(format!("snowglob-vm-doors-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: no CPU runs these machines: `begin` only says that a run has begun, which is what each door must refuse.
+        unsafe {
+            let mut base = super::Real(small());
+            base.seal_template();
+            let mut m = super::Real(small());
+            let away = m.send_away(&dir, &[]).map(|a| a.0);
+            System::begin(&mut m.0);
+            refused("dup", &mut || drop(m.dup()));
+            refused("seal", &mut || m.seal());
+            refused("seal_lightly", &mut || m.seal_lightly());
+            refused("seal_template", &mut || m.seal_template());
+            refused("expect_return", &mut || m.expect_return(true));
+            refused("forget_return", &mut || m.expect_return(false));
+            refused("encode", &mut || m.encode(None, &mut vec![], &mut Keep(&mut Default::default())));
+            refused("send_away", &mut || drop(m.send_away(&dir, &[])));
+            let mut away = away;
+            refused("fetch_back", &mut || away.take().into_iter().for_each(|a| m.fetch_back(a, &[])));
+            assert!(away.is_none(), "nothing was sent away");
+            System::end(&mut m.0);
+            // As a base, beside another that rests.
+            let other = base.dup();
             let (mut out, mut pages) = (vec![], crate::image::Pages::default());
-            copy.encode(base, &mut out, &mut Keep(&mut pages));
-            let mut back = m.decode(base, &out, &mut pages).unwrap();
-            assert_eq!(back.read_file("/new", 9).unwrap(), b"x");
-            back.expect_return(true);
-            back.dup().expect_return(true);
+            other.encode(Some(&base), &mut out, &mut Keep(&mut pages));
+            System::begin(&mut base.0);
+            refused("encode on a base", &mut || other.encode(Some(&base), &mut vec![], &mut Keep(&mut Default::default())));
+            refused("decode on a base", &mut || drop(other.decode(Some(&base), &out, &mut pages)));
+            System::end(&mut base.0);
+            other.encode(Some(&base), &mut vec![], &mut Keep(&mut Default::default()));
+            assert!(other.decode(Some(&base), &out, &mut pages).is_some(), "after the end of the run");
+            m.seal();
         }
-        assert!(m.read_file("/new", 9).is_err());
+        std::fs::remove_dir_all(dir).ok();
     }
     /// The registers go to and from the shared pages in the length that the machine carries with it, to a place that was checked for the
     /// length of this host. A stored machine is the only way by which another one could come in.

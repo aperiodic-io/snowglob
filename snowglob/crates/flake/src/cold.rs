@@ -17,12 +17,19 @@ pub trait Source: Send + Sync {
     fn of(&self) -> Option<u16> {
         None
     }
+    /// What it reads from is kept for these pages alone: its file was replaced or deleted. Whoever has the same pages elsewhere may take
+    /// them over (`take_over`). Once true it stays true.
+    fn left(&self) -> bool {
+        false
+    }
 }
 type Place = (Arc<dyn Source>, u64);
 /// Where the frames of one call of `Frame::cold` come from.
 struct From {
     source: Arc<dyn Source>,
     keys: Vec<u64>,
+    /// How many of them are still cold. Changed with the lock of the frame's shard.
+    left: AtomicUsize,
 }
 /// Cold frames among 64 neighbours: which were made together, which of them are still cold, and the key of the first.
 /// One entry for up to 64 pages: a machine with 500,000 is there in milliseconds.
@@ -129,14 +136,19 @@ pub fn seems(i: u32) -> bool {
 }
 #[inline]
 pub(super) fn is(i: u32) -> bool {
-    COLD.load(Relaxed) != 0 && bits()[i as usize / 64].load(Acquire) >> (i % 64) & 1 != 0
+    // Acquire, as the bit: with no cold frame left the bit is not looked at, and the page's contents must still be seen. Pairs with
+    // the Release in `forget`.
+    COLD.load(Acquire) != 0 && bits()[i as usize / 64].load(Acquire) >> (i % 64) & 1 != 0
 }
 fn find(s: &HashMap<u32, Vec<Part>>, i: u32) -> Option<Place> {
     s.get(&(i / 64))?.iter().find(|p| p.left >> (i % 64) & 1 != 0).map(|p| p.place(i % 64))
 }
 fn drop_one(s: &mut HashMap<u32, Vec<Part>>, i: u32) {
     if let Some(v) = s.get_mut(&(i / 64)) {
-        v.iter_mut().for_each(|p| p.left &= !(1 << (i % 64)));
+        for p in v.iter_mut().filter(|p| p.left >> (i % 64) & 1 != 0) {
+            p.left &= !(1 << (i % 64));
+            p.from.left.fetch_sub(1, SeqCst);
+        }
         v.retain(|p| p.left != 0);
         if v.is_empty() {
             s.remove(&(i / 64));
@@ -213,7 +225,8 @@ pub(super) fn forget(i: u32) {
     super::super::net_add(1);
     drop_one(&mut open(i), i);
     bits()[i as usize / 64].fetch_and(!(1 << (i % 64)), Release);
-    COLD.fetch_sub(1, Relaxed);
+    // Release: whoever reads 0 in `is` reads the page without the bit, and must see what `warm` wrote to it.
+    COLD.fetch_sub(1, Release);
     frames().away.fetch_sub(1, Relaxed);
 }
 /// Its contents are in memory now.
@@ -224,9 +237,11 @@ fn there(i: u32, from: &dyn Source) {
     forget(i);
     READ.fetch_add(1, Relaxed);
 }
-/// Frames whose contents are at `from` now, as `first` and those after it: their memory goes, and they count on nobody. The caller
-/// holds every reference to them, nobody has them mapped, and nobody looks at them meanwhile.
-pub fn send(v: &[u32], from: &Arc<dyn Source>, first: u64) {
+/// Frames whose contents are at `from` now, as `first` and those after it: their memory goes, and they count on nobody.
+///
+/// # Safety
+/// The caller holds every reference to these frames, nobody has them mapped, and nobody reads or writes them meanwhile.
+pub unsafe fn send(v: &[u32], from: &Arc<dyn Source>, first: u64) {
     let mut v: Vec<(u32, u64)> = v.iter().copied().zip(first..).filter(|&(i, _)| !is(i)).collect();
     v.sort_unstable();
     let idx: Vec<u32> = v.iter().map(|x| x.0).collect();
@@ -266,11 +281,85 @@ pub fn bring(v: &[(u32, u64)], from: &Arc<dyn Source>, step: usize) {
         }
     }
 }
+/// Whether `to` may take pages over from there: that is `left`, and they would count on the same as before.
+fn may_take(from: &dyn Source, to: &dyn Source) -> bool {
+    from.left() && from.of() == to.of()
+}
+/// One after the other: two at once could each take a part, and both files would be needed from then on.
+static TAKING: Mutex<()> = Mutex::new(());
+/// Of these pages, by number, those that come from a source that is `left` and of which every page that is still cold is among them.
+fn whole(v: &[(u32, u64)], to: &dyn Source) -> Vec<Arc<From>> {
+    let mut all: HashMap<*const From, (Arc<From>, usize, usize)> = HashMap::new();
+    for c in v.chunk_by(|a, b| a.0 / 64 == b.0 / 64) {
+        let mask = c.iter().fold(0, |m, x| m | 1u64 << (x.0 % 64));
+        let s = open(c[0].0);
+        for p in s.get(&(c[0].0 / 64)).into_iter().flatten().filter(|p| p.left & mask != 0) {
+            // How many are still cold is asked first and the pages are counted afterwards. It only ever gets less: if both are the same,
+            // it was all of them. If some were read meanwhile, it may look like a part, and the next checkpoint asks again.
+            let e = all.entry(Arc::as_ptr(&p.from)).or_insert_with(|| (p.from.clone(), p.from.left.load(SeqCst), 0));
+            e.2 += (p.left & mask).count_ones() as usize;
+        }
+    }
+    all.into_values().filter(|(f, cold, n)| cold == n && may_take(&*f.source, to)).map(|e| e.0).collect()
+}
+/// From now on these pages, each with its key there, are read from `to`, as far as they are still cold and what they came from is
+/// `left`; all others stay as they are. Returns how many were taken over.
+///
+/// What they came from gives all its cold pages or none. With a part of them, it would stay for the rest, and `to` would be one more to
+/// stay when it is replaced in turn: a copy that still has one page of each file would keep every one of them.
+///
+/// The caller holds a reference to each frame since before it read the contents that are at `to`: so it is the same page, and a cold
+/// page has the same contents for as long as it is cold. Whoever is reading one now has its old source, and goes on with that.
+pub fn take_over(v: &[(Frame, u64)], to: &Arc<dyn Source>) -> usize {
+    let mut v: Vec<(u32, u64)> = v.iter().filter(|(f, _)| f.seems_cold()).map(|(f, k)| (f.0, *k)).collect();
+    v.sort_unstable();
+    v.dedup_by_key(|x| x.0);
+    let _one = TAKING.lock().unwrap_or_else(|e| e.into_inner());
+    // They are dropped without a lock of a shard: the last of a file closes it, and a large one without a name takes the disk a while.
+    let give = whole(&v, &**to);
+    if give.is_empty() {
+        return 0;
+    }
+    let from = Arc::new(From { source: to.clone(), keys: v.iter().map(|x| x.1).collect(), left: AtomicUsize::new(0) });
+    let mut old = vec![];
+    let (mut first, mut n) = (0, 0);
+    for c in v.chunk_by(|a, b| a.0 / 64 == b.0 / 64) {
+        let all = c.iter().fold(0, |m, x| m | 1u64 << (x.0 % 64));
+        let mut s = open(c[0].0);
+        // Since we looked, some may have been read.
+        if let Some(parts) = s.get_mut(&(c[0].0 / 64)) {
+            let mut left = 0;
+            for p in parts.iter_mut().filter(|p| p.left & all != 0 && give.iter().any(|g| Arc::ptr_eq(g, &p.from))) {
+                let moved = p.left & all;
+                p.from.left.fetch_sub(moved.count_ones() as usize, SeqCst);
+                left |= moved;
+                p.left &= !all;
+            }
+            old.extend(parts.extract_if(.., |p| p.left == 0));
+            if left != 0 {
+                n += left.count_ones() as usize;
+                from.left.fetch_add(left.count_ones() as usize, SeqCst);
+                let part = Part { all, left, from: from.clone(), first };
+                // The control of a test (PK_TAKEINTWO=1): a page leaves its old place under one lock and comes to its new one under
+                // another, and whoever looks in between finds it in neither.
+                if crate::switch("PK_TAKEINTWO").is_ok() {
+                    drop(s);
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    s = open(c[0].0);
+                }
+                s.entry(c[0].0 / 64).or_default().push(part);
+            }
+        }
+        first += c.len();
+    }
+    n
+}
 /// From now on these, in ascending order, are cold.
 fn note(v: &[u32], from: &Arc<dyn Source>, keys: Vec<u64>) {
     COLD.fetch_add(v.len(), Relaxed);
     frames().away.fetch_add(v.len(), Relaxed);
-    let from = Arc::new(From { source: from.clone(), keys });
+    let left = AtomicUsize::new(keys.len());
+    let from = Arc::new(From { source: from.clone(), keys, left });
     let mut first = 0;
     for c in v.chunk_by(|a, b| a / 64 == b / 64) {
         let all = c.iter().fold(0, |m, i| m | 1u64 << (i % 64));
@@ -313,6 +402,101 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A file that is replaced by the next one while others read its pages: page `k` of file `n` is at `k ^ n`, so that a key used with
+    /// another file gives another page.
+    struct Moved(u64, std::sync::atomic::AtomicBool, Option<u16>);
+    impl Source for Moved {
+        fn read(&self, key: u64, to: &mut [u8; PAGE_SIZE]) -> bool {
+            to.chunks_mut(8).for_each(|c| c.copy_from_slice(&(key ^ self.0).to_le_bytes()));
+            true
+        }
+        fn of(&self) -> Option<u16> {
+            self.2
+        }
+        fn left(&self) -> bool {
+            self.1.load(SeqCst)
+        }
+    }
+    /// Pages go from file to file while threads read them, and each reads its own contents, whatever the file it is in. A file that
+    /// nobody has left keeps its pages, as one of another key does, and one that was left goes with the last page.
+    #[test]
+    fn pages_taken_over_are_the_same_pages() {
+        let file = |n: u64, of| Arc::new(Moved(n, Default::default(), of));
+        let n = 5000u64;
+        let mut now = file(0, Some(0));
+        // Not in the order of their keys, and with gaps: a frame's place among its neighbours isn't its key.
+        let all = Frame::cold(&(now.clone() as Arc<dyn Source>), &(0..n).rev().collect::<Vec<_>>());
+        let of = |i: usize| n - 1 - i as u64;
+        let is = |f: &Frame, i: usize, how: &str| {
+            let mut b = [0; PAGE_SIZE];
+            assert!(f.peek(&mut b), "{how}");
+            assert_eq!(u64::from_le_bytes(b[..8].try_into().unwrap()), of(i), "{how}: page {i}");
+        };
+        let to = |m: u64, step: usize| -> Vec<(Frame, u64)> {
+            all.iter().enumerate().step_by(step).map(|(i, f)| (f.clone(), of(i) ^ m)).collect()
+        };
+        let (live, other) = (file(1, Some(0)), file(1, Some(7)));
+        assert_eq!(take_over(&to(1, 1), &(live.clone() as Arc<dyn Source>)), 0, "a file that is still there gave its pages away");
+        now.1.store(true, SeqCst);
+        assert_eq!(take_over(&to(1, 1), &(other as Arc<dyn Source>)), 0, "pages count on another key now");
+        // Some of them only: then all stay, or both files would be needed.
+        let gone = Arc::downgrade(&now);
+        drop(now);
+        assert_eq!(take_over(&to(1, 3), &(live.clone() as Arc<dyn Source>)), 0, "a part was taken over");
+        assert_eq!(take_over(&to(1, 1)[1..], &(live.clone() as Arc<dyn Source>)), 0, "all but one were taken over");
+        assert!(gone.upgrade().is_some(), "the file went before its last page");
+        all.iter().enumerate().for_each(|(i, f)| is(f, i, "after a part"));
+        // Of what is still cold: one that was read since doesn't count, whether it is among them or not.
+        assert!(unsafe { all[0].read() }.is_ok() && unsafe { all[9].read() }.is_ok());
+        assert_eq!(take_over(&to(1, 1)[1..], &(live.clone() as Arc<dyn Source>)), n as usize - 2);
+        assert!(gone.upgrade().is_none(), "nobody needs the file, and it is still there");
+        now = live;
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for t in 0..3 {
+                let (all, done, is) = (&all, &done, &is);
+                s.spawn(move || {
+                    let mut x = t * 1000 + 7;
+                    while !done.load(SeqCst) {
+                        x = (x * 7919 + 13) % all.len();
+                        is(&all[x], x, "while it moves");
+                        // A few only: the others stay cold, and move in every round while they are looked at.
+                        if x % 50 == t {
+                            assert!(unsafe { all[x].read() }.is_ok());
+                            is(&all[x], x, "once read");
+                        }
+                    }
+                });
+            }
+            let mut moved = 0;
+            for m in 2..60 {
+                let next = file(m, Some(0));
+                now.1.store(true, SeqCst);
+                moved += take_over(&to(m, 1), &(next.clone() as Arc<dyn Source>));
+                now = next;
+            }
+            done.store(true, SeqCst);
+            assert!(moved > 0, "the control: nothing moved");
+        });
+        all.iter().enumerate().for_each(|(i, f)| is(f, i, "at the end"));
+    }
+    /// The control of the test above: with a page taken from its old place and given its new one under two locks (PK_TAKEINTWO=1),
+    /// a reader in between finds it in neither, takes the frame's empty memory for the page, and the test fails.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_page_in_no_place_while_it_moves_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_TAKEINTWO", "1");
+            }
+            let out = c.args(["--exact", "arena::cold::tests::pages_taken_over_are_the_same_pages"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("while it moves") || text.contains("once read"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
+    }
     use crate::Frame;
     use std::sync::{
         atomic::{AtomicU32, Ordering::SeqCst},
@@ -340,11 +524,11 @@ mod tests {
         }
         let v = Frame::cold(&(Arc::new(Bad(AtomicU32::new(0))) as Arc<dyn Source>), &[1, 2]);
         for _ in 0..2 {
-            assert!(v[0].read() == Err(Unread) && v[0].is_cold().is_some());
+            assert!(unsafe { v[0].read() } == Err(Unread) && v[0].is_cold().is_some());
             // Whoever doesn't ask gets no zeroes either.
-            assert!(std::panic::catch_unwind(|| v[1].bytes()[0]).is_err());
+            assert!(std::panic::catch_unwind(|| unsafe { v[1].bytes() }[0]).is_err());
         }
-        assert!(v[0].bytes().iter().all(|&b| b == 3) && v[0].is_cold().is_none());
+        assert!(unsafe { v[0].bytes() }.iter().all(|&b| b == 3) && v[0].is_cold().is_none());
     }
     /// New cold frames between old ones that are still cold.
     #[test]
@@ -358,13 +542,13 @@ mod tests {
             have.retain(|(k, f)| {
                 n += 1;
                 if n % 5 == 0 {
-                    assert!(f.bytes().chunks(8).all(|c| c == (k * 3 + 1).to_le_bytes()), "page {k}");
+                    assert!(unsafe { f.bytes() }.chunks(8).all(|c| c == (k * 3 + 1).to_le_bytes()), "page {k}");
                 }
                 n % 3 != 0
             });
         }
         assert!(have.iter().filter(|x| x.1.seems_cold()).all(|(k, f)| f.is_cold().unwrap().1 == *k));
-        assert!(have.iter().all(|(k, f)| f.bytes().chunks(8).all(|c| c == (k * 3 + 1).to_le_bytes())));
+        assert!(have.iter().all(|(k, f)| unsafe { f.bytes() }.chunks(8).all(|c| c == (k * 3 + 1).to_le_bytes())));
         assert!(have.iter().all(|x| !x.1.seems_cold()));
     }
     /// Read once, whoever looks first; not at all if nobody looks; never shows what was in the memory before.
@@ -386,7 +570,7 @@ mod tests {
                 let v = &v;
                 s.spawn(move || {
                     for k in (0..2000).map(|i| (i * 7 + t) % 2000).filter(|k| k % 5 != 0) {
-                        assert!(v[k].bytes().chunks(8).all(|c| c == (k as u64 * 3 + 1).to_le_bytes()), "page {k}");
+                        assert!(unsafe { v[k].bytes() }.chunks(8).all(|c| c == (k as u64 * 3 + 1).to_le_bytes()), "page {k}");
                     }
                 });
             }
@@ -396,13 +580,13 @@ mod tests {
         }
         assert!(v.iter().filter(|f| f.is_cold().is_some()).count() == 400);
         let mut w = v[5].clone();
-        w.make_mut()[0] = 9;
-        assert_eq!((v[5].bytes()[0], w.bytes()[0]), (16, 9));
+        unsafe { w.make_mut()[0] = 9 };
+        assert_eq!((unsafe { v[5].bytes() }[0], unsafe { w.bytes() }[0]), (16, 9));
         drop((v, w));
-        assert!(dirt.iter().all(|f| f.bytes() == &[7; PAGE_SIZE]));
+        assert!(dirt.iter().all(|f| unsafe { f.bytes() } == &[7; PAGE_SIZE]));
         // Given up unread and used again: ordinary frames.
         let v: Vec<_> = (0..4000).map(|_| Frame::zeroed()).collect();
-        assert!(v.iter().all(|f| !f.seems_cold() && f.bytes() == &[0; PAGE_SIZE]));
+        assert!(v.iter().all(|f| !f.seems_cold() && unsafe { f.bytes() } == &[0; PAGE_SIZE]));
     }
     /// A source that crashes loses its page and nothing else: neither the thread that looks nor the machines whose pages lie nearby.
     #[test]
@@ -419,10 +603,10 @@ mod tests {
         let from: Arc<dyn Source> = Arc::new(Bad);
         let v = Frame::cold(&from, &(0..64 * SHARDS as u64).map(|i| if i < 64 { 3 } else { 5 }).collect::<Vec<_>>());
         for f in &v[..64] {
-            assert!(f.read().is_err() && f.is_cold().is_some());
+            assert!(unsafe { f.read() }.is_err() && f.is_cold().is_some());
         }
         // Every part, whichever of them the first 64 lie in.
-        assert!(v[64..].iter().all(|f| f.bytes().iter().all(|&b| b == 1)));
+        assert!(v[64..].iter().all(|f| unsafe { f.bytes() }.iter().all(|&b| b == 1)));
     }
     /// A disk that takes long for one page holds up who wants that page, and nobody else: neither those whose pages lie beside it nor any other
     /// machine. And it is asked once, however many want the page.
@@ -445,14 +629,14 @@ mod tests {
         let v = Frame::cold(&from, &(0..200).collect::<Vec<_>>());
         std::thread::scope(|t| {
             for _ in 0..3 {
-                t.spawn(|| assert!(v[0].bytes().iter().all(|&b| b == 1)));
+                t.spawn(|| assert!(unsafe { v[0].bytes() }.iter().all(|&b| b == 1)));
             }
             while slow.0.load(SeqCst) == 0 {
                 std::thread::yield_now();
             }
             let begin = Instant::now();
             for (i, f) in v.iter().enumerate().skip(1) {
-                assert_eq!(f.bytes()[9], i as u8 + 1);
+                assert_eq!(unsafe { f.bytes() }[9], i as u8 + 1);
             }
             // Those that go need not wait either.
             drop(Frame::cold(&from, &[7; 100]));

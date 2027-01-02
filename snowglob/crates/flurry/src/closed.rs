@@ -107,3 +107,8 @@
 //! }
 //! fn g(h: &Hold) -> usize { h.made() }
 //! ```
+//! A page read without saying that nobody writes it meanwhile:
+//! ```compile_fail,E0133
+//! #![forbid(unsafe_code)]
+//! fn f(frame: &snowglob_flurry::mem::Frame) { let _ = frame.bytes(); }
+//! ```

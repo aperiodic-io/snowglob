@@ -3,17 +3,44 @@
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+#[cfg(test)]
+static RESET_ON_FORK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+thread_local!(static POOL: std::cell::RefCell<([u8; 1024], usize)> = const { std::cell::RefCell::new(([0; 1024], 1024)) });
+
+extern "C" fn after_fork() {
+    #[cfg(test)]
+    if !RESET_ON_FORK.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    POOL.with_borrow_mut(|(pool, used)| {
+        pool.fill(0);
+        *used = pool.len();
+    });
+}
+
+extern "C" fn register_fork_handler() {
+    // SAFETY: `after_fork` is a function of ours, which lives as long as the program.
+    let r = unsafe { libc::pthread_atfork(None, None, Some(after_fork)) };
+    assert_eq!(r, 0, "pthread_atfork failed: {r}");
+}
+
+#[used]
+#[link_section = ".init_array"]
+static REGISTER_FORK_HANDLER: extern "C" fn() = register_fork_handler;
+
 pub fn random<const N: usize>() -> [u8; N] {
     // Every machine needs some, so fetch it in blocks: one system call per boot would show. Bytes
     // are erased once handed out.
-    thread_local!(static POOL: std::cell::RefCell<([u8; 1024], usize)> = const { std::cell::RefCell::new(([0; 1024], 1024)) });
     const { assert!(N <= 1024) };
     POOL.with_borrow_mut(|(pool, used)| {
         if *used + N > pool.len() {
             let mut n = 0;
             while n < pool.len() {
+                let rest = &mut pool[n..];
+                // The control PK_RANDLONG asks for 64 bytes more than there is room for: past the pool, and past what holds it.
+                let len = rest.len() + if long() { 64 } else { 0 };
                 // SAFETY: the pointer and length describe the rest of a live array.
-                let r = unsafe { libc::getrandom(pool[n..].as_mut_ptr().cast(), pool.len() - n, 0) };
+                let r = unsafe { libc::getrandom(rest.as_mut_ptr().cast(), len, 0) };
                 if r < 0 {
                     let e = std::io::Error::last_os_error();
                     assert_eq!(e.kind(), std::io::ErrorKind::Interrupted, "no randomness: {e}");
@@ -35,11 +62,20 @@ pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A fault planted for a control of the Miri step (scripts/miri.sh), which Miri must find as undefined behaviour: on if the switch
+/// `name` is set, asked once (`on`). Only in builds with the feature hostile: in others this is false, and the compiler leaves the
+/// fault out.
+#[inline]
+pub(crate) fn fault(name: &str, on: &OnceLock<bool>) -> bool {
+    cfg!(feature = "hostile") && *on.get_or_init(|| snowglob_flake::switch(name).is_ok())
+}
+
 // ---- hashes ----
 
 pub fn crc32c(seed: u32, data: &[u8]) -> u32 {
+    // The control PK_CRCBLIND: the instruction is used without asking the processor (scripts/miri.sh, whose processor has none).
     #[cfg(target_arch = "x86_64")]
-    if std::is_x86_feature_detected!("sse4.2") {
+    if std::is_x86_feature_detected!("sse4.2") || blind() {
         // SAFETY: the feature was just checked.
         return unsafe { crc_hw(seed, data) };
     }
@@ -63,7 +99,7 @@ fn crc_hw(seed: u32, data: &[u8]) -> u32 {
 /// The checksum of a page: `crc32c` of its four quarters' own. The processor works on them side by side, in less than half of the time.
 pub fn page_sum(seed: u32, p: &[u8; 4096]) -> u32 {
     #[cfg(target_arch = "x86_64")]
-    if is_x86_feature_detected!("sse4.2") {
+    if is_x86_feature_detected!("sse4.2") || blind() {
         // SAFETY: just checked.
         return crc32c(seed, &unsafe { quarters_hw(p) });
     }
@@ -84,6 +120,17 @@ fn quarters_hw(p: &[u8; 4096]) -> [u8; 16] {
         ];
     }
     join(c.map(|c| !(c as u32)))
+}
+/// PK_RANDLONG: the control of `random_never_repeats` under Miri, which must find the bytes written past the pool.
+fn long() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    fault("PK_RANDLONG", &ON)
+}
+/// PK_CRCBLIND: the control of `a_checksum_uses_the_instruction_only_where_the_processor_has_it`, of its sibling for a page, and of
+/// `crc_vectors_and_agreement` in util.rs, under Miri.
+pub(crate) fn blind() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    fault("PK_CRCBLIND", &ON)
 }
 fn quarters_sw(p: &[u8; 4096]) -> [u8; 16] {
     join([0, 1024, 2048, 3072].map(|at| crc_sw(0, &p[at..at + 1024])))
@@ -107,12 +154,77 @@ pub fn spin_budget() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    static FORK_TEST: Mutex<()> = Mutex::new(());
+    struct ResetOnFork;
+    impl Drop for ResetOnFork {
+        fn drop(&mut self) {
+            RESET_ON_FORK.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     #[test]
     fn random_never_repeats() {
         let mut seen = std::collections::HashSet::new();
         for _ in 0..1000 {
             assert!(seen.insert(random::<24>()));
         }
+    }
+    fn fork_draw<const N: usize>(draw: fn() -> [u8; N], reset: bool) -> ([u8; N], [u8; N]) {
+        RESET_ON_FORK.store(reset, std::sync::atomic::Ordering::Relaxed);
+        let _reset = ResetOnFork;
+        let _ = draw();
+        unsafe {
+            let mut p = [0; 2];
+            assert_eq!(libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            let pid = libc::fork();
+            assert!(pid >= 0, "fork: {}", std::io::Error::last_os_error());
+            if pid == 0 {
+                libc::close(p[0]);
+                let child = draw();
+                let mut written = 0;
+                while written < N {
+                    let r = libc::write(p[1], child[written..].as_ptr().cast(), N - written);
+                    if r <= 0 {
+                        libc::_exit(90);
+                    }
+                    written += r as usize;
+                }
+                libc::_exit(0);
+            }
+            libc::close(p[1]);
+            let parent = draw();
+            let mut child = [0u8; N];
+            let mut read = 0;
+            while read < N {
+                let r = libc::read(p[0], child[read..].as_mut_ptr().cast(), N - read);
+                assert!(r > 0, "read from child: {}", std::io::Error::last_os_error());
+                read += r as usize;
+            }
+            libc::close(p[0]);
+            let mut st = 0;
+            assert_eq!(libc::waitpid(pid, &mut st, 0), pid);
+            assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0, "child status {st}");
+            (parent, child)
+        }
+    }
+    #[test]
+    fn random_pool_is_not_shared_after_fork() {
+        let _guard = lock(&FORK_TEST);
+        let (parent, child) = fork_draw(random::<32>, true);
+        assert_ne!(parent, child, "parent and child received the same random bytes");
+        let (parent, child) = fork_draw(random::<32>, false);
+        assert_eq!(parent, child, "the control did not reproduce the inherited pool");
+    }
+    /// The checksum without the instruction where the processor has none, as under Miri (scripts/miri.sh), which calls its use
+    /// there undefined behaviour (the control PK_CRCBLIND uses it all the same). Small, for Miri: `hashes` is the whole test.
+    #[test]
+    fn a_checksum_uses_the_instruction_only_where_the_processor_has_it() {
+        assert_eq!(crc32c(0, b"123456789"), 0xE306_9283);
+    }
+    /// The same for the checksum of a page, whose quarters are summed first.
+    #[test]
+    fn a_page_sum_uses_the_instruction_only_where_the_processor_has_it() {
+        let p: [u8; 4096] = std::array::from_fn(|i| (i * 7 + i / 13) as u8);
+        assert_eq!(page_sum(1, &p), crc_sw(1, &quarters_sw(&p)));
     }
     #[test]
     fn hashes() {

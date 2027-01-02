@@ -33,6 +33,16 @@ use crate::shared::{crc32c, lock};
 
 pub const HEADER: usize = 8;
 pub const MAX_RECORD: usize = 256 << 20;
+pub fn too_large(len: usize) -> bool {
+    len > MAX_RECORD && snowglob_flake::switch("PK_NORECORDLIMIT").is_err()
+}
+/// A record that may be given a position: `unframe` reads it back. Asked in every build, before any lock of the log is taken: a longer
+/// record would end the log at the next start, with everything acknowledged after it. Callers refuse what is too long first (`keep.rs`
+/// for the state of a machine, through the path of a full share), so this is a fault of the caller, and the panic ends only its work.
+fn readable(body: &[u8]) {
+    assert!(!body.is_empty() && body[0] != MARK, "a record that nobody would ever read");
+    assert!(!too_large(body.len()), "a record of {} bytes, which could not be read back: at most {MAX_RECORD}", body.len());
+}
 /// Records with this first byte are the log's own; `scan` keeps them to itself.
 /// No kind of record in `session::rec`, or the reader would drop those with the marks.
 const MARK: u8 = 255;
@@ -318,6 +328,7 @@ impl Log for Wal {
 }
 impl crate::contract::Place<(), &[u8]> for Wal {
     fn take(&self, _: crate::contract::Room, _: (), body: &[u8]) -> u64 {
+        readable(body);
         self.put(lock(&self.st), body)
     }
     fn make_room(&self) {
@@ -855,6 +866,7 @@ impl Wal {
     }
     /// Add a record to the log in memory and return the position that must become durable for it.
     pub fn append(&self, body: &[u8]) -> u64 {
+        readable(body);
         self.put(self.with_room(), body)
     }
     fn with_room(&self) -> MutexGuard<'_, State> {
@@ -866,9 +878,8 @@ impl Wal {
         }
         g
     }
+    /// `readable(body)` was asked before the lock.
     fn put(&self, mut g: MutexGuard<State>, body: &[u8]) -> u64 {
-        debug_assert!(!body.is_empty() && body.len() <= MAX_RECORD);
-        assert!(body[0] != MARK, "a record that nobody would ever read");
         if g.buf.is_empty() {
             let from = g.from.take().unwrap_or(g.end);
             let m = mark(g.end, self.id, from);
@@ -1477,6 +1488,52 @@ mod tests {
             let out = c.args(["--exact", "wal::tests::a_flood_holds_up_no_other_writer"]).output().unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
             (out.status.success() && text.contains("1 passed"), text.contains("another writer waited"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
+    }
+    #[test]
+    fn a_record_at_the_read_limit_is_written_and_a_larger_one_is_refused() {
+        for n in [MAX_RECORD, MAX_RECORD + 1] {
+            let d = tmp(if n == MAX_RECORD { "record-limit" } else { "record-over" });
+            let w = Wal::open(&d, 0, 64 << 20).unwrap();
+            let first = w.append(b"first");
+            assert!(w.commit(first));
+            let body = vec![7; n];
+            let placed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.append(&body)));
+            let committed = placed.as_ref().ok().map(|lsn| w.commit(*lsn));
+            let last = w.append(b"last");
+            assert!(w.commit(last));
+            w.stop();
+            let mut got = vec![];
+            let found = read_with(&d, |_, b| got.push((b.len(), b[0]))).unwrap();
+            let whole = found.whole(&d);
+            fs::remove_dir_all(&d).unwrap();
+            if n == MAX_RECORD {
+                assert!(placed.is_ok(), "the largest readable record was refused");
+                assert_eq!(committed, Some(true));
+                assert_eq!(got, [(5, b'f'), (n, 7), (4, b'l')]);
+                assert!(whole.is_ok(), "{whole:?}");
+            } else {
+                assert!(placed.is_err(), "a record that cannot be read back was acknowledged");
+                assert_eq!(committed, None);
+                assert_eq!(got, [(5, b'f'), (4, b'l')], "the records around the refused one: {got:?}");
+                assert!(whole.is_ok(), "the refused record damaged the log: {whole:?}");
+            }
+        }
+    }
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_record_over_the_limit_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_NORECORDLIMIT", "1");
+            }
+            let out =
+                c.args(["--exact", "wal::tests::a_record_at_the_read_limit_is_written_and_a_larger_one_is_refused"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success() && text.contains("1 passed"), text.contains("a record that cannot be read back was acknowledged"))
         };
         assert_eq!(run(false), (true, false), "without the fault");
         assert_eq!(run(true), (false, true), "with it");

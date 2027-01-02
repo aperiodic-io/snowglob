@@ -5,8 +5,10 @@
 #   scripts/check.sh [fast]        formatting, clippy, unit tests, licences, links, proofs
 #   scripts/check.sh full          also all tests, release build, security advisories, the static build,
 #                                  restricted hosts, a full disk, memory taken by one customer, memory ordering,
-#                                  fuzz smoke, the page model, faults that the proofs must notice, the system call
+#                                  fuzz smoke, the page model, the unsafe code under Miri, faults that the proofs must notice, the system call
 #                                  filters, a release installed by its own instructions, the performance gate
+#   scripts/check.sh release       what a release needs: all of full, with nothing left out; every test of scripts/release-tests.txt
+#                                  passed, no ignored known issue, no "skipped" line, current advisories (no --skip, --crates)
 #
 #   --only A,B    just these steps                         --jobs N   cores to use (default: all)
 #   --skip A,B    leave these out                          --list     names of the steps
@@ -40,17 +42,18 @@ fi
 mode=fast only='' skip='' list=0 crates=all cores=$(nproc)
 while [ $# -gt 0 ]; do
     case $1 in
-        fast | full) mode=$1 ;;
+        fast | full | release) mode=$1 ;;
         --only) only=$2; shift ;;
         --skip) skip=$2; shift ;;
         --jobs) cores=$2; shift ;;
         --crates) crates=$2; shift ;;
         --list) list=1 ;;
-        *) sed -n '2,22p' "$0" | cut -c3-; exit 2 ;;
+        *) sed -n '2,24p' "$0" | cut -c3-; exit 2 ;;
     esac
     shift
 done
 [ -n "$crates" ] || { echo "check: --crates needs names, all or none" >&2; exit 2; }
+if [ "$mode" = release ] && { [ -n "$skip" ] || [ "$crates" != all ]; }; then echo "check: a release leaves nothing out: no --skip, no --crates" >&2; exit 2; fi
 of=() left_crates=''
 if [ "$crates" = all ]; then
     of=(--workspace)
@@ -97,11 +100,20 @@ links() {
 }
 toolchain() { python3 -I packaging/toolchain-test.py; }
 sums() { python3 -I scripts/sums.py && python3 -I scripts/sums.py --plant; }
+# release.sh and advisories.sh on a made-up tree: what they say and refuse.
+release_scripts() { python3 -I packaging/release-test.py; }
 tools() { verify/tools-test.sh && python3 -I verify/edges/kani-test.py && python3 -I verify/proven-test.py && python3 -I scripts/count/count.py rule-test; }
 surface() { python3 -I scripts/surface.py; }
 surface_planted() { python3 -I scripts/surface.py --plant; }
 switches() { python3 -I scripts/switches.py && python3 -I scripts/switches.py --plant; }
 controls_named() { python3 -I scripts/controls.py && python3 -I scripts/controls.py --plant; }
+# Every `unsafe` of the server has its row in docs/UNSAFE.md, and the control: a new, a moved and a changed block are found.
+unsafe_list() { python3 -I scripts/unsafe-list.py && python3 -I scripts/unsafe-list.py --plant; }
+native_runner() {
+    python3 -I tests/native/runner-test.py && python3 -I tests/native/runner-test.py --plant &&
+        python3 -I tests/native/sockets/seq-test.py && python3 -I tests/native/sockets/seq-test.py --plant
+}
+night() { python3 -I tests/night-test.py && python3 -I tests/night-test.py --plant; }
 noise_planted() { scripts/noise.py --plant; }
 places() { python3 -I verify/edges/places.py && python3 -I verify/edges/places.py --plant; }
 proofs() { python3 -I verify/edges/kani.py --jobs "$J"; }
@@ -128,7 +140,7 @@ unit() {
 book() {
     ! has flake || cargo test --locked -j "$J" -p snowglob-flake --features hostile --test book -- --show-output || return 1
     # The controls of the checks of what the image helper answers, which hear their switch only with the feature.
-    ! has mold || cargo test --locked -j "$J" -p snowglob-mold --features hostile --test helper_control
+    ! has mold || cargo test --locked -j "$J" -p snowglob-mold --features hostile --test helper_control -- --show-output
 }
 licences() {
     cargo deny --version > /dev/null 2>&1 || { echo "cargo-deny is not installed: cargo install --locked cargo-deny"; return $SKIPPED; }
@@ -143,7 +155,7 @@ queue() {
 }
 advisories() {
     cargo deny --version > /dev/null 2>&1 || { echo "cargo-deny is not installed: cargo install --locked cargo-deny"; return $SKIPPED; }
-    packaging/advisories.sh
+    if [ "$mode" = release ]; then packaging/advisories.sh --release; else packaging/advisories.sh; fi
 }
 # As shipped: the kernel's and the server's tests measure times. They start the example programs, which cargo test doesn't build anew.
 # The book is looked at even if a test failed: the queue lets known faults pass.
@@ -154,6 +166,10 @@ tests() {
     cargo test --locked -j "$J" --release "${of[@]}" --no-fail-fast -- --show-output --test-threads="$J" || rc=1
     book || rc=1
     return $rc
+}
+# The loss of power at every point of the tree store's writes: cargo builds it only with its feature, so no other step does.
+power() {
+    ! has storage || cargo test --locked -j "$J" --release -p snowglob-storage --features tape,native --test power -- --show-output
 }
 # Tests that need something from outside, mostly images: "ignored" in the step above, run here.
 images() {
@@ -181,11 +197,14 @@ controls() {
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         smp::tests::without_the_catch_a_crashed_machine_ends_the_timers follow::tests::a_frame_kept_that_is_somebody_elses_now_is_noticed \
         mm::tests::the_control_of_writing_ahead || rc=1
+    # Not controls, but only builds with the feature have them.
+    ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
+        profile::tests::each_stop_has_its_kind profile::tests::the_line_puts_the_costliest_first || rc=1
     ! has dome || cargo test "${how[@]}" -p snowglob-dome --features hostile --lib "${r[@]}" --exact \
         walls::tests::a_lock_that_stops_at_version_3_is_noticed walls::tests::a_line_that_claims_walls_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --test limit "${r[@]}" --exact writing_what_was_not_read_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --lib "${r[@]}" --exact \
-        slab::bits::tests::with_the_low_cells_given_out_it_is_noticed || rc=1
+        slab::bits::tests::with_the_low_cells_given_out_it_is_noticed arena::cold::tests::a_page_in_no_place_while_it_moves_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --test patience "${r[@]}" --exact giving_up_at_once_is_noticed || rc=1
     ! has crystal || cargo test "${how[@]}" -p snowglob-crystal --features hostile --test hostile a_look_at_all_epoll_sets_for_each_file_is_noticed "${r[@]}" || rc=1
     ! has crystal || cargo test "${how[@]}" -p snowglob-crystal --features hostile --test abi "${r[@]}" --exact \
@@ -193,37 +212,49 @@ controls() {
         with_dropped_events_counted_the_difference_is_noticed with_the_length_unchecked_a_short_control_message_is_noticed \
         with_a_failed_pidfd_taken_for_done_it_is_noticed with_nothing_unmapped_at_the_limit_it_is_noticed \
         a_move_without_room_is_noticed ending_the_one_that_needs_the_page_is_noticed \
-        a_hole_left_mapped_is_noticed the_edges_that_linux_answers_are_noticed \
+        a_hole_left_mapped_is_noticed with_the_buffer_left_out_a_copy_onto_the_files_own_page_is_noticed the_edges_that_linux_answers_are_noticed \
         an_answer_without_its_effect_is_noticed a_memfd_that_cannot_run_is_noticed a_wrong_word_on_hardlinks_is_noticed an_ignored_nice_limit_is_noticed capabilities_kept_after_a_drop_are_noticed \
-        with_anyone_told_by_sigio_it_is_noticed || rc=1
+        with_anyone_told_by_sigio_it_is_noticed with_the_clock_page_shared_a_changed_copy_is_noticed with_queues_uncounted_large_socket_buffers_are_noticed \
+        with_the_reason_of_a_wake_forgotten_it_is_noticed with_the_random_numbers_kept_in_copies_a_uuid_drawn_twice_is_noticed || rc=1
     ! has storage || cargo test "${how[@]}" -p snowglob-storage --features hostile --lib "${r[@]}" --exact \
         image::tests::without_the_sum_changed_files_are_read staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed wal::tests::a_reserve_that_is_not_given_back_is_noticed \
         wal::tests::a_flood_that_holds_up_others_is_noticed wal::tests::more_in_memory_than_was_given_is_noticed \
-        wal::tests::a_key_over_its_share_of_a_small_buffer_is_noticed wal::tests::control_a_log_with_bytes_and_no_number_is_noticed || rc=1
+        wal::tests::a_key_over_its_share_of_a_small_buffer_is_noticed wal::tests::a_record_over_the_limit_is_noticed wal::tests::control_a_log_with_bytes_and_no_number_is_noticed || rc=1
     ! has base-edge || cargo test "${how[@]}" -p snowglob-base-edge --features hostile --lib "${r[@]}" --exact \
+        front::tests::lookups_not_counted_for_their_address_are_noticed http::tests::sign_ins_in_any_place_are_noticed \
         front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --lib "${r[@]}" --exact \
         config::tests::without_merging_the_ranges_it_is_noticed || rc=1
+    ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test broker "${r[@]}" --exact \
+        with_the_room_uncounted_a_worker_past_it_is_noticed || rc=1
+    ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test ca "${r[@]}" --exact \
+        with_the_pair_written_in_place_a_stop_between_is_noticed || rc=1
+    ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test operator "${r[@]}" --exact \
+        a_file_replaced_after_its_check_is_not_what_is_read with_the_file_read_again_by_its_path_a_replaced_file_is_noticed || rc=1
+    ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test secrets "${r[@]}" --exact \
+        a_key_file_replaced_after_its_check_is_not_what_is_read with_the_key_read_again_by_its_path_a_replaced_file_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --test registry "${r[@]}" --exact \
         answering_any_challenge_is_noticed || rc=1
+    ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --lib "${r[@]}" --exact \
+        leak::tests::a_way_of_writing_read_only_in_part_is_noticed || rc=1
     has base-server || return $rc
     # Only these: the tests beside them are for the product, and the step `tests` runs them. server_crash starts fakeserve,
     # which `--test` doesn't build.
     cargo build "${how[@]}" -p snowglob-base-server --features hostile --examples || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --test fair --test mapped --test copies --test review3_shared --test server_crash --test server_store --test server_stops \
-        --test server_access --test server_backtrace --test server_walls --test server_errors "${r[@]}" --exact \
+        --test server_access --test server_backtrace --test server_walls --test server_errors --test server_sessions --test first --test review4_outlives_control "${r[@]}" --exact \
         other_orders_are_late_or_unfair other_limits_hold_and_without_them_it_is_noticed a_kernel_that_writes_to_shared_pages_is_noticed \
-        a_copy_beside_a_turn_ends_the_machine review3_a_copy_that_leaves_rights_to_write_through_shared_mappings_is_noticed \
+        a_copy_beside_a_turn_ends_the_machine a_copy_by_a_thread_that_takes_a_running_machine_for_one_at_rest_ends_it review3_a_copy_that_leaves_rights_to_write_through_shared_mappings_is_noticed \
         review3_rights_left_to_waiting_processes_at_a_copy_are_noticed \
         a_store_that_waits_for_its_turn_loses_nothing_answered a_save_that_fails_at_the_stop_costs_nobody_else \
-        log::without_the_door_many_crashes_fill_the_log without_the_check_a_key_makes_keys \
+        log::without_the_door_many_crashes_fill_the_log without_the_check_a_key_makes_keys without_turns_busy_guests_are_noticed with_machines_on_the_connections_thread_a_stuck_one_is_noticed \
         without_the_record_a_crashed_session_is_noticed disk::without_the_deletion_a_fork_leaves_its_ports disk::a_session_that_fails_to_open_keeps_what_completes_its_file believing_the_name_in_a_cookie_is_noticed demo_keys_without_their_limits_are_noticed reading_a_request_two_ways_is_noticed a_front_that_does_not_wait_for_a_sign_in_is_noticed \
-        disk::each::a_loss_on_a_nearly_full_disk_is_found a_log_that_loses_its_number_is_noticed a_console_that_says_too_much_is_noticed \
+        disk::each::a_loss_on_a_nearly_full_disk_is_found disk::each::a_failed_checkpoint_taken_for_stored_is_noticed disk::each::a_failed_checkpoint_that_is_not_marked_is_noticed a_log_that_loses_its_number_is_noticed a_console_that_says_too_much_is_noticed \
         a_server_that_cuts_late_is_noticed acked_shows_what_was_synced_before_it_is_stored acked_reads_only_what_is_stored \
         opening_a_whole_long_log_is_noticed a_log_that_changes_between_recovery_reads_is_refused \
         share::a_refused_first_state_without_one_before_it_is_noticed \
         a_panic_behind_the_walls_prints_named_frames a_server_that_does_not_know_what_it_was_started_with_does_not_start \
-        internal_errors_share_the_envelope || rc=1
+        internal_errors_share_the_envelope the_control_finds_the_keys_in_a_pipe without_its_walls_a_process_of_the_helper_runs_on || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
         outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed tmpl::tests::tuning_through_a_link_is_noticed \
         keep::tests::a_share_for_each_session_is_noticed front::tests::a_front_that_reads_the_tenants_data_is_noticed \
@@ -251,6 +282,8 @@ x86_musl() {
         cargo test --locked -j "$J" --release --target $t --workspace --no-fail-fast -- --show-output --test-threads="$J"
 }
 fuzz() { fuzz/run-memmodel.sh 20 && fuzz/run-decoders.sh 3; }
+# The unsafe code that makes no host call, under Miri, with its control; on the nightly compiler that the script names.
+miri() { scripts/miri.sh; }
 ordering() { CARGO_BUILD_JOBS=$J scripts/ordering.sh; }
 # The static one where it was built, as it is shipped: only that runs in an empty directory tree.
 restricted() {
@@ -312,7 +345,11 @@ step proofs 2 '' proofs
 step sums 1 '' sums
 step switches 1 '' switches
 step controls-named 1 '' controls_named
+step unsafe 1 '' unsafe_list
+step native-runner 1 '' native_runner
+step night 1 '' night
 step tools 1 '' tools
+step release-scripts 1 '' release_scripts
 step licences 1 '' licences
 step cheats 1 '' cheats
 step heart 1 '' heart
@@ -333,10 +370,12 @@ else
     step filters-planted 2 filters filters_planted
     step tests "$cores" surface tests
     step images "$cores" tests images
-    step controls "$cores" images controls
+    step power "$cores" images power
+    step controls "$cores" power controls
     step release "$cores" controls release
     step x86_64-musl "$cores" release x86_musl
     step fuzz "$cores" x86_64-musl fuzz
+    step miri 1 '' miri
     step ordering 1 '' ordering
     step heart-planted 1 heart heart_planted
     step model 2 clippy model
@@ -358,6 +397,9 @@ for s in ${only//,/ } ${skip//,/ }; do
     esac
     grep -qxF -- "$s" < <(printf '%s\n' "${names[@]}") || { echo "check: no step '$s' in mode $mode (see --list)" >&2; exit 2; }
 done
+
+# In a release only the list of the expected tests says which files of tests may be missing: those that are not in this tree.
+[ "$mode" != release ] || skip=$(sed -n 's/^not-here \([^ ]*\).*/\1/p' scripts/release-tests.txt | sed 's:.*/::' | paste -sd, -)
 
 # ---- scheduler ---------------------------------------------------------------------------------
 declare -A state took index
@@ -425,14 +467,14 @@ excused() { # file: does --skip name it?
 missing=0
 for n in "${names[@]}"; do
     case ${state[$n]} in
-        off) [ -z "$skip" ] || ! listed "$skip" "$n" || echo "step $n left out by --skip" ;;
+        off) [ -z "$skip" ] || [ "$mode" = release ] || ! listed "$skip" "$n" || echo "step $n left out by --skip" ;;
         SKIPPED)
             printf 'step %s NOT RUN: %s\n' "$n" "$(tail -n 1 "$logs/$n.log")"
             missing=$((missing + 1)) ;;
         ok | FAILED)
             while read -r c of file line; do
                 if excused "$file"; then
-                    echo "$n: $c $of $file $line (left out by --skip)"
+                    echo "$n: $c $of $file $line (left out on purpose)"
                 else
                     echo "$n: $c $of $file $line"
                     missing=$((missing + c))
@@ -450,12 +492,25 @@ for n in "${names[@]}"; do
 done
 echo "left out on purpose: $skips"
 [ -z "$left_crates" ] || echo "tests and controls only of what the change can break; not of$left_crates"
+refused=0
+if [ "$mode" = release ]; then
+    ran=() off=0
+    for n in "${names[@]}"; do
+        case ${state[$n]} in ok | FAILED) ran+=("$logs/$n.log") ;; off) off=$((off + 1)) ;; esac
+    done
+    python3 -I scripts/release-tests.py check scripts/release-tests.txt "${ran[@]}" || refused=1
+    [ $off = 0 ] || { echo "release: $off steps were left out"; refused=1; }
+fi
 if [ ${#failed[@]} -gt 0 ]; then
     echo "check $mode: FAILED (${failed[*]}) in $((SECONDS - began)) s"
     exit 1
 fi
-if [ $missing -gt 0 ] && [ "$mode" = full ]; then
-    echo "check full: FAILED, $missing NOT RUN (see above; --skip names what may be missing) in $((SECONDS - began)) s"
+if [ $missing -gt 0 ] && [ "$mode" != fast ]; then
+    echo "check $mode: FAILED, $missing NOT RUN (see above; --skip names what may be missing) in $((SECONDS - began)) s"
+    exit 1
+fi
+if [ $refused = 1 ]; then
+    echo "check release: FAILED (see the lines \"release:\" above) in $((SECONDS - began)) s"
     exit 1
 fi
 echo "check $mode: ok in $((SECONDS - began)) s"

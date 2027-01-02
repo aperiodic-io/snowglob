@@ -1,11 +1,22 @@
-# Known limits
+# Limits
 
 What snowglob cannot do yet, or does worse than what you use now. State of 25 December 2026. If you meet one
 that is not here, please tell us: that is what the beta is for.
 
+**In short:**
+
+| | |
+|---|---|
+| Strangers' code | no; 1.0 claims isolation for your own code only: [Whose code](#whose-code) |
+| Hosts | Linux on x86-64, tried on Intel only: [Hosts](#hosts) |
+| The network | off until you allow it, then HTTPS and TCP to the names you list: [Network](#network) |
+| A database under load | no: saving a commit is 9 to 16 times slower than in Docker: [Speed](#speed) |
+| Containers, `gdb`, GPUs, virtual machines inside a machine | no: [Programs](#programs) |
+| More than one host | machines stay where they are: [Operation](#operation) |
+
 ## Whose code
 
-**Run your own code in it, not strangers'.** A program runs directly on the processor, inside a host process
+**Run your own code in it, not strangers'.** For now, 1.0 claims isolation for your own code only. A program runs directly on the processor, inside a host process
 that may do almost nothing (seccomp, Landlock) and is served by a kernel of our own. That stops mistakes and curious programs. But a
 single fault in the host's kernel, or one of ours, may let a hostile program out, and nobody outside has reviewed it.
 
@@ -56,7 +67,7 @@ real projects gave the right answers after repairs. What we know not to work:
 | Virtual machines, GPUs, USB, `/dev/fuse`, `/dev/net/tun`, loop devices | there is no hardware |
 | `io_uring`, `userfaultfd`, Landlock, kernel keyrings | "not implemented"; most programs fall back to other ways |
 | systemd as the first process, kernel modules, changing most of `/proc/sys` | |
-| Programs for 32 bits, images for arm64 only | |
+| Programs for 32 bits, images for arm64 only | as on a Linux built without 32-bit support: such a program is not started (`ENOEXEC`), and a 32-bit call in a 64-bit program (`int $0x80`) ends in `SIGSEGV`. Where that Linux differs: an `int $0x80` with prefixes is reported 2 bytes before its end, not at its first prefix; in a 32-bit code segment, `syscall` on AMD ends in `SIGSEGV` where it returns `-ENOSYS`, and `sysenter` on Intel reports error 0x402 at another address where it gives error 0 at the instruction |
 
 A call that we don't support fails with the error Linux would give; it does not pretend. If a program behaves in another way than under Docker, that is
 a fault of ours: please report it with the image and the command. The list of open ones: `docs/KNOWN_ISSUES.md` in the repository.

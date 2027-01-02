@@ -2,7 +2,7 @@
 use crate::guest::Reach;
 use std::collections::VecDeque;
 
-use snowglob_fs::{Cred, Errno, Ino, Kind, ROOT};
+use snowglob_fs::{cap, Cred, Errno, Ino, Kind, ROOT};
 
 use crate::guest::Iov;
 use crate::io::{HUP, RD, WR};
@@ -11,6 +11,8 @@ use crate::signal::*;
 use crate::state::*;
 use crate::Event;
 
+/// Terminals in a machine, of all its devpts together.
+pub const MAX_TTYS: usize = 256;
 const ICRNL: u32 = 0o400;
 const INLCR: u32 = 0o100;
 const IGNCR: u32 = 0o200;
@@ -52,6 +54,7 @@ impl Tty {
             edit: Vec::new(),
             dir: 0,
             mode: 0o620,
+            n: 0,
             output: VecDeque::new(),
             host: 0,
             fg: 0,
@@ -253,10 +256,11 @@ impl Machine {
         let c = Cred::root();
         let Some((dir, mode)) = self.ttys.get(t).map(|t| (t.dir, t.mode)) else { return };
         let Ok(d) = (if dir != 0 { Ok(dir) } else { self.fs.resolve(ROOT, b"/dev/pts", true, &c) }) else { return };
-        let name = t.to_string();
+        let n = self.ttys.get(t).map_or(t, |t| t.n);
+        let name = n.to_string();
         let _ = self.fs.unlink(d, name.as_bytes(), &c);
         if let Some((u, g)) = owner {
-            if let Ok(i) = self.fs.mknod(d, name.as_bytes(), Kind::Char, mode, 136 << 8 | t as u64, &c) {
+            if let Ok(i) = self.fs.mknod(d, name.as_bytes(), Kind::Char, mode, 136 << 8 | n as u64, &c) {
                 let _ = self.fs.chown(i, Some(u), Some(g), &c);
             }
         }
@@ -265,16 +269,23 @@ impl Machine {
 
 impl K<'_> {
     pub fn open_ptmx(&mut self, flags: u32, ino: Ino, m: u32) -> Result<u32, Errno> {
-        if self.m.ttys.len() >= 256 {
+        if self.m.ttys.len() >= MAX_TTYS {
             return Err(Errno::ENOSPC);
         }
         // The terminals of a devpts of its own appear there, others in that of the machine.
         let own = self.m.mounts.get(m).filter(|m| m.kind == crate::mount::DEVPTS);
         let (dir, mode) = own.map_or((0, 0o620), |m| (m.top, m.mode));
-        let t = self.m.ttys.insert(Tty { masters: 1, locked: true, rows: 0, cols: 0, dir, mode, ..Tty::new() });
+        // The lowest number that no terminal of this devpts has.
+        let taken: std::collections::BTreeSet<u32> =
+            self.m.ttys.iter().filter(|(_, x)| x.dir == dir && x.host == 0).map(|(_, x)| x.n).collect();
+        let n = (0..).find(|n| !taken.contains(n)).unwrap_or(0);
+        let t = self.m.ttys.insert(Tty { masters: 1, locked: true, rows: 0, cols: 0, dir, mode, n, ..Tty::new() });
         let f = self.m.new_file(FileKind::Ptm(t), flags, ino).inspect_err(|_| {
             self.m.ttys.remove(t);
         })?;
+        if let Some(f) = self.m.files.get_mut(f) {
+            f.m = m;
+        }
         if dir != 0 {
             self.m.fs.incref(dir);
         }
@@ -283,14 +294,19 @@ impl K<'_> {
         self.m.pts_node(t, Some((c.uid, c.gid)));
         Ok(f)
     }
-    pub fn open_tty(&mut self, t: u32, flags: u32, ino: Ino) -> Result<u32, Errno> {
+    /// `m`: the mount of its file, or `NO_MOUNT`.
+    pub fn open_tty(&mut self, t: u32, flags: u32, ino: Ino, m: u32) -> Result<u32, Errno> {
         let tty = self.m.ttys.get_mut(t).ok_or(Errno::ENXIO)?;
         if tty.locked || (tty.host == 0 && tty.masters == 0) {
             return Err(Errno::EIO);
         }
         tty.slaves += 1;
         tty.used = true;
-        self.m.new_file(FileKind::Tty(t), flags, ino).inspect_err(|_| self.m.drop_tty(t, false))
+        let f = self.m.new_file(FileKind::Tty(t), flags, ino).inspect_err(|_| self.m.drop_tty(t, false))?;
+        if let Some(f) = self.m.files.get_mut(f) {
+            f.m = m;
+        }
+        Ok(f)
     }
     /// Opening a free terminal as a session leader without one makes it the controlling terminal.
     pub fn maybe_ctty(&mut self, t: u32) {
@@ -423,7 +439,9 @@ impl K<'_> {
         let wr = master || tty.output.len() < self.m.tty_most();
         (if rd { RD } else { 0 } | if wr { WR } else { 0 } | if hup { HUP } else { 0 }, tty.gen, tty.gen)
     }
-    pub fn tty_ioctl(&mut self, t: u32, master: bool, cmd: u32, arg: u64) -> Res {
+    /// `readable`: whether the descriptor was opened for reading.
+    /// `m`: the mount of the descriptor's file.
+    pub fn tty_ioctl(&mut self, t: u32, master: bool, cmd: u32, arg: u64, readable: bool, m: u32) -> Res {
         let tty = self.m.ttys.get(t).ok_or(Errno::EIO)?.clone();
         let (pid, sid, pgid, ctty) = {
             let p = self.proc();
@@ -483,8 +501,28 @@ impl K<'_> {
             }
             // TCSBRK, TCXONC
             0x5409 | 0x540a | 0x5425 => {}
+            // TIOCSCTTY, as Linux's `tiocsctty`.
             0x540e => {
-                if pid != sid || (ctty.is_some() && ctty != Some(t)) || (tty.sid != 0 && tty.sid != sid && arg != 1) {
+                if pid == sid && tty.sid == sid {
+                    return Ok(0);
+                }
+                if pid != sid || ctty.is_some() {
+                    return Err(Errno::EPERM);
+                }
+                // In the machine's first user namespace, as Linux's `capable`.
+                let admin = self.capable_in(0, cap::SYS_ADMIN);
+                if tty.sid != 0 {
+                    // Another session's: only taken away with arg 1 and the right, and then that session has it no more.
+                    if arg != 1 || !admin {
+                        return Err(Errno::EPERM);
+                    }
+                    for p in self.m.procs.keys() {
+                        if let Some(p) = self.m.procs.get_mut(p).filter(|p| p.sid == tty.sid && p.tty == Some(t)) {
+                            p.tty = None;
+                        }
+                    }
+                }
+                if !readable && !admin {
                     return Err(Errno::EPERM);
                 }
                 let x = self.m.ttys.get_mut(t).ok_or(Errno::EIO)?;
@@ -531,16 +569,19 @@ impl K<'_> {
                 let v = self.get_u64(arg)?;
                 self.m.tty_resize(t, v as u16, (v >> 16) as u16);
             }
-            0x8004_5430 if master => self.put_u32(arg, t)?,
+            0x8004_5430 if master => self.put_u32(arg, tty.n)?,
             0x4004_5431 if master => {
                 let v = self.get_u32(arg)?;
                 self.m.ttys.get_mut(t).ok_or(Errno::EIO)?.locked = v != 0;
             }
             // TIOCGPTPEER
             0x5441 if master => {
-                // The same node as by name, or `ttyname` (OpenSSH) finds no terminal.
-                let ino = self.m.fs.resolve(ROOT, format!("/dev/pts/{t}").as_bytes(), true, &Cred::root()).unwrap_or(0);
-                let f = self.open_tty(t, arg as u32 & 0o4003, ino)?;
+                // The same node as by name, in the devpts that shows it, or `ttyname` (OpenSSH) finds no terminal; on the mount that the
+                // master was opened through, as Linux takes.
+                let c = Cred::root();
+                let dir = if tty.dir != 0 { Ok(tty.dir) } else { self.m.fs.resolve(ROOT, b"/dev/pts", true, &c) };
+                let ino = dir.and_then(|d| self.m.fs.lookup(d, tty.n.to_string().as_bytes(), &c)).unwrap_or(0);
+                let f = self.open_tty(t, arg as u32 & 0o4003, ino, if ino != 0 { m } else { NO_MOUNT })?;
                 return self.install(f, 0, arg & 0o2000000 != 0);
             }
             _ => return Err(Errno::ENOTTY),
@@ -549,6 +590,14 @@ impl K<'_> {
     }
 }
 impl Machine {
+    /// The device of terminal `t`: 136 and its number in its devpts, or the console's, 5:1, for a terminal of the host, which
+    /// `/proc/PID/fd` calls `/dev/console`. So no terminal of the host has the number of one in /dev/pts.
+    pub fn tty_dev(&self, t: u32) -> u64 {
+        match self.ttys.get(t) {
+            Some(x) if x.host == 0 => 136 << 8 | x.n as u64,
+            _ => crate::vfs::DEV_CONSOLE,
+        }
+    }
     pub fn tty_resize(&mut self, t: u32, rows: u16, cols: u16) {
         let Some(x) = self.ttys.get_mut(t) else { return };
         if (x.rows, x.cols) != (rows, cols) {

@@ -1,7 +1,10 @@
 //! What a request shows for its sender, and which key file is which. The key file and what the keys may do are elsewhere: the file in the server's auth.rs,
 //! the keys in keys.rs.
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::SystemTime;
+
+use snowglob_dome::foreign::number;
 
 use crate::http::Request;
 
@@ -26,6 +29,19 @@ pub fn shown(r: &Request) -> Option<Shown<'_>> {
 /// Signing in is the one request that carries its key in the body. Nothing in its head counts.
 pub fn signs_in(r: &Request) -> bool {
     r.method == "POST" && r.segments() == ["api", "console", "login"]
+}
+
+/// Where a request comes from (`Foreign::source`), when the connection is `from`. A proxy that the operator named (`--proxy`) says it in
+/// the last entry of `X-Forwarded-For` that isn't such a proxy itself; anybody else's word doesn't count.
+pub fn source(r: &Request, from: u64, proxies: &[IpAddr]) -> u64 {
+    let known = |a: u64| proxies.iter().any(|p| number(*p) == a);
+    if !known(from) {
+        return from;
+    }
+    let all = r.headers.iter().filter(|h| h.0 == "x-forwarded-for").flat_map(|h| h.1.split(','));
+    // What can't be read is nobody's address, and what stands before it is no better.
+    let l: Vec<Option<u64>> = all.map(|a| a.trim().parse().ok().map(number)).collect();
+    l.into_iter().rev().find(|a| a.is_none_or(|a| !known(a))).flatten().unwrap_or(from)
 }
 
 /// Which key file this is. It is replaced, never changed, and two may be written in the same moment.

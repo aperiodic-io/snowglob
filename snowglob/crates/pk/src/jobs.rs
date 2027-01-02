@@ -62,7 +62,7 @@ pub fn main(root: &str, n: usize, script: &str) {
     m.each_frame(|_, f| _ = p.insert(f.index()));
     println!("prepared: {} MiB of files, nothing running", p.len() >> 8);
     let t0 = Instant::now();
-    let runs: Vec<_> = (0..n).map(|_| smp(crate::twin(&m), 4)).collect();
+    let runs: Vec<_> = (0..n).map(|_| smp(unsafe { crate::twin(&m) }, 4)).collect();
     let done = Arc::new(Mutex::new(vec![None; n]));
     let hs: Vec<_> = runs
         .iter()

@@ -14,7 +14,7 @@ use snowglob_base_edge::api::socket::Op as SocketOp;
 use snowglob_base_edge::api::{self as door, fail, route, Console, Fail, Route, Templates, V1};
 
 use crate::auth::{now_s, shown, Key, Shown, COOKIE};
-use crate::foreign::{number, Foreign};
+use crate::foreign::Foreign;
 use crate::http::{Conn, Request};
 use crate::hub::Hub;
 use crate::obj;
@@ -79,12 +79,10 @@ fn template_change(t: &Templates, k: &Key) -> Result<(), Fail> {
         Templates::List | Templates::Get(_) | Templates::NotAllowed => Ok(()),
     }
 }
-/// Whether the browser came over https, which ends at a proxy: the operator says so, or the page's address, or the proxy. Who lies harms only
-/// themselves.
+/// Whether the browser came over https, which ends at a proxy: the operator says so, or the proxy. Who lies harms only themselves. A page at
+/// `https://` signs in only where `--public-url` says so (`page_is_ours`).
 fn secure(r: &Request, public: Option<&str>) -> &'static str {
-    let https = public.is_some_and(|p| p.starts_with("https://"))
-        || r.header("origin").is_some_and(|o| o.starts_with("https://"))
-        || r.header("x-forwarded-proto") == Some("https");
+    let https = public.is_some_and(|p| p.starts_with("https://")) || r.header("x-forwarded-proto") == Some("https");
     if https {
         "; Secure"
     } else {
@@ -268,8 +266,12 @@ impl Api {
         let origin = req.header("origin");
         match &self.hub.cfg.public {
             Some(p) => origin == Some(p),
-            // We don't know how browsers reach us, so the scheme can't be compared. Without a host on either side, nothing is ours.
-            None => origin.and_then(|o| o.split_once("://")).is_some_and(|(_, h)| Some(h) == req.header("host")),
+            // Then browsers reach this server itself, which speaks plain http: ours is `http://` and the host and port that `Host` names,
+            // as browsers write them in `Origin`. Without a host on either side, nothing is ours. `serve` asks for `--public-url` where
+            // others reach the console.
+            None => {
+                origin.is_some_and(|o| req.header("host").and_then(|h| public_origin(&format!("http://{h}")).ok()).is_some_and(|h| h == o))
+            }
         }
     }
     /// Whose request this is, `served` being how many this connection has had before it.
@@ -491,9 +493,11 @@ mod tests {
         let w =
             crate::vm::Input::Spawn { argv: vec!["python3".into()], env: vec![], cwd: "/work".into(), user: (0, 0, vec![]), stdin: true };
         let pid = vm.apply(&w);
-        let mut t = Template::from_vm("default", Box::new(vm), vec![], "/work");
+        // SAFETY: the scripted fake has no guest CPUs.
+        let mut t = unsafe { Template::from_vm("default", Box::new(vm), vec![], "/work") };
         (t.python, t.rpc) = (Some("python3".into()), Some(pid as u32));
-        hub.add_template(t).unwrap();
+        // SAFETY: the scripted fake has no guest CPUs.
+        unsafe { hub.add_template(t) }.unwrap();
         (Api::new(hub).unwrap(), key)
     }
     /// What the console starts takes memory like anything else. On nobody's account it was outside of `--key-memory-mib`.

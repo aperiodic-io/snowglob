@@ -101,7 +101,6 @@ medium          snowglob/crates/base-server/*
 # Who runs when and who waits (room.rs and sched.rs of the server until December 2026, medium there): no wall is decided in it.
 medium          snowglob/crates/base-sched/*
 medium          snowglob/crates/mold/*
-medium          snowglob/crates/scene/*
 
 medium          snowglob/sdk/*
 medium          snowglob/python/*

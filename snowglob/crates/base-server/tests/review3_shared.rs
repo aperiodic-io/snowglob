@@ -135,11 +135,11 @@ fn returns() {
         first.freeze();
         let mut snap = first.with(|m, _| m.clone());
         first.thaw();
-        snowglob_flake::at_rest(|| snap.expect_return());
+        unsafe { snowglob_flake::at_rest(|| snap.expect_return()) };
         // The original goes on while the plan is made; then returns, one after another, each a copy of the snapshot.
         bad.extend(go(&first).err().map(|e| format!("the original, {i}: {e}")));
         for k in 0..3 {
-            let r = Smp::new(snowglob_flake::at_rest(|| snap.clone()), 2, None);
+            let r = Smp::new(unsafe { snowglob_flake::at_rest(|| snap.clone()) }, 2, None);
             r.start();
             bad.extend(go(&r).err().map(|e| format!("return {k} to snapshot {i}: {e}")));
             bad.extend(go(&first).err().map(|e| format!("the original after return {k} to {i}: {e}")));

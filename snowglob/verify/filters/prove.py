@@ -63,7 +63,7 @@ def term(e, names):
 ELSEWHERE = set()
 # What starts threads under a name that somebody else chose, and how those are called with it.
 # No part of a server: programs for tests and measurements, one that prepares machines, one that runs in the guest.
-TOOLS = {"agent", "pk", "scene"}
+TOOLS = {"agent", "pk"}
 NAMED = ("thread", "spawn", "spawn_sure", "crew", "ask")
 
 

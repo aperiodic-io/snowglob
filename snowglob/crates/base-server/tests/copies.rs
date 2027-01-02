@@ -134,6 +134,53 @@ fn a_copy_beside_a_turn_ends_the_machine() {
     assert!(said.contains("a copy of a machine that may be running"), "{said}");
     assert_eq!(run_one("aside", &[]).0, "COPIES Ok(())", "without the fault");
 }
+/// As the server runs a machine: slices of `Cpus::run` on one thread, and between them a copy, which the server makes at rest.
+#[test]
+#[ignore = "one case, started by the test below"]
+fn slices() {
+    native::NCPU.store(2, Relaxed);
+    native::start();
+    let (mut cpus, mut m) = (Cpus::new(|| ()), machine());
+    let (stop, mut out, t0) = (std::sync::atomic::AtomicBool::new(false), vec![], std::time::Instant::now());
+    let mut copies = 0;
+    while String::from_utf8_lossy(&out).matches("round\n").count() < 3 && t0.elapsed().as_secs() < 20 {
+        cpus.run(&mut m, 5_000_000, &stop);
+        for e in m.events() {
+            if let Event::Output { data, .. } = e {
+                out.extend_from_slice(&data);
+            }
+        }
+        // SAFETY: `run` has returned, and it returns only with every CPU out of the machine.
+        drop(unsafe { snowglob_flake::at_rest(|| m.clone()) });
+        copies += 1;
+    }
+    let said = String::from_utf8_lossy(&out);
+    let ok = !said.contains("WRONG") && said.matches("round\n").count() >= 3;
+    println!(
+        "COPIES {}",
+        if ok { format!("ok after {copies} slices") } else { said.lines().last().unwrap_or("nothing in 20 s").to_string() }
+    );
+    // SAFETY: as above.
+    unsafe { libc::_exit(0) }
+}
+/// A thread has said that the machine rests, as a thread of the server does before it copies one, and copies it while it is inside a run,
+/// where a CPU may enter its guest at any moment. `may_copy` believes the thread, as it knows only what the thread said; no CPU is in guest
+/// code just then, so the machine's own list of them says nothing either. The machine knows that it is inside a run, and that must end it.
+/// The plant (`PK_COPYRUN`, in the kernel's `news`) copies on the thread that drives the run, after it has said what a thread of the server
+/// says: our kernel starts no threads (scripts/surface.py), and no check looks at which thread it is.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_copy_by_a_thread_that_takes_a_running_machine_for_one_at_rest_ends_it() {
+    let (l, said) = run_one("slices", &[("PK_COPYRUN", "1")]);
+    assert_eq!(l, "", "the machine went on: {said}");
+    assert!(said.contains("a copy of a machine while it runs"), "{said}");
+    assert!(run_one("slices", &[]).0.starts_with("COPIES ok after "), "without the fault");
+}
+#[test]
+fn copies_between_the_slices_of_a_run_are_at_rest() {
+    let l = run_one("slices", &[]).0;
+    assert!(l.starts_with("COPIES ok after "), "{l}");
+}
 /// Processor time of the processes that we and ours have started, in ticks of 10 ms: the guests' own, which our kernel need not hear of.
 fn guests() -> u64 {
     let all: Vec<(u32, u32, u64)> = std::fs::read_dir("/proc")

@@ -41,6 +41,12 @@ impl Share {
     pub fn new(key: Option<Arc<Account>>, here: bool, below: u64, max_mib: u64) -> Share {
         Share { key, here, own: AtomicU64::new(0), below, max: max_mib.saturating_mul(1 << 20), why: Mutex::default() }
     }
+    /// A share of the same key for `own` bytes that are no session's any more, until it is dropped.
+    pub fn beside(&self, own: u64) -> Share {
+        let s = Share::new(self.key.clone(), self.here, 0, 0);
+        s.set(own);
+        s
+    }
     pub fn key_id(&self) -> &str {
         self.key.as_ref().map_or("", |k| k.id())
     }

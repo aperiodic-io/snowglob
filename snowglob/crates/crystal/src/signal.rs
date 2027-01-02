@@ -130,10 +130,12 @@ impl Pending {
             // As Linux: what carries data is refused, anything else arrives without details.
             let plain = s.sig < 32 || s.code == SI_USER || s.code == SI_KERNEL;
             self.set |= if plain { b } else { 0 };
+            self.count = self.count.wrapping_add(plain as u64);
             return plain;
         }
         self.set |= b;
         self.q.push(s);
+        self.count = self.count.wrapping_add(1);
         true
     }
     /// Lowest pending signal in `mask`.
@@ -233,7 +235,7 @@ impl Machine {
                     p.report = -1;
                 }
             }
-            let mut again = vec![];
+            let (mut again, mut ended) = (vec![], vec![]);
             for &t in &threads {
                 if let Some(t) = self.tasks.get_mut(t) {
                     t.pending.discard(STOPS);
@@ -242,6 +244,7 @@ impl Machine {
                         (t.trace.halt, t.trace.give, t.trace.listen) = Default::default();
                         // Before anything else: a call that was told must not happen any more.
                         (t.check, t.tried) = (true, true);
+                        ended.extend(t.trace.woken.take().map(|ret| (t.tid, ret)));
                     }
                     // One that its tracer let go was never taken off the queue.
                     let queued = std::mem::take(&mut t.trace.ran);
@@ -251,6 +254,8 @@ impl Machine {
                 }
             }
             again.into_iter().for_each(|t| self.line_up(t, crate::queue::Why::Again));
+            // Their waits for a futex ended while they stood still: nothing else would wake them.
+            ended.into_iter().for_each(|(t, ret)| self.futex_done(t, ret));
             if stopped && s.sig == SIGCONT {
                 self.heard(pid);
                 self.notify_stop(pid, CLD_CONTINUED, SIGCONT);
@@ -520,6 +525,7 @@ impl K<'_> {
                             return false;
                         }
                         crate::trace!("[{pid}] killed by signal {}", s.sig);
+                        self.connects_end();
                         self.m.exit_group(pid, s.sig); // no core file, so no bit for one
                         let _ = d;
                         return false;
@@ -533,9 +539,9 @@ impl K<'_> {
                 let tid = self.m.cur;
                 self.m.futexes.retain(|w| w.tid != tid);
                 let t = self.task_mut();
-                let (mut done, until) = (t.done, t.until);
+                let (mut done, until, went) = (t.done, t.until, t.mmsg);
                 let timed = until.is_some();
-                (t.in_sys, t.until, t.done) = (false, None, 0);
+                (t.in_sys, t.until, t.done, t.mmsg) = (false, None, 0, 0);
                 if nr == 56 && done > 0 {
                     let flags = a[2] as u32;
                     self.fifo_abort(done, flags);
@@ -554,6 +560,10 @@ impl K<'_> {
                         let _ = self.put_ts(rem, u.saturating_sub(self.now()));
                     }
                 }
+                if let 243 | 269 = nr {
+                    // recvmmsg, sendmmsg: the messages that went, not the bytes.
+                    done = self.mmsg_interrupted(a, went, done, nr == 269);
+                }
                 if done > 0 && matches!(nr, 207 | 212) {
                     // MSG_WAITALL that has a part: the caller is told from whom, and that nothing else came along.
                     self.done = done;
@@ -568,8 +578,14 @@ impl K<'_> {
                 if done > 0 {
                     regs!(self).x[RET] = done;
                 } else if nr == 98 && matches!(a[1] & 0x7f, 6 | 13) || act.flags & SA_RESTART != 0 && !never_restarts(nr, timed) {
+                    if nr == 203 {
+                        self.connect_interrupted(a[0], a[1], a[2], true);
+                    }
                     regs!(self).pc = regs!(self).pc.wrapping_sub(INSN);
                 } else {
+                    if nr == 203 {
+                        self.connect_interrupted(a[0], a[1], a[2], false);
+                    }
                     regs!(self).x[RET] = -(Errno::EINTR.0 as i64) as u64;
                 }
                 self.release_held();

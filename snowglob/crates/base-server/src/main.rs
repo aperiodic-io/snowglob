@@ -14,7 +14,8 @@ snowglob: small Linux machines that start and copy in milliseconds
   snowglob serve [--listen ADDR] [--data DIR] [--socket PATH] [--console] [--demo] [--proxy ADDR,...] [--image IMAGE]
              [--tenant-mib N] [--rps N] [--in-flight N] [--multi]   HTTP API; --console also the web console,
                                              --demo keys for visitors (needs --console); --multi a process per tenant
-             [--public-url https://HOST[:PORT]]   where browsers find the console; others may then not use its cookie
+             [--public-url https://HOST[:PORT]]   where browsers find the console; others may then not use its cookie.
+                                                  Needed with --console beyond 127.0.0.1 or with --proxy
              [--network RULES.json] [--network-user UID[:GID] (each 1 to 4294967294)]
                                              what sessions may reach outside, for those that ask; a directory has a TENANT.json for each
   snowglob run IMAGE [-e K=V] [-p HOST:GUEST] [--data DIR] [--name NAME] [--keep-timers]
@@ -162,9 +163,9 @@ fn die(m: &str) -> ! {
     std::process::exit(2)
 }
 /// `serve` and `run` confine the process first and then ask for a slot; the parent of the confined processes starts here, before that.
-fn engine() -> MakeSlot {
-    snowglob_base_server::vm::prepare();
-    Box::new(Slot::plain)
+fn engine() -> Result<MakeSlot, String> {
+    snowglob_base_server::vm::prepare().map_err(|e| e.to_string())?;
+    Ok(Box::new(Slot::plain))
 }
 /// The last commit with the engines for RISC-V programs and with `--durability replay`.
 const LAST: &str = "f9de542c";
@@ -393,6 +394,19 @@ fn main() {
             }
             o.worker = a.opt("--worker");
             cfg.behind_front = o.worker.is_some();
+            // Others reach the console: only the address where their browsers find it says which pages may use it. Workers have it from
+            // their front, which has looked.
+            let others = if !o.listen.ip().is_loopback() {
+                Some(format!("on {}", o.listen))
+            } else {
+                (!cfg.proxies.is_empty()).then(|| "behind a proxy".to_string())
+            };
+            if let Some(w) = others.filter(|_| cfg.console && cfg.public.is_none() && o.worker.is_none()) {
+                die(&format!(
+                    "the console {w} is for others too: say with --public-url where their browsers find it, such as \
+                     --public-url https://snowglob.example.com, or listen on 127.0.0.1"
+                ));
+            }
             let multi = a.flag("--multi");
             a.done();
             // Workers get the switch from their front, which says it once.
@@ -419,7 +433,7 @@ fn main() {
                     die(&format!("cannot start the image helper: {e}"));
                 }
             }
-            serve(cfg, o, engine(), kind(), |_: &Arc<_>| {}).map_err(|e| e.to_string())
+            serve(cfg, o, engine().unwrap_or_else(|e| die(&e)), kind(), |_: &Arc<_>| {}).map_err(|e| e.to_string())
         }
         "run" => {
             let mut spec = snowglob_base_server::run::Spec { sandbox, args: tail, ..Default::default() };
@@ -465,7 +479,7 @@ fn main() {
             }
             cfg.data = data;
             snowglob_base_server::serve::prepare();
-            snowglob_base_server::run::run(cfg, spec, engine(), kind())
+            snowglob_base_server::run::run(cfg, spec, engine().unwrap_or_else(|e| die(&e)), kind())
         }
         "exec" => {
             let s = a.opt("-s");
@@ -579,7 +593,7 @@ fn main() {
             a.done();
             cfg.data = Some(data.unwrap_or_else(default_data));
             snowglob_base_server::serve::prepare();
-            snowglob_base_server::run::recover(cfg, engine(), kind())
+            snowglob_base_server::run::recover(cfg, engine().unwrap_or_else(|e| die(&e)), kind())
         }
         "bench" => {
             let image = a.opt("--image");
@@ -589,7 +603,7 @@ fn main() {
                 cfg.default_image = i;
             }
             cfg.data = Some(data.unwrap_or_else(default_data));
-            snowglob_base_server::bench::bench(cfg, engine(), kind(), save)
+            snowglob_base_server::bench::bench(cfg, engine().unwrap_or_else(|e| die(&e)), kind(), save)
         }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -601,6 +615,8 @@ fn main() {
             if let Some(b) = option_env!("SNOWGLOB_BUILD") {
                 println!("{b}");
             }
+            // What guests see. packaging/release.sh compares it with the sources it built from.
+            println!("guest snowglob-{}/{}", env!("CARGO_PKG_VERSION"), snowglob_crystal::GUEST_VERSION);
             // Two versions with the same line here read each other's machines (docs/OPERATING.md).
             println!("data {}", snowglob_base_server::hub::state());
             Ok(())

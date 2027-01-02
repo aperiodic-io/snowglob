@@ -155,6 +155,7 @@ impl K<'_> {
         } else {
             None
         };
+        let atime_of = file.as_ref().filter(|f| f.kind == FileKind::Reg).map(|f| (f.ino, f.m, f.flags));
         if len == 0 {
             return Err(Errno::EINVAL);
         }
@@ -191,7 +192,7 @@ impl K<'_> {
             }
         }
         let prot = prot as u8 & 7;
-        let mut v = Vma { start: 0, end: 0, ino: 0, off: 0, shm: 0, prot, flags: if ty != 2 { SHARED } else { 0 } };
+        let mut v = Vma { start: 0, end: 0, ino: 0, off: 0, shm: 0, mnt: 0, prot, flags: if ty != 2 { SHARED } else { 0 } };
         if flags & MAP_HUGETLB != 0 {
             return Err(Errno::ENOMEM);
         }
@@ -222,6 +223,10 @@ impl K<'_> {
                 }
                 if acc == O_RDWR && !fixed {
                     v.flags |= MAYWRITE;
+                }
+                // It holds the file, and a file opened for writing holds its mount writable (see `Vma::mnt`).
+                if acc == O_RDWR && f.m != NO_MOUNT {
+                    v.mnt = f.m + 1;
                 }
                 if self.m.mnt_flags(f.m) & crate::mount::MS_NOEXEC != 0 {
                     if prot & X != 0 {
@@ -273,6 +278,11 @@ impl K<'_> {
             r?;
         } else {
             self.map(v)?;
+        }
+        if let Some((ino, m, fflags)) = atime_of {
+            if fflags & crate::vfs::O_NOATIME == 0 {
+                self.update_atime(ino, m);
+            }
         }
         if lock {
             match self.lock_range(start, start + len, true, true) {
@@ -560,7 +570,7 @@ impl K<'_> {
             if self.may_map(end - have, true).is_err() {
                 return Ok(cur);
             }
-            let v = Vma { start: have, end, ino: 0, off: 0, shm: 0, prot: R | WR, flags: HEAP };
+            let v = Vma { start: have, end, ino: 0, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: HEAP };
             if self.map(v).is_err() {
                 return Ok(cur);
             }
@@ -1020,7 +1030,7 @@ impl K<'_> {
             self.unmap(at, at + len)?;
         }
         let fl = SHARED | if ro { 0 } else { MAYWRITE };
-        self.map(Vma { start: at, end: at + len, ino, off: 0, shm: i + 1, prot, flags: fl })?;
+        self.map(Vma { start: at, end: at + len, ino, off: 0, shm: i + 1, mnt: 0, prot, flags: fl })?;
         let (now, pid) = ((self.wall() / 1_000_000_000) as i64, self.pid());
         if let Some(s) = self.m.shms.get_mut(i) {
             (s.atime, s.lpid) = (now, pid);

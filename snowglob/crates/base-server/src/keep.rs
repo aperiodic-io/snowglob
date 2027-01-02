@@ -67,7 +67,11 @@ pub trait Keep: Send + Sync {
     /// Does not wait, since its caller holds the list of all sessions: `room` comes before. A new session. `body` is its record: number, name, template, time, seed, environment, limits.
     fn create(&self, room: Room, cell: &Cell, body: &[u8]) -> u64;
     /// Everything the machine did so far. Called for each answer; `used` is the time of last use.
-    fn mark(&self, cell: &Cell, core: &Core, used: u64) -> u64;
+    /// Record the machine's changes.
+    ///
+    /// # Safety
+    /// No guest of `core` or its template may run or begin while their pages are read.
+    unsafe fn mark(&self, cell: &Cell, core: &Core, used: u64) -> u64;
     fn delete(&self, cell: &Cell, body: &[u8]) -> u64;
     /// The same for one that can't be read. `None`: this store can't.
     fn delete_damaged(&self, _sid: u64) -> Option<u64> {
@@ -80,7 +84,15 @@ pub trait Keep: Send + Sync {
         0
     }
     /// Forks will be made of `t`, a copy of the state of `parent` at `lsn`. It is durable on return, or this is false.
-    fn fork_point(&self, t: &Template, parent: &Cell, lsn: u64) -> bool;
+    ///
+    /// # Safety
+    /// No guest of `t` or its base may run or begin while their pages are read.
+    unsafe fn fork_point(&self, t: &Template, parent: &Cell, lsn: u64) -> bool;
+    /// Whether the state that each of these new copies of one fork point is made with can be stored, or why not. Nobody knows them yet, and
+    /// none has run. One that can't must not be made: nothing of it could ever be stored.
+    fn can_store(&self, _copies: &[Arc<Cell>]) -> Result<(), String> {
+        Ok(())
+    }
     /// Nobody needs the fork point any more.
     fn drop_template(&self, t: &Template);
 
@@ -89,11 +101,17 @@ pub trait Keep: Send + Sync {
     fn holding(&self, cell: &Cell, f: &mut dyn FnMut(&[u32])) -> bool;
 
     /// A good moment to shorten recovery.
-    fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core);
+    ///
+    /// # Safety
+    /// No guest of `core` or its history may run or begin while the frozen copy is made.
+    unsafe fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core);
     /// Begin background work. Recovery is over.
     fn start(self: Arc<Self>, hub: Arc<Hub>) -> io::Result<()>;
     /// The server ends, and no machine runs any more.
-    fn finish(&self, cells: &[Arc<Cell>]);
+    ///
+    /// # Safety
+    /// No guest of any listed machine or its template may run or begin while final states are written.
+    unsafe fn finish(&self, cells: &[Arc<Cell>]);
 }
 
 /// Bytes on the disk of each session and copy point by its number, and those of them that nobody else has: deleting it frees them.
@@ -181,7 +199,7 @@ impl Keep for Files {
         cell.last_lsn.store(lsn, Relaxed);
         lsn
     }
-    fn mark(&self, cell: &Cell, core: &Core, _: u64) -> u64 {
+    unsafe fn mark(&self, cell: &Cell, core: &Core, _: u64) -> u64 {
         self.log_image(cell, core)
     }
     fn delete(&self, cell: &Cell, body: &[u8]) -> u64 {
@@ -216,35 +234,57 @@ impl Keep for Files {
         drop(ck);
         // Whether they are gone is for `finish_deletions` to see, on the thread for checkpoints, also if this takes too long.
         lock(&self.gone).iter_mut().filter(|g| g.sid == cell.sid).for_each(|g| g.ended = true);
-        if let Some(f) = file.filter(|_| self.wal.commit(lsn)) {
-            let _ = std::fs::remove_file(&f.path);
+        if let Some(f) = file {
+            if self.wal.commit(lsn) {
+                let _ = std::fs::remove_file(&f.path);
+            }
+            f.leave();
+            // Instead of what the session held, not beside it: this one may live on for a moment.
+            f.until_closed(|| {
+                cell.share.set(0);
+                cell.share.beside(f.len())
+            });
         }
     }
-    fn fork_point(&self, t: &Template, _: &Cell, lsn: u64) -> bool {
+    unsafe fn fork_point(&self, t: &Template, _: &Cell, lsn: u64) -> bool {
         if !self.commit(lsn) {
             return false;
         }
         let p = template_file(&self.dir, t.id);
-        let r = t.store(&p).and_then(|n| t.share.take(n).map_err(io::Error::other));
+        // SAFETY: the caller keeps this fork point and its base at rest while their pages are stored.
+        let r = unsafe { t.store(&p) }.and_then(|n| t.share.take(n).map_err(io::Error::other));
         r.inspect_err(|e| {
             say!("", "fork", "snowglob: cannot store a fork: {e}");
             let _ = std::fs::remove_file(p);
         })
         .is_ok()
     }
+    fn can_store(&self, copies: &[Arc<Cell>]) -> Result<(), String> {
+        /// The mark before it, and what a start may make longer in the state that it makes again from the record: numbers take as many
+        /// bytes as they need.
+        const SPARE: usize = 64 << 10;
+        // The copies are of one fork point and differ in nothing but their heads and random numbers. Beside the fork point their state is
+        // next to nothing but what its file holds too, so a copy of one whose whole file is small needs no look, which would cost time.
+        let Some(c) = copies.first().filter(|c| c.template.share.own() > wal::MAX_RECORD as u64 / 2) else { return Ok(()) };
+        let mut meta = Vec::new();
+        // SAFETY: the copy has not run, nobody else knows it, and its fork point is sealed and never runs.
+        unsafe { lock(&c.core).encode(c.template.vm(), &mut meta, &mut Numbers(0)) };
+        copies.iter().try_for_each(|c| may_be_stored(meta.len().saturating_add(SPARE), c))
+    }
     fn drop_template(&self, t: &Template) {
         let _ = std::fs::remove_file(template_file(&self.dir, t.id));
     }
     /// Hand a frozen copy to the checkpoint thread.
-    fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core) {
+    unsafe fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core) {
         let c = Copied::new(cell);
-        let _ = lock(&self.ckpt).send((core.freeze(), c, self.wal.end()));
+        // SAFETY: the caller keeps this core and its history at rest for the frozen copy.
+        let _ = lock(&self.ckpt).send((unsafe { core.freeze() }, c, self.wal.end()));
     }
     fn start(self: Arc<Self>, hub: Arc<Hub>) -> io::Result<()> {
         let Some(q) = lock(&self.frozen).take() else { return Ok(()) };
         std::thread::Builder::new().name("ckpt".into()).spawn(move || self.checkpointer(hub, q)).map(|_| ())
     }
-    fn finish(&self, cells: &[Arc<Cell>]) {
+    unsafe fn finish(&self, cells: &[Arc<Cell>]) {
         self.wal.ending();
         // First what only memory has, of all machines: whoever stops us may not wait for the end. Checkpoints only shorten the next start.
         for c in cells.iter().filter(|c| c.durable) {
@@ -331,6 +371,44 @@ fn share_of(cell: &Cell) -> u64 {
     u64::from(cell.number)
 }
 
+fn checkpoint_head(cell: &Cell, lsn: u64) -> Vec<u8> {
+    let mut e = Enc::default();
+    e.s(state()).u(lsn).s(&cell.name).u(cell.template.id).u(cell.created_ns);
+    cell.limits.encode(&mut e);
+    e.s(cell.share.key_id());
+    Access::encode(cell.access.as_deref(), &mut e);
+    e.0
+}
+
+/// Gives pages numbers as a store does, and keeps none: for the size of a state.
+struct Numbers(u64);
+impl crate::vm::PageSink for Numbers {
+    fn page(&mut self, _: &snowglob_flake::Frame) -> u64 {
+        self.0 += 1;
+        self.0
+    }
+}
+/// What stands before the state of a session in its records of the log.
+fn log_head(cell: &Cell) -> Enc {
+    let mut e = Enc(vec![rec::IMAGE]);
+    e.u(cell.sid).u(0);
+    e
+}
+/// Whether both records that hold a state with so many bytes of metadata, the one in the log and the one in the session's file, could be
+/// read back.
+fn may_be_stored(meta: usize, cell: &Cell) -> Result<(), String> {
+    let logged = meta.saturating_add(log_head(cell).0.len());
+    let checkpoint = meta.saturating_add(checkpoint_head(cell, u64::MAX).len()).saturating_add(wal::HEADER);
+    if wal::too_large(logged) || wal::too_large(checkpoint) {
+        return Err(format!(
+            "this session's state needs {} bytes in one record; the limit is {} MiB, so nothing was stored",
+            logged.max(checkpoint),
+            wal::MAX_RECORD >> 20
+        ));
+    }
+    Ok(())
+}
+
 impl Files {
     fn append(&self, cell: &Cell, body: &[u8]) -> u64 {
         // Before the lock that a checkpoint waits for: who waits for its share holds up nobody else. The turn ends after the place.
@@ -359,7 +437,8 @@ impl Files {
         self.log_state(cell, core, false).expect("there is a state before it")
     }
     /// Page-delta logging: the whole machine as metadata plus the pages that changed. `first`: it is the state the session was made
-    /// with, which is taken whatever it needs. None: this one is refused, and there is no state before it yet; nothing has happened.
+    /// with, which is taken whatever its share, but not beyond the record limit. None: this one is refused, and there is no state before
+    /// it yet but the one it was made with; nothing has happened (for `first`: but that it is forgotten).
     fn log_state(&self, cell: &Cell, core: &Core, first: bool) -> Option<u64> {
         // Before the locks that a checkpoint waits for, `cell.ck` and `order`: who waits for its share holds up nobody else
         // (who_waits_for_its_share_holds_up_no_checkpoint). The turn ends after the place.
@@ -375,7 +454,9 @@ impl Files {
         let must = first || none && ck.made.is_none() && !planted;
         // A program that runs on would use up what is left for deletions.
         let full = self.wal.full().filter(|_| !must);
-        let fits = |pages: usize| {
+        let head = log_head(cell);
+        let fits = |pages: usize, meta: usize| {
+            may_be_stored(meta, cell)?;
             if let Some(why) = full {
                 return Err(why);
             }
@@ -386,15 +467,15 @@ impl Files {
             })
         };
         // A refusal is no failure: the numbers of the pages of the state before must stay, for `again`.
+        // SAFETY: callers hold the core lock between turns or own a frozen copy; the template's private machine has no guest CPUs.
         let logged = ck.pager.storing(|p| {
-            let recs = match p.encode_if(fits, |o, s| core.encode(base, o, s)) {
+            let recs = match p.encode_if(fits, |o, s| unsafe { core.encode(base, o, s) }) {
                 Ok(recs) => recs,
                 Err(why) => return Ok(Err(why)),
             };
             let (mut lsn, mut last) = (0, vec![]);
             for r in recs {
-                let mut e = Enc(vec![rec::IMAGE]);
-                e.u(cell.sid).u(0);
+                let mut e = Enc(head.0.clone());
                 e.0.extend_from_slice(&r);
                 lsn = self.wal.place((), &e.0);
                 self.wal.placed(share_of(cell), lsn, e.0.len() as u64);
@@ -407,7 +488,14 @@ impl Files {
                 (ck.last, ck.over, ck.made) = (last, false, None);
                 lsn
             }
-            Ok(Err(_)) if none && !planted => return None,
+            // The state it was made with is over the record limit itself (a copy of a fork point near it, with a longer head): there is
+            // nothing to fall back to, and the state after it is refused as any other.
+            Ok(Err(_)) if first => {
+                ck.made = None;
+                return None;
+            }
+            // Only where the state it was made with can take its place: without one, a state over the record limit is refused as any other.
+            Ok(Err(_)) if none && ck.made.is_some() && !planted => return None,
             Ok(Err(why)) => {
                 cell.share.refused(why);
                 ck.over = true;
@@ -453,15 +541,11 @@ impl Files {
             return Err(io::Error::other("a newer state in the log names pages that have no number any more"));
         }
         let base = cell.template.vm();
-        let mut e = Enc::default();
-        e.s(state()).u(lsn).s(&cell.name).u(cell.template.id).u(cell.created_ns);
-        cell.limits.encode(&mut e);
-        e.s(cell.share.key_id());
-        Access::encode(cell.access.as_deref(), &mut e);
-        let head = e.0;
+        let head = checkpoint_head(cell, lsn);
+        // SAFETY: this core is the frozen copy handed to the checkpoint thread; the template's private machine has no guest CPUs.
         let enc = |o: &mut Vec<u8>, s: &mut dyn crate::vm::PageSink| {
             o.extend_from_slice(&head);
-            core.encode(base, o, s);
+            unsafe { core.encode(base, o, s) };
         };
         let over = ck.over;
         let again = if over { [&head, ck.last.get(1..).unwrap_or(&[])].concat() } else { vec![] };
@@ -469,11 +553,18 @@ impl Files {
         // Under its final name a file is always complete.
         let tmp = dir.join(files::unfinished(cell.sid));
         let r = ck.pager.storing(|p| {
+            // The machine has more than it may keep: its last stored state takes the place of its records, so that the log can be cut.
+            // A state too large for a file is refused before anything changes, and the pages keep their numbers: the state stored before
+            // stays what a later checkpoint writes, once this one was refused in the log too. Otherwise the log would be held from here
+            // for as long as the machine stays that large (a_checkpoint_too_large_for_a_file_leaves_the_state_before).
+            let recs = match if over { Ok(p.again(&again)) } else { p.restart_if(enc) } {
+                Ok(recs) => recs,
+                Err(why) => return Ok(Err(why)),
+            };
             files::store_in_order(
                 || {
                     let mut f = ImageFile::create(&tmp)?;
-                    // The machine has more than it may keep: its last stored state takes the place of its records, so that the log can be cut.
-                    f.append(if over { p.again(&again) } else { p.restart(enc) })?;
+                    f.store(recs)?;
                     Ok(f)
                 },
                 // Pages that were replaced since `lsn` have new numbers in it, and a state in the log may still name the old ones. So the
@@ -482,7 +573,13 @@ impl Files {
                 |f| f.rename(session_file(dir, cell.sid, gen)),
                 || wal::sync_dir(dir),
             )
+            .map(Ok)
         });
+        let r = match r {
+            Ok(Err(why)) => return Err(io::Error::other(why)),
+            Ok(Ok(f)) => Ok(f),
+            Err(e) => Err(e),
+        };
         if r.is_err() {
             // A full disk needs the room.
             let _ = std::fs::remove_file(tmp);
@@ -490,17 +587,30 @@ impl Files {
         match r {
             Ok(f) => {
                 (ck.gen, ck.spoilt) = (gen, false);
-                if let Some(old) = ck.file.replace(f) {
-                    let _ = std::fs::remove_file(old.path);
+                let old = ck.file.replace(f);
+                if let Some(old) = &old {
+                    let _ = std::fs::remove_file(&old.path);
+                    old.leave();
                 }
                 cell.ck_lsn.store(lsn, Relaxed);
+                // The new one is durable: pages that nobody looked at since a start are read from it now, or the old file would stay
+                // open, and on the disk without a name, until each of them was.
+                if let Some(f) = ck.file.as_mut() {
+                    f.take_over(cell.number);
+                }
+                // Except with a copy's page that the session has changed since, which is in no other file: then the old one keeps all its
+                // pages, so that it is the only one that stays, and counts on the key. Each checkpoint tries again.
+                if let Some(old) = &old {
+                    old.until_closed(|| cell.share.beside(old.len()));
+                }
                 Ok(())
             }
             // The file keeps its last good commit; the next checkpoint starts a new one. Never this one again: what a flush could not
             // write counts as written for the kernel, and all that came behind that hole would be lost.
             Err(e) => {
                 ck.last.clear();
-                ck.spoilt = true;
+                // PK_CKUNSPOILT=1 leaves it unmarked: the control of `a_failed_checkpoint_that_is_not_marked_is_noticed`.
+                ck.spoilt = snowglob_flake::switch("PK_CKUNSPOILT").is_err();
                 Err(e)
             }
         }
@@ -1007,7 +1117,8 @@ fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Re
     let _counted = count_on(number);
     // A page that the disk doesn't give now ends the decoder: that is the host's error, as when `load` could not read the file, and
     // the start is refused with the file left alone. Taken for damage, the file was put aside as `.bad` (disk::each, ReadFails 72 1).
-    let decoded = catch_unwind(AssertUnwindSafe(|| Core::decode(t.vm(), d.0, &mut Whose { from: &mut pages, number })));
+    // SAFETY: the template's private machine has no guest CPUs and the decoded core has not run.
+    let decoded = catch_unwind(AssertUnwindSafe(|| unsafe { Core::decode(t.vm(), d.0, &mut Whose { from: &mut pages, number }) }));
     let core = match decoded {
         Err(_) if file.unread() => return Err(io::Error::from_raw_os_error(libc::EIO)),
         Err(why) => std::panic::resume_unwind(why),
@@ -1037,12 +1148,13 @@ fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Re
 }
 /// What a machine that was just read holds. Among the pages read are some that it has no more.
 fn count(cell: &Cell, core: &Core, ck: &mut CkState) {
+    // SAFETY: callers hold a decoded or locked core between turns; the template's private machine has no guest CPUs.
     let r = ck.pager.encode_if(
-        |pages| {
+        |pages, _| {
             cell.share.set(pages as u64 * PAGE);
             Ok(())
         },
-        |o, s| core.encode(cell.template.vm(), o, s),
+        |o, s| unsafe { core.encode(cell.template.vm(), o, s) },
     );
     ck.last = r.map(Records::commit).unwrap_or_default();
     // It has a state that was stored since it was made, which may have been acknowledged: it must never go back behind that.
@@ -1062,7 +1174,8 @@ fn newest(cell: &Cell, recs: &[Vec<u8>], pages: &mut Pages) -> Result<(), String
         // Counted on its key, as what `load_session` reads (what_the_log_gives_back_is_counted_on_the_key).
         let _counted = count_on(cell.number);
         let mut whose = Whose { from: pages, number: cell.number };
-        *core = Core::decode(cell.template.vm(), &m, &mut whose).ok_or("damaged page log")?;
+        // SAFETY: the template's private machine has no guest CPUs and the decoded replacement has not run.
+        *core = unsafe { Core::decode(cell.template.vm(), &m, &mut whose) }.ok_or("damaged page log")?;
         let mut ck = lock(&cell.ck);
         ck.pager = Pager::from_pages(pages);
         count(cell, &core, &mut ck);
@@ -1073,6 +1186,7 @@ fn newest(cell: &Cell, recs: &[Vec<u8>], pages: &mut Pages) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Direct storage calls below use scripted fakes with no guest CPUs, and hold the core lock between turns.
     use snowglob_storage::contract::Order;
     use snowglob_storage::fake;
     /// The start of the log goes only after the list of what is stored elsewhere: without both nobody would notice a session that is lost.
@@ -1118,9 +1232,10 @@ mod tests {
             assert_eq!(wal.cut(), if full { 0 } else { 5 }, "room: {}", !full);
         }
     }
-    /// How long another key waits at most for an acknowledgement while `sessions` sessions of one key write faster than the disk,
-    /// and how many MiB they wrote. On a disk of 100 MB/s besides the real one, which is the host's and shared with other tests.
-    fn another_key_waits(sessions: usize) -> (std::time::Duration, u64) {
+    /// How much at most had to become durable before another key's record while `sessions` sessions of one key write faster than the
+    /// disk, how long its slowest acknowledgement took, and how many MiB they wrote. On a disk of 100 MB/s besides the real one, which is
+    /// the host's and shared with other tests.
+    fn another_key_waits(sessions: usize) -> (u64, std::time::Duration, u64) {
         use crate::vm::{fake::Fake, Slot};
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
         use std::time::{Duration, Instant};
@@ -1130,7 +1245,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
         let cell = |name: &str, key: &str| hub.create(Some(name), &t, &[], Limits::default(), None, false, key).map_err(|e| e.1).unwrap().0;
         let wal = snowglob_storage::wal::Wal::open(&dir, 0, 64 << 20).unwrap();
@@ -1168,10 +1283,13 @@ mod tests {
             .collect();
         std::thread::sleep(Duration::from_millis(300));
         let other = cell("other", "j");
-        let mut slowest = Duration::ZERO;
+        let (mut ahead, mut slowest) = (0, Duration::ZERO);
         for _ in 0..30 {
             let t = Instant::now();
             let lsn = files.append(&other, b"small");
+            // Read after the record was placed: what was durable before it may have become so meanwhile, and a thread put off between
+            // the two would count a batch that was never ahead of it. So this may count less than was ahead, but never more.
+            ahead = ahead.max(lsn.saturating_sub(wal.durable()));
             assert!(files.commit(lsn));
             slowest = slowest.max(t.elapsed());
             std::thread::sleep(Duration::from_millis(20));
@@ -1180,26 +1298,26 @@ mod tests {
         let flooded: u64 = floods.into_iter().map(|f| f.join().unwrap()).sum();
         wal.stop();
         std::fs::remove_dir_all(&dir).unwrap();
-        (slowest, flooded)
+        (ahead, slowest, flooded)
     }
     /// One key's share of the log's buffer is one, however many sessions it has: ten sessions of one key that write faster than the
     /// disk hold up another key's acknowledgements no more than one would. Review 3's finding on the share per session (29 December 2026).
-    /// One session is measured before and after the ten, on the same disk: the bound is the disk's, not a number of milliseconds, which
-    /// a runner's disk shared with other tests didn't keep (1.24 s, 29 December 2026). Each is the lower of two runs, as noise on a shared
-    /// disk only adds: with the higher one of one session the bound grew on a runner until the control's ten shares were within it
-    /// (30 December 2026).
+    /// Counted in bytes, not time, as the log's own test of floods is (wal.rs, FLOOD_AHEAD): what may be ahead of another key's record is
+    /// one key's share (8 MiB) and one of its records, and a batch of as much that the disk writes at the moment, whatever the disk does.
+    /// Timed against one session on the same disk, the test failed on runners whose disk stalled: 0.8 to 1.1 s for ten sessions against
+    /// about 0.5 s allowed, with nothing wrong (issue 316, 1 January 2027). A share for each session lets ten of them fill the buffer.
     #[test]
     fn many_sessions_of_one_key_hold_up_another_key_no_more_than_one() {
-        use std::time::Duration;
-        let (before, _) = another_key_waits(1);
-        let (ten_a, flooded) = another_key_waits(10);
-        let (ten_b, _) = another_key_waits(10);
-        let (after, _) = another_key_waits(1);
-        let (one, ten) = (before.min(after), ten_a.min(ten_b));
-        println!("the other key's slowest acknowledgement: {ten:?} while ten sessions of one key flooded {flooded} MiB, {one:?} with one");
+        // A key's share and one record, twice, and 1 MiB for the framing of the records: 19 MiB. Here 9 MiB and less were counted, with
+        // a share for each session 40 MiB and more (1 January 2027).
+        const ONE_TURN: u64 = 2 * ((8 << 20) + (1 << 20)) + (1 << 20);
+        let (ahead, slowest, flooded) = another_key_waits(10);
+        println!(
+            "the other key's slowest acknowledgement: {slowest:?}, after {} KiB ahead of it, while ten sessions of one key flooded {flooded} MiB",
+            ahead >> 10
+        );
         assert!(flooded > 100, "the control: it flooded, {flooded} MiB");
-        // Twice what one session costs, and 100 ms for the scheduler. A share for each session would cost ten.
-        assert!(ten < one * 2 + Duration::from_millis(100), "another key waited {ten:?} for an acknowledgement, {one:?} with one session");
+        assert!(ahead <= ONE_TURN, "another key waited for {} KiB ahead of it, {slowest:?}", ahead >> 10);
     }
     /// The control of the test above: with a share for each session (PK_SHAREOFSESSION=1), the sessions of one key together hold up
     /// another key, and it notices.
@@ -1233,7 +1351,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
         let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
         let wal = Arc::new(fake::Log::default());
@@ -1251,10 +1369,10 @@ mod tests {
         let state = |first: u8, second: u8| {
             let mut core = lock(&cell.core);
             core.s.vm.place("/f", &[[first; 4096], [second; 4096]].concat()).unwrap();
-            files.mark(&cell, &core, 0)
+            unsafe { files.mark(&cell, &core, 0) }
         };
         state(1, 1);
-        let (frozen, at) = (lock(&cell.core).freeze(), wal.end());
+        let (frozen, at) = (unsafe { lock(&cell.core).freeze() }, wal.end());
         // This one is acknowledged, the next one isn't.
         let told = state(1, 2);
         assert!(files.commit(told));
@@ -1285,7 +1403,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
         let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
         let wal = Arc::new(fake::Log::default());
@@ -1303,15 +1421,120 @@ mod tests {
         {
             let mut core = lock(&cell.core);
             core.s.vm.place("/f", &[[7u8; 4096], [8u8; 4096]].concat()).unwrap();
-            files.mark(&cell, &core, 0);
+            unsafe { files.mark(&cell, &core, 0) };
         }
-        let frozen = lock(&cell.core).freeze();
+        let frozen = unsafe { lock(&cell.core).freeze() };
         files.write_checkpoint(&cell, &frozen, wal.end(), false).unwrap();
         // The host goes down, and the server starts again: the session is read back by `load_session`.
         let by_id = [(t.id, t.clone())].into_iter().collect();
         let (read, pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id).unwrap();
         assert!(!pages.0.is_empty(), "the control: there are pages");
         assert_eq!(lock(&read.core).s.vm.read_file("/f", 1 << 20).unwrap(), [[7u8; 4096], [8u8; 4096]].concat());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// What a checkpoint does to the pages that a session left in its file at the last start: one that fails leaves them where they are,
+    /// with the file; one that is stored takes them over, and the old file is closed. Pages that only a copy still has are in no other
+    /// file: it stays open for them, counted on the key, also when the session is deleted, until the copy gives them up.
+    #[test]
+    #[cfg(feature = "native")]
+    fn a_replaced_file_is_closed_or_counted() {
+        use crate::vm::{fake::Fake, Slot};
+        use snowglob_flake::Frame;
+        let dir = std::env::temp_dir().join(format!("snowglob-replaced-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let mut cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "replaced").map_err(|e| e.1).unwrap().0;
+        // Stored with its key, as a durable session of a server with a data directory is.
+        hub.cells.write().unwrap().clear();
+        Arc::get_mut(&mut cell).unwrap().share = Arc::new(hub.share_of("replaced", Some(&t), 0));
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: dir.clone(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        };
+        let place = |cell: &Cell, first: u8| {
+            let mut core = lock(&cell.core);
+            let data: Vec<u8> = (0..64).flat_map(|i| [if i == 0 { first } else { i + 1 }; 4096]).collect();
+            core.s.vm.place("/unread", &data).unwrap();
+            unsafe { files.mark(cell, &core, 0) };
+        };
+        let store = |cell: &Cell| {
+            let frozen = unsafe { lock(&cell.core).freeze() };
+            files.write_checkpoint(cell, &frozen, wal.end(), false)
+        };
+        place(&cell, 1);
+        store(&cell).unwrap();
+        let by_id = [(t.id, t.clone())].into_iter().collect();
+        let (read, pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id).unwrap();
+        drop(cell);
+        // Open files without a name, and with one.
+        let open = || {
+            let links = std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter_map(|f| std::fs::read_link(f.path()).ok());
+            let ours: Vec<PathBuf> = links.filter(|l| l.starts_with(&dir)).collect();
+            let gone = ours.iter().filter(|l| l.to_string_lossy().ends_with(" (deleted)")).count();
+            (gone, ours.len() - gone)
+        };
+        let byte = |f: &Frame| {
+            let mut b = [0; 4096];
+            assert!(f.peek(&mut b), "a page cannot be read");
+            b[0]
+        };
+        // What a copy shares with it: all pages as they are now.
+        let mut copy: Vec<Frame> = pages.0.into_values().collect();
+        copy.sort_by_key(&byte);
+        let right = |copy: &[Frame]| copy.iter().zip(1..).all(|(f, i)| byte(f) == i);
+        assert!(copy.len() == 64 && copy.iter().all(Frame::seems_cold) && right(&copy), "the control: pages on the disk");
+        assert_eq!(open(), (0, 1));
+        let key = hub.account("replaced").unwrap();
+        // Something new to store, and the planted fault: the disk refuses the file once.
+        unsafe { files.mark(&read, &lock(&read.core), 0) };
+        let tmp = dir.join(files::unfinished(read.sid));
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(store(&read).is_err(), "the control: the checkpoint failed");
+        std::fs::remove_dir(&tmp).unwrap();
+        assert!(open() == (0, 1) && session_file(&dir, read.sid, 1).exists() && right(&copy), "a checkpoint that failed");
+        unsafe { files.mark(&read, &lock(&read.core), 0) };
+        store(&read).unwrap();
+        assert_eq!(open(), (0, 1), "the replaced file is open");
+        assert!(copy.iter().all(Frame::seems_cold) && right(&copy), "the pages are in the new file");
+        // The session changes the first page; the copy has the one from before, which no newer file has.
+        let old = std::fs::metadata(session_file(&dir, read.sid, 2)).unwrap().len();
+        place(&read, 99);
+        store(&read).unwrap();
+        assert_eq!(open(), (1, 0), "a page of the copy is only in the old file: that one keeps all, and the new one none");
+        assert_eq!(key.used(), read.share.own() + old, "a file without a name that is still on the disk counts on the key");
+        assert!(right(&copy), "the copy's pages");
+        for more in 0..5 {
+            place(&read, 100 + more);
+            store(&read).unwrap();
+            assert_eq!((open(), key.used()), ((1, 0), read.share.own() + old), "another file stays for the same copy");
+        }
+        let first = copy.remove(0);
+        drop(first);
+        place(&read, 98);
+        store(&read).unwrap();
+        assert_eq!((open(), key.used()), ((0, 1), read.share.own()), "without that page the next checkpoint takes the others over");
+        // Deleted: the copy has the only references to its file.
+        let old = std::fs::metadata(session_file(&dir, read.sid, 9)).unwrap().len();
+        files.erase(&read);
+        assert_eq!((open(), key.used()), ((1, 0), old), "the file of a deleted session");
+        drop(read);
+        assert!(copy.iter().zip(2..).all(|(f, i)| byte(f) == i), "the copy's pages after the original is deleted");
+        assert_eq!(key.used(), old);
+        drop(copy);
+        assert_eq!((open(), key.used()), ((0, 0), 0));
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// The pages of a session read back at a start are its key's, as they were before the restart, also when they stay on the disk
@@ -1327,7 +1550,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         // A number that no other test in this process gives a key: counts are of the whole process.
         (0..4000).for_each(|i| _ = hub.number(&format!("filler-{i}")));
         let t = hub.template("default").map_err(|e| e.1).unwrap();
@@ -1353,9 +1576,9 @@ mod tests {
             let mut core = lock(&cell.core);
             let data: Vec<u8> = (0..many).flat_map(|i| [i as u8 + 1; 4096]).collect();
             core.s.vm.place("/f", &data).unwrap();
-            files.mark(&cell, &core, 0);
+            unsafe { files.mark(&cell, &core, 0) };
         }
-        let frozen = lock(&cell.core).freeze();
+        let frozen = unsafe { lock(&cell.core).freeze() };
         files.write_checkpoint(&cell, &frozen, wal.end(), false).unwrap();
         let by_id = [(t.id, t.clone())].into_iter().collect();
         let before = snowglob_flake::held(cell.number).1;
@@ -1379,7 +1602,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
         let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "flood").map_err(|e| e.1).unwrap().0;
         let w = Wal::open(&dir, 0, 64 << 20).unwrap();
@@ -1437,7 +1660,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         // A number that no other test in this process gives a key: counts are of the whole process.
         (0..3000).for_each(|i| _ = hub.number(&format!("filler-{i}")));
         let t = hub.template("default").map_err(|e| e.1).unwrap();
@@ -1460,7 +1683,7 @@ mod tests {
             let mut core = lock(&cell.core);
             let data: Vec<u8> = (0..many).flat_map(|i| [i as u8 + 1; 4096]).collect();
             core.s.vm.place("/f", &data).unwrap();
-            assert!(files.commit(files.mark(&cell, &core, 0)));
+            assert!(files.commit(unsafe { files.mark(&cell, &core, 0) }));
         }
         // The server starts again, without a file of the session: all of it is in the log.
         let before = snowglob_flake::held(cell.number).1;
@@ -1479,7 +1702,7 @@ mod tests {
         let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
         let auth = crate::auth::Auth::open(None, "local", none).unwrap();
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-        hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
         let mut cell = Cell::new(1, "a".into(), t.clone(), true, Hub::clone_template(&t, &[], 1, Some([1; 32]), None).0, Limits::default());
         let c = Arc::get_mut(&mut cell).unwrap();
@@ -1503,7 +1726,7 @@ mod tests {
             newest(&cell, &recs, &mut Pages::default()).expect("the session is lost");
         };
         lock(&cell.core).s.vm.place("/told", b"told").unwrap();
-        assert!(files.commit(files.mark(&cell, &lock(&cell.core), 0)));
+        assert!(files.commit(unsafe { files.mark(&cell, &lock(&cell.core), 0) }));
         // As `recover` does: made by the record of its making, then given its newest state.
         lock(&cell.ck).made = Some(made);
         read_back();
@@ -1512,7 +1735,7 @@ mod tests {
         lock(&cell.ck).pager.forget();
         let much: Vec<u8> = (0..512).flat_map(|i| [(i % 255) as u8 + 1; 4096]).collect();
         lock(&cell.core).s.vm.place("/much", &much).unwrap();
-        files.mark(&cell, &lock(&cell.core), 0);
+        unsafe { files.mark(&cell, &lock(&cell.core), 0) };
         read_back();
         assert_eq!(lock(&cell.core).s.vm.read_file("/told", 9).as_deref(), Ok(&b"told"[..]), "it was acknowledged");
     }
@@ -1530,7 +1753,7 @@ mod tests {
             let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
             let auth = crate::auth::Auth::open(None, "local", none).unwrap();
             let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
-            hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")).unwrap();
+            unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
             let t = hub.template("default").map_err(|e| e.1).unwrap();
             let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
             let wal = Arc::new(fake::Log::default());
@@ -1548,10 +1771,10 @@ mod tests {
             let state = |first: u8, second: u8| {
                 let mut core = lock(&cell.core);
                 core.s.vm.place("/f", &[[first; 4096], [second; 4096]].concat()).unwrap();
-                files.mark(&cell, &core, 0)
+                unsafe { files.mark(&cell, &core, 0) }
             };
             state(1, 1);
-            let (frozen, at) = (lock(&cell.core).freeze(), wal.end());
+            let (frozen, at) = (unsafe { lock(&cell.core).freeze() }, wal.end());
             // Acknowledged: its first page is the one of the frozen state, the second one is new.
             let told = state(1, 2);
             assert!(files.commit(told));
@@ -1567,7 +1790,7 @@ mod tests {
                 let bad = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut core = lock(&cell.core);
                     core.s.vm.place("/work/poison-encode", b"x").unwrap();
-                    files.mark(&cell, &core, 0)
+                    unsafe { files.mark(&cell, &core, 0) }
                 }));
                 assert!(bad.is_err(), "the control: the image was not logged");
                 assert_eq!(cell.last_lsn.load(Relaxed), told, "nobody got a position for it");
@@ -1586,5 +1809,186 @@ mod tests {
             assert_eq!((is[0], is[4096]), (1, 2), "{fails} failed before");
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+    /// A state over the record limit is refused with a position that says so (`OVER`), also where no state stands before it: after a
+    /// checkpoint that failed, and when the state the session was made with, which it falls back to, is itself over the limit (a copy
+    /// of a fork point near it). With #261's fallback both panicked ("there is a state before it"): the machine crashed, and without a
+    /// history its session ended.
+    #[test]
+    fn a_state_over_the_record_limit_is_refused_without_a_state_before() {
+        use crate::vm::{fake::Fake, Slot};
+        for case in ["a failed checkpoint", "a made state over the limit"] {
+            let dir = std::env::temp_dir().join(format!("snowglob-over-limit-{}-{}", std::process::id(), case.len()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+            let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+            let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+            let mut vm = Fake::that_keeps_pages();
+            if case == "a made state over the limit" {
+                crate::vm::Vm::place(&mut vm, &"y".repeat(wal::MAX_RECORD), b"").unwrap();
+            }
+            unsafe { hub.add_template(Template::from_vm("default", Box::new(vm), vec![], "/")) }.unwrap();
+            let t = hub.template("default").map_err(|e| e.1).unwrap();
+            let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
+            let wal = Arc::new(fake::Log::default());
+            let files = Files {
+                dir: dir.clone(),
+                wal: wal.clone(),
+                segment_bytes: 1 << 20,
+                ckpt: Mutex::new(mpsc::channel().0),
+                frozen: Mutex::default(),
+                gone: Mutex::default(),
+                order: RwLock::default(),
+                lost: Mutex::default(),
+                lost_max: 16,
+            };
+            if case == "a failed checkpoint" {
+                let told = {
+                    let mut core = lock(&cell.core);
+                    core.s.vm.place("/f", &[1; 4096]).unwrap();
+                    unsafe { files.mark(&cell, &core, 0) }
+                };
+                assert!(files.commit(told));
+                // The planted fault: the disk refuses the file of a checkpoint once, and the pages of the state before have no numbers.
+                let tmp = dir.join(files::unfinished(cell.sid));
+                std::fs::create_dir(&tmp).unwrap();
+                let (frozen, at) = (unsafe { lock(&cell.core).freeze() }, wal.end());
+                assert!(files.write_checkpoint(&cell, &frozen, at, false).is_err(), "the control: the checkpoint failed");
+                std::fs::remove_dir(&tmp).unwrap();
+                assert!(lock(&cell.ck).made.is_none());
+            } else {
+                lock(&cell.ck).made = Some(crate::session::Made { env: vec![], wall: 1, seed: Some([1; 32]) });
+            }
+            lock(&cell.core).s.vm.place(&"x".repeat(wal::MAX_RECORD), b"").unwrap();
+            let lsn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { files.mark(&cell, &lock(&cell.core), 0) }));
+            std::fs::remove_dir_all(dir).unwrap();
+            let lsn = lsn.unwrap_or_else(|_| panic!("{case}: the state over the limit crashed the machine"));
+            assert!(files.lost(lsn), "{case}: a state over the limit was given a position");
+            assert!(cell.share.why().is_some_and(|w| w.contains("MiB")), "{case}: nobody is told why");
+        }
+    }
+    /// A machine whose state grew too large for a file without being marked: its checkpoint is refused before the pager changes, so the
+    /// state stored before keeps the numbers of its pages. Then the checkpoint after the refused marks writes that state again (`again`),
+    /// and the log can be cut. Had the pager forgotten them, every later checkpoint failed ("its last stored state is only in the log"),
+    /// and the log was held from there for as long as the machine stayed that large.
+    #[test]
+    fn a_checkpoint_too_large_for_a_file_leaves_the_state_before() {
+        use crate::vm::{fake::Fake, Slot};
+        let dir = std::env::temp_dir().join(format!("snowglob-large-checkpoint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "").map_err(|e| e.1).unwrap().0;
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: dir.clone(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 16,
+        };
+        let told = {
+            let mut core = lock(&cell.core);
+            core.s.vm.place("/f", &[1; 4096]).unwrap();
+            unsafe { files.mark(&cell, &core, 0) }
+        };
+        assert!(files.commit(told));
+        // It grows beyond what a record holds, and nobody has asked for its state yet.
+        lock(&cell.core).s.vm.place(&"x".repeat(wal::MAX_RECORD), b"").unwrap();
+        let (frozen, at) = (unsafe { lock(&cell.core).freeze() }, wal.end());
+        let refused = files.write_checkpoint(&cell, &frozen, at, false);
+        assert!(refused.is_err(), "a file that could not be read back was written");
+        drop(frozen);
+        // Its next state is refused in the log too; whoever asked hears so.
+        let lost = unsafe { files.mark(&cell, &lock(&cell.core), 0) };
+        assert!(files.lost(lost), "a state too large was given a position");
+        let (frozen, at) = (unsafe { lock(&cell.core).freeze() }, wal.end());
+        let again = files.write_checkpoint(&cell, &frozen, at, false).map_err(|e| e.to_string());
+        let stored = session_file(&dir, cell.sid, 1);
+        let meta = snowglob_storage::image::meta(&stored);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(again, Ok(()), "after {refused:?}, the state stored before can't be written");
+        assert!(meta.is_some(), "no file of the state stored before");
+    }
+    /// A copy of a fork point near the record limit gets a head of its own, which can be longer than its parent's (network policies, a name).
+    /// If the state it is made with is over the limit by that, nothing of it could ever be stored, and it would hold the log for as long as it
+    /// exists. So the fork is refused, and nothing of it is there, now or after a start. With a head that fits, the same fork point gives a
+    /// copy whose state is stored and read back.
+    #[test]
+    fn a_copy_whose_first_state_is_over_the_record_limit_is_not_made() {
+        use crate::session::{Carried, Snap};
+        use crate::vm::{fake::Fake, Slot};
+        let dir = std::env::temp_dir().join(format!("snowglob-copy-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open = |dir: &Path| {
+            let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+            let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+            let cfg = crate::hub::Cfg { data: Some(dir.into()), ..Default::default() };
+            Hub::open(cfg, auth, Box::new(Slot::plain), Box::new(Fake::default())).unwrap()
+        };
+        let hub = open(&dir);
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::default()), vec![], "/")) }.unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let parent = hub.create(Some("parent"), &t, &[], Limits::default(), None, true, "").map_err(|e| e.1).unwrap().0;
+        let keep = hub.keep().unwrap();
+        // The name of a file is in the metadata: the parent and its fork point fit with 300 KiB to spare.
+        let lsn = {
+            let mut core = lock(&parent.core);
+            core.s.vm.place(&"x".repeat(wal::MAX_RECORD - (300 << 10)), b"").unwrap();
+            unsafe { keep.mark(&parent, &core, 0) }
+        };
+        assert!(keep.commit(lsn), "the control: the parent is stored");
+        let fork = |names: &[&str], access| {
+            let state = unsafe { lock(&parent.core).s.dup() };
+            let s = Snap { state, carried: Carried::default(), lsn, had_kib: 0 };
+            hub.fork(&parent, s, names.iter().map(|n| n.to_string()).collect(), false, Limits::default(), access, "")
+        };
+        // As much as the broker takes is 1 MiB.
+        let mut e = Enc::default();
+        e.u(1).s(&"p".repeat(600 << 10)).u(0).s("");
+        let access = Access::decode(&mut Dec(&e.0), None).unwrap();
+        let over = fork(&["over", "too"], access).map(|(cells, _)| {
+            let c = &cells[0].cell;
+            keep.commit(unsafe { keep.mark(c, &lock(&c.core), 0) })
+        });
+        match over {
+            Ok(stored) => panic!("a copy was made that has no state in the store; its next state is stored: {stored}"),
+            Err((code, why)) => assert!(code == 507 && why.contains("256 MiB"), "{code} {why}"),
+        }
+        assert!(hub.cell("over").is_none() && hub.cell("too").is_none(), "a copy that was refused is listed");
+        let (cells, lsn) = fork(&["fits"], None).map_err(|e| e.1).unwrap();
+        assert!(keep.commit(lsn));
+        for f in &cells {
+            assert!(keep.commit(unsafe { keep.mark(&f.cell, &lock(&f.cell.core), 0) }), "a copy that fits is not stored");
+        }
+        drop((cells, parent, t));
+        hub.shutdown();
+        // Threads of the first hub hold its lock until the process ends, so the next one gets what it stored in another place.
+        let moved = dir.with_extension("moved");
+        let _ = std::fs::remove_dir_all(&moved);
+        std::fs::rename(&dir, &moved).unwrap();
+        std::fs::remove_file(moved.join("lock")).unwrap();
+        let hub = open(&moved);
+        let mut names: Vec<_> = hub.cells.read().unwrap().keys().cloned().collect();
+        names.sort();
+        let whole = hub.cell("fits").is_some_and(|c| lock(&c.core).s.vm.usage().files == 1);
+        hub.shutdown();
+        // A checkpoint may still be on its way.
+        let until = Instant::now() + Duration::from_secs(10);
+        while let Err(e) = std::fs::remove_dir_all(&moved) {
+            assert!(Instant::now() < until, "{}: {e}", moved.display());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(names, ["fits", "parent"]);
+        assert!(whole, "the copy came back without its state");
     }
 }

@@ -60,10 +60,13 @@ pub struct Vma {
     pub off: u64,
     /// SysV segment id + 1, or 0.
     pub shm: u32,
+    /// Of a file that was opened for writing: the id of the mount it was opened through, plus one, or 0. The mapping holds that
+    /// file as Linux's does, and a read-only remount of the mount waits for it.
+    pub mnt: u32,
     pub prot: u8,
     pub flags: u8,
 }
-codec!(struct Vma { start, end, ino, off, shm, prot, flags });
+codec!(struct Vma { start, end, ino, off, shm, mnt, prot, flags });
 impl Vma {
     pub fn shared(&self) -> bool {
         self.flags & SHARED != 0
@@ -80,7 +83,7 @@ impl Vma {
     }
     fn follows(&self, p: &Vma) -> bool {
         p.end == self.start
-            && (p.ino, p.shm, p.prot, p.flags) == (self.ino, self.shm, self.prot, self.flags)
+            && (p.ino, p.shm, p.mnt, p.prot, p.flags) == (self.ino, self.shm, self.mnt, self.prot, self.flags)
             && (self.ino == 0 || p.off + (p.end - p.start) == self.off)
     }
     /// Its size as programs know it: Linux maps the stack only as far down as it was used, at least 132 KB.
@@ -236,6 +239,21 @@ pub struct Mm {
     pub freed: u64,
     /// Index of the last mapping hit.
     hint: usize,
+}
+
+/// The word that the processes of a machine share for their clock (vdso/amd64.c, `native::mode`): in the page at `CLOCK_VA` of the
+/// first process that maps one of the vDSO's kind. The engine finds it itself, so that Linux hands it no page. The page is made the
+/// machine's own first, as a write of one of its processes would make it (`Fs::page_ptr`): whoever writes the word changes this machine,
+/// never a copy or a template that has the page too. No reference is kept: dropped on a CPU in limbo it would count until the CPUs
+/// settle, and a process that wrote the page meanwhile would find it shared and move it. None: no process maps it, or it has no page.
+pub fn clock_word(mms: &crate::util::Table<Mm>, fs: &mut Fs) -> Option<*mut u64> {
+    let is = |v: &&Vma| v.flags & VDSO != 0 && v.start == CLOCK_VA && v.ino != 0;
+    let ino = mms.iter().find_map(|(_, mm)| mm.find(CLOCK_VA).filter(is).map(|v| v.ino))?;
+    // PK_CLOCKSHARED=1, the control of `a_copy_keeps_its_clock_page_while_the_original_goes_on`: the page as it is, shared or not.
+    if snowglob_flake::switch("PK_CLOCKSHARED").is_ok_and(|v| v == "1") {
+        return fs.map_of(ino)?.get(0).and_then(|f| f.ready().ok()).map(|p| p.cast());
+    }
+    fs.page_ptr(ino, 0).ok().map(|p| p.cast())
 }
 
 impl Mm {
@@ -628,6 +646,7 @@ impl Mm {
         let stamp = Stamp::at(0);
         crate::trace!("K {} {}", self.stamp.name(), stamp.name());
         // This copy is one that `Hands::fork` sees to.
+        // SAFETY: `Hands::fork` tells the process about every shared page before it runs again.
         let copied = self.copied.0.load(Relaxed);
         // It keeps its name.
         let nowhere = crate::slots::At::nowhere();
@@ -651,7 +670,7 @@ impl Mm {
             children: Default::default(),
             #[cfg(feature = "native")]
             parent: Some(self.children.clone()),
-            ..snowglob_flake::seen_to(|| self.clone())
+            ..unsafe { snowglob_flake::seen_to(|| self.clone()) }
         };
         drop(nowhere);
         self.copied.0.store(copied, Relaxed);
@@ -941,16 +960,20 @@ mod tests {
     use crate::ahead::IN_ORDER;
     use crate::util::Table;
     use std::panic::{catch_unwind, AssertUnwindSafe};
+    fn busy_token() -> snowglob_flake::Said {
+        // SAFETY: `false` marks this thread busy and claims no rest state.
+        unsafe { snowglob_flake::working(false) }
+    }
     /// While Linux has its turn, other threads of the guest may run and write to pages that are the machine's alone. A copy made then would go on
     /// changing. `Hands::fork` stops them first, so it may.
     #[test]
     fn no_copy_is_made_in_the_middle_of_a_turn() {
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
         let mut in_turn = |f: &mut dyn FnMut(&mut Mm, &mut Fs)| {
-            let busy = snowglob_flake::working(false);
+            let busy = busy_token();
             let r = catch_unwind(AssertUnwindSafe(|| f(&mut mm, &mut fs)));
             drop(busy);
-            snowglob_flake::at_rest(|| f(&mut mm, &mut fs));
+            unsafe { snowglob_flake::at_rest(|| f(&mut mm, &mut fs)) };
             r.is_ok()
         };
         assert!(!in_turn(&mut |mm, _| drop(mm.clone())), "an address space");
@@ -962,12 +985,15 @@ mod tests {
     fn a_table_is_copied_at_rest_and_divided_in_a_turn() {
         let mut t = Table::default();
         let id = t.insert(Mm::new());
-        let busy = snowglob_flake::working(false);
+        let busy = busy_token();
         assert!(catch_unwind(AssertUnwindSafe(|| drop(t.clone()))).is_err(), "a copy in the middle of a turn");
-        assert!(catch_unwind(AssertUnwindSafe(|| snowglob_flake::at_rest(|| drop(t.clone())))).is_err(), "the host may say what it likes");
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| unsafe { snowglob_flake::at_rest(|| drop(t.clone())) })).is_err(),
+            "the host may say what it likes"
+        );
         drop(busy);
-        let copy = snowglob_flake::at_rest(|| t.clone());
-        let busy = snowglob_flake::working(false);
+        let copy = unsafe { snowglob_flake::at_rest(|| t.clone()) };
+        let busy = busy_token();
         t.get_mut(id).unwrap().brk = 7;
         assert!(catch_unwind(snowglob_flake::may_copy).is_err(), "the turn goes on");
         drop(busy);
@@ -980,8 +1006,8 @@ mod tests {
         let mut t = Table::default();
         let id = t.insert(Mm::new());
         t.get_mut(id).unwrap().brk = 7;
-        let copy = snowglob_flake::at_rest(|| t.clone());
-        let busy = snowglob_flake::working(false);
+        let copy = unsafe { snowglob_flake::at_rest(|| t.clone()) };
+        let busy = busy_token();
         assert_eq!(t.remove(id).map(|m| m.brk), Some(7));
         assert!(catch_unwind(AssertUnwindSafe(|| drop(copy.clone()))).is_err(), "the turn goes on");
         drop(busy);
@@ -1003,8 +1029,11 @@ mod tests {
         let on_another = || std::thread::scope(|s| s.spawn(refused).join().unwrap());
         assert!(on_another(), "on another one");
         // At rest is who says it, not whom he starts.
-        assert!(snowglob_flake::at_rest(on_another), "on one started at rest");
-        assert!(snowglob_flake::at_rest(|| catch_unwind(AssertUnwindSafe(|| drop((t.clone(), fs.clone())))).is_ok()), "the control");
+        assert!(unsafe { snowglob_flake::at_rest(on_another) }, "on one started at rest");
+        assert!(
+            unsafe { snowglob_flake::at_rest(|| catch_unwind(AssertUnwindSafe(|| drop((t.clone(), fs.clone())))).is_ok()) },
+            "the control"
+        );
         assert!(refused(), "afterwards");
     }
     /// Whoever sees the map of its pages can keep a page. The process with the right to write to it is told, at the latest when it runs next.
@@ -1027,7 +1056,7 @@ mod tests {
     #[test]
     fn a_mapping_that_can_not_be_is_refused() {
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
-        let v = |start, end| Vma { start, end, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 };
+        let v = |start, end| Vma { start, end, ino: 0, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: 0 };
         mm.insert(v(0x10_0000, 0x10_4000), &mut fs).unwrap();
         for (s, e) in
             [(0x10_1000, 0x10_2000), (0x10_3000, 0x10_5000), (0x20_0800, 0x20_2000), (0x20_2000, 0x20_2000), (0x20_2000, 0x20_1000)]
@@ -1054,7 +1083,7 @@ mod tests {
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
         let ino = fs.create(snowglob_fs::ROOT, b"f", 0o644, &snowglob_fs::Cred::root()).unwrap();
         fs.write_at(ino, 0, &[1; 8 * PAGE_SIZE]).unwrap();
-        mm.insert(Vma { start: 16 << 12, end: 24 << 12, ino, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
+        mm.insert(Vma { start: 16 << 12, end: 24 << 12, ino, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
         let from: Arc<dyn snowglob_flake::cold::Source> = Arc::new(Disk);
         for (i, f) in Frame::cold(&from, &[0, 1, 2]).into_iter().enumerate() {
             mm.add_page(18 + i as u64, f);
@@ -1102,7 +1131,7 @@ mod tests {
                     fs.add_frames(ino, 0, Frame::cold(&from, &[0, 1, 2]), 3 * PAGE_SIZE as u64).unwrap();
                 }
                 let flags = if shared && file { SHARED } else { 0 };
-                mm.insert(Vma { start: 16 << 12, end: 19 << 12, ino, off: 0, shm: 0, prot: R | WR, flags }, &mut fs).unwrap();
+                mm.insert(Vma { start: 16 << 12, end: 19 << 12, ino, off: 0, shm: 0, mnt: 0, prot: R | WR, flags }, &mut fs).unwrap();
                 if !file {
                     Frame::cold(&from, &[0, 1, 2]).into_iter().zip(16..).for_each(|(f, i)| mm.pages.place(i, f));
                 }
@@ -1132,7 +1161,7 @@ mod tests {
     fn going_ahead_at_the_first_page() {
         #[cfg(feature = "native")]
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
-        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
+        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
         let mut s = Space { mm: &mut mm, fs: &mut fs, max_own: 1000, note: Note::Segv };
         for i in 0..3 {
             assert!(s.translate(i << 12, Access::Write).is_some());
@@ -1149,7 +1178,7 @@ mod tests {
     #[cfg(feature = "native")]
     fn writing_ahead_copies_no_shared_page() {
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
-        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
+        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
         let mut s = Space { mm: &mut mm, fs: &mut fs, max_own: 1000, note: Note::Segv };
         for i in 0..8 {
             assert!(s.translate(i << 12, Access::Write).is_some());
@@ -1175,7 +1204,7 @@ mod tests {
     #[cfg(feature = "native")]
     fn writing_in_order_copies_shared_pages_ahead() {
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
-        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
+        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
         let mut s = Space { mm: &mut mm, fs: &mut fs, max_own: 1000, note: Note::Segv };
         for i in 0..64 {
             assert!(s.translate(i << 12, Access::Write).is_some());
@@ -1228,6 +1257,7 @@ mod tests {
             ino: 0,
             off: 0,
             shm: 0,
+            mnt: 0,
             prot: R,
             flags: LOCKED | DONTFORK | NOEXEC,
         }]);

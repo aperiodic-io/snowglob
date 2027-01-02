@@ -11,7 +11,7 @@ A service that runs snowglob for many customers on many hosts adds four things t
 - **Accounts.** Sign-up, plans, and the business relationship around the technical tenant.
 - **Billing.** Metering from the usage counts the open server already gives, turned into invoices.
 
-None of these is a wall between guests and hosts or between tenants. Those walls are all here, in the open repository, and stay here.
+None of these is a wall between guests and hosts or between tenants. Those walls are all here, in the open repository, and stay here. For now, 1.0 claims them for your own code only, not for strangers' ([LIMITS.md](LIMITS.md#whose-code)).
 
 ## The public API the service builds on
 

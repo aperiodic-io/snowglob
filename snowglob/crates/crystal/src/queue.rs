@@ -58,6 +58,8 @@ impl std::hash::Hasher for ByNumber {
 #[cfg(not(feature = "native"))]
 impl Machine {
     pub(crate) fn line_up(&mut self, tid: u32, _: Why) {
+        // As in the other engine: SIGCONT may have queued it while it was on the CPU.
+        self.runq.retain(|t| *t != tid);
         self.runq.push_back(tid);
     }
 }
@@ -85,6 +87,9 @@ impl Clocks {
 #[cfg(feature = "native")]
 impl Machine {
     pub(crate) fn line_up(&mut self, tid: u32, why: Why) {
+        // SIGCONT queues whoever was stopped, also a thread still on a CPU. Before its turn comes, that CPU may queue it again, or it
+        // waits for something and is woken: it keeps one place, the new one.
+        self.runq.retain(|t| *t != tid);
         match old() {
             1 => return self.runq.push_back(tid),
             2 => {
@@ -98,10 +103,6 @@ impl Machine {
         let c = &mut self.clocks;
         let at = c.get(tid).ns.max(if why == Why::New { c.now + kern::SLICE } else { c.now.saturating_sub(2 * kern::SLICE) });
         c.of.insert(tid, Clock { ns: at, computes: why != Why::Woken });
-        // SIGCONT queues whoever was stopped, and may find them here, or on a CPU that queues them a moment later.
-        if why == Why::Again {
-            self.runq.retain(|t| *t != tid);
-        }
         let past = |t: &u32| {
             let c = c.get(*t);
             c.computes && c.ns > at + NEAR
