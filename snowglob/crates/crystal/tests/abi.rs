@@ -317,6 +317,13 @@ fn descriptors_without_room_for_their_numbers_are_not_given() {
 fn a_message_sent_before_accept_says_who_sent_it() {
     against_linux("creds_before_accept")
 }
+/// One read of an AF_UNIX stream ends behind a message that passed descriptors, with MSG_PEEK as without, and with SO_PASSCRED
+/// never joins messages of different senders, as Linux's `unix_stream_read_generic` (issue 336, found by sockets/seq.py with
+/// seed 75383950: descriptors sent before accept and 10 bytes behind them were read as one).
+#[test]
+fn a_read_of_a_stream_ends_where_linux_ends_it() {
+    against_linux("stream_joins")
+}
 /// A filter given to all threads by one with no_new_privs gives them no_new_privs too.
 #[test]
 fn a_filter_for_all_threads_gives_them_no_new_privs() {

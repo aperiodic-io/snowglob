@@ -554,8 +554,9 @@ impl Machine {
 
 impl Sock {
     /// `n` bytes have come in behind the first `at`, with descriptors and a sender.
+    /// Bytes without descriptors join the last piece only if it passed none either: a read ends behind descriptors (`piece`).
     fn came(&mut self, at: u64, n: u64, files: &[u32], cred: Option<(u32, u32, u32)>) {
-        let last = self.anc.back_mut().filter(|a| files.is_empty() && a.3 == cred && a.0.saturating_add(a.2) == at);
+        let last = self.anc.back_mut().filter(|a| files.is_empty() && a.1.is_empty() && a.3 == cred && a.0.saturating_add(a.2) == at);
         if let (Some(a), true) = (last, cred.is_some()) {
             a.2 += n;
         } else if !files.is_empty() || cred.is_some() && n > 0 {
