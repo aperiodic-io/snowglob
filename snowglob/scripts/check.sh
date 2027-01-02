@@ -226,7 +226,7 @@ controls() {
         wal::tests::a_key_over_its_share_of_a_small_buffer_is_noticed wal::tests::a_record_over_the_limit_is_noticed wal::tests::control_a_log_with_bytes_and_no_number_is_noticed || rc=1
     ! has base-edge || cargo test "${how[@]}" -p snowglob-base-edge --features hostile --lib "${r[@]}" --exact \
         front::tests::lookups_not_counted_for_their_address_are_noticed http::tests::sign_ins_in_any_place_are_noticed \
-        front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
+        front::tests::a_pipe_taken_for_a_key_file_is_noticed front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --lib "${r[@]}" --exact \
         config::tests::without_merging_the_ranges_it_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test broker "${r[@]}" --exact \
@@ -267,7 +267,7 @@ controls() {
         front::tests::the_control_gives_a_new_tenant_the_whole_task_limit \
         api::tests::a_template_that_is_gone_after_a_build_is_not_indexed \
         session::tests::coming_counters_never_wrap_during_concurrent_updates \
-        serve::tests::a_server_that_may_write_beside_its_socket_is_noticed || rc=1
+        serve::tests::a_server_that_may_write_beside_its_socket_is_noticed auth::tests::a_pipe_taken_for_a_key_file_is_noticed || rc=1
     local real=crates/base-server/tests/real.rs tests
     mapfile -t tests < <(grep -A1 '^#\[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA' $real | sed -n 's/^fn \([a-z0-9_]*\)(.*/\1/p')
     [ ${#tests[@]} -gt 0 ] || { echo "error: no test in $real needs the feature hostile"; rc=1; }
