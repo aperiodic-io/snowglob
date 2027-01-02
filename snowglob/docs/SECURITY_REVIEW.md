@@ -187,7 +187,7 @@ acknowledged work; availability.
 |---|---|---|
 | **native engine** | `flurry/src/{native,shadow,procs,watchdog}.rs`, `flurry/src/{enter,place,regs,calls}.rs`, `dome/stub/*` | the worker's registers and pages are exclusively the engine's during a run; `Shadow` matches the real page table; the stub makes only the calls on its list |
 | **mem: arena, slab, map** | `flake/src/*` | indices come from `alloc`; contents change only at reference count 1; nodes change only when exclusively owned |
-| **kernel: guest copies** | `crystal/src/{kern,io}.rs` | the page is live and the length stays inside it; when a file is also mapped, data goes through a buffer so no slice overlaps |
+| **kernel: guest copies** | `crystal/src/{kern,io}.rs` | the page is live and the length stays inside it; when a file is also mapped, data goes through a buffer so no slice overlaps (a copy that would overlap its page of the file stops: `apart` in `fs/src/lib.rs`) |
 | **server: libc, descriptors, processes, sandbox** | `base-server/src/{serve,front,net,run}.rs`, `dome/src/{sandbox,walls,zygote}.rs` | async-signal-safe between fork and exec; structures match the kernel ABI |
 | **store: buffers** | `storage/src/*` | owns its allocation; reserved before writing |
 

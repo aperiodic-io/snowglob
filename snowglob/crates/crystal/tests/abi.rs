@@ -566,6 +566,44 @@ fn a_hole_left_mapped_is_noticed() {
     assert!(run(false), "without the fault");
     assert!(!run(true), "with it");
 }
+/// A file read into and written from a mapping of itself, whole pages and pieces, at the offset they come from and at another,
+/// through a shared, a private and a child's mapping. Our kernel stages the bytes of a file that the address space maps in a buffer,
+/// as the page at the guest's address may be the file's own, and the copy would read what it has just written.
+#[test]
+fn reads_and_writes_through_the_files_own_mapping() {
+    against_linux("selfmap")
+}
+/// Only written from a mapping of itself: the same for `write`.
+#[test]
+fn writes_from_the_files_own_mapping() {
+    against_linux("selfwrite")
+}
+/// The control of the two tests above: with the buffer left out (PK_ALIASDIRECT=1), a read of a page into itself, or a write of it
+/// from itself, goes straight between the file's page and the same page, and the check of fs's `read_raw` and `write_raw` stops it.
+/// The guest's output alone would not tell: a copy of a page onto itself gives the same bytes.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_the_buffer_left_out_a_copy_onto_the_files_own_page_is_noticed() {
+    let run = |test: &str, fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.env("RUST_BACKTRACE", "1");
+        if fault {
+            c.env("PK_ALIASDIRECT", "1");
+        }
+        let out = c.args(["--exact", test]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{test} {fault}: {}", text.lines().find(|l| l.contains("panicked") || l.contains("test result")).unwrap_or(""));
+        (out.status.success() && text.contains("1 passed"), text)
+    };
+    for (test, call) in [("reads_and_writes_through_the_files_own_mapping", "read_raw"), ("writes_from_the_files_own_mapping", "write_raw")]
+    {
+        let (passed, said) = run(test, false);
+        assert!(passed, "{test} without the fault: {said}");
+        let (passed, said) = run(test, true);
+        // Stopped by the check, in the call that the test makes first.
+        assert!(!passed && said.contains("overlaps the page of the file") && said.contains(call), "{test} with it: {said}");
+    }
+}
 /// A descriptor on its way over a socket is one holder of the file: handed out twice, a close frees the file under a
 /// process that still has it, and the next open reads through that descriptor.
 #[test]

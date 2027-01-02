@@ -65,7 +65,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**515 sites** in 68 files: 57 with a test, a proof or a switch named beside them, 458 by reading only or not settled by reading.
+**515 sites** in 68 files: 61 with a test, a proof or a switch named beside them, 454 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -816,18 +816,18 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `Fs::read_at` | block | `c33e93d3` | a slice is `len` writable bytes of ours, disjoint from the file's frames | by reading only |
-| `Fs::read_raw` | fn | `d89d2519` | `dst` has `len` writable bytes, disjoint from the file's own frames; a caller whose address space maps the file (`maps_ino`) goes through a buffer instead | by reading only |
-| `Fs::write_at` | block | `d959aca0` | a slice is `len` readable bytes of ours | by reading only |
-| `Fs::write_raw` | fn | `0d7dc2d4` | `src` has `len` readable bytes, disjoint from the file's own frames; a caller whose address space maps the file goes through a buffer and `write_at` | by reading only |
+| `Fs::read_at` | block | `c33e93d3` | a slice is `len` writable bytes of ours, disjoint from the file's frames | the slice by its type (no `&mut` to a frame of the file lives while `self` is borrowed); each copy that would overlap the page of the file it reads stops (`apart`): `a_read_into_the_files_own_page_stops` |
+| `Fs::read_raw` | fn | `86e37aaf` | `dst` has `len` writable bytes. That none of them lies in the page of the file that a copy reads is no longer the caller's to keep: `apart` stops such a copy. Still, a caller whose address space maps the file (`maps_ino`) goes through a buffer | by reading only: the length, at the two callers (`read_at`, a slice; flurry's `Reach::load_file`, `in_page` of a live page). The overlap is checked: `apart` stops it (`a_read_into_the_files_own_page_stops`), and crystal's choice of the buffer is tested by `reads_and_writes_through_the_files_own_mapping`, whose control `PK_ALIASDIRECT` leaves the buffer out and is stopped there (`with_the_buffer_left_out_a_copy_onto_the_files_own_page_is_noticed`) |
+| `Fs::write_at` | block | `d959aca0` | a slice is `len` readable bytes of ours | the slice by its type; a copy from a page of the file into that page stops (`apart` in `write_raw`): `a_write_from_the_files_own_page_stops` |
+| `Fs::write_raw` | fn | `8e25fa7c` | `src` has `len` readable bytes. That none of them lies in the page of the file that a copy writes is no longer the caller's to keep: `apart` stops such a copy (a whole page goes to a new frame, `Frame::from_raw`). Still, a caller whose address space maps the file goes through a buffer and `write_at` | by reading only: the length, at the two callers (`write_at`, a slice; flurry's `Reach::store_file`, `in_page` of a live page). The overlap is checked: `apart` stops it (`a_write_from_the_files_own_page_stops`), and crystal's choice of the buffer is tested by `writes_from_the_files_own_mapping`, whose control `PK_ALIASDIRECT` leaves the buffer out and is stopped there (`with_the_buffer_left_out_a_copy_onto_the_files_own_page_is_noticed`) |
 | `Fs::page_mut` | fn | `afb2be2b` | no guest or other thread may read or write the page while the returned slice is in use | by reading only |
 | `Fs::page_mut` | block | `dbc5d565` | a live page of this file system alone, and `self` stays borrowed; the caller keeps other readers and writers away | by reading only |
 | `Fs::freeze_except` | block | `acb2b198` | `may_copy` above refuses a machine whose guests may write these pages | by reading only (the caller's rest); `may_copy` ends a copy, or a read of its pages, made on a thread that works for a running machine: `a_copy_beside_a_turn_ends_the_machine`, control `PK_COPYASIDE` |
 | `Fs::freeze_except` | block | `f1b8ec2b` | as above | by reading only (the caller's rest); `may_copy` ends a copy, or a read of its pages, made on a thread that works for a running machine: `a_copy_beside_a_turn_ends_the_machine`, control `PK_COPYASIDE` |
 | `Fs::freeze_except` | block | `9db698d6` | both frames are of a machine that `may_copy` let through: no guest may write them while they are compared (the `SAFETY` comment stands above, at the first call) | by reading only (the caller's rest); `may_copy` ends a copy, or a read of its pages, made on a thread that works for a running machine: `a_copy_beside_a_turn_ends_the_machine`, control `PK_COPYASIDE` |
 | `Fs::freeze_except` | block | `f1b8ec2b` | both frames are of a machine that `may_copy` let through: no guest may write them while they are compared (the `SAFETY` comment stands above, at the first call) | by reading only (the caller's rest); `may_copy` ends a copy, or a read of its pages, made on a thread that works for a running machine: `a_copy_beside_a_turn_ends_the_machine`, control `PK_COPYASIDE` |
-| `clear` | block | `74c309ed` | within one page | by reading only |
-| `clear` | block | `df0f9f5d` | as above, and the page belongs to this map alone | by reading only |
+| `clear` | block | `74c309ed` | within one page | an `assert!` in `clear` before the copy: `a_piece_across_a_page_is_not_cleared`; the random sequences of `tests/props.rs` (`hostile_arguments`, `epoch_tracks_moved_pages`) cut and punch holes at any offset through it, and stop there when a caller's arithmetic crosses a page (tried once by hand, with `punch_hole` given one byte more) |
+| `clear` | block | `df0f9f5d` | as above, and the page belongs to this map alone | the bound as above; that `own_ptr` gives a page of this map alone, `clone_isolates_writes` in flake (also under Miri, `scripts/miri.sh`), which fails if a write through it reaches the copy it came from |
 
 ## crates/net/src/addr.rs
 

@@ -209,7 +209,7 @@ controls() {
         with_dropped_events_counted_the_difference_is_noticed with_the_length_unchecked_a_short_control_message_is_noticed \
         with_a_failed_pidfd_taken_for_done_it_is_noticed with_nothing_unmapped_at_the_limit_it_is_noticed \
         a_move_without_room_is_noticed ending_the_one_that_needs_the_page_is_noticed \
-        a_hole_left_mapped_is_noticed the_edges_that_linux_answers_are_noticed \
+        a_hole_left_mapped_is_noticed with_the_buffer_left_out_a_copy_onto_the_files_own_page_is_noticed the_edges_that_linux_answers_are_noticed \
         an_answer_without_its_effect_is_noticed a_memfd_that_cannot_run_is_noticed a_wrong_word_on_hardlinks_is_noticed an_ignored_nice_limit_is_noticed capabilities_kept_after_a_drop_are_noticed \
         with_anyone_told_by_sigio_it_is_noticed with_the_clock_page_shared_a_changed_copy_is_noticed with_queues_uncounted_large_socket_buffers_are_noticed \
         with_the_reason_of_a_wake_forgotten_it_is_noticed with_the_random_numbers_kept_in_copies_a_uuid_drawn_twice_is_noticed || rc=1
