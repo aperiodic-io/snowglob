@@ -67,6 +67,45 @@ Open: the budgets in PERF.md measured again on a quiet machine, and the release 
    replication of the WAL to a second host, quotas, systemd unit, container image, static binary.
 6. **Docs**: README, security policy, threat model, operator guide, licence audit.
 
+## Isolation, beyond the release gate
+
+Proposed on 2 January 2027; nobody has taken these items yet unless a link says so. Two kinds of fault are enough for an escape today:
+a bug of the host kernel that a worker can reach, and a counting mistake in our engine, since all sessions of a tenant share one memory
+file. The times are estimates.
+
+**Under way:** the memory file for the helper thread only ([pull request 368](https://github.com/leader0-hq/snowglob/pull/368)) · exact
+reference counts, proven ([issue 350](https://github.com/leader0-hq/snowglob/issues/350)) · coverage-guided fuzzing of the decoders
+([pull request 359](https://github.com/leader0-hq/snowglob/pull/359)) · sanitizers at night
+([pull request 365](https://github.com/leader0-hq/snowglob/pull/365)).
+
+1. **Days each.**
+   * A test for each of the [four faults](https://xint.io/blog/4-vulnerabilities-that-enabled-a-gvisor-escape) behind the gVisor escape of
+     December 2026: a mapping left behind after a failed set-up, two return values taken on trust, a file opened before its type was
+     checked. Reading our code found no equivalent; nobody has attacked it with them in mind.
+   * `snowglob check` also warns of 32-bit system calls, `vsyscall`, and kernels without the fix of
+     [CVE-2026-89603](https://osv.dev/vulnerability/CVE-2026-89603).
+   * A host user for each tenant, where root starts the server.
+   * An alarm for the operator when a filter kills a worker.
+   * `mseal` on the stub's mappings, and keys in `memfd_secret`, where the kernel has them.
+2. **Weeks.** Fuzzing of the host kernel through the calls that a worker may make · fuzzing of sequences of system calls against our
+   kernel · mutation testing, which finds tests that pass whatever the code does.
+3. **Proofs, after the reference counts.** What a worker has mapped is never more than the page map allows · from any registers of a
+   guest only our own host calls leave the process (`dome/stub/stub.c`) · every raw pointer into guest memory stays inside its frame.
+4. **Designs, each to be measured before it becomes the default.**
+   * *Sealed generations:* a copy closes its parent's memory file for writing for good, and each copy writes to a file of its own. Linux
+     refuses the seal while a writable mapping is left, so a page that we forgot to protect becomes a refused copy. A test program
+     outside of snowglob showed this on Linux 6.18. Open: freed pages of a sealed file, and long chains of copies.
+   * *A process for each session's kernel,* apart from HTTP and keys, storage and network, each with only the descriptors it needs.
+   * *A small memory keeper,* last: one process that owns all memory files, small enough to be proven whole.
+5. **Budget.** A bounty, after the independent review.
+
+**Not decided.** [SECURITY_REVIEW.md](SECURITY_REVIEW.md) rules both out today, and neither starts before that is changed:
+* *A virtual machine without devices or a guest kernel around the worker,* as an option on hosts with `/dev/kvm`. It is the only item
+  here that could stop a guest that can make any system call, and it adds KVM to what is trusted. Against it: the host kernel is accepted as what
+  stands behind both walls. Not tried; its cost is unknown.
+* *Less speculation for each worker, and core scheduling for each tenant.* Against it: timing between tenants is out of scope. The cost isn't
+  measured, and core scheduling alone doesn't close leaks between two threads of a core.
+
 ## Benchmark angles
 Clone vs first output vs total time (crossover with KVM) · tail latency under open-loop load · noisy
 neighbours · density at 1k/100k/1M sleepers · branch-and-explore · bytes written per durable commit ·
