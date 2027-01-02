@@ -304,8 +304,13 @@ impl Net {
         }
         Ok(host)
     }
-    pub fn unbind(&self, sid: u64, port: u16) {
-        self.s.listeners.write().unwrap_or_else(|e| e.into_inner()).retain(|_, l| l.cell.sid != sid || l.port != port);
+    pub fn unbind(&self, cell: &Arc<Cell>, port: u16) {
+        let mut listeners = self.s.listeners.write().unwrap_or_else(|e| e.into_inner());
+        if snowglob_flake::switch("PK_UNBIND_SID").is_ok() {
+            listeners.retain(|_, l| l.cell.sid != cell.sid || l.port != port);
+        } else {
+            listeners.retain(|_, l| !Arc::ptr_eq(&l.cell, cell) || l.port != port);
+        }
     }
     /// Send guest output. `gate` is the log position it depends on. True if the machine has to
     /// stop until `NetDrained` arrives.
