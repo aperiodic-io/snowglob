@@ -2,8 +2,12 @@
 import contextlib
 import importlib.util
 import io
+import itertools
+import os
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -38,7 +42,7 @@ def static_problems(workflow, check):
                 out.append(f"night.yml: {why}")
     for needle, why in [
         ("sanitizers() { python3 -I scripts/sanitizers.py; }", "check.sh has no sanitizers function"),
-        ("step sanitizers 1 '' sanitizers", "check.sh full has no sanitizers step"),
+        ('step sanitizers "$cores" miri,perf sanitizers', "check.sh full has no sanitizers step that runs after the others"),
         ("tests/sanitizers-test.py", "the sanitizers runner tests are not run"),
     ]:
         if needle not in check:
@@ -74,7 +78,7 @@ def unit_problems(module):
     check(not module.reported("test result: ok"), "reported rejected a normal test result")
 
     def with_discovery(call, discovery, result):
-        with mock.patch.object(module, "execute", side_effect=[discovery, result]), contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(module, "execute", side_effect=itertools.chain([discovery], itertools.repeat(result))), contextlib.redirect_stdout(io.StringIO()):
             return call()
 
     address_discovery = (0, False, "one::test: test\nERROR: AddressSanitizer: heap-use-after-free\n")
@@ -100,10 +104,41 @@ def unit_problems(module):
     check(control_source.is_file(), "the planted faults are not in the integration-test target")
     check(control_source.read_text().startswith('#![cfg(feature = "hostile")]'), "the control target is not gated by hostile")
     check(not (ROOT / "crates/base-server/src/sanitizer.rs").exists(), "the planted faults are in shipped src")
+
+    # Ignored tests: only the harness's own word that a test is a control of check.sh's step leaves it out; any other fails.
+    reason = "a control, in builds with the feature hostile: check.sh, step controls"
+    none_ran = "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 8 filtered out; finished in 0s"
+
+    def suite(why):
+        def execute(command, env, log, timeout):
+            if "--list" in command:
+                return 0, False, "t::control: test\n" + ("" if "--ignored" in command else "t::plain: test\n")
+            if "t::control" in command:
+                return 0, False, f"test t::control ... ignored{why}\n{none_ran}"
+            return 0, False, good
+
+        with mock.patch.object(module, "execute", execute), contextlib.redirect_stdout(io.StringIO()):
+            return module.rust_suite("address", "fs")
+
+    found = suite(", " + reason)
+    check(found[:2] == (0, 1) and [entry[1] for entry in found[2]] == ["t::control"], f"a control the harness names is not left out: {found!r}")
+    for why in ["", ", needs SNOWGLOB_REAL_DATA=DIR", ", " + reason + " and more", ", not " + reason]:
+        check(suite(why)[0] == 1, f"a test ignored for another reason was accepted: {why!r}")
+    for name in ["keep::tests::a_checkpoint_too_large_for_a_file_leaves_the_state_before"]:
+        check(name not in module.SKIPS[("thread", "base-server")], f"TSan leaves out {name}, which it can run")
+    for crate, name in [
+        ("base-server", "keep::tests::a_copy_whose_first_state_is_over_the_record_limit_is_not_made"),
+        ("storage", "valid::tests::one_thing_from_earlier_is_refused_or_does_no_harm"),
+    ]:
+        check(name not in module.SKIPS[("address", crate)], f"ASan leaves out {name}, which it can run")
     with mock.patch.object(module.shutil, "which", return_value=None):
         check(bool(module.toolchain_missing({"address"})), "a missing toolchain was not reported")
-    with mock.patch.dict(module.os.environ, {"CC": "false", "CFLAGS": "bad", "RUSTFLAGS": "bad"}):
-        check("CC" not in module.environment("address") and "CFLAGS" not in module.environment("address"), "ASan inherited C flags")
+    with mock.patch.dict(module.os.environ, {"CC": "false", "CFLAGS": "bad", "SNOWGLOB_STUB_CFLAGS": "bad", "RUSTFLAGS": "bad"}):
+        for sanitizer in ["address", "thread", "undefined"]:
+            env = module.environment(sanitizer)
+            check("CC" not in env and "CFLAGS" not in env, f"{sanitizer} inherited C flags")
+            check(env.get("SNOWGLOB_STUB_CFLAGS") != "bad", f"{sanitizer} inherited flags for the stub")
+        check("-fsanitize=undefined" in module.environment("undefined").get("SNOWGLOB_STUB_CFLAGS", ""), "the stub is built without UBSan")
         check(module.environment("undefined")["RUSTFLAGS"] == "", "UBSan inherited Rust flags")
     release_tests = (ROOT / "scripts/release-tests.txt").read_text()
     for name, _, _ in module.CONTROLS.values():
@@ -114,6 +149,32 @@ def unit_problems(module):
         check(bool(skips), f"empty skip list for {sanitizer}/{crate}")
         for name, reason in skips.items():
             check(bool(name and reason.strip()), f"skip without a name or reason for {sanitizer}/{crate}")
+    return out
+
+
+def stub_problems():
+    """The stub that ships is the same whatever CC and CFLAGS a distribution sets; only the runner's own variable adds flags."""
+    out = []
+    with tempfile.TemporaryDirectory() as tmp:
+
+        def built(name, **extra):
+            env = {k: v for k, v in os.environ.items() if k not in {"CC", "CFLAGS", "SNOWGLOB_STUB_CFLAGS"}}
+            path = Path(tmp) / name
+            run = subprocess.run([ROOT / "crates/dome/stub/build.sh", path], env={**env, **extra}, capture_output=True, text=True)
+            return path.read_bytes() if run.returncode == 0 and path.exists() else None
+
+        plain = built("plain")
+        if plain is None:
+            return ["the stub does not build"]
+        if built("flags", CFLAGS="-O0 -fstack-protector-all -fcf-protection=full") != plain:
+            out.append("CFLAGS of the environment change the stub that ships")
+        if built("compiler", CC="false") != plain:
+            out.append("CC of the environment changes the compiler of the stub that ships")
+        if built("private", SNOWGLOB_STUB_CFLAGS="-fsanitize=undefined -fsanitize-undefined-trap-on-error") in (None, plain):
+            out.append("SNOWGLOB_STUB_CFLAGS does not reach the stub")
+    watched = set(re.findall(r"rerun-if-env-changed=(\w+)", (ROOT / "crates/dome/build.rs").read_text()))
+    if watched != {"SNOWGLOB_STUB_CFLAGS"}:
+        out.append(f"dome's build script watches {sorted(watched)}, not the one variable that changes the stub")
     return out
 
 
@@ -134,8 +195,9 @@ def planted_problems(module, workflow, check):
         ("rust-src removed", static_problems(workflow.replace("--component rust-src", "--component rustfmt", 1), check)),
         ("runner removed", static_problems(workflow.replace("timeout -k 20 230m scripts/sanitizers.py", "true", 1), check)),
         ("missing toolchain accepted", static_problems(workflow.replace(job, no_toolchain_check, 1), check)),
-        ("check step removed", static_problems(workflow, check.replace("    step sanitizers 1 '' sanitizers\n", "", 1))),
+        ("check step removed", static_problems(workflow, check.replace('    step sanitizers "$cores" miri,perf sanitizers\n', "", 1))),
         ("zero tests accepted", regex_plant("RESULT", re.compile(r"(?m)^test result: ok\. (?:0|1) passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out;"), "passed accepted zero tests")),
+        ("any ignored test left out", regex_plant("HOSTILE_CONTROL", re.compile(r"(?m)^test (\S+) \.\.\. ignored.*$"), "ignored for another reason")),
         ("ASan report missed", regex_plant("REPORTS", re.compile(r"WARNING: ThreadSanitizer|runtime error:"), "AddressSanitizer")),
         ("TSan report missed", regex_plant("REPORTS", re.compile(r"ERROR: (?:Address|Leak)Sanitizer|runtime error:"), "ThreadSanitizer")),
     ]
@@ -150,7 +212,7 @@ def main(argv):
     module = load()
     workflow = WORKFLOW.read_text()
     check = CHECK.read_text()
-    bad = static_problems(workflow, check) + unit_problems(module)
+    bad = static_problems(workflow, check) + unit_problems(module) + stub_problems()
     for problem in bad:
         print(f"FAIL  {problem}")
     if argv == ["--plant"]:

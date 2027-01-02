@@ -204,7 +204,9 @@ runs a stand-in, and what the instruction does itself is not checked. Under Addr
 `sanitizers` of `check.sh full` and the night job `sanitizers`) runs the unit tests of flake, fs, storage, base-sched and
 base-server, each by its exact name in a fresh process. ThreadSanitizer runs those of base-sched and base-server. Every skip is
 named with its reason and printed at the end; a zero-test result, an unexpected `NOT RUN`, or any report fails the run. Leak
-detection is off because arenas intentionally live until their process exits. Planted use-after-free and data-race controls must
+detection is off because arenas intentionally live until their process exits. AddressSanitizer sees what the compiler writes, not
+what an assembler instruction does: the copies and clears by `rep movsb` and `rep stosb` in `flake/src/raw.rs` run under it
+unchecked, so a wrong length or a freed page there is not reported. Planted use-after-free and data-race controls must
 be found. GCC's trapping UndefinedBehaviorSanitizer instruments dome's freestanding C stub, whose own tests then run it. These
 sets check the paths they execute, not every host call or every `unsafe` site. Each site of these areas, with the invariant it
 rests on and where that is checked: [UNSAFE.md](UNSAFE.md); the boundaries and entry points: [THREAT_MODEL.md](THREAT_MODEL.md),

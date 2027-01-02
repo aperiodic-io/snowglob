@@ -384,7 +384,6 @@ else
     step x86_64-musl "$cores" release x86_musl
     step fuzz "$cores" x86_64-musl fuzz
     step miri 1 '' miri
-    step sanitizers 1 '' sanitizers
     step ordering 1 '' ordering
     step heart-planted 1 heart heart_planted
     step model 2 clippy model
@@ -395,6 +394,8 @@ else
     step memory "$cores" disk memory
     step install "$cores" memory install
     step perf "$cores" fmt,shell,links,licences,cheats,heart,heart-planted,model,advisories,ordering,install perf
+    # Last, with every core: one of its tests reads the CPU time of threads that spin, and finds nothing beside other work.
+    step sanitizers "$cores" miri,perf sanitizers
 fi
 
 listed() { case ",$1," in *",$2,"*) return 0 ;; *) return 1 ;; esac; }

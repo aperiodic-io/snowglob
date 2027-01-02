@@ -4,8 +4,9 @@
 usage: sanitizers.py [--toolchain | --list | --only address,thread,undefined]
 
 Every test runs by its exact name in a fresh process. A zero-test result, an ignored test, an unexpected NOT RUN line, a timeout,
-or a sanitizer report fails the run. SKIPS names every exception and why; a stale name fails too. The two controls must fail with
-the planted report. Exit 77 means the pinned nightly, its rust-src component, or the C compiler is not installed.
+or a sanitizer report fails the run. SKIPS names every exception and why; a stale name fails too. Besides those, only the tests that
+the harness itself lists as ignored controls of check.sh's step `controls` are left out. The two controls must fail with the planted
+report. Exit 77 means the pinned nightly, its rust-src component, or the C compiler is not installed.
 """
 import argparse
 import os
@@ -34,41 +35,18 @@ RESULT = re.compile(
     r"(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out;"
 )
 HARNESS_RESULT = re.compile(r"(?m)^test result:")
-HOSTILE_CONTROLS = {
-    "flake": [
-        "arena::cold::tests::a_page_in_no_place_while_it_moves_is_noticed",
-        "slab::bits::tests::with_the_low_cells_given_out_it_is_noticed",
-    ],
-    "storage": [
-        "image::tests::without_the_sum_changed_files_are_read",
-        "staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed",
-        "wal::tests::more_in_memory_than_was_given_is_noticed",
-        "wal::tests::a_key_over_its_share_of_a_small_buffer_is_noticed",
-        "wal::tests::a_flood_that_holds_up_others_is_noticed",
-        "wal::tests::a_record_over_the_limit_is_noticed",
-        "wal::tests::a_reserve_that_is_not_given_back_is_noticed",
-    ],
-    "base-server": [
-        "front::tests::tenants_that_are_admitted_before_their_start_are_noticed",
-        "front::tests::a_front_that_reads_the_tenants_data_is_noticed",
-        "keep::tests::a_share_for_each_session_is_noticed",
-        "tmpl::tests::tuning_through_a_link_is_noticed",
-        "outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed",
-        "serve::tests::a_server_that_may_write_beside_its_socket_is_noticed",
-    ],
-}
+# A control of the step `controls`, in the harness's own words. A test that is ignored for any other reason is not left out: it fails.
+HOSTILE_CONTROL = re.compile(r"(?m)^test (\S+) \.\.\. ignored, a control, in builds with the feature hostile: check\.sh, step controls$")
+CONTROL_REASON = "a hostile control owned by check.sh's controls step, not a shipped-build unit test"
 SKIPS = {
     ("address", "storage"): {
         "image::tests::pages_are_copied_as_they_are_written": "it measures process memory, and ASan's shadow changes that measurement",
-        "valid::tests::one_thing_from_earlier_is_refused_or_does_no_harm": "the crash-model sweep is too long for the night job under ASan; the normal full suite covers it",
     },
     ("address", "base-server"): {
-        "keep::tests::a_copy_whose_first_state_is_over_the_record_limit_is_not_made": "several near-256 MiB states and ASan's shadow exceed the sanitizer job's memory budget",
         "util::tests::freed_memory_goes_back_to_the_host": "it measures immediate return of freed memory, which ASan's allocator quarantine deliberately retains",
     },
     ("thread", "base-server"): {
         "front::tests::the_front_and_the_starter_may_do_only_their_work": "it forks after TSan has started runtime threads, and the child refuses to wait for locks held by threads that did not fork",
-        "keep::tests::a_checkpoint_too_large_for_a_file_leaves_the_state_before": "a near-256 MiB state and TSan's shadow exceed the sanitizer job's memory budget",
         "keep::tests::a_copy_whose_first_state_is_over_the_record_limit_is_not_made": "several near-256 MiB states and TSan's shadow exceed the sanitizer job's memory budget",
         "keep::tests::a_state_over_the_record_limit_is_refused_without_a_state_before": "near-256 MiB states and TSan's shadow exceed the sanitizer job's memory budget",
         "outbound::tests::it_writes_only_where_brokers_keep_their_things": "it starts threads after a multi-threaded fork, which TSan refuses",
@@ -79,10 +57,6 @@ SKIPS = {
 CONDITIONAL_SKIPS = {
     ("storage", "wal::tests::a_file_that_cannot_be_deleted_costs_no_records"): "the host filesystem may not support the chattr flags this test needs",
 }
-for sanitizer, crates in (("address", ASAN_CRATES), ("thread", TSAN_CRATES)):
-    for crate in crates:
-        for name in HOSTILE_CONTROLS.get(crate, []):
-            SKIPS.setdefault((sanitizer, crate), {})[name] = "a hostile control owned by check.sh's controls step, not a shipped-build unit test"
 CONTROLS = {
     "address": (
         "tests::address_sanitizer_finds_a_use_after_free",
@@ -158,9 +132,8 @@ def execute(command, env, log, timeout):
 def environment(sanitizer):
     env = os.environ.copy()
     env.update(CARGO_INCREMENTAL="0", CARGO_TERM_COLOR="never", RUST_BACKTRACE="1")
-    if sanitizer != "undefined":
-        env.pop("CC", None)
-        env.pop("CFLAGS", None)
+    for name in ("CC", "CFLAGS", "SNOWGLOB_STUB_CFLAGS"):
+        env.pop(name, None)
     if sanitizer == "address":
         env.update(RUSTFLAGS="-Zsanitizer=address", ASAN_OPTIONS="detect_leaks=0:halt_on_error=1")
     elif sanitizer == "thread":
@@ -168,8 +141,7 @@ def environment(sanitizer):
     else:
         env.update(
             RUSTFLAGS="",
-            CC="gcc",
-            CFLAGS="-fsanitize=undefined -fsanitize-undefined-trap-on-error -fno-sanitize-recover=undefined",
+            SNOWGLOB_STUB_CFLAGS="-fsanitize=undefined -fsanitize-undefined-trap-on-error -fno-sanitize-recover=undefined",
             UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1",
         )
     return env
@@ -190,6 +162,24 @@ def show_failure(label, result):
     code, timed_out, output = result
     print(f"FAILED {label}: " + ("timeout" if timed_out else f"exit {code}"), flush=True)
     print(output[-12000:], flush=True)
+
+
+def hostile_controls(sanitizer, crate, base, env):
+    """The names of the controls that this build ignores, or None where the harness didn't answer."""
+    log = LOGS / f"{sanitizer}-{crate}-ignored.log"
+    listed = execute(base + ["--", "--list", "--ignored"], env, log, BUILD_TIMEOUT)
+    if discovery_failed(listed):
+        show_failure(f"{sanitizer}/{crate} discovery of ignored tests", listed)
+        return None
+    names = parse_tests(listed[2])
+    if not names:
+        return set()
+    # The list has no reasons. Asked to run them without --ignored, the harness runs none and says why.
+    reasons = execute(base + ["--", "--exact", "--test-threads=1", *names], env, log, TEST_TIMEOUT)
+    if discovery_failed(reasons):
+        show_failure(f"{sanitizer}/{crate} reasons of ignored tests", reasons)
+        return None
+    return set(HOSTILE_CONTROL.findall(reasons[2])) & set(names)
 
 
 def rust_suite(sanitizer, crate):
@@ -215,6 +205,10 @@ def rust_suite(sanitizer, crate):
         for name in stale:
             print(f"FAILED {sanitizer}/{crate}: stale skip {name}", flush=True)
         return 1, 0, []
+    controls = hostile_controls(sanitizer, crate, base, env)
+    if controls is None:
+        return 1, 0, []
+    skips = {**dict.fromkeys(controls, CONTROL_REASON), **skips}
     failed = 0
     ran = 0
     skipped = []
@@ -334,6 +328,7 @@ def listed():
     for (sanitizer, crate), skips in sorted(SKIPS.items()):
         for name, reason in sorted(skips.items()):
             print(f"NAMED SKIP: {sanitizer}: {crate}: {name}: {reason}")
+    print(f"HARNESS SKIP: every test that the harness lists as ignored with check.sh's step controls: {CONTROL_REASON}")
     for (crate, name), reason in sorted(CONDITIONAL_SKIPS.items()):
         print(f"CONDITIONAL SKIP: {crate}: {name}: {reason}; only when the test reports NOT RUN")
 
