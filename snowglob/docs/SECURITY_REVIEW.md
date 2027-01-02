@@ -12,7 +12,7 @@ Where something was run for this page it says so; a point that the code and its 
 relative to `snowglob/`. Symbols drift; search for them.
 
 **Status.** No full review has been done. Two outside reviews of December 2026 have been worked off point by point; §5 says
-what of them is still open, and agrees with the open rows of `SECURITY_FINDINGS.md`. `docs/ROADMAP.md` forbids strangers' code until a review
+what of them is still open, and agrees with the open rows of `SECURITY_FINDINGS.md`. Strangers' code is not to be run until a review
 is done and its findings fixed. Our present advice is to run only trusted code on the native build; §1 fact 1 and §5 say on what
 that advice rests, and that it is advice, not a proven limit.
 
