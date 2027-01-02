@@ -72,6 +72,8 @@ pub fn prepare() {
         }
     }
     snowglob_flurry::host::FILES.store(files() as u64, std::sync::atomic::Ordering::Relaxed);
+    // Before the process confines itself: later it may not read its control group.
+    snowglob_flurry::host::know_tasks();
 }
 fn signals() -> libc::sigset_t {
     // SAFETY: the set is initialised by sigemptyset.

@@ -526,18 +526,19 @@ fn limits() -> Vec<Finding> {
             ),
         )
     });
-    // A container sees its own control group at the top, of version 2 or 1.
-    let pids = ["/sys/fs/cgroup/pids.max", "/sys/fs/cgroup/pids/pids.max"]
-        .iter()
-        .find_map(|p| std::fs::read_to_string(p).ok()?.trim().parse().ok());
-    let pids = pids.unwrap_or(u64::MAX);
-    // Each has a lane, a helper.
-    let (tasks, name) = [(n(RLIMIT_NPROC), "ulimit -u"), (pids, "pids.max of the control group")].into_iter().min().unwrap();
-    if tasks / 2 < 1000 {
-        v.push(few(
-            tasks / 2,
-            format!("this user or container may have {tasks} threads, so about {} guest processes at a time; raise {name}", tasks / 2),
-        ));
+    // As `snowglob_flurry::host::places` with one CPU: each has a lane and a helper, and a quarter stays for the rest. The nearest
+    // `pids.max` of our control group and those above it, of version 2 or 1; a container sees its own group at the top.
+    match snowglob_flurry::host::task_limit() {
+        Some((tasks, name)) if tasks / 8 * 3 < 1000 => v.push(few(
+            tasks / 8 * 3,
+            format!("this user or container may have {tasks} threads, so about {} guest processes at a time; raise {name}", tasks / 8 * 3),
+        )),
+        Some(_) => {}
+        None => v.push(finding(
+            Is::Limited,
+            what,
+            "the limit of threads (ulimit -u, pids.max of the control group) can't be read, so at most 1,024 guest processes rest at a time",
+        )),
     }
     let clocks = std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/available_clocksource");
     if clocks.is_ok_and(|c| !c.split_whitespace().any(|c| c == "tsc")) {
