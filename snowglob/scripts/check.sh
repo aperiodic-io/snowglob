@@ -198,7 +198,9 @@ controls() {
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib the_control_of_who_asks_first "${r[@]}" || rc=1
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         smp::tests::without_the_catch_a_crashed_machine_ends_the_timers follow::tests::a_frame_kept_that_is_somebody_elses_now_is_noticed \
-        mm::tests::the_control_of_writing_ahead || rc=1
+        mm::tests::the_control_of_writing_ahead native::starts::a_descriptor_taken_for_a_listener_is_noticed \
+        native::starts::a_place_given_back_before_its_process_is_gone_is_noticed native::starts::a_number_that_is_believed_is_noticed \
+        native::starts::changes_made_in_part_that_count_as_made_are_noticed || rc=1
     # Not controls, but only builds with the feature have them.
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         profile::tests::each_stop_has_its_kind profile::tests::the_line_puts_the_costliest_first || rc=1
