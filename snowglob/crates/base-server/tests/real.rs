@@ -3517,11 +3517,28 @@ fn idle_frames(kept: bool) {
     let j = J::parse(&b).unwrap();
     assert_eq!(st, 200, "{j}");
     let live = j.get("live_frames_kib").u64().unwrap();
-    let status = std::fs::read_to_string(format!("/proc/{}/status", s.0.id())).unwrap();
-    let shared: u64 =
-        status.lines().find_map(|l| l.strip_prefix("RssShmem:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok()).unwrap();
+    // Frames with memory: the server's pages of the file of frames. Not all of its shared memory (RssShmem), which also has the
+    // pages that it shares with its confined processes, in two files of their own (flurry's place.rs). Where those have no page,
+    // Linux makes one for whoever reads there, also through /proc/PID/mem: on GitHub's runners a process of theirs (provjobd) reads
+    // the first 8 MiB of each of our mappings so, and the two files held 13.5 MiB beyond their 72 kB (night runs 53235206888 and
+    // 53269004270, traced at shmem_fault), none of it frames.
+    let smaps = std::fs::read_to_string(format!("/proc/{}/smaps", s.0.id())).unwrap();
+    let (mut shared, mut places, mut file) = (0, 0, "");
+    for l in smaps.lines() {
+        if l.split_whitespace().next().is_some_and(|w| w.contains('-') && !w.ends_with(':')) {
+            file = l.split_whitespace().nth(5).unwrap_or("");
+        } else if let Some(v) = l.strip_prefix("Rss:") {
+            let kib: u64 = v.trim().trim_end_matches("kB").trim().parse().unwrap();
+            match file {
+                "/memfd:frames" => shared += kib,
+                "/memfd:ctl" | "/memfd:cmd" => places += kib,
+                _ => {}
+            }
+        }
+    }
     let over = shared.saturating_sub(live);
-    eprintln!("an idle server: {} MiB of live frames, {} MiB of frames with memory", live >> 10, shared >> 10);
+    eprintln!("an idle server: {} MiB of live frames, {} MiB of frames with memory, {places} KiB of places", live >> 10, shared >> 10);
+    assert!(shared > 0, "no mapping of the file of frames in\n{smaps}");
     if kept {
         assert!(over > 16 << 10, "the control: only {} MiB beyond the live frames", over >> 10);
     } else {
