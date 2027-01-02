@@ -226,7 +226,8 @@ standard input:
 **Docker Hub limits anonymous pulls** by address. `SNOWGLOB_DOCKER_MIRROR=mirror.gcr.io` in the environment of the server takes its
 public images from a mirror; one on a private address has to be added as above.
 
-**Behind a proxy** set `HTTPS_PROXY` and `NO_PROXY` for the server.
+**Behind a proxy** set `HTTPS_PROXY` and `NO_PROXY` for the server. They hold for images that are fetched over HTTPS, also by the
+confined process that fetches them, which is given the proxy's login, too, if the address has one. A SOCKS proxy is not supported.
 
 * The server looks up every host that an image comes from: the registry, its token server and where its blobs lie. One at a private
   address is refused.

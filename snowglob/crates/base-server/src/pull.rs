@@ -279,10 +279,14 @@ pub fn fetch(job: Job, bounds: &Bounds, wait: Option<Duration>) -> snowglob_mold
     let mut g = turn(m, deadline).ok_or_else(|| Error::Limit("the time for the pull is over: another image was being fetched".into()))?;
     let control = g.as_mut().ok_or_else(|| Error::Io("the process that starts image helpers is gone".into()))?;
     let (unpack, nonce) = (job.unpack.clone(), job.nonce.clone());
-    // The helper has no environment and may read no file of the host: it trusts what the operator trusts only if we say what.
+    // The helper has no environment and may read no file of the host: it trusts what the operator trusts, and
+    // goes through the operator's proxy, only if we say what.
     let mut job = job;
     if job.req.net.roots.is_none() {
         job.req.net.roots = Some(snowglob_mold::operator_roots());
+    }
+    if job.req.net.proxy.is_none() {
+        job.req.net.proxy = Some(snowglob_mold::operator_proxy());
     }
     let r = one(control, job, bounds, deadline);
     // Nothing of a failed or a killed helper stays behind. On success the image has taken the

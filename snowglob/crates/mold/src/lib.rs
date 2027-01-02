@@ -35,7 +35,7 @@ mod wire;
 
 pub use config::{read_file, resolve_user, ImageConfig, User};
 pub use error::{Error, Result};
-pub use http::{is_public, operator_roots, NetPolicy};
+pub use http::{is_public, operator_proxy, operator_roots, NetPolicy, ProxySettings};
 pub use local::{Entry as LocalImage, Images, Loaded, PREFIX as LOCAL};
 pub use reference::{Algo, Digest, Reference};
 pub use registry::Auth;

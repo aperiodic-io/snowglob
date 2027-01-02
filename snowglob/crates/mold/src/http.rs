@@ -9,7 +9,7 @@ use ureq::http::{header, Uri};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
-use ureq::{Agent, Proxy};
+use ureq::{Agent, Proxy, ProxyProtocol};
 
 pub(crate) type Response = ureq::http::Response<ureq::Body>;
 
@@ -51,6 +51,57 @@ pub struct NetPolicy {
     /// The certificates that TLS trusts, each in DER. `None`: those this process reads ([`operator_roots`]). An image helper
     /// starts with no environment and may read no file of the host, so the server gives it its own (`remote::Job`).
     pub roots: Option<std::sync::Arc<Vec<Vec<u8>>>>,
+    /// The proxy for HTTPS and what goes around it. `None`: as this process' environment says ([`operator_proxy`]). An image helper
+    /// has none, so the server gives it its own, as with `roots`.
+    pub proxy: Option<ProxySettings>,
+}
+
+/// A proxy as the environment of the server names it, a login included.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ProxySettings {
+    /// `http[s]://[user:password@]host[:port]`; without it everything is reached directly.
+    pub url: Option<String>,
+    /// The hosts that are reached without it, as in `NO_PROXY`.
+    pub except: Option<String>,
+}
+impl std::fmt::Debug for ProxySettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxySettings").field("url", &self.url.as_ref().map(|_| "***")).field("except", &self.except).finish()
+    }
+}
+impl ProxySettings {
+    fn proxy(&self) -> Option<Proxy> {
+        let p = connects(self.url.as_deref()?)?;
+        let mut b = Proxy::builder(p.protocol()).host(p.host()).port(p.port());
+        if let Some(u) = p.username() {
+            b = b.username(u);
+        }
+        if let Some(w) = p.password() {
+            b = b.password(w);
+        }
+        self.except.iter().flat_map(|e| e.split(',')).fold(b, |b, e| b.no_proxy(e)).build().ok()
+    }
+}
+/// A proxy that is asked by CONNECT. Those of SOCKS are not supported, and no proxy.
+fn connects(url: &str) -> Option<Proxy> {
+    Proxy::new(url).ok().filter(|p| matches!(p.protocol(), ProxyProtocol::Http | ProxyProtocol::Https))
+}
+
+/// What the environment of this process says of a proxy: the first of these variables that names one.
+pub fn operator_proxy() -> ProxySettings {
+    use std::env;
+    let all = [
+        env::var("ALL_PROXY"),
+        env::var("all_proxy"),
+        env::var("HTTPS_PROXY"),
+        env::var("https_proxy"),
+        env::var("HTTP_PROXY"),
+        env::var("http_proxy"),
+    ];
+    ProxySettings {
+        url: all.into_iter().flatten().find(|u| connects(u).is_some()),
+        except: env::var("NO_PROXY").or_else(|_| env::var("no_proxy")).ok(),
+    }
 }
 
 /// The certificates that the operator trusts: SSL_CERT_FILE and SSL_CERT_DIR if set, else the system's store, read once for
@@ -175,7 +226,7 @@ impl Http {
         Http {
             direct: agent(None, true),
             // The unguarded resolver here only ever looks up the operator's own proxy.
-            proxied: Proxy::try_from_env().map(|p| (agent(Some(p.clone()), false), p)),
+            proxied: policy.proxy.clone().unwrap_or_else(operator_proxy).proxy().map(|p| (agent(Some(p.clone()), false), p)),
             allow_private: policy.allow_private,
             origins,
             first,
@@ -649,6 +700,28 @@ mod tests {
             let (ok, text, seen) = run(true);
             assert!(!ok && seen.iter().any(|l| l.contains("unknown.invalid")), "{text} {seen:?}");
         }
+    }
+
+    /// The proxy is the one that the environment names, its login and its exceptions too, and no message shows the login.
+    #[test]
+    fn a_proxy_is_taken_as_it_was_set() {
+        let set = |url: &str, except: &str| ProxySettings { url: Some(url.into()), except: Some(except.into()) };
+        let s = set("http://guest:p%40s%25s@[::1]:3128", "a.example,.b.example");
+        let p = s.proxy().unwrap();
+        assert_eq!((p.host(), p.port(), p.username(), p.password()), ("[::1]", 3128, Some("guest"), Some("p@s%s")));
+        let around = |u: &str| p.is_no_proxy(&parse(u).unwrap());
+        assert!(around("https://a.example/") && around("https://x.b.example/") && !around("https://x.a.example/"));
+        assert!(!format!("{s:?}").contains("guest"), "{s:?}");
+        let plain = set("proxy.example:3128", "").proxy().unwrap();
+        assert_eq!((plain.host(), plain.port(), plain.username()), ("proxy.example", 3128, None));
+        assert!(!plain.is_no_proxy(&parse("https://a.example/").unwrap()));
+        for none in ["", "socks5://proxy.example:1080", "what://proxy.example"] {
+            assert!(set(none, "").proxy().is_none(), "{none}");
+        }
+        assert!(ProxySettings::default().proxy().is_none());
+        // Said to have none, this process doesn't look into its environment.
+        let http = Http::new(&NetPolicy { proxy: Some(ProxySettings::default()), ..Default::default() }, None, None, "ghcr.io");
+        assert!(http.proxied.is_none());
     }
 
     #[test]
