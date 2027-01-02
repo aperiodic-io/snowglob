@@ -113,6 +113,8 @@ native_runner() {
     python3 -I tests/native/runner-test.py && python3 -I tests/native/runner-test.py --plant &&
         python3 -I tests/native/sockets/seq-test.py && python3 -I tests/native/sockets/seq-test.py --plant
 }
+# Whether the models of step ordering still follow the code, without running them, and whether a change of that code is noticed.
+ordering_lines() { scripts/ordering.sh --lines && python3 -I tests/ordering-test.py; }
 night() { python3 -I tests/night-test.py && python3 -I tests/night-test.py --plant; }
 noise_planted() { scripts/noise.py --plant; }
 places() { python3 -I verify/edges/places.py && python3 -I verify/edges/places.py --plant; }
@@ -352,6 +354,7 @@ step controls-named 1 '' controls_named
 step unsafe 1 '' unsafe_list
 step native-runner 1 '' native_runner
 step night 1 '' night
+step ordering-lines 1 '' ordering_lines
 step tools 1 '' tools
 step release-scripts 1 '' release_scripts
 step licences 1 '' licences
