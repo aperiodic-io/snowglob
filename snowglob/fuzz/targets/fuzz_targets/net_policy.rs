@@ -15,9 +15,10 @@ static ALLOC: alloc::Counting = alloc::Counting;
 
 /// What one parse may take for an input of `n` bytes: the JSON value, the rules built from it (each
 /// host name, CIDR and port list paid for by input bytes), the secrets and the SHA-256 digest.
-/// Four times the input and 64 KiB cover them.
+/// A rule is some 100 bytes, in a list that grows by doubling, for the 3 of `{},`: 128 for each byte of
+/// the input and 64 KiB cover them.
 fn input_max(n: usize) -> usize {
-    n.saturating_mul(4).saturating_add(64 << 10)
+    n.saturating_mul(128).saturating_add(64 << 10)
 }
 
 fuzz_target!(|data: &[u8]| {

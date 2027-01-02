@@ -6,10 +6,12 @@
 //! `input_max` bytes: every count is paid for by input bytes before memory is reserved for it.
 use libfuzzer_sys::fuzz_target;
 use snowglob_flake::Frame;
-use snowglob_fs::{decode_page_map, Fs, PageSource};
+use snowglob_fs::{decode_page_map, hash, Fs, PageSource};
 
 #[path = "../alloc.rs"]
 mod alloc;
+#[path = "../cut.rs"]
+mod cut;
 
 #[global_allocator]
 static ALLOC: alloc::Counting = alloc::Counting;
@@ -48,11 +50,13 @@ fuzz_target!(|data: &[u8]| {
     // `decode`: a whole image, framed in checksummed chunks.
     let mut r = data;
     let _ = Fs::decode(&mut r);
-    // The same bytes cut at every other point: a truncated image must not hang or panic.
-    if data.len() > 2 {
-        let cut = data.len() / 2;
-        let mut r = &data[..cut];
-        let _ = Fs::decode(&mut r);
-    }
+    // The input as the records of a chunk whose checksum fits: without it nothing behind the checksum is reached.
+    let mut image = b"MOTEFS\0\x01".to_vec();
+    image.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    image.extend_from_slice(&hash(data).to_le_bytes());
+    image.extend_from_slice(data);
+    let _ = Fs::decode(&mut &image[..]);
+    // A truncated image must not hang or panic.
+    let _ = Fs::decode(&mut cut::short(data));
     assert!(alloc::grew(m) <= input_max(data.len()), "fs decode of {} bytes took {} bytes", data.len(), alloc::grew(m));
 });

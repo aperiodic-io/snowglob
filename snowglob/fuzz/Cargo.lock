@@ -264,10 +264,7 @@ dependencies = [
 name = "fuzz-targets"
 version = "0.0.0"
 dependencies = [
- "flate2",
  "libfuzzer-sys",
- "ruzstd",
- "serde_json",
  "snowglob-base-edge",
  "snowglob-crystal",
  "snowglob-flake",

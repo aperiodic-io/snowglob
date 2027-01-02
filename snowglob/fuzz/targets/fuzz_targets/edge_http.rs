@@ -8,6 +8,8 @@ use snowglob_base_edge::http::{first, unescape, whole, MAX_BODY};
 
 #[path = "../alloc.rs"]
 mod alloc;
+#[path = "../cut.rs"]
+mod cut;
 
 #[global_allocator]
 static ALLOC: alloc::Counting = alloc::Counting;
@@ -20,7 +22,7 @@ fn input_max(n: usize) -> usize {
     n.saturating_mul(2).saturating_add(64 << 10)
 }
 
-fuzz_target!(|data: &[u8]| {
+fn check(data: &[u8]) {
     let m = alloc::mark();
     // `first` parses the first request; its body is at most MAX_BODY, and for a small input
     // it can only hold what the input gave.
@@ -44,4 +46,10 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     assert!(alloc::grew(m) <= input_max(data.len()), "parse of {} bytes took {} bytes", data.len(), alloc::grew(m));
+}
+
+fuzz_target!(|data: &[u8]| {
+    check(data);
+    // What has come of a request at any moment.
+    check(cut::short(data));
 });

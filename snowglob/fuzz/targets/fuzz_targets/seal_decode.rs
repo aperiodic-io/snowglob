@@ -16,10 +16,9 @@ mod alloc;
 #[global_allocator]
 static ALLOC: alloc::Counting = alloc::Counting;
 
-/// One input of a seal decoder: a varint of ten bytes, a CIDR string, a handful of segments.
-/// The decoders take what they are given and keep nothing; 64 KiB is far above that.
-fn input_max(_n: usize) -> usize {
-    64 << 10
+/// The decoders take what they are given and keep nothing. The list of segments made here is as long as the input.
+fn input_max(n: usize) -> usize {
+    n.saturating_add(64 << 10)
 }
 
 /// A number from the input at `at`, or 0 when the input is too short.
@@ -75,6 +74,8 @@ fuzz_target!(|data: &[u8]| {
         let at = num(data, 8) as usize;
         let _ = has_word(at, len);
         let _ = has_word(usize::MAX, len);
+        // The last place where the word still ends at the top of the numbers.
+        let _ = has_word(len.wrapping_neg(), len);
     }
     let _ = inside(num(data, 0) as usize, num(data, 8) as usize, num(data, 16) as usize);
     let _ = inside(usize::MAX, usize::MAX, usize::MAX);

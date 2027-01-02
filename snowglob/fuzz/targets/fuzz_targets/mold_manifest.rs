@@ -11,11 +11,12 @@ mod alloc;
 #[global_allocator]
 static ALLOC: alloc::Counting = alloc::Counting;
 
-/// What one parse may take for an input of `n` bytes: the JSON value, the `ImageConfig` built from
-/// it (env, entrypoint, cmd, labels, each paid for by input bytes) and the `argv` copy. Four times
-/// the input and 64 KiB cover them.
+/// What one parse may take for an input of `n` bytes: the JSON value, the `ImageConfig` built from it and the `argv` copy. An empty string
+/// in a list is 3 bytes of text and up to 64 in the value, 48 in the config and 24 in the copy; an object of one name is a node with
+/// room for eleven, some 630 bytes for the 5 of `{"":}`. 128 for each byte cover them. Beside that a few bytes can name all
+/// 65,536 ports, each of them 32 bytes and its text, in a list that grows by doubling and is sorted with a copy: 8 MiB.
 fn input_max(n: usize) -> usize {
-    n.saturating_mul(4).saturating_add(64 << 10)
+    n.saturating_mul(128).saturating_add(8 << 20)
 }
 
 fuzz_target!(|data: &[u8]| {

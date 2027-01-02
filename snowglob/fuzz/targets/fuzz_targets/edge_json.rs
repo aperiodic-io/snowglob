@@ -13,11 +13,11 @@ mod alloc;
 #[global_allocator]
 static ALLOC: alloc::Counting = alloc::Counting;
 
-/// What one parse may take for an input of `n` bytes: the value tree, whose size follows from the
-/// input's (each level of nesting and each name and string is paid for by input bytes), and the
-/// serializer's copy when the value is written back. Four times the input and 64 KiB cover both.
+/// What one parse may take for an input of `n` bytes. The value tree is larger than its text: a value is 32 bytes and a named one 56,
+/// and lists grow by doubling and begin with room for four: `[0],` takes up to 2 * 32 + 4 * 32 bytes, 48 for each of its own, and `{"":0},`
+/// 41. The text that is written back adds about as much as the input. 64 for each byte and 64 KiB cover both.
 fn input_max(n: usize) -> usize {
-    n.saturating_mul(4).saturating_add(64 << 10)
+    n.saturating_mul(64).saturating_add(64 << 10)
 }
 
 /// The depth of a value, to check the 64-level limit `Within` enforces.

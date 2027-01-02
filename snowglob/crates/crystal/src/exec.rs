@@ -106,8 +106,8 @@ fn parse(fs: &Fs, ino: Ino) -> Result<Elf, Errno> {
     Ok(e)
 }
 
-/// The ELF parser of `parse`, for the fuzz target in `fuzz/`: the bytes of a file, nothing else.
-/// `DOC(HIDDEN)`: no caller in the product; `scripts/surface.py` lists it.
+/// `parse` on a file with this content, for the fuzz target `crystal_elf` in `fuzz/`. It reads the headers and maps nothing. No caller in
+/// the product.
 #[doc(hidden)]
 pub fn fuzz_elf(data: &[u8]) -> Result<(), Errno> {
     let mut fs = Fs::new();

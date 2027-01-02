@@ -7,18 +7,6 @@ publish.workspace = true
 [package.metadata]
 cargo-fuzz = true
 
-[features]
-# For the control of the planted fault: the switches of `snowglob_flake::switch` that take a
-# protection away, which only a build with this feature reads. Never set for a fuzzing run.
-hostile = [
-    "snowglob-flake/hostile",
-    "snowglob-base-edge/hostile",
-    "snowglob-crystal/hostile",
-    "snowglob-mold/hostile",
-    "snowglob-net/hostile",
-    "snowglob-storage/hostile",
-]
-
 [dependencies]
 libfuzzer-sys = "0.4"
 snowglob-base-edge = { path = "../../crates/base-edge" }
@@ -29,9 +17,6 @@ snowglob-mold = { path = "../../crates/mold" }
 snowglob-net = { path = "../../crates/net" }
 snowglob-seal = { path = "../../crates/seal" }
 snowglob-storage = { path = "../../crates/storage" }
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-ruzstd = "0.9"
-serde_json = "1"
 zeroize = "1"
 
 [[bin]]

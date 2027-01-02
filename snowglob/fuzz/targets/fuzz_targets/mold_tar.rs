@@ -4,12 +4,14 @@
 //! content read stays bounded by the input. One input takes no more than `input_max` bytes: a path
 //! is at most `MAX_NAME`, the PAX headers at most `MAX_PAX`, and the content read stays within the
 //! input.
-use libfuzzer_sys::fuzz_target;
+use libfuzzer_sys::{fuzz_mutator, fuzz_target, fuzzer_mutate};
 use snowglob_mold::tar::Reader;
 use std::io::Read;
 
 #[path = "../alloc.rs"]
 mod alloc;
+#[path = "../cut.rs"]
+mod cut;
 
 #[global_allocator]
 static ALLOC: alloc::Counting = alloc::Counting;
@@ -44,7 +46,8 @@ fn check(b: &[u8], most: usize) {
             Err(_) => break,
             Ok(Some(e)) => {
                 entries += 1;
-                assert!(entries <= 1024, "too many entries from {} bytes", b.len());
+                // Each has a header of its own.
+                assert!(entries <= b.len() as u64 / 512, "{entries} entries from {} bytes", b.len());
                 // A path is at most MAX_NAME (64 KiB); a small input must not yield a huge one.
                 assert!(e.path.len() <= 64 << 10, "path too long: {}", e.path.len());
                 assert!(e.xattrs.len() <= 256, "too many xattrs: {}", e.xattrs.len());
@@ -72,8 +75,20 @@ fuzz_target!(|data: &[u8]| {
     for most in [1, 512, 4096, usize::MAX] {
         check(data, most);
     }
-    // The same bytes cut at the middle: a truncated archive must not hang or panic.
-    if data.len() > 2 {
-        check(&data[..data.len() / 2], 512);
+    // A truncated archive must not hang or panic.
+    check(cut::short(data), 512);
+});
+
+// Without this the checksum stops nearly every changed header before the reader looks at its fields. Half of the changed inputs stay
+// as they are, for the checksum itself.
+fuzz_mutator!(|data: &mut [u8], size: usize, max_size: usize, seed: u32| {
+    let size = fuzzer_mutate(data, size, max_size);
+    if seed % 2 == 0 {
+        for h in data[..size].chunks_exact_mut(512).filter(|h| h[257..262] == *b"ustar") {
+            h[148..156].fill(b' ');
+            let sum: u32 = h.iter().map(|&b| b as u32).sum();
+            h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        }
     }
+    size
 });

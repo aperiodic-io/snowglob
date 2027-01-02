@@ -1,6 +1,4 @@
 # The parent's target*/ would catch the targets/ package; it holds the fuzz targets, not build output.
 !targets/
 targets/target/
-corpus/
-artifacts/
-crash-*
+/corpus/
