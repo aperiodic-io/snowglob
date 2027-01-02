@@ -175,13 +175,13 @@ def allowed(seq, a, b, i):
     # Linux lets a TCP socket connect to its own port and then talk to itself; that surprises more programs than it helps.
     if op == "connect" and "EINPROGRESS" in x and "EINPROGRESS" in y and not re.search(rf" {x.split()[1]}:201d", x) and re.search(rf" {x.split()[1]}:201d", y): return "self-connection"
     if op == "connect" and "ECONNABORTED" in x and "ECONNREFUSED" in y and (x.split()[2:4] == ["10", x.split()[1]] or own_port(a, i)): return "self-connection"
-    # A blocking one in the background to the socket's own name (`connect F 10 F`, or a copy of it) or its own port (`own_port`):
-    # Linux's is connected to itself (POLLOUT), ours refused (POLLOUT|POLLHUP), each at once. Only on that line, with the same answers,
-    # and only that socket's slots.
+    # A blocking one in the background to the socket's own name (`connect F 10 F`, or a copy of it) or its own port (`own_port`; the
+    # name of a slot that is not open is 127.0.0.1 and the first port, seq.c's `mkaddr`): Linux's is connected to itself (POLLOUT), ours
+    # refused (POLLOUT|POLLHUP), each at once. Only on that line, with the same answers, and only that socket's slots.
     if (m := re.match(r"bg connect (\d) (\d+) (\d+) ", x)) and x.split(" |")[0] == y.split(" |")[0]:
         at = sockets(a[:i]); p, q = (dict(t.split(":") for t in l.split(" |")[-1].split()) for l in (x, y))
         d, me = {k for k in p if p[k] != q[k]}, at.get(m[1])
-        to_me = m[2] == "10" and me is not None and at.get(m[3]) == me or own_port(a[:i] + [x[3:]], i)
+        to_me = own_port(a[:i] + [x[3:]], i) or m[2] == "10" and (at.get(m[3]) == me if m[3] in p else own_port(a[:i] + [f"connect {m[1]} 0 0"], i))
         if me is not None and to_me and p.keys() == q.keys() and d and all(at.get(k) == me and (p[k], q[k]) == ("4", "14") for k in d): return "self-connection"
     if op == "connect" and " -> 0 |" in x and "ECONNREFUSED" in y and re.search(rf" {x.split()[1]}:(4|2005)\b", x) and re.search(rf" {x.split()[1]}:14", y): return "self-connection"
     # A host whose kernel was changed to refuse what Linux allows (`one_way`): it can't be the reference there.

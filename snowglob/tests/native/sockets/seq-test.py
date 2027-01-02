@@ -71,6 +71,11 @@ SELF_CASES = [
     ("through its copy", BOUND + ["dup 0 5 -> 0 | 0:14 1:14 5:14"], "bg connect 5 10 0 -> at once | 0:4 1:14 5:4",
      "bg connect 5 10 0 -> at once | 0:14 1:14 5:14", "self-connection"),
     ("to its own port", BOUND, "bg connect 0 0 0 -> at once | 0:4 1:14", "bg connect 0 0 0 -> at once | 0:14 1:14", "self-connection"),
+    # Seed 169893984: the name of a slot that is not open is 127.0.0.1 and the first port, the socket's own here.
+    ("to the name of a slot that is not open", ["sock 3 2 1 1 -> 0 | 3:14", "bind 3 0 0 -> 0 | 3:14"], "bg connect 3 10 0 -> at once | 3:4",
+     "bg connect 3 10 0 -> at once | 3:14", "self-connection"),
+    ("the same, bound to another port", ["sock 3 2 1 1 -> 0 | 3:14", "bind 3 0 1 -> 0 | 3:14"], "bg connect 3 10 0 -> at once | 3:4",
+     "bg connect 3 10 0 -> at once | 3:14", None),
     ("to another port", BOUND, "bg connect 0 0 1 -> at once | 0:4 1:14", "bg connect 0 0 1 -> at once | 0:14 1:14", None),
     ("another socket differs too", BOUND, "bg connect 0 10 0 -> at once | 0:4 1:4", "bg connect 0 10 0 -> at once | 0:14 1:14", None),
     ("a copy that was closed and its number used again", BOUND + ["dup 0 5 -> 0 | 0:14 1:14 5:14", "close 5 -> 0 | 0:14 1:14",
