@@ -89,6 +89,8 @@ copy (write rights and reuse), and the paths without a key (the HTTP parser, the
 
 ## What is not done
 
-No full review has been done. Nothing has run under Miri, a sanitizer or a race checker. Coverage-guided fuzzing of the file system,
-image unpacking, ELF loading, system calls, HTTP and the log's decoding is not done; what fuzzing there is runs random inputs with fixed
-seeds (`snowglob/fuzz/`, `snowglob/scripts/noise.py`). [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) ("Not done") keeps this list.
+No full review has been done. Miri, AddressSanitizer, ThreadSanitizer and UndefinedBehaviorSanitizer cover only the explicit sets in
+[SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4; most host-call paths still rest on reading and tests of their results. Coverage-guided
+fuzzing of the file system, image unpacking, ELF loading, system calls, HTTP and the log's decoding is not done; what fuzzing there is
+runs random inputs with fixed seeds (`snowglob/fuzz/`, `snowglob/scripts/noise.py`). [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md)
+("Not done") keeps this list.
