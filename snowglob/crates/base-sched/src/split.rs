@@ -34,7 +34,7 @@ pub fn measured(status: &str) -> Option<u64> {
 pub fn budget(total: u64, reserve: u64, front: u64, left: Option<u64>, said: &[u64], cap: u64) -> u64 {
     let by_total = total.saturating_sub(reserve).saturating_sub(front);
     let held = said.iter().map(|&s| s.min(cap)).fold(0, u64::saturating_add);
-    left.map_or(by_total, |l| by_total.min(held.saturating_add(l.saturating_sub(reserve))))
+    left.map_or(by_total, |l| by_total.min(held.saturating_add(l)))
 }
 
 /// The limit of each worker, KiB, from what each says it holds. Each asks for what it holds and `grow` more, at most `cap`
@@ -129,6 +129,15 @@ mod tests {
         assert!(l[..6].iter().all(|&x| x.abs_diff(l[0]) <= 1 && x < 200 * MIB), "{l:?}");
         assert!(l.iter().sum::<u64>() <= b);
     }
+    #[test]
+    fn the_reserve_is_not_taken_off_twice() {
+        let (total, reserve, front, cap) = (1000, 100, 50, 1000);
+        let said = [300];
+        assert_eq!(budget(total, reserve, front, None, &said, cap), 850);
+        assert_eq!(budget(total, reserve, front, Some(200), &said, cap), 500);
+        assert_eq!(budget(total, reserve, front, Some(0), &said, cap), 300);
+    }
+
     /// A worker that says more than it holds doesn't make the budget larger than the host's total beyond the reserve, and with what
     /// is truly left counted, other programs of the host count.
     #[test]
@@ -142,7 +151,7 @@ mod tests {
             assert!(lb <= total - reserve - front, "{left:?}: {lb}");
             assert!(limits(lb, &liar, cap, 64 * MIB, 0).iter().sum::<u64>() <= lb);
         }
-        assert_eq!(budget(total, reserve, front, Some(100 * MIB), &honest, cap), 9 * 120 * MIB);
+        assert_eq!(budget(total, reserve, front, Some(100 * MIB), &honest, cap), (9 * 120 + 100) * MIB);
         assert_eq!(budget(total, reserve, front, Some(1500 * MIB), &honest, cap), total - reserve - front);
     }
     /// A worker that says less than it holds is taken at what Linux shows of it; one that says more, at no more than it was given.

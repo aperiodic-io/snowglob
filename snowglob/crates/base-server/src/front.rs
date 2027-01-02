@@ -86,6 +86,8 @@ pub const ROUND: Duration = Duration::from_millis(20);
 const GROW: u64 = 64 << 10;
 /// What a worker holds at least before it said anything, KiB: its spare frames and some.
 const FLOOR: u64 = snowglob_base_sched::room::SPARE + (64 << 10);
+/// What the starter says with the status of a worker whose tenant has rules for the outside, instead of `s`.
+const OUTSIDE: &[u8] = b"sn";
 /// What the front sends a worker is always this long, so that none is read in parts: a kind, and a number.
 pub const FRAME: usize = 9;
 /// A connection, which comes as the descriptor.
@@ -159,7 +161,8 @@ fn spawn(root: &Path, args: &[String], seal: &[u8; 32], tenant: &str) -> io::Res
     Ok((c.spawn()?, link))
 }
 /// The starter: answer each name of a tenant with the link to a new worker, until the front is gone.
-fn starter(front: UnixStream, root: &Path, args: &[String], seal: &[u8; 32]) {
+/// `network`: the rules for the outside, of which the front is told which tenant has any.
+fn starter(front: UnixStream, root: &Path, args: &[String], seal: &[u8; 32], network: Option<&Path>) {
     let mut all: HashMap<String, Child> = HashMap::new();
     let mut b = [0; 256];
     while let Some((n, _)) = recv(&front, &mut b) {
@@ -174,7 +177,8 @@ fn starter(front: UnixStream, root: &Path, args: &[String], seal: &[u8; 32]) {
                 // What Linux shows of it, for the front, which may read no /proc but its own. What it reads there is Linux's.
                 let status = std::fs::File::open(format!("/proc/{}/status", c.id())).ok();
                 all.insert(tenant.into(), c);
-                send(&front, b"+", Some(link.as_raw_fd())).and_then(|()| send(&front, b"s", status.as_ref().map(|f| f.as_raw_fd())))
+                let word = if network.and_then(|n| crate::serve::rules_of(n, tenant)).is_some() { OUTSIDE } else { b"s" };
+                send(&front, b"+", Some(link.as_raw_fd())).and_then(|()| send(&front, word, status.as_ref().map(|f| f.as_raw_fd())))
             }
             Err(e) => send(&front, e.to_string().as_bytes(), None),
         };
@@ -200,12 +204,13 @@ impl Front {
             Some((n, None)) => return Err(io::Error::other(String::from_utf8_lossy(&b[..n]).into_owned())),
             None => return Err(io::Error::other("no more workers are started")),
         };
-        let status = match recv(&s, &mut b) {
-            Some((_, fd)) => fd.map(|fd| Arc::new(std::fs::File::from(fd))),
+        let (status, outside) = match recv(&s, &mut b) {
+            Some((n, fd)) => (fd.map(|fd| Arc::new(std::fs::File::from(fd))), &b[..n] == OUTSIDE),
             None => return Err(io::Error::other("no more workers are started")),
         };
-        // Until it says what it holds, it holds what one does at least.
-        let floor = self.floor();
+        // Until it says what it holds, it holds what one does at least; with rules for the outside also the buffers for its connections,
+        // which it counts from its start: given less, it has no room to build its template.
+        let floor = if outside { self.floor().max(FLOOR + crate::hub::SOCKETS) } else { self.floor() };
         let (said, held, tell) = (Arc::new(AtomicU64::new(floor)), Arc::new(AtomicU64::new(floor)), Arc::new(link.try_clone()?));
         let given = Arc::new(AtomicU64::new(u64::MAX));
         *lock(&slot.view) = Some(View { said, tell, since: Instant::now(), status, given, held, gone: Arc::default() });
@@ -511,7 +516,7 @@ pub fn run(
             let _ = std::fs::write("/proc/self/oom_score_adj", "500");
             let ok = sandbox.is_none_or(|lax| confine_starter(&root, network.as_deref(), lax).is_ok());
             if ok {
-                starter(theirs, &root, &args, &seal);
+                starter(theirs, &root, &args, &seal, network.as_deref());
             }
             std::process::exit(!ok as i32);
         }
@@ -726,6 +731,40 @@ mod tests {
             ends
         });
         (Arc::new(f), starter)
+    }
+    /// A worker with rules for the outside counts the host kernel's buffers for its connections (`SOCKETS`, 192 MiB) from its start,
+    /// and so it must be given room beyond them before it said anything. It was given what one holds at least and `GROW` more, 200 MiB,
+    /// and held 199 MiB when it built its template: room for an image of 5 MiB, and python:3.12-alpine failed with "image decompresses
+    /// to more than allowed" (tenants_have_their_own_rules in tests/real.rs, on GitHub's runners with 4 CPUs, night run 53235206888).
+    /// One without rules is taken at what one holds at least, as before.
+    #[test]
+    fn a_worker_with_rules_for_the_outside_has_room_beyond_its_socket_buffers() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let mut room = snowglob_base_sched::room::Room::new(Some(0));
+        (room.total, room.reserve) = (Some(8 << 20), 0);
+        let root = std::env::temp_dir().join(format!("snowglob-front-outside-{}", std::process::id()));
+        let f = Front { tenants: Tenants::new(root, [0; 32]), workers: Mutex::default(), starter: Mutex::new(ours), room, cap: 8 << 20 };
+        // As the starter answers: the link, then the status, with the word of whether the tenant has rules for the outside.
+        let starter = std::thread::spawn(move || {
+            let (mut b, mut ends) = ([0; 256], vec![]);
+            while let Some((n, _)) = recv(&theirs, &mut b) {
+                let (link, worker) = UnixStream::pair().unwrap();
+                send(&theirs, b"+", Some(link.as_raw_fd())).unwrap();
+                send(&theirs, if &b[..n] == b"out" { OUTSIDE } else { b"s" }, None).unwrap();
+                ends.push(worker);
+            }
+            ends
+        });
+        for t in ["out", "in"] {
+            assert!(f.give(t, &connection(), true).unwrap());
+        }
+        f.split();
+        let given = |t: &str| lock(&lock(&f.workers)[t].view).as_ref().unwrap().given.load(Relaxed);
+        let holds = FLOOR + crate::hub::SOCKETS;
+        assert!(given("out") >= holds + GROW, "given {} KiB, holding {holds} KiB from its start", given("out"));
+        assert_eq!(given("in"), FLOOR + GROW, "one without rules");
+        drop(f);
+        drop(starter.join().unwrap());
     }
     fn connection() -> TcpStream {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
