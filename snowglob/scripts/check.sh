@@ -232,7 +232,7 @@ controls() {
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test broker "${r[@]}" --exact \
         with_the_room_uncounted_a_worker_past_it_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test ca "${r[@]}" --exact \
-        with_the_pair_written_in_place_a_stop_between_is_noticed || rc=1
+        with_the_pair_written_in_place_a_stop_between_is_noticed with_a_pipe_opened_to_wait_it_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test operator "${r[@]}" --exact \
         a_file_replaced_after_its_check_is_not_what_is_read with_the_file_read_again_by_its_path_a_replaced_file_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test secrets "${r[@]}" --exact \
