@@ -58,11 +58,20 @@ pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A fault planted for a control of the Miri step (scripts/miri.sh), which Miri must find as undefined behaviour: on if the switch
+/// `name` is set, asked once (`on`). Only in builds with the feature hostile: in others this is false, and the compiler leaves the
+/// fault out.
+#[inline]
+pub(crate) fn fault(name: &str, on: &OnceLock<bool>) -> bool {
+    cfg!(feature = "hostile") && *on.get_or_init(|| snowglob_flake::switch(name).is_ok())
+}
+
 // ---- hashes ----
 
 pub fn crc32c(seed: u32, data: &[u8]) -> u32 {
+    // The control PK_CRCBLIND: the instruction is used without asking the processor (scripts/miri.sh, whose processor has none).
     #[cfg(target_arch = "x86_64")]
-    if std::is_x86_feature_detected!("sse4.2") {
+    if std::is_x86_feature_detected!("sse4.2") || blind() {
         // SAFETY: the feature was just checked.
         return unsafe { crc_hw(seed, data) };
     }
@@ -86,7 +95,7 @@ fn crc_hw(seed: u32, data: &[u8]) -> u32 {
 /// The checksum of a page: `crc32c` of its four quarters' own. The processor works on them side by side, in less than half of the time.
 pub fn page_sum(seed: u32, p: &[u8; 4096]) -> u32 {
     #[cfg(target_arch = "x86_64")]
-    if is_x86_feature_detected!("sse4.2") {
+    if is_x86_feature_detected!("sse4.2") || blind() {
         // SAFETY: just checked.
         return crc32c(seed, &unsafe { quarters_hw(p) });
     }
@@ -107,6 +116,12 @@ fn quarters_hw(p: &[u8; 4096]) -> [u8; 16] {
         ];
     }
     join(c.map(|c| !(c as u32)))
+}
+/// PK_CRCBLIND: the control of `a_checksum_uses_the_instruction_only_where_the_processor_has_it`, of its sibling for a page, and of
+/// `crc_vectors_and_agreement` in util.rs, under Miri.
+pub(crate) fn blind() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    fault("PK_CRCBLIND", &ON)
 }
 fn quarters_sw(p: &[u8; 4096]) -> [u8; 16] {
     join([0, 1024, 2048, 3072].map(|at| crc_sw(0, &p[at..at + 1024])))
@@ -189,6 +204,18 @@ mod tests {
         assert_ne!(parent, child, "parent and child received the same random bytes");
         let (parent, child) = fork_draw(random::<32>, false);
         assert_eq!(parent, child, "the control did not reproduce the inherited pool");
+    }
+    /// The checksum without the instruction where the processor has none, as under Miri (scripts/miri.sh), which calls its use
+    /// there undefined behaviour (the control PK_CRCBLIND uses it all the same). Small, for Miri: `hashes` is the whole test.
+    #[test]
+    fn a_checksum_uses_the_instruction_only_where_the_processor_has_it() {
+        assert_eq!(crc32c(0, b"123456789"), 0xE306_9283);
+    }
+    /// The same for the checksum of a page, whose quarters are summed first.
+    #[test]
+    fn a_page_sum_uses_the_instruction_only_where_the_processor_has_it() {
+        let p: [u8; 4096] = std::array::from_fn(|i| (i * 7 + i / 13) as u8);
+        assert_eq!(page_sum(1, &p), crc_sw(1, &quarters_sw(&p)));
     }
     #[test]
     fn hashes() {

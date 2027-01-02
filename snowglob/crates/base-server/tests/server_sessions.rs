@@ -195,6 +195,81 @@ fn forks_are_independent_delta() {
     forks("fork-d", "delta");
 }
 
+/// One thread reads the connections to the services of all sessions. A machine whose slice takes long, a call that hangs in the
+/// host or a read from a slow disk, holds up its own clients there, not those of other sessions: one session would stop the
+/// traffic of all others. The scripted guest holds its slice for MS ms when a client says `stall MS`.
+#[test]
+fn a_stuck_machine_holds_up_no_other_sessions_clients() {
+    const STALL: Duration = Duration::from_secs(5);
+    // What a trip of a neighbour's client may take meanwhile, far below the stall. The control looks for these words.
+    const BOUND: Duration = Duration::from_millis(1000);
+    let s = Server::new("stuck-svc", "delta");
+    let c = &mut s.client();
+    let mut port = |n: &str| {
+        assert_eq!(exec(c, n, "serve 7000").unwrap().0, 0);
+        let (_, b) = c.call("GET", &format!("/v1/sessions/{n}/services"), b"").unwrap();
+        J::parse(&b).unwrap().get("services").arr()[0].get("tap_port").u64().unwrap() as u16
+    };
+    let (stuck, calm) = (port("stuck"), port("calm"));
+    let connect = |p: u16| {
+        let t = TcpStream::connect(("127.0.0.1", p)).unwrap();
+        t.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        t
+    };
+    let trip = |t: &mut TcpStream, m: &str| {
+        let at = Instant::now();
+        t.write_all(m.as_bytes()).unwrap();
+        let mut b = vec![0; m.len()];
+        t.read_exact(&mut b).unwrap();
+        assert_eq!(b, m.as_bytes());
+        at.elapsed()
+    };
+    let (mut a, mut b) = (connect(stuck), connect(calm));
+    trip(&mut a, "first\n");
+    trip(&mut b, "first\n");
+    let t = Instant::now();
+    let said = format!("stall {}\n", STALL.as_millis());
+    a.write_all(said.as_bytes()).unwrap();
+    // Long enough for the line to be read and the slice to begin, far shorter than the stall.
+    std::thread::sleep(Duration::from_millis(300));
+    // On a connection that is open, and on one that opens now.
+    let mut worst = (0..10).map(|i| trip(&mut b, &format!("calm {i}\n"))).max().unwrap();
+    let new = Instant::now();
+    trip(&mut connect(calm), "new\n");
+    worst = worst.max(new.elapsed());
+    let calm_done = t.elapsed();
+    // The stall did happen: the stuck machine answers only after it, so a fault that runs nothing can't pass the control.
+    let mut back = vec![0; said.len()];
+    a.read_exact(&mut back).unwrap();
+    let stuck_back = t.elapsed();
+    assert_eq!(back, said.as_bytes());
+    eprintln!("the neighbour's worst trip {worst:?}, all of them done after {calm_done:?}, the stuck one answered after {stuck_back:?}");
+    assert!(stuck_back >= STALL, "the machine did not stall: it answered after {stuck_back:?}");
+    assert!(
+        worst < BOUND && calm_done < stuck_back,
+        "another session's client waited for a stuck machine: a trip took {worst:?}, the stall {STALL:?}"
+    );
+}
+
+/// The control of the test above: with machines driven by the thread that reads the connections (SNOWGLOB_NET_DRIVES=1), as
+/// they were until January 2027, the neighbour waits for the stuck machine, and it is noticed.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_machines_on_the_connections_thread_a_stuck_one_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("SNOWGLOB_NET_DRIVES", "1");
+        }
+        let out = c.args(["--exact", "a_stuck_machine_holds_up_no_other_sessions_clients", "--nocapture"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{fault}: {:?}", text.lines().filter(|l| l.contains("the neighbour's worst trip")).collect::<Vec<_>>());
+        (out.status.success() && text.contains("1 passed"), text.contains("waited for a stuck machine"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+
 #[test]
 fn a_forked_service_has_its_own_port_and_clients() {
     let s = Server::new("fork-svc", "delta");

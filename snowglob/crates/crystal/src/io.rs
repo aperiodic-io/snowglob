@@ -405,7 +405,7 @@ impl K<'_> {
         if pos >= size {
             return Ok(0);
         }
-        let alias = self.mm().maps_ino(ino);
+        let alias = self.mm().maps_ino(ino) && !direct();
         let mut c = iov.seek(self.did());
         let mut done = 0u64;
         while let Some((va, n)) = iov.chunk(&mut c) {
@@ -483,7 +483,7 @@ impl K<'_> {
             }
             self.drop_suid(ino);
         }
-        let alias = self.mm().maps_ino(ino);
+        let alias = self.mm().maps_ino(ino) && !direct();
         let t = self.wall();
         self.m.fs.set_time(t as i64);
         let epoch = self.m.fs.epoch();
@@ -2266,4 +2266,11 @@ impl Machine {
             }
         }
     }
+}
+
+/// PK_ALIASDIRECT=1: a file that this address space maps is read and written as if it were not, straight between the guest's page and
+/// the file's, which may be the same page. The control of `reads_and_writes_through_the_files_own_mapping` and `writes_from_the_files_own_mapping` (tests/abi.rs).
+fn direct() -> bool {
+    static DIRECT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DIRECT.get_or_init(|| snowglob_flurry::mem::switch("PK_ALIASDIRECT").is_ok())
 }
