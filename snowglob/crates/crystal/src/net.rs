@@ -1279,7 +1279,11 @@ impl K<'_> {
                 self.m.stop_listening(id);
             } else {
                 // Linux wakes who waits for news of it (`sk_state_change`): edge-triggered epoll tells what is still there once more.
-                self.m.stir(id);
+                // It sends no SIGIO for that, so not `stir`.
+                let s = self.s_mut(id)?;
+                (s.rgen, s.wgen) = (s.rgen + 1, s.wgen + 1);
+                self.m.wake_only(Chan::SockR(id));
+                self.m.wake_only(Chan::SockW(id));
             }
             return Ok(0);
         }

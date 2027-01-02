@@ -1,9 +1,12 @@
 // shutdown of a TCP listener while a thread waits in epoll_wait, edge-triggered, for news that it has heard already. Issue #354.
+// And whether the owner of an O_ASYNC listener gets SIGIO: not for SHUT_WR, which only wakes.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/epoll.h>
@@ -20,6 +23,8 @@ static void *waits(void *x) {
     return x;
 }
 static void *accepts(void *x) { int s = accept(l, 0, 0); snprintf(said, sizeof said, "%s", r(s)); return x; }
+static volatile sig_atomic_t sigio;
+static void on(int sig) { (void)sig; sigio = 1; }
 int main(void) {
     static const char *hows[] = {"SHUT_RD", "SHUT_WR", "SHUT_RDWR"};
     for (int queued = 0; queued < 2; queued++) for (int how = 0; how < 3; how++) {
@@ -45,5 +50,13 @@ int main(void) {
     shutdown(l, SHUT_WR); pthread_join(t, 0); gettimeofday(&y, 0);
     long ms = (y.tv_sec - x.tv_sec) * 1000 + (y.tv_usec - x.tv_usec) / 1000;
     printf("accept: %s, %s\n", said, ms >= 300 ? "at its time" : "early");
+    signal(SIGIO, on);
+    for (int how = 0; how < 3; how++) {
+        l = socket(AF_INET, SOCK_STREAM, 0); listen(l, 5);
+        if (fcntl(l, F_SETOWN, getpid()) || fcntl(l, F_SETFL, O_ASYNC)) return 3;
+        sigio = 0; int s = shutdown(l, how); usleep(1000);
+        printf("O_ASYNC, %s: shutdown %s, %s\n", hows[how], r(s), sigio ? "SIGIO" : "no signal");
+        close(l);
+    }
     return 0;
 }

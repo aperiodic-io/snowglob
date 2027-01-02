@@ -1729,7 +1729,7 @@ fn connect_over_closed() {
     against_linux_but("connect_over_closed", &new_old.iter().flatten().map(|(n, o)| (n.as_str(), o.as_str())).collect::<Vec<_>>())
 }
 /// Shutting down a TCP listener for writing ends nothing, but wakes who waits for news of it, as on Linux: an edge-triggered
-/// epoll_wait tells of the connection that is still queued once more (issue #354). Nobody was woken.
+/// epoll_wait tells of the connection that is still queued once more (issue #354). Nobody was woken. The owner of an O_ASYNC listener gets no SIGIO for it.
 #[test]
 fn listener_shutdown_wakes() {
     against_linux("listener_shutdown_wakes")
