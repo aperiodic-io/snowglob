@@ -483,21 +483,6 @@ the state before 5d1c0e0 (`SEED=1798187626876481665 FUZZ=160`; the seed alone do
 proven. Suspected: process 1 got a parent that didn't exist, its next child got that number, and following the parents went round in a circle. That is
 refused now, and a circle would end the process with a message. Since the parents are looked at it was not seen in 290,000 records.
 
-## The probe of a worker's walls ended early, once in a while (27 December 2026, on main d7df8cc; repaired with cc5cd266)
-
-`mote-cpu`'s `native::tests::a_worker_cannot_reach_the_host_or_another_tenant` failed once in `cargo test --release --workspace` on main d7df8cc,
-with every other suite running beside it: "the probe reported seven errnos: ... UnexpectedEof" (crates/cpu/src/native.rs:3118). The probe
-ended before it wrote its answer, so the test saw no answer, not a wall that gave way: a wall that gave way is a wrong errno in a whole
-answer. The same test passed in the next whole run (on 3b4eb6f), and three times alone. It is in `snowglob-dome` now
-(`stub::tests`, crates/dome/src/stub.rs). The cause was the test: its child puts a socket on
-descriptors 1 and 6, and when a test beside it held one more descriptor, 6 was the probe's own program. To reproduce it without the repair: `3</dev/null` for the test program.
-
-## The server's tests don't find their programs with cargo 1.100 (27 December 2026, on main d7df8cc)
-
-Under cargo 1.100, whose test programs lie in a new build directory, 113 tests of the server failed on main d7df8cc, all because they
-could not find `examples/fakeserve` and the other programs they start. With the toolchain the repository names (packaging/toolchain,
-1.97.0) all pass. Use that toolchain (`rustup override set 1.97.0` in snowglob/) until the tests look for their programs where cargo puts them.
-
 ## Others
 
 | Where | What | Seen |
