@@ -129,6 +129,26 @@ def sockets(lines):
     return at
 
 
+def slot_reused(lines):
+    """Whether a line puts a socket in a slot that held one, closing the old one without a `close` line."""
+    at = set()
+    for l in lines:
+        w = l.split(" -> ")[0].split()
+        w, ok = (w[1:] if w[0] == "bg" else w), " -> " in l and l.split(" -> ")[1].split(" |")[0].split()[:1] == ["0"]
+        if w[0] == "close": at.discard(w[1])
+        elif w[0] == "dup" and ok and w[1] in at:
+            if w[2] in at: return True
+            at.add(w[2])
+        elif (w[0] in ("sock", "accept") and (ok or l.startswith("bg "))) or (w[0] == "recv" and len(w) > 5 and w[5] != "-1"):
+            slot = w[1] if w[0] == "sock" else w[2] if w[0] == "accept" else w[5]
+            if slot in at: return True
+            at.add(slot)
+        elif w[0] == "pair" and ok:
+            if w[1] in at or w[2] in at: return True
+            at.update((w[1], w[2]))
+    return False
+
+
 def own_port(a, i):
     """Whether the connect of line i goes to the address of loopback and port that its socket is bound to: to itself, as a
     connect to its own name (address 10) does. seq.c's addresses 0 and 1 are 127.0.0.1 and 0.0.0.0, the port base + v % 3."""
@@ -246,8 +266,8 @@ def allowed(seq, a, b, i):
     # A listener that waits in its own queue: Linux finds such circles after a while and frees them; here they stay, counted, until the machine ends.
     if any(re.match(r"send \d 4", l) for l in a[:i]) and (op == "recv" and "ECONNRESET" in x and "EAGAIN" in y or op == "epwait" or re.search(r":20[01][5d]", x.split(" |")[-1]) and x.split(" |")[0] == y.split(" |")[0]): return "circle"
     if op == "join" and "back: 0 " in x and "asleep" in y and any(re.match(r"send \d 4", l) for l in a[:i]): return "circle"
-    # The same with a pair, one end of which lies in the other's queue and is closed.
-    if any(re.match(r"send \d 4", l) for l in a[:i]) and any(l.startswith("close") for l in a[:i]) and ":2015" in x.split(" |")[-1] and " -> 0" in x and re.search("EAGAIN|EINTR", y): return "circle"
+    # The same with a pair, one end of which lies in the other's queue and is closed, by a `close` line or by its slot being used again.
+    if any(re.match(r"send \d 4", l) for l in a[:i]) and (any(l.startswith("close") for l in a[:i]) or slot_reused(a[:i])) and ":2015" in x.split(" |")[-1] and " -> 0" in x and re.search("EAGAIN|EINTR", y): return "circle"
     # Set-up of the native side: without TIME_WAIT (nsrun.c) an old connection answers a late FIN with a reset.
     if re.sub(":201d\\b", ":2015", x) == re.sub(":201d\\b", ":2015", y) and any(l.startswith("listen") for l in a): return "no TIME_WAIT"
     # Who waits for room at a datagram partner that then stops reading: Linux lets it sleep, though each new send says EPIPE. Here it wakes.
