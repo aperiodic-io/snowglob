@@ -245,8 +245,14 @@ fn task_budget(total: u64, workers: usize) -> u64 {
     }
 }
 
+/// The share a worker has, or may have once it reads what was sent to it.
 fn task_reserved(v: &View) -> u64 {
-    v.task_given.load(Relaxed).max(v.task_pending.load(Relaxed)).max(v.task_needed.load(Relaxed))
+    v.task_given.load(Relaxed).max(v.task_pending.load(Relaxed))
+}
+/// What a worker is taken to need: what it says, but no more than its share, as `split::worth` has it for memory. Its processes stay
+/// within three quarters of the share, and it grows by `TASK_GROW` beyond this at each round.
+fn task_need(v: &View) -> u64 {
+    v.task_needed.load(Relaxed).min(task_reserved(v))
 }
 
 fn send_frame(v: &View, f: &[u8; FRAME]) -> bool {
@@ -363,7 +369,7 @@ impl Front {
             v.task_pending.store(0, Relaxed);
         }
         let budget = task_budget(self.tasks, views.len());
-        let needed: Vec<u64> = views.iter().map(|v| v.task_needed.load(Relaxed).max(TASK_FLOOR).min(budget)).collect();
+        let needed: Vec<u64> = views.iter().map(|v| task_need(v).max(TASK_FLOOR).min(budget)).collect();
         let wanted = snowglob_base_sched::split::reserving(budget, &needed, budget, TASK_GROW);
         let mut reserved = views.iter().map(task_reserved).fold(0, u64::saturating_add);
         for (v, &wanted) in views.iter().zip(&wanted) {
@@ -976,7 +982,9 @@ mod tests {
         assert_eq!(task_budget(3 * TASK_FLOOR, 3), 3 * TASK_FLOOR, "no reserve where the minimum fills the limit");
         assert_eq!(task_budget(3 * TASK_FLOOR, 2), 2 * TASK_FLOOR, "one minimum stays for the next tenant");
         let (growing, _) = task_view(100, 200);
-        assert_eq!(task_reserved(&growing), 200, "the latest need is reserved as well as the applied share");
+        assert_eq!((task_reserved(&growing), task_need(&growing)), (100, 100), "a need counts within the share");
+        growing.task_pending.store(150, Relaxed);
+        assert_eq!((task_reserved(&growing), task_need(&growing)), (150, 150), "a share on its way counts as well");
 
         f.split_tasks(&views);
         assert_eq!(sent_tasks(&a_worker), Some(1672));
@@ -1048,6 +1056,33 @@ mod tests {
         }
         let (given, pending) = (v.task_given.load(Relaxed), v.task_pending.load(Relaxed));
         assert_eq!((share, given, pending), (TASK_FLOOR + TASK_GROW, TASK_FLOOR + TASK_GROW, 0), "an idle worker's share came back");
+    }
+
+    /// Whatever need a worker reports, it counts within its share: the others grow, and a new tenant finds its minimum.
+    #[test]
+    fn a_reported_need_counts_within_the_share() {
+        let f = task_front(4096);
+        let (a, a_worker) = task_view(256, 0);
+        let (b, b_worker) = task_view(256, 300);
+        (&a_worker).write_all(&words(0, u64::MAX, 0, 256)).unwrap();
+        assert!(!hear(&a.tell, &a.said, &a.task_needed, &a.task_heard, &a.task_ack, 0));
+        let views = [a, b];
+        f.split_tasks(&views);
+        assert_eq!((sent_tasks(&a_worker), sent_tasks(&b_worker)), (Some(384), Some(384)), "each grows by one allowance");
+        for _ in 0..100 {
+            for v in &views {
+                if v.task_pending.load(Relaxed) != 0 {
+                    answer(v, v.task_pending.load(Relaxed));
+                }
+            }
+            f.split_tasks(&views);
+            for w in [&a_worker, &b_worker] {
+                sent_tasks(w);
+            }
+            let reserved = views.iter().map(task_reserved).fold(0, u64::saturating_add);
+            assert!(f.tasks - reserved >= TASK_FLOOR, "{reserved} of {} reserved", f.tasks);
+            assert!(task_reserved(&views[1]) >= 300, "the neighbour keeps what it needs");
+        }
     }
 
     #[test]

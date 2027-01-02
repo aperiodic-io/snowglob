@@ -103,6 +103,7 @@ much of it was in a file (`stood still N ms for memory`).
 * A new worker gets its share before it recovers sessions or builds a template: up to 256 tasks of what is unallocated, and at least 128, otherwise its requests get 503 and may be tried again. An existing share is never reduced below
   what that worker last reported needing; the worker refuses a reduction below its current need, and the front gives the freed share to another tenant only after the reduction is acknowledged. A stopped worker's share returns to the
   pool at the next round. Raise `TasksMax` when the tenants' reported needs and the 128-task minimum for another tenant fill it.
+* So the limit for threads also bounds how many tenants `--multi` holds at once: at most about the limit divided by 128, 32 with `TasksMax=4096`, and fewer when some need more than the minimum. Further ones get 503 until a share is free.
 * A tenant whose process isn't running yet is started only if the host has room for what one holds at least (for `python:3.12-alpine` about 136 MiB with its spare frames). Otherwise its requests get 503,
   "the server is short of memory for another tenant", until there is. With 1.5 GiB that is ten tenants at once.
 * What is left of a tenant's part for its machines is small when many share a host: with 1.5 GiB and eight tenants each part is about 150 MiB, and an idle `python:3.12-alpine` tenant holds about 77 MiB of it (its template,
