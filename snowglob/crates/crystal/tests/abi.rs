@@ -1552,6 +1552,13 @@ fn listen_then_connect() {
     against_linux_but("listen_then_connect", &new_old.iter().map(|(n, o)| (n.as_str(), *o)).collect::<Vec<_>>())
 }
 
+/// A client that waits in connect for room at an AF_UNIX listener goes on waiting when the listener is shut down, as on Linux, and
+/// is refused only when it is closed; who polls the listener is woken.
+#[test]
+fn unix_listener_shutdown() {
+    against_linux("unix_listener_shutdown")
+}
+
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.
 #[test]
 fn caps() {
