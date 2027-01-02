@@ -65,7 +65,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**503 sites** in 68 files: 47 with a test, a proof or a switch named beside them, 456 by reading only or not settled by reading.
+**515 sites** in 68 files: 57 with a test, a proof or a switch named beside them, 458 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -535,15 +535,27 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
 | `slots` | block | `b16fe156` | the caller holds a reference to node `n` (or `n` is 0, the empty node), and nobody changes a node it does not own alone | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `matches_model`, `clone_isolates_writes` |
-| `own` | fn | `2f2b6706` | `slot` owns its reference and the caller has it alone; a shared node is copied first, so the node returned is this tree's alone (no `# Safety` section states it) | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `clone_isolates_writes` |
-| `Tree::slot_mut` | block | `65b3eec4` | `top` is a local slot; the old root's reference moves into the new node | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
-| `Tree::slot_mut` | block | `10a0dda4` | `s` belongs to this tree, borrowed alone, and every node above it was just made unique by `own` | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `clone_isolates_writes` |
+| `slots_mut` | fn | `0b1fa269` | the caller has node `n` alone, and the tree that holds it borrowed alone | by reading only: at each caller, of which `set_child` is under proof `verify/map`; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `slots_mut` | block | `2e6ee696` | as the caller says: `n` is a node of the slab, ours alone | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `set_child` | fn | `4e5916d3` | the caller has node `n` alone; a reference that the slot held has been taken over, and one that `v` is moves in | proof `verify/map` (`own`, `leaf_mut`, `put`: every caller, counts exact and the node ours alone); `unmapped_places_leave_no_nodes` |
+| `set_child` | block | `2c26bb86` | as the caller says | proof `verify/map` (`leaf_mut`, `put`) |
+| `new_node` | block | `5836a82a` | the node was just allocated, so nobody else has it, and it has room for 64 slots | by reading only: that the slab gives a cell nobody has is assumed by the proof (`verify/map`, ASSUMPTIONS.md); `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `own` | fn | `e20c9d13` | `slot` owns its reference and the caller has the tree alone; a shared node is copied first, so the node is this tree's alone afterwards (its `# Safety` section) | proof `verify/map` (`own`: the node has one reference afterwards and every count is exact); `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `clone_isolates_writes` |
+| `Tree::slot_mut` | block | `ee2ebe0d` | `leaf_mut` made the leaf and every node above it this tree's alone, and the tree is borrowed alone | proof `verify/map` (`leaf_mut`); `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `clone_isolates_writes` |
 | `Tree::clear` | block | `a74776cf` | the tree is borrowed alone (`&mut self`), so `own`'s condition holds for the root | `unmapped_places_leave_no_nodes` |
-| `clear` | fn | `66bcbdbd` | as `own`: `slot` owns its reference and the caller has it alone (no `# Safety` section states it) | `unmapped_places_leave_no_nodes`; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `Tree::leaf_mut` | block | `8942856b` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::leaf_mut` | block | `55680f8f` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::leaf_mut` | block | `0dedf286` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::leaf_mut` | block | `861b6a45` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::leaf_mut` | block | `a7d2defa` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::put` | fn | `85e419d8` | `f` is a frame of which the caller gives up one reference (its `# Safety` section) | proof `verify/map` (`insert`, the one caller, passes `into_raw` of a `Frame`) |
+| `Tree::put` | block | `5435d8d9` | the leaf is ours alone (`leaf_mut`); what the slot held goes to the caller, `f` comes in with its reference | proof `verify/map` (`put`) |
+| `clear` | fn | `24e86c71` | as `own`: `slot` owns its reference and the caller has the tree alone (no `# Safety` section states it) | `unmapped_places_leave_no_nodes`; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
 | `pick` | block | `89ed0e69` | `Frame` is `#[repr(transparent)]` over `u32`, and a slot above `HOLE` owns one reference, so the reference lives as long as the slot | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
 | `PageMap::get_mut` | fn | `02ad2865` | the page is in memory and nobody else reads or writes it while the reference lives (no guest writes it) | by reading only: at each caller; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) writes through it |
 | `PageMap::get_mut` | block | `4d23cbfe` | `own_ptr` made the page this map's alone; the caller keeps other readers and writers away | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
 | `PageMap::own_ptr` | block | `99268121` | the slot holds a frame (filled just above), `Frame` is a transparent `u32`, and writing the handle through `own_ptr` keeps the slot's one reference | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `a_copy_of_a_fork_point_owns_only_what_it_writes` |
+| `PageMap::insert` | block | `a4a7f78e` | `f` was a `Frame`, whose reference `into_raw` hands over | proof `verify/map` (`insert`) |
 
 ## crates/flake/src/raw.rs
 
