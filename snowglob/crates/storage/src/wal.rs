@@ -201,6 +201,19 @@ pub fn frame(out: &mut Vec<u8>, pos: u64, body: &[u8]) {
 }
 /// The record at the start of `b`, which lies at `pos`. `None` at a torn or missing record.
 pub fn unframe(b: &[u8], pos: u64) -> Option<&[u8]> {
+    // The control of the fuzz target `storage_wal` (PK_FUZZ_WAL=1, only in a build with the feature
+    // `hostile`): the length is read without the bound, and a record that names more bytes than the
+    // input holds is taken with `[]` instead of `get`, which panics. The target must find it;
+    // without the switch it must not.
+    if snowglob_flake::switch("PK_FUZZ_WAL").is_ok() {
+        let len = u32::from_le_bytes(b.get(..4)?.try_into().ok()?) as usize;
+        let _crc = u32::from_le_bytes(b.get(4..8)?.try_into().ok()?);
+        if len == 0 {
+            return None;
+        }
+        let body = &b[HEADER..HEADER + len];
+        return Some(body);
+    }
     let len = u32::from_le_bytes(b.get(..4)?.try_into().ok()?) as usize;
     let crc = u32::from_le_bytes(b.get(4..8)?.try_into().ok()?);
     if len == 0 || len > MAX_RECORD {

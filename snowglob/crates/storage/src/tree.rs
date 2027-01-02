@@ -572,6 +572,74 @@ fn read_end(dir: &Path) -> Option<Note> {
     let n = Note { seq: 0, gen: u()?, nonce: u()?, at: u()?, mark: u()? };
     (b == end_note(&n)).then_some(n)
 }
+
+/// The decoders of the store's records, for the fuzz target in `fuzz/`. No caller in the product.
+#[doc(hidden)]
+pub mod fuzz {
+    use super::*;
+
+    /// A SUPER block place: `(seq, gen, nonce, at, mark)`, the number of blocks and the name, if
+    /// the checksum holds.
+    pub fn super_place(b: &[u8]) -> Option<([u64; 5], u64, String)> {
+        read_super(b).map(|(n, blocks, name)| ([n.seq, n.gen, n.nonce, n.at, n.mark], blocks, name))
+    }
+
+    /// An END note of 36 bytes, as `(gen, nonce, at, mark)`, if the checksum holds.
+    pub fn end_note_of(b: &[u8]) -> Option<[u64; 4]> {
+        if b.len() != 36 {
+            return None;
+        }
+        let mut r = Rd(b);
+        let mut u = || r.u().ok();
+        let n = Note { seq: 0, gen: u()?, nonce: u()?, at: u()?, mark: u()? };
+        (b == end_note(&n)).then_some([n.gen, n.nonce, n.at, n.mark])
+    }
+
+    /// The records of one log batch, after its 32-byte header: each is framed and typed, and a
+    /// STATE record's metadata and page list are read. Returns how many records were decoded.
+    pub fn batch_records(mut b: &[u8]) -> Result<usize, String> {
+        let mut count = 0usize;
+        while !b.is_empty() {
+            let n = u32::from_le_bytes(Rd(b).n().map_err(|e| e.to_string())?) as usize;
+            let (rec, rest) = b.split_at_checked(n).filter(|_| n >= 21).ok_or_else(|| bad("the length of a record").to_string())?;
+            b = rest;
+            let mut r = Rd(&rec[5..]);
+            let (a, c) = (r.u().map_err(|e| e.to_string())?, r.u().map_err(|e| e.to_string())?);
+            let _ = (a, c);
+            count += 1;
+            match rec[4] {
+                STATE => {
+                    let (_id, np, ml) = (a, r.u().map_err(|e| e.to_string())?, r.u().map_err(|e| e.to_string())? as usize);
+                    let (_meta, list) = r.0.split_at_checked(ml).ok_or_else(|| bad("the length of metadata").to_string())?;
+                    r.0 = list;
+                    for _ in 0..np {
+                        let (_k, _no, _crc) = (
+                            r.u().map_err(|e| e.to_string())?,
+                            r.u().map_err(|e| e.to_string())?,
+                            u32::from_le_bytes(r.n().map_err(|e| e.to_string())?),
+                        );
+                    }
+                }
+                HEAD | DROP | MARK | GEN => {}
+                _ => return Err(bad("an unknown record").to_string()),
+            }
+        }
+        Ok(count)
+    }
+
+    /// The 32-byte header of a log batch: nonce, position, length and checksum of the records.
+    pub fn batch_head(b: &[u8], pos: u64) -> Option<(u64, u64, u64)> {
+        let h = b.get(..32)?;
+        let mut r = Rd(h);
+        let (nonce, p, len, crc) = (r.u().ok()?, r.u().ok()?, r.u().ok()?, r.u().ok()?);
+        if p != pos {
+            return None;
+        }
+        let end = 32usize.checked_add(usize::try_from(len).ok()?)?;
+        let recs = b.get(32..end)?;
+        (crc32c(crc32c(0, &h[..24]), recs) as u64 == crc).then_some((nonce, len, crc))
+    }
+}
 /// What SUPER says about the log is written again by a thread of its own, so that no commit waits for it.
 #[derive(Default)]
 struct Want {

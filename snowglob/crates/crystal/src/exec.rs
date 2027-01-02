@@ -105,6 +105,17 @@ fn parse(fs: &Fs, ino: Ino) -> Result<Elf, Errno> {
     }
     Ok(e)
 }
+
+/// The ELF parser of `parse`, for the fuzz target in `fuzz/`: the bytes of a file, nothing else.
+/// `DOC(HIDDEN)`: no caller in the product; `scripts/surface.py` lists it.
+#[doc(hidden)]
+pub fn fuzz_elf(data: &[u8]) -> Result<(), Errno> {
+    let mut fs = Fs::new();
+    let ino = fs.create(snowglob_fs::ROOT, b"elf", 0o755, &Cred::root())?;
+    fs.write_at(ino, 0, data)?;
+    parse(&fs, ino).map(|_| ())
+}
+
 const VA_END: u64 = MMAP_TOP;
 
 /// Map the segments of `e` displaced by `bias`.
