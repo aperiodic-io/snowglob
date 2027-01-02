@@ -302,6 +302,7 @@ impl Machine {
             watched: Default::default(),
             drawn: None,
             on: Default::default(),
+            driven: Default::default(),
             attn: false,
             #[cfg(feature = "native")]
             busy: 0,
@@ -630,9 +631,17 @@ impl Machine {
         let vmas = self.procs.get(pid).and_then(|p| self.mms.get(p.mm)).map_or(&[][..], |m| m.vmas());
         vmas.iter().filter(|v| v.ino != 0).filter_map(|v| Some((v.start, v.off, self.fs.path_of(v.ino).ok()?))).collect()
     }
+    /// Ends the process unless the machine rests: that no thread has it inside `Cpus::run`, where a CPU may begin a guest of it at any
+    /// moment. Each door that copies the machine, or reads or moves its pages, asks this first, on whatever thread it is: `may_copy` knows
+    /// only what this thread was told, and a thread of the host that believes the machine rests may be wrong about one that another runs.
+    #[inline]
+    pub fn check_rest(&self) {
+        assert!(!self.driven.get() || kern::torn(), "a machine that runs, taken for one at rest");
+    }
     /// Freeze memory and files into shared base layers. Call once, then clone cheaply.
     /// The caller must have declared the machine at rest; otherwise `may_copy` refuses the read.
     pub fn seal(&mut self) {
+        self.check_rest();
         self.seal_except(&Default::default());
     }
     pub(crate) fn seal_except(&mut self, keep: &std::collections::BTreeSet<snowglob_fs::Ino>) {
@@ -656,6 +665,7 @@ impl Machine {
     /// Clones made from here on can be encoded as what differs from this machine. Cheaper than `seal`: files are compared one by one
     /// anyway, only the memory of processes is not.
     pub fn branch_point(&mut self) {
+        self.check_rest();
         self.tlb.forget();
         for id in self.mms.iter().map(|m| m.0).collect::<Vec<_>>() {
             if let Some(mm) = self.mms.get_mut(id) {
@@ -673,11 +683,14 @@ impl Machine {
     /// Serialize; page contents go through `sink`, one call per reference. With `base` (the sealed
     /// template this machine was cloned from) the cost follows what changed since.
     pub fn encode(&self, base: Option<&Machine>, out: &mut Vec<u8>, sink: &mut dyn PageSink) {
+        self.check_rest();
+        base.into_iter().for_each(Machine::check_rest);
         self.tlb.share();
         codec::encode(self, base, out, sink)
     }
     /// Inverse of `encode` with the same `base`. `None` for corrupt input.
     pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> Option<Machine> {
+        base.into_iter().for_each(Machine::check_rest);
         codec::decode(base, inp, src)
     }
 }

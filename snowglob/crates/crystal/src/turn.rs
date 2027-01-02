@@ -87,6 +87,12 @@ impl System for Machine {
         if self.on.runs() && crate::slots::fault("PK_COPYASIDE") {
             drop(self.clone());
         }
+        // PK_COPYRUN=1, a fault: a copy by a thread that has said that the machine rests, as the server does before it copies one, while
+        // the machine is inside a run and no CPU is in its guest code just now, which any may enter next.
+        #[cfg(feature = "hostile")]
+        if self.driven.get() && !self.on.runs() && crate::slots::fault("PK_COPYRUN") {
+            snowglob_flurry::mem::said_at_rest(|| drop(self.clone()));
+        }
         let new = self.out.get(from.min(self.out.len())..).unwrap_or(&[]);
         (self.out.len(), new.iter().all(|e| matches!(e, Event::Output { .. })))
     }
@@ -100,8 +106,10 @@ impl System for Machine {
     }
     fn begin(&mut self) {
         self.freed = 0;
+        self.driven.set(true);
     }
     fn end(&mut self) {
+        self.driven.set(false);
         let t = Machine::now(self).wrapping_add(self.wall_off) as i64;
         self.fs.set_time(t);
     }

@@ -468,21 +468,25 @@ impl Vm for Real {
     }
     #[cfg(feature = "native")]
     unsafe fn send_away(&mut self, dir: &std::path::Path, held: &[u32]) -> Option<(Away, std::io::Result<()>)> {
+        self.0.check_rest();
         // SAFETY: the caller upholds the rest contract; `only_mine` selects frames no other machine holds.
         Some(unsafe { snowglob_flake::at_rest(|| self.0.send_away(dir, held)) })
     }
     #[cfg(feature = "native")]
     unsafe fn fetch_back(&mut self, a: Away, held: &[u32]) {
+        self.0.check_rest();
         // SAFETY: the caller upholds the rest contract and holds the listed frames.
         unsafe { snowglob_flake::at_rest(|| self.0.fetch_back(a, held)) }
     }
     unsafe fn seal_template(&mut self) {
+        self.0.check_rest();
         // SAFETY: the caller upholds this method's rest contract.
         unsafe { snowglob_flake::at_rest(|| self.0.lay_out()) };
         // Whoever runs it would end it too, but the caller goes on with it before that.
         assert!(!self.0.is_unread(), "a page of the machine could not be read");
     }
     unsafe fn expect_return(&mut self, yes: bool) {
+        self.0.check_rest();
         if yes {
             // It is planned on a copy.
             // SAFETY: the caller upholds this method's rest contract.
@@ -992,6 +996,55 @@ mod tests {
             }
             assert!(m.read_file("/new", 9).is_err());
         }
+    }
+    /// Each door of `Real` asks the machine's own mark (`check_rest`) before it copies, stores or moves pages, whatever the thread was told:
+    /// here every door is told that the machine rests (`at_rest`), and the mark says otherwise. The state is made by calling `System::begin`
+    /// directly, which no path of the server can reach: during a real run the engine holds the machine and `Real` a stand-in. So this shows
+    /// only that no door forgets to ask; that the mark catches a real copy inside a run is the control `PK_COPYRUN` (tests/copies.rs).
+    #[test]
+    fn each_door_of_the_server_refuses_a_machine_inside_a_run() {
+        use super::Vm;
+        use snowglob_flurry::smp::System;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let refused = |what: &str, f: &mut dyn FnMut()| {
+            let e = catch_unwind(AssertUnwindSafe(f)).err().unwrap_or_else(|| panic!("{what} let a machine inside a run through"));
+            let said = e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_default();
+            assert!(said.contains("runs"), "{what}: {said}");
+        };
+        let dir = std::env::temp_dir().join(format!("snowglob-vm-doors-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: no CPU runs these machines: `begin` only says that a run has begun, which is what each door must refuse.
+        unsafe {
+            let mut base = super::Real(small());
+            base.seal_template();
+            let mut m = super::Real(small());
+            let away = m.send_away(&dir, &[]).map(|a| a.0);
+            System::begin(&mut m.0);
+            refused("dup", &mut || drop(m.dup()));
+            refused("seal", &mut || m.seal());
+            refused("seal_lightly", &mut || m.seal_lightly());
+            refused("seal_template", &mut || m.seal_template());
+            refused("expect_return", &mut || m.expect_return(true));
+            refused("forget_return", &mut || m.expect_return(false));
+            refused("encode", &mut || m.encode(None, &mut vec![], &mut Keep(&mut Default::default())));
+            refused("send_away", &mut || drop(m.send_away(&dir, &[])));
+            let mut away = away;
+            refused("fetch_back", &mut || away.take().into_iter().for_each(|a| m.fetch_back(a, &[])));
+            assert!(away.is_none(), "nothing was sent away");
+            System::end(&mut m.0);
+            // As a base, beside another that rests.
+            let other = base.dup();
+            let (mut out, mut pages) = (vec![], crate::image::Pages::default());
+            other.encode(Some(&base), &mut out, &mut Keep(&mut pages));
+            System::begin(&mut base.0);
+            refused("encode on a base", &mut || other.encode(Some(&base), &mut vec![], &mut Keep(&mut Default::default())));
+            refused("decode on a base", &mut || drop(other.decode(Some(&base), &out, &mut pages)));
+            System::end(&mut base.0);
+            other.encode(Some(&base), &mut vec![], &mut Keep(&mut Default::default()));
+            assert!(other.decode(Some(&base), &out, &mut pages).is_some(), "after the end of the run");
+            m.seal();
+        }
+        std::fs::remove_dir_all(dir).ok();
     }
     /// The registers go to and from the shared pages in the length that the machine carries with it, to a place that was checked for the
     /// length of this host. A stored machine is the only way by which another one could come in.

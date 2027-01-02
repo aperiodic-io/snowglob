@@ -54,6 +54,13 @@ pub unsafe fn seen_to<R>(f: impl FnOnce() -> R) -> R {
     let _said = say(Rest::Still);
     f()
 }
+/// For the control PK_COPYRUN only: while it is set, this thread says, as a thread of the server does before it copies, that the machine
+/// rests, whether it does or not. Only builds for tests have it.
+#[cfg(feature = "hostile")]
+pub fn said_at_rest<R>(f: impl FnOnce() -> R) -> R {
+    let _said = crate::switch("PK_COPYRUN").is_ok().then(|| say(Rest::Still));
+    f()
+}
 /// To be asked by whatever shares pages by copying: a guest that runs has the right to write to pages that are its own alone at this
 /// moment, so a copy made now would go on changing with the original.
 #[inline]

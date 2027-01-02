@@ -27,6 +27,8 @@ mod layout;
 pub mod mm;
 /// Parts of `snowglob_flake` that every crate may use. The rest is not for Linux: who has it could free a page too early, or read any frame.
 pub mod mem {
+    #[cfg(feature = "hostile")]
+    pub use snowglob_flake::said_at_rest;
     pub use snowglob_flake::{costs, count_on, counted_on, switch, Cost, Frame, PageMap, MAX_PAGES};
 }
 mod native;
