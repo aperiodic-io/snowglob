@@ -793,6 +793,98 @@ fn set_id_bits_after_calls() {
     ];
     against_linux_but("setid_bits", if is_root { &[] } else { &new_old })
 }
+/// Mounts on the folder of a process in /proc and on its files come off when it is reaped, as in Linux: a process that gets the number
+/// later must find its own folder, not what somebody mounted on that of another.
+#[test]
+fn mounts_on_the_folder_of_a_process_go_with_it() {
+    against_linux("proc_mounts")
+}
+/// The device numbers of mounts: major 0 and one minor in stat, statx and mountinfo, above 255 too, and numbers that unmounts gave
+/// back come again, as in Linux, so that mounting and unmounting over and over never wraps a number round to that of a mount in use.
+#[test]
+fn devices_of_mounts_are_numbered_as_in_linux() {
+    against_linux("mount_devs")
+}
+/// A read-only remount refused with EBUSY while a mapping holds a file that was opened for writing through that mount, as in Linux:
+/// else a program could go on writing through its mapping into a mount that says it is read-only.
+#[test]
+fn a_read_only_remount_waits_for_mappings_of_files_open_for_writing() {
+    against_linux("remount_mapped")
+}
+/// The same, saved and read back at many moments: which mount a mapping holds is stored with it.
+#[test]
+fn a_read_only_remount_waits_for_mappings_when_stored() {
+    same_when_stored("remount_mapped")
+}
+/// TIOCGPTPEER and the numbers of terminals of a devpts of its own, as in Linux: each instance counts from 0, and the peer is the file of
+/// that instance, not one of the same number elsewhere.
+#[test]
+fn the_peer_of_a_terminal_of_a_devpts_of_its_own() {
+    against_linux("pty_peer")
+}
+/// /proc/sys/kernel/random/boot_id and uuid, compared with Linux.
+#[test]
+fn the_boot_id_is_as_in_linux() {
+    against_linux("boot_id")
+}
+/// boot_id in copies of a machine (`instantiate`, as fork, undo and checkout make them) and in one saved and read back: a copy goes on
+/// with the machine it came from, with its processes, files and time, and no boot happened in between, so it keeps that machine's boot_id,
+/// as Linux keeps it in a virtual machine restored from a snapshot. It learns that it is a copy from `/dev/sysgenid`
+/// (SECRETS_IN_COPIES.md). What it draws is its own: uuid is another in each copy. A machine made anew, from another seed, has another
+/// boot_id, so that the number says nothing of another machine but that it came from the same one.
+#[test]
+fn a_copy_keeps_the_boot_id_of_its_machine() {
+    let Some(bin) = build("boot_id") else { return };
+    // boot_id and one uuid, as the machine's program reads them.
+    let ids = |vm: &mut Vm| {
+        vm.out.clear();
+        assert_eq!(vm.exec(spawn(&["/t", "ids"])), 0);
+        let s = String::from_utf8(vm.out.clone()).unwrap();
+        let (b, u) = s.split_once('\n').unwrap();
+        (b.to_string(), u.trim_end().to_string())
+    };
+    let mut first = Vm::new(machine(&bin));
+    let (boot, uuid) = ids(&mut first);
+    let mut seen = vec![uuid];
+    for seed in 1..=3u8 {
+        let (b, u) = ids(&mut Vm::new(rest(|| first.m.instantiate([seed; 32]))));
+        assert_eq!(b, boot, "a copy has another boot_id than its machine");
+        assert!(!seen.contains(&u), "a copy drew a uuid that another machine drew: {u}");
+        seen.push(u);
+    }
+    let (b, _) = ids(&mut Vm::new(reload(&first.m)));
+    assert_eq!(b, boot, "saved and read back, the machine has another boot_id");
+    let (b, _) = ids(&mut first);
+    assert_eq!(b, boot, "the machine that was copied has another boot_id");
+    let mut fs = Fs::new();
+    put_file(&mut fs, "/t", &std::fs::read(&bin).unwrap(), 0o755);
+    let (b, _) = ids(&mut Vm::new(Machine::new(fs, Config { seed: [8; 32], ..config() })));
+    assert_ne!(b, boot, "a machine made anew from another seed has the boot_id of another");
+}
+/// The control of the test above: with the copies keeping the random numbers of their machine (PK_SAMEID=all), the test says that a copy
+/// drew what another drew.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_the_random_numbers_kept_in_copies_a_uuid_drawn_twice_is_noticed() {
+    let run = |fault: &str| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        let out = c.args(["--exact", "a_copy_keeps_the_boot_id_of_its_machine", "--include-ignored"]).env(fault, "all").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("drew a uuid that another machine drew"))
+    };
+    assert_eq!(run("NOTHING"), (true, false), "without the fault");
+    assert_eq!(run("PK_SAMEID"), (false, true), "with it");
+}
+/// A terminal of the host is the console, 5:1, in stat and in /proc/PID/stat, as on Linux, beside the first terminal of /dev/pts, 136:0:
+/// the two never have one number. Not compared with Linux: the host's side of a terminal has no counterpart there.
+#[test]
+fn a_terminal_of_the_host_is_the_console() {
+    let Some(bin) = build("console_dev") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    assert_eq!(vm.exec(Spawn { tty: true, ..spawn(&["/t"]) }), 0);
+    let out = String::from_utf8_lossy(&vm.out).replace('\r', "");
+    assert_eq!(out, "a terminal: 1, of the host: 5:1, its tty_nr 1281, of /dev/pts: 136:0\n");
+}
 /// arch_prctl with bases that are no program's, and ARCH_GET_FS to an address that isn't mapped (N5). A host with five levels of page
 /// tables takes bases up to 1 << 56, so 1 << 47 and the last page below it too (a runner of CI, 30 December 2026); ours has four, as the
 /// machines it runs, and refuses them.

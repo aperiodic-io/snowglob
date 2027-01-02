@@ -46,6 +46,8 @@ const DEV_FIRST: u32 = 0x15;
 pub const M_ROOT: u32 = 0;
 const CGROUP_DEV: u32 = 0x17;
 const SHM_DEV: u32 = 0x18;
+/// The first number of a file system mounted in the machine.
+const DEV_NEW: u32 = 0x20;
 
 #[derive(Clone)]
 pub struct Mount {
@@ -190,6 +192,13 @@ impl Machine {
     pub fn dev_of(&self, m: u32) -> u64 {
         self.mounts.get(m).map_or(0x15, |m| m.dev as u64)
     }
+    /// The device number of a new file system: the lowest that no mount has, as Linux gives them out again. So mounting and
+    /// unmounting over and over never runs a number round to that of a mount in use; with at most `MOUNT_MAX` mounts the
+    /// numbers stay below `DEV_NEW + MOUNT_MAX`, far below the 2^20 minors that Linux has.
+    fn free_dev(&self) -> u32 {
+        let used: BTreeSet<u32> = self.mounts.iter().map(|m| m.1.dev).collect();
+        (DEV_NEW..).find(|d| !used.contains(d)).unwrap_or(DEV_NEW)
+    }
 
     // ---- working folder and root ----
     /// The fs context of a process, as /proc shows it: its leader thread's, or the first that is left.
@@ -263,6 +272,8 @@ impl Machine {
         }
         self.fscs.iter().for_each(|(_, c)| v.extend([c.cwd.m, c.root.m]));
         self.procs.iter().for_each(|(_, p)| v.extend([p.exe_m]));
+        // A mapping holds a file that was opened for writing, and so its mount.
+        self.mms.iter().for_each(|(_, mm)| v.extend(mm.vmas().iter().filter_map(|x| x.mnt.checked_sub(1))));
         // What still hangs on an unmounted one lasts as long as that, but not the other way round.
         let kids = self.kids();
         let mut todo: Vec<u32> = v.iter().copied().collect();
@@ -340,6 +351,21 @@ impl Machine {
         if self.mntns.len() > 1 && i != 0 {
             let on: Vec<u32> = self.mounts.iter().filter(|(k, m)| m.point == At::Fs(i) && m.parent != *k).map(|m| m.0).collect();
             on.into_iter().for_each(|x| self.detach(x));
+        }
+    }
+
+    /// The process `pid` was reaped, or only its thread `tid` if that is not 0: what is mounted on their places in /proc comes off
+    /// in every namespace, as by a lazy unmount, as Linux forgets those entries. Else a process that gets the number later would
+    /// find somebody else's mount on its own folder.
+    pub fn unmount_on_proc(&mut self, pid: u32, tid: u32) {
+        let on = |m: &Mount| match m.point {
+            At::Proc(p) => p.whose().is_some_and(|(p, t)| p == pid && (tid == 0 || t == tid)),
+            At::Fs(_) => false,
+        };
+        let gone: Vec<u32> = self.mounts.iter().filter(|(k, m)| m.parent != *k && m.ns != NONE && on(m)).map(|m| m.0).collect();
+        if !gone.is_empty() {
+            gone.into_iter().for_each(|x| self.detach(x));
+            self.sweep();
         }
     }
 
@@ -732,8 +758,10 @@ impl K<'_> {
             if lost != 0 || m.locked & MS_STRICTATIME != 0 && keep & ATIMES != m.flags & ATIMES {
                 return Err(Errno::EPERM);
             }
-            // Someone has it open for writing.
-            if keep & MS_RDONLY != 0 && self.m.files.iter().any(|(_, x)| x.m == at.m && x.kind == FileKind::Reg && x.flags & O_ACCMODE != 0)
+            // Someone has it open for writing, or a mapping holds such a file.
+            let open = self.m.files.iter().any(|(_, x)| x.m == at.m && x.kind == FileKind::Reg && x.flags & O_ACCMODE != 0);
+            if keep & MS_RDONLY != 0
+                && (open || self.m.mms.iter().any(|(_, mm)| mm.vmas().iter().any(|v| v.mnt.checked_sub(1) == Some(at.m))))
             {
                 return Err(Errno::EBUSY);
             }
@@ -810,7 +838,7 @@ impl K<'_> {
                 }
             }
         }
-        let dev = 0x20 + self.m.next_serial().wrapping_sub(0xf000_0100);
+        let dev = self.m.free_dev();
         let source = src.unwrap_or(b"none".to_vec()).into();
         let ns = self.proc().ns.mnt;
         let m = Mount {

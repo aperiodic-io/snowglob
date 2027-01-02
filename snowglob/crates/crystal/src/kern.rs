@@ -897,6 +897,10 @@ impl Machine {
             self.cur = 0;
         }
         if let Some(t) = gone {
+            // The first thread's places stay as long as its process.
+            if t.tid != t.pid {
+                self.unmount_on_proc(t.pid, t.tid);
+            }
             self.trace_ended(&t, status);
         }
     }
@@ -1154,6 +1158,7 @@ impl Machine {
     pub fn reap_proc(&mut self, pid: Pid) {
         if let Some(p) = self.procs.remove(pid) {
             self.forget_reaped(|_, p| p == pid);
+            self.unmount_on_proc(pid, 0);
             if p.left.as_ref().is_some_and(|c| c.cred().groups.len() > FREE_GROUPS) || p.texts().iter().any(|t| text_bytes(t) > 0) {
                 self.count_tables();
             }

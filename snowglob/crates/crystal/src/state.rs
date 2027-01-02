@@ -674,14 +674,17 @@ pub struct Tty {
     pub used: bool,
     pub locked: bool,
     pub gen: u64,
-    /// The devpts that shows it: the folder and its mode, and the mount for a peer. 0: that of the machine.
+    /// The devpts that shows it: the folder and its mode. 0: that of the machine.
     pub dir: Ino,
     pub mode: u32,
+    /// Its number in that devpts, the name of its file there: each instance counts from 0, as in Linux. A terminal of the host
+    /// has none of its own and is known by its index.
+    pub n: u32,
 }
 codec!(struct Tty { iflag, oflag, cflag, lflag, cc, rows, cols, input, lines, edit, output, host, fg, sid, masters, slaves,
-    used, locked, gen, dir, mode } if tty_ok);
+    used, locked, gen, dir, mode, n } if tty_ok);
 fn tty_ok(t: &Tty) -> bool {
-    t.gen < FAR && t.masters.max(t.slaves) < 1 << 30
+    t.gen < FAR && t.masters.max(t.slaves) < 1 << 30 && t.n < crate::tty::MAX_TTYS as u32
 }
 
 #[derive(Clone)]

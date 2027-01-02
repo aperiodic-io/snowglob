@@ -102,7 +102,7 @@ impl K<'_> {
         }
         if self.mm().pool == 0 && self.enough() && self.limited().is_none() {
             let Some(start) = self.mm().find_gap(POOL) else { return Ok(false) };
-            self.map(Vma { start, end: start + POOL, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 })?;
+            self.map(Vma { start, end: start + POOL, ino: 0, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: 0 })?;
             self.mm().pool = start;
         }
         Ok(self.try_pool())
