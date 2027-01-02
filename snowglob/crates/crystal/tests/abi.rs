@@ -328,6 +328,24 @@ fn a_filter_for_all_threads_gives_them_no_new_privs() {
 fn filter_shifts_by_x_are_as_in_linux() {
     against_linux("filter_shift")
 }
+/// Strict mode leaves a thread the four calls by amd64's numbers, as Linux does, with the high half of the number ignored; none by
+/// the x32 numbers or by i386's with `syscall`. We have no 32-bit calls, as a Linux built without IA32_EMULATION (or started with
+/// ia32_emulation=off) has none: there `int $0x80` faults as `int $0x81` does, before any call, in strict mode or not. Where the
+/// host has them, they run, and strict mode leaves i386's four.
+#[test]
+fn strict_mode_leaves_the_calls_linux_leaves() {
+    #[rustfmt::skip]
+    let new_old = [
+        ("int $0x80: returned the pid", "int $0x80: SIGSEGV, code 128, trap 13, error 0x402, 0 bytes from the instruction"),
+        ("i386's getpid with int 0x80: no answer, signal 9", "i386's getpid with int 0x80: no answer, signal 11"),
+        ("amd64's read number with int 0x80: no answer, signal 9", "amd64's read number with int 0x80: no answer, signal 11"),
+        ("amd64's exit number with int 0x80: no answer, signal 9", "amd64's exit number with int 0x80: no answer, signal 11"),
+        ("i386's write with int 0x80: returned 0, exit 7", "i386's write with int 0x80: no answer, signal 11"),
+        ("i386's read with int 0x80: returned 0, exit 7", "i386's read with int 0x80: no answer, signal 11"),
+        ("i386's exit with int 0x80: no answer, exit 3", "i386's exit with int 0x80: no answer, signal 11"),
+    ];
+    against_linux_but("strict_numbers", &new_old)
+}
 /// A terminal that is another session's is taken away only with the right to, and a descriptor open only for writing can't make
 /// one the caller's without it.
 #[test]
