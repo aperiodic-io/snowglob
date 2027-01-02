@@ -56,6 +56,7 @@ Common: --slots N (1 to 1024)   --durability delta|acked|off   --expose IP
         --rps N (0.1 to 1000000)   --in-flight N (1 to 100000)
         --accept-loss (start although the disk has lost something that was acknowledged; see the message)
         --allow-no-landlock (run where the kernel cannot restrict file access)   --no-sandbox
+        --restrict-branch-speculation (serve: for the processes that run guest code; for hosts with several tenants; slower)
 
 SNOWGLOB_DOCKER_MIRROR=HOST fetches Docker Hub's public images from a mirror you trust, such as mirror.gcr.io
 SNOWGLOB_PROXY_GUARDS=1 behind an HTTPS proxy that refuses private addresses itself: also take images from registries whose names only the proxy can look up";
@@ -359,6 +360,13 @@ fn main() {
         "serve" => {
             cfg.data = Some(data.unwrap_or_else(default_data));
             cfg.demo = a.flag("--demo");
+            // Workers have it from their front's command line, and look for themselves.
+            if a.flag("--restrict-branch-speculation") {
+                if let Err(e) = snowglob_flurry::host::can_restrict_branches() {
+                    die(&format!("--restrict-branch-speculation: this host does not let a process restrict it: {e}"));
+                }
+                snowglob_flurry::host::RESTRICT_BRANCHES.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             cfg.console = a.flag("--console");
             if cfg.demo && !cfg.console {
                 die("--demo gives visitors keys for the web console, which is off: add --console");

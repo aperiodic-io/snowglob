@@ -141,7 +141,8 @@ acknowledged work; availability.
   admission: what a copy then takes beyond it is held back as before (it stands still, or goes to the disk), and the shared
   pages stay counted once, for the parent. With `--multi` the tenants' limits together can still exceed the host (§5).
 - Timing is **not** covered (N9): a guest reads the host clock and cycle counter and shares caches with co-tenants on a core.
-  The per-tenant process is the unit; cross-tenant speculation cover beyond process isolation is out of scope for now.
+  The per-tenant process is the unit; cross-tenant speculation cover beyond process isolation is out of scope for now. An operator can restrict indirect branch
+  speculation for the processes that run guest code (`--restrict-branch-speculation`, off by default, OPERATING.md).
 
 ### 3.6 HTTP clients, keys and the front
 
