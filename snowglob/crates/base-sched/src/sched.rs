@@ -225,16 +225,21 @@ struct Queues<M> {
     ready: Ready<M>,
     jobs: VecDeque<Job>,
     timers: Timers<M>,
-    /// When a sleeping worker will next look at the timers. `None` if none is going to.
-    next: Option<Instant>,
-    /// `next` was set for a worker that is being woken, and none has taken it over yet.
-    moved: bool,
+    /// When the workers that sleep will look at the timers, each once: they sleep until then. The first of these is when the
+    /// timers are next looked at; none if nobody sleeps, or none until a second after it went to sleep.
+    watch: BTreeMap<Instant, usize>,
     /// Machines taken since the last job.
     since_job: u32,
 }
+impl<M> Queues<M> {
+    /// Whether no worker that sleeps will look at the timers before the first of them is due: one has to be woken.
+    fn unwatched(&self) -> bool {
+        self.timers.next().is_some_and(|t| self.watch.first_key_value().is_none_or(|(w, _)| *w > t))
+    }
+}
 impl<M> Default for Queues<M> {
     fn default() -> Queues<M> {
-        Queues { ready: Ready::default(), jobs: VecDeque::new(), timers: Timers::default(), next: None, moved: false, since_job: 0 }
+        Queues { ready: Ready::default(), jobs: VecDeque::new(), timers: Timers::default(), watch: BTreeMap::new(), since_job: 0 }
     }
 }
 pub struct Sched<M: Machine> {
@@ -421,9 +426,7 @@ impl<M: Machine> Sched<M> {
         let mut q = lock(&self.q);
         q.timers.push(t, k, c.armed(), Arc::downgrade(c));
         self.set_due(&q);
-        if q.next.is_none_or(|n| t < n) {
-            q.next = Some(t);
-            q.moved = true;
+        if q.unwatched() {
             drop(q);
             self.cv.notify_one();
         }
@@ -456,19 +459,21 @@ impl<M: Machine> Sched<M> {
             if let Some(w) = work {
                 q.since_job += matches!(w, Work::Machine(_)) as u32;
                 self.queued.fetch_sub(1, Relaxed);
-                // If this thread was the one that watched the timers, another has to.
-                if q.next.is_none() && q.timers.next().is_some() {
+                // If this thread was the one that watched the timers, another has to. One that sleeps until then does already.
+                if q.unwatched() {
                     self.cv.notify_one();
                 }
                 return Some(w);
             }
-            let next = q.timers.next();
-            q.next = next;
-            let wait = next.map_or(Duration::from_secs(1), |t| t.saturating_duration_since(now));
-            q = self.cv.wait_timeout(q, wait).unwrap_or_else(|e| e.into_inner()).0;
+            let until = q.timers.next().unwrap_or(now + Duration::from_secs(1));
+            *q.watch.entry(until).or_default() += 1;
+            q = self.cv.wait_timeout(q, until.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0;
             // This thread may leave with work now, so it no longer counts as watching.
-            if q.next == next || std::mem::take(&mut q.moved) {
-                q.next = None;
+            if let Some(n) = q.watch.get_mut(&until) {
+                *n -= 1;
+                if *n == 0 {
+                    q.watch.remove(&until);
+                }
             }
         }
     }
@@ -701,6 +706,79 @@ mod tests {
         // What has rung can be set again.
         q.push(at(101), Kind::Guest, &a, Arc::downgrade(&c));
         assert_eq!(q.due(at(101)).len(), 1001);
+    }
+
+    /// A machine for the workers of the tests below: `stuck` holds its worker for so long, as a slice that hangs in the host.
+    /// It notes when it ran and when its timer rang.
+    struct Timed {
+        armed: Arc<Armed>,
+        stuck: Duration,
+        ran: Mutex<Vec<Instant>>,
+        rang: Mutex<Vec<Instant>>,
+    }
+    impl Machine for Timed {
+        type Slot = ();
+        fn armed(&self) -> &Arc<Armed> {
+            &self.armed
+        }
+        fn key(&self) -> u16 {
+            0
+        }
+        fn wake(self: &Arc<Self>, _: &Sched<Self>) {
+            lock(&self.rang).push(Instant::now());
+        }
+    }
+    fn timed(stuck: u64) -> Arc<Timed> {
+        Arc::new(Timed { armed: Arc::default(), stuck: Duration::from_millis(stuck), ran: Mutex::default(), rang: Mutex::default() })
+    }
+    fn workers(n: usize) -> (Arc<Sched<Timed>>, Vec<std::thread::JoinHandle<()>>) {
+        let s: Arc<Sched<Timed>> = Arc::new(Sched::new(n, Box::new(|| ())));
+        let w = (0..n)
+            .map(|_| {
+                let s = s.clone();
+                std::thread::spawn(move || {
+                    s.work(|m| {
+                        lock(&m.ran).push(Instant::now());
+                        std::thread::sleep(m.stuck);
+                    })
+                })
+            })
+            .collect();
+        (s, w)
+    }
+    fn wait_for(what: &str, f: impl Fn() -> bool) {
+        let t0 = Instant::now();
+        while !f() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "waited 10 s for {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A timer rings when it is due although the worker that would have looked at it took a machine that holds it for long: a
+    /// worker that sleeps until the timer is due is left alone, and one that sleeps longer is woken when an earlier timer comes.
+    #[test]
+    fn timers_ring_on_time_while_a_worker_is_stuck() {
+        let (s, w) = workers(2);
+        std::thread::sleep(Duration::from_millis(20));
+        // Both sleep until the timer; one of them takes the stuck machine.
+        let (early, stuck) = (timed(0), timed(1500));
+        let due = Instant::now() + Duration::from_millis(200);
+        s.wake_at(due, Kind::Guest, &early);
+        std::thread::sleep(Duration::from_millis(20));
+        s.enqueue(stuck.clone());
+        wait_for("the stuck machine", || !lock(&stuck.ran).is_empty());
+        wait_for("the timer", || !lock(&early.rang).is_empty());
+        let late = lock(&early.rang)[0].saturating_duration_since(due);
+        assert!(late < Duration::from_millis(100), "the timer rang {late:?} late");
+        // No timer now: the free worker sleeps for a second. A timer that comes earlier wakes it.
+        std::thread::sleep(Duration::from_millis(20));
+        let due = Instant::now() + Duration::from_millis(50);
+        s.wake_at(due, Kind::Guest, &early);
+        wait_for("the second timer", || lock(&early.rang).len() == 2);
+        let late = lock(&early.rang)[1].saturating_duration_since(due);
+        assert!(late < Duration::from_millis(100), "the second timer rang {late:?} late");
+        s.stop();
+        w.into_iter().for_each(|w| w.join().unwrap());
     }
 
     struct Keyed(Arc<Armed>, u16, usize);
