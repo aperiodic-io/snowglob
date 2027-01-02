@@ -681,7 +681,9 @@ impl K<'_> {
                     self.m.rw(loc.m)?; // before permissions
                 }
                 if acc != 0 {
-                    if self.sys_write_denied(p) {
+                    // A read-only entry of /proc/sys (boot_id, ostype) says so before the mount does, to root too, as Linux's
+                    // sysctl_perm does.
+                    if self.sys_write_denied(p) || matches!(p, P::Sys(_)) && s.mode & 0o222 == 0 {
                         return Err(Errno::EACCES);
                     }
                     self.m.rw(loc.m)?;

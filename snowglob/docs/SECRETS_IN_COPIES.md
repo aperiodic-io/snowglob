@@ -24,6 +24,11 @@ drew different numbers, which they did not before.
 **Files count too.** What was drawn before the copy is in every copy: `/etc/machine-id`, the host keys of sshd, the secret in a configuration file, cookies in a database, and
 the key with which a running nginx seals its session tickets. If the copies serve different people, make these again in each, and start the program that read them again.
 
+**`boot_id` stays, too.** `/proc/sys/kernel/random/boot_id` is the same in a copy as in the machine it came from, and after `undo`, `checkout` and the return after a crash:
+the copy goes on with the same processes, files and clocks, and no boot happened in between, as in a virtual machine restored from a snapshot on Linux. It is not a secret
+and not a name for one copy. A machine made anew has its own, drawn from its own seed, so the number tells another machine nothing but that it came from the same one.
+`/proc/sys/kernel/random/uuid` and `getrandom` are new in each copy, and `/dev/sysgenid` says that a copy was made (below).
+
 ## What the server can tell
 
 * `repeats_random` in the answer names running programs that are **known** to repeat: Deno, `redis-server`, and a Node or Bun started without our module.
