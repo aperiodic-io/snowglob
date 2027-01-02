@@ -267,7 +267,7 @@ const SAME: &[(u64, u64)] = &[
 /// writes the same bytes in another way (another name for a variable, a writer moved into a function) keeps it, with an entry in `SAME`,
 /// once tests/upgrade.py has shown that the directories of the version before are read. tests/layout.rs fails when neither was done.
 #[allow(dead_code)] // the build script has no use for it.
-pub const NAME: u64 = 0x676d_7314_6119_6bc8;
+pub const NAME: u64 = 0xfe0b_4c04_2cc6_7ca7;
 /// The name of a layout.
 #[allow(dead_code)]
 pub fn name(s: &str) -> u64 {

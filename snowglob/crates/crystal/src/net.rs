@@ -1166,7 +1166,14 @@ impl K<'_> {
         let first = wr && !s.wr_shut;
         s.rd_shut |= rd;
         s.wr_shut |= wr;
-        self.m.stir(id);
+        if s.listening {
+            // Linux wakes who polls an AF_UNIX listener (`sk_state_change`), not who waits in connect for room in its queue
+            // (`peer_wait`): that one waits on until the listener accepts or is closed (tests/abi.rs, unix_listener_shutdown).
+            s.rgen = s.rgen.wrapping_add(1);
+            self.m.wake(Chan::SockR(id));
+        } else {
+            self.m.stir(id);
+        }
         match peer {
             Peer::Sock(p) if stream && (first || unix) => {
                 if let Some(q) = self.m.socks.get_mut(p) {

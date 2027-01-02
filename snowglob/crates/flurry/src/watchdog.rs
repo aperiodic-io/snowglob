@@ -246,7 +246,7 @@ pub(crate) fn table() -> (u64, [u64; CPUS / 64], &'static [std::sync::atomic::At
 }
 /// The host's counter on this CPU, less its offset: as if all CPUs counted alike.
 pub(crate) fn counter() -> u64 {
-    if mode() != 2 {
+    if cfg!(miri) || mode() != 2 {
         return tsc();
     }
     let mut c = 0u32;
@@ -482,6 +482,11 @@ pub(super) fn scale() -> (u64, u64) {
     })
 }
 fn tsc() -> u64 {
+    if cfg!(miri) {
+        // Miri has no cycle counter: nanoseconds since the first look count as well.
+        static START: OnceLock<Instant> = OnceLock::new();
+        return START.get_or_init(Instant::now).elapsed().as_nanos() as u64;
+    }
     // SAFETY: amd64 always has it.
     unsafe { std::arch::x86_64::_rdtsc() }
 }

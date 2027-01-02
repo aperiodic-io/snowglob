@@ -60,10 +60,13 @@ pub struct Vma {
     pub off: u64,
     /// SysV segment id + 1, or 0.
     pub shm: u32,
+    /// Of a file that was opened for writing: the id of the mount it was opened through, plus one, or 0. The mapping holds that
+    /// file as Linux's does, and a read-only remount of the mount waits for it.
+    pub mnt: u32,
     pub prot: u8,
     pub flags: u8,
 }
-codec!(struct Vma { start, end, ino, off, shm, prot, flags });
+codec!(struct Vma { start, end, ino, off, shm, mnt, prot, flags });
 impl Vma {
     pub fn shared(&self) -> bool {
         self.flags & SHARED != 0
@@ -80,7 +83,7 @@ impl Vma {
     }
     fn follows(&self, p: &Vma) -> bool {
         p.end == self.start
-            && (p.ino, p.shm, p.prot, p.flags) == (self.ino, self.shm, self.prot, self.flags)
+            && (p.ino, p.shm, p.mnt, p.prot, p.flags) == (self.ino, self.shm, self.mnt, self.prot, self.flags)
             && (self.ino == 0 || p.off + (p.end - p.start) == self.off)
     }
     /// Its size as programs know it: Linux maps the stack only as far down as it was used, at least 132 KB.
@@ -1053,7 +1056,7 @@ mod tests {
     #[test]
     fn a_mapping_that_can_not_be_is_refused() {
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
-        let v = |start, end| Vma { start, end, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 };
+        let v = |start, end| Vma { start, end, ino: 0, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: 0 };
         mm.insert(v(0x10_0000, 0x10_4000), &mut fs).unwrap();
         for (s, e) in
             [(0x10_1000, 0x10_2000), (0x10_3000, 0x10_5000), (0x20_0800, 0x20_2000), (0x20_2000, 0x20_2000), (0x20_2000, 0x20_1000)]
@@ -1080,7 +1083,7 @@ mod tests {
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
         let ino = fs.create(snowglob_fs::ROOT, b"f", 0o644, &snowglob_fs::Cred::root()).unwrap();
         fs.write_at(ino, 0, &[1; 8 * PAGE_SIZE]).unwrap();
-        mm.insert(Vma { start: 16 << 12, end: 24 << 12, ino, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
+        mm.insert(Vma { start: 16 << 12, end: 24 << 12, ino, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
         let from: Arc<dyn snowglob_flake::cold::Source> = Arc::new(Disk);
         for (i, f) in Frame::cold(&from, &[0, 1, 2]).into_iter().enumerate() {
             mm.add_page(18 + i as u64, f);
@@ -1128,7 +1131,7 @@ mod tests {
                     fs.add_frames(ino, 0, Frame::cold(&from, &[0, 1, 2]), 3 * PAGE_SIZE as u64).unwrap();
                 }
                 let flags = if shared && file { SHARED } else { 0 };
-                mm.insert(Vma { start: 16 << 12, end: 19 << 12, ino, off: 0, shm: 0, prot: R | WR, flags }, &mut fs).unwrap();
+                mm.insert(Vma { start: 16 << 12, end: 19 << 12, ino, off: 0, shm: 0, mnt: 0, prot: R | WR, flags }, &mut fs).unwrap();
                 if !file {
                     Frame::cold(&from, &[0, 1, 2]).into_iter().zip(16..).for_each(|(f, i)| mm.pages.place(i, f));
                 }
@@ -1158,7 +1161,7 @@ mod tests {
     fn going_ahead_at_the_first_page() {
         #[cfg(feature = "native")]
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
-        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
+        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
         let mut s = Space { mm: &mut mm, fs: &mut fs, max_own: 1000, note: Note::Segv };
         for i in 0..3 {
             assert!(s.translate(i << 12, Access::Write).is_some());
@@ -1175,7 +1178,7 @@ mod tests {
     #[cfg(feature = "native")]
     fn writing_ahead_copies_no_shared_page() {
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
-        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
+        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
         let mut s = Space { mm: &mut mm, fs: &mut fs, max_own: 1000, note: Note::Segv };
         for i in 0..8 {
             assert!(s.translate(i << 12, Access::Write).is_some());
@@ -1201,7 +1204,7 @@ mod tests {
     #[cfg(feature = "native")]
     fn writing_in_order_copies_shared_pages_ahead() {
         let (mut mm, mut fs) = (Mm::new(), Fs::new());
-        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
+        mm.insert(Vma { start: 0, end: 64 << 12, ino: 0, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: 0 }, &mut fs).unwrap();
         let mut s = Space { mm: &mut mm, fs: &mut fs, max_own: 1000, note: Note::Segv };
         for i in 0..64 {
             assert!(s.translate(i << 12, Access::Write).is_some());
@@ -1254,6 +1257,7 @@ mod tests {
             ino: 0,
             off: 0,
             shm: 0,
+            mnt: 0,
             prot: R,
             flags: LOCKED | DONTFORK | NOEXEC,
         }]);

@@ -541,7 +541,7 @@ mod tests {
     /// A machine with one page, and a CPU that points at its address space.
     fn machine(pages: impl FnOnce(&mut Mm)) -> (Machine, Box<Cpu>, u32) {
         let (mut m, mut mm, mut cpu) = (Machine::default(), Mm::new(), Cpu::new());
-        mm.insert(Vma { start: VA, end: VA + 4096, ino: 0, off: 0, shm: 0, prot: R | WR, flags: 0 }, &mut m.fs).unwrap();
+        mm.insert(Vma { start: VA, end: VA + 4096, ino: 0, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: 0 }, &mut m.fs).unwrap();
         pages(&mut mm);
         let id = m.mms.insert(mm);
         cpu.stamp = m.mms.get(id).unwrap().stamp.name();

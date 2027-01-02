@@ -253,7 +253,7 @@ mod tests {
     const PAGE: u64 = VA >> 12;
     fn mm(prot: u8) -> (Fs, Mm) {
         let (mut fs, mut mm) = (Fs::new(), Mm::new());
-        mm.insert(Vma { start: VA, end: VA + 4096, ino: 0, off: 0, shm: 0, prot, flags: 0 }, &mut fs).unwrap();
+        mm.insert(Vma { start: VA, end: VA + 4096, ino: 0, off: 0, shm: 0, mnt: 0, prot, flags: 0 }, &mut fs).unwrap();
         (fs, mm)
     }
     /// What `catch_up` leaves of a mapping to `ptr`, when the page is on the list.
@@ -309,7 +309,7 @@ mod tests {
         let (mut fs, mut mm) = (Fs::new(), Mm::new());
         let ino = fs.create(1, b"f", 0o644, &snowglob_fs::Cred::root()).unwrap();
         fs.write_at(ino, 0, &[1; 4096]).unwrap();
-        mm.insert(Vma { start: VA, end: VA + 4096, ino, off: 0, shm: 0, prot: R | WR, flags: SHARED }, &mut fs).unwrap();
+        mm.insert(Vma { start: VA, end: VA + 4096, ino, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: SHARED }, &mut fs).unwrap();
         let mut check = |fs: &Fs, p: *mut u8, seen: Seen| {
             let mut cpu = Cpu::new();
             cpu.shadow.seen = seen;
@@ -340,7 +340,7 @@ mod tests {
             let root = snowglob_fs::Cred::root();
             let (ino, other) = (fs.create(1, b"f", 0o644, &root).unwrap(), fs.create(1, b"g", 0o644, &root).unwrap());
             fs.write_at(ino, 0, &[1; 2 * 4096]).unwrap();
-            mm.insert(Vma { start: VA, end: VA + 2 * 4096, ino, off: 0, shm: 0, prot: R, flags: SHARED }, &mut fs).unwrap();
+            mm.insert(Vma { start: VA, end: VA + 2 * 4096, ino, off: 0, shm: 0, mnt: 0, prot: R, flags: SHARED }, &mut fs).unwrap();
             let mut cpu = Cpu::new();
             cpu.shadow.seen = Seen::of(&fs);
             for i in 0..2 {
@@ -389,7 +389,7 @@ mod tests {
             let (mut fs, mut mm) = (Fs::new(), Mm::new());
             let ino = fs.create(1, b"f", 0o644, &snowglob_fs::Cred::root()).unwrap();
             fs.write_at(ino, 0, &vec![1; N as usize * 4096]).unwrap();
-            mm.insert(Vma { start: VA, end: VA + N * 4096, ino, off: 0, shm: 0, prot: R | WR, flags: SHARED }, &mut fs).unwrap();
+            mm.insert(Vma { start: VA, end: VA + N * 4096, ino, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: SHARED }, &mut fs).unwrap();
             let mut cpu = Cpu::new();
             for i in 0..N {
                 let ptr = fs.page_ptr(ino, i).unwrap();

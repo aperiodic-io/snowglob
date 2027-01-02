@@ -10,7 +10,14 @@
 pub unsafe fn copy(src: *const u8, dst: *mut u8, n: usize) {
     #[cfg(all(target_arch = "x86_64", not(any(miri, kani))))]
     std::arch::asm!("rep movsb", inout("rcx") n => _, inout("rsi") src => _, inout("rdi") dst => _, options(nostack, preserves_flags));
-    #[cfg(not(all(target_arch = "x86_64", not(any(miri, kani)))))]
+    // For Miri, atomic accesses through the raw pointers themselves: an `&AtomicU8` made from `src` would ask for the right to write,
+    // which a pointer made from a `&[u8]` does not have (Stacked Borrows refuses it), though the instruction above only reads there.
+    #[cfg(miri)]
+    for i in 0..n {
+        use std::intrinsics::{atomic_load, atomic_store, AtomicOrdering::Relaxed};
+        atomic_store::<u8, { Relaxed }, false>(dst.add(i), atomic_load::<u8, { Relaxed }, false>(src.add(i)));
+    }
+    #[cfg(all(not(miri), any(kani, not(target_arch = "x86_64"))))]
     for i in 0..n {
         use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
         (*dst.add(i).cast::<AtomicU8>()).store((*src.add(i).cast_mut().cast::<AtomicU8>()).load(Relaxed), Relaxed);

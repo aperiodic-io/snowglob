@@ -36,9 +36,10 @@ text changed need a row that a person wrote; `unsafe-list.py --update` adds it a
 **How to read the last column.** It names a test, a proof or a switch (`PK_...`, the control of a test) that fails when the invariant
 is broken, or the process of the test ends. A test that only runs the code without looking at what the invariant protects is named after
 "exercised by", and the row counts as **by reading only**; so does a row whose check covers one part of the invariant (the bounds of a
-piece, say) and not another (that its page is live): the row names the check for the part it covers. Nothing here has run under Miri, a sanitizer or a race checker
-([SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4), so a row "covered" by a test says that the test would notice a wrong result, not undefined
-behaviour that happens to give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not
+piece, say) and not another (that its page is live): the row names the check for the part it covers. Until 2 January 2027 nothing here
+had run under Miri; since then the tests in the set of `scripts/miri.sh` do ([SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4), and a row that
+says "under Miri" names undefined behaviour that Miri would report. Nothing has run under a sanitizer or a race checker, so any other row
+"covered" by a test says that the test would notice a wrong result, not undefined behaviour that happens to give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not
 confirm either way.
 
 **How this was written.** On 1 January 2027, at 670b5a8 of main: each site's `SAFETY` comment or `# Safety` section, where there is one,
@@ -64,7 +65,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**503 sites** in 67 files: 42 with a test, a proof or a switch named beside them, 461 by reading only or not settled by reading.
+**517 sites** in 68 files: 57 with a test, a proof or a switch named beside them, 460 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -128,6 +129,12 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `limits` | block | `e0ec65f4` | fills a local structure | by reading only |
 | `command` | block | `8b620454` | fills a local structure | by reading only |
 | `command` | block | `2d2eac0b` | the kernel ends these strings with a zero | by reading only |
+
+## crates/base-server/src/check/settings.rs
+
+| Where | Kind | Mark | Invariant | Checked by |
+|---|---|---|---|---|
+| `call` | block | `29666c1f` | its callers in `tried` pass numbers, or pointers to their own arrays and strings (perf's and BPF's attributes, the instructions, the licence) that live across the call; each call is made in a child of `ask` | by reading only |
 
 ## crates/base-server/src/front.rs
 
@@ -528,21 +535,33 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
 | `slots` | block | `b16fe156` | the caller holds a reference to node `n` (or `n` is 0, the empty node), and nobody changes a node it does not own alone | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `matches_model`, `clone_isolates_writes` |
-| `own` | fn | `2f2b6706` | `slot` owns its reference and the caller has it alone; a shared node is copied first, so the node returned is this tree's alone (no `# Safety` section states it) | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `clone_isolates_writes` |
-| `Tree::slot_mut` | block | `65b3eec4` | `top` is a local slot; the old root's reference moves into the new node | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
-| `Tree::slot_mut` | block | `10a0dda4` | `s` belongs to this tree, borrowed alone, and every node above it was just made unique by `own` | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `clone_isolates_writes` |
+| `slots_mut` | fn | `0b1fa269` | the caller has node `n` alone, and the tree that holds it borrowed alone | by reading only: at each caller, of which `set_child` is under proof `verify/map`; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `slots_mut` | block | `2e6ee696` | as the caller says: `n` is a node of the slab, ours alone | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `set_child` | fn | `4e5916d3` | the caller has node `n` alone; a reference that the slot held has been taken over, and one that `v` is moves in | proof `verify/map` (`own`, `leaf_mut`, `put`: every caller, counts exact and the node ours alone); `unmapped_places_leave_no_nodes` |
+| `set_child` | block | `2c26bb86` | as the caller says | proof `verify/map` (`leaf_mut`, `put`) |
+| `new_node` | block | `5836a82a` | the node was just allocated, so nobody else has it, and it has room for 64 slots | by reading only: that the slab gives a cell nobody has is assumed by the proof (`verify/map`, ASSUMPTIONS.md); `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `own` | fn | `e20c9d13` | `slot` owns its reference and the caller has the tree alone; a shared node is copied first, so the node is this tree's alone afterwards (its `# Safety` section) | proof `verify/map` (`own`: the node has one reference afterwards and every count is exact); `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `clone_isolates_writes` |
+| `Tree::slot_mut` | block | `ee2ebe0d` | `leaf_mut` made the leaf and every node above it this tree's alone, and the tree is borrowed alone | proof `verify/map` (`leaf_mut`); `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `clone_isolates_writes` |
 | `Tree::clear` | block | `a74776cf` | the tree is borrowed alone (`&mut self`), so `own`'s condition holds for the root | `unmapped_places_leave_no_nodes` |
-| `clear` | fn | `66bcbdbd` | as `own`: `slot` owns its reference and the caller has it alone (no `# Safety` section states it) | `unmapped_places_leave_no_nodes`; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
+| `Tree::leaf_mut` | block | `8942856b` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::leaf_mut` | block | `55680f8f` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::leaf_mut` | block | `0dedf286` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::leaf_mut` | block | `861b6a45` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::leaf_mut` | block | `a7d2defa` | a local slot, the root or a copy of a slot goes to `own`, and a node that `own` made ours alone to `set_child`, with the tree borrowed alone; each call's condition is what the proof needs of it | proof `verify/map` (`leaf_mut`: every node on the way down has one reference, and `own`'s counts are exact) |
+| `Tree::put` | fn | `85e419d8` | `f` is a frame of which the caller gives up one reference (its `# Safety` section) | proof `verify/map` (`insert`, the one caller, passes `into_raw` of a `Frame`) |
+| `Tree::put` | block | `5435d8d9` | the leaf is ours alone (`leaf_mut`); what the slot held goes to the caller, `f` comes in with its reference | proof `verify/map` (`put`) |
+| `clear` | fn | `24e86c71` | as `own`: `slot` owns its reference and the caller has the tree alone (no `# Safety` section states it) | `unmapped_places_leave_no_nodes`; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
 | `pick` | block | `89ed0e69` | `Frame` is `#[repr(transparent)]` over `u32`, and a slot above `HOLE` owns one reference, so the reference lives as long as the slot | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
 | `PageMap::get_mut` | fn | `02ad2865` | the page is in memory and nobody else reads or writes it while the reference lives (no guest writes it) | by reading only: at each caller; `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) writes through it |
 | `PageMap::get_mut` | block | `4d23cbfe` | `own_ptr` made the page this map's alone; the caller keeps other readers and writers away | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed) |
 | `PageMap::own_ptr` | block | `99268121` | the slot holds a frame (filled just above), `Frame` is a transparent `u32`, and writing the handle through `own_ptr` keeps the slot's one reference | `threads_share_and_drop_maps` (`fuzz/memmodel`: a page map against a model, a recycled or torn page is noticed); `a_copy_of_a_fork_point_owns_only_what_it_writes` |
+| `PageMap::insert` | block | `a4a7f78e` | `f` was a `Frame`, whose reference `into_raw` hands over | proof `verify/map` (`insert`) |
 
 ## crates/flake/src/raw.rs
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `copy` | fn | `4f4b96f2` | `n` bytes at `src` are readable and `n` at `dst` writable; overlap gives unspecified bytes but no fault. One `rep movsb`, so each source byte is read once, also while a guest writes it | by reading only for the caller's pointers; that each byte is read once while a guest writes: `a_page_that_a_guest_writes` |
+| `copy` | fn | `670d28b6` | `n` bytes at `src` are readable and `n` at `dst` writable; overlap gives unspecified bytes but no fault. One `rep movsb`, so each source byte is read once, also while a guest writes it. Under Miri and Kani a loop of one-byte atomic accesses stands in for it; Miri's goes through the raw pointers, as a `&AtomicU8` would ask for the right to write at `src` | by reading only for the caller's pointers and for the instruction; that each byte is read once while a guest writes: `a_page_that_a_guest_writes`, also under Miri (`scripts/miri.sh`), with the loop in place of the instruction |
 | `clear` | fn | `730fa476` | `n` bytes at `dst` are writable | by reading only |
 
 ## crates/flake/src/slab.rs
@@ -721,14 +740,15 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `Slots::all` | block | `b1d1729c` | `K` holds the reference to the CPU of slot `cur`; `Slots` reaches only the others through the raw pointer | not settled by reading; exercised by `nobody_gets_the_processes_of_another_machine` |
+| `Slots::all` | block | `b1d1729c` | `K` holds the reference to the CPU of slot `cur`; `Slots` reaches only the others through the raw pointer. The `&mut` to the whole list that reaching them makes covers the boxes' pointers, not the CPUs behind them | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU |
 | `Slots::keys` | block | `bfeee948` | nothing else refers to the keys while `Slots` lives | by reading only |
-| `Slots::at` | block | `96ac1363` | `i` is not the current slot, whose CPU `K` holds | not settled by reading; exercised by `nobody_gets_the_processes_of_another_machine` |
+| `Slots::at` | block | `96ac1363` | `i` is not the current slot, whose CPU `K` holds | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU |
+| `Slots::at` | block | `96ac1363` | planted, built only with `cfg(snowglob_miri_control)`: a second reference to the current CPU, written while `cpu` lives. Undefined behaviour on purpose | the control of `the_current_cpu_stays_valid_while_the_others_are_reached` in `scripts/miri.sh`, which fails unless Miri reports it under both models |
 | `Slots::bind` | block | `4f058b5f` | nothing else refers to these fields while `Slots` lives | by reading only |
 | `Slots::look` | block | `4d5d2933` | nothing else refers to the field | by reading only |
 | `Slots::looks` | block | `c0a07854` | nothing else refers to the field | by reading only |
-| `Slots::switch` | block | `49c0595f` | adding a slot moves no CPU: they are boxed, so references to them stay valid | by reading only |
-| `Slots::switch` | block | `96ac1363` | the CPU moves from slot `cur` to slot `i`, and nobody else holds either | not settled by reading; exercised by `a_machine_keeps_its_process_after_a_copy_and_the_copy_does_not_get_it` |
+| `Slots::switch` | block | `49c0595f` | adding a slot moves no CPU: they are boxed, so references to them stay valid | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU (the list grows twenty times while one CPU is handed out) |
+| `Slots::switch` | block | `96ac1363` | the CPU moves from slot `cur` to slot `i`, and nobody else holds either | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU |
 | `Slots::switch` | block | `12d95226` | nothing else refers to the field | by reading only |
 
 ## crates/flurry/src/smp.rs
