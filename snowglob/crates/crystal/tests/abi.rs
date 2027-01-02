@@ -1696,6 +1696,16 @@ fn unix_listener_shutdown() {
     against_linux("unix_listener_shutdown")
 }
 
+/// A blocking TCP connect to a listener whose queue is full stands as Linux's in SYN_SENT until it ends: poll says nothing, and each
+/// way the wait ends (room, the listener closed, SO_SNDTIMEO, a signal with and without SA_RESTART, shutdown, the end of a process
+/// that waited there) answers as Linux does. Before #332 the socket polled as a fresh one meanwhile, POLLOUT|POLLHUP; before #334 a
+/// process that died while it waited left the socket waiting for good. A first fix of that gave the listener a connection from a
+/// process whose socket was its own alone, which Linux never makes.
+#[test]
+fn tcp_connect_full() {
+    against_linux("tcp_connect_full")
+}
+
 /// Giving up rights has its full effect: capabilities, set-id programs, dumpable.
 #[test]
 fn caps() {

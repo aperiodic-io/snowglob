@@ -127,6 +127,31 @@ def sockets(lines):
         elif w[0] == "pair" and ok: at[w[1]], at[w[2]], n = n + 1, n + 2, n + 2
         elif w[0] == "close": at.pop(w[1], None)
     return at
+
+
+def own_port(a, i):
+    """Whether the connect of line i goes to the address of loopback and port that its socket is bound to: to itself, as a
+    connect to its own name (address 10) does. seq.c's addresses 0 and 1 are 127.0.0.1 and 0.0.0.0, the port base + v % 3."""
+    s, k, v = a[i].split()[1:4]
+    if k not in ("0", "1"): return False
+    for l in reversed(a[:i]):
+        w = l.split()
+        # Another socket takes the number, or this one is gone.
+        if w[0] in ("close", "sock") and w[1] == s or w[0] in ("accept", "dup") and w[2] == s or w[0] == "pair" and s in w[1:3]: return False
+        if w[0] == "bind" and w[1] == s and " -> 0 " in l: return w[2] in ("0", "1") and int(w[3]) % 3 == int(v) % 3
+    return False
+
+
+def let_in(lines):
+    """The sockets that a connect at a full listener may have been let into when a signal ended it (see `allowed`), since the last join."""
+    f, bg = set(), None
+    for l in lines:
+        w = l.split()
+        if w[0] == "join" or w[0] == "bg": f = set()
+        if w[0] == "bg": bg = w[1:3] if " -> waits" in l else None
+        elif w[0] == "join": f, bg = ({bg[1]} if bg and bg[0] == "connect" and l.startswith(("join -> back: EINTR ", "join -> asleep ")) else set()), None
+        elif w[0] == "connect" and " -> EINTR " in l: f.add(w[1])
+    return f
 def allowed(seq, a, b, i):
     """Why this difference is no fault, or None."""
     if i >= min(len(a), len(b)): return None
@@ -149,13 +174,15 @@ def allowed(seq, a, b, i):
     if op == "recv" and int(x.split()[4], 0) & 2 and "[1,1," in x and "[1,1," not in y: return "peeked descriptors"
     # Linux lets a TCP socket connect to its own port and then talk to itself; that surprises more programs than it helps.
     if op == "connect" and "EINPROGRESS" in x and "EINPROGRESS" in y and not re.search(rf" {x.split()[1]}:201d", x) and re.search(rf" {x.split()[1]}:201d", y): return "self-connection"
-    if op == "connect" and "ECONNABORTED" in x and "ECONNREFUSED" in y and x.split()[2:4] == ["10", x.split()[1]]: return "self-connection"
-    # A blocking one in the background to the socket's own name (`connect F 10 F`, or a copy of it): Linux's is connected to itself
-    # (POLLOUT), ours refused (POLLOUT|POLLHUP), each at once. Only on that line, with the same answers, and only that socket's slots.
-    if (m := re.match(r"bg connect (\d) 10 (\d) ", x)) and x.split(" |")[0] == y.split(" |")[0]:
+    if op == "connect" and "ECONNABORTED" in x and "ECONNREFUSED" in y and (x.split()[2:4] == ["10", x.split()[1]] or own_port(a, i)): return "self-connection"
+    # A blocking one in the background to the socket's own name (`connect F 10 F`, or a copy of it) or its own port (`own_port`):
+    # Linux's is connected to itself (POLLOUT), ours refused (POLLOUT|POLLHUP), each at once. Only on that line, with the same answers,
+    # and only that socket's slots.
+    if (m := re.match(r"bg connect (\d) (\d+) (\d+) ", x)) and x.split(" |")[0] == y.split(" |")[0]:
         at = sockets(a[:i]); p, q = (dict(t.split(":") for t in l.split(" |")[-1].split()) for l in (x, y))
-        d = {k for k in p if p[k] != q[k]}
-        if m[1] in at and at[m[1]] == at.get(m[2]) and p.keys() == q.keys() and d and all(at.get(k) == at[m[1]] and (p[k], q[k]) == ("4", "14") for k in d): return "self-connection"
+        d, me = {k for k in p if p[k] != q[k]}, at.get(m[1])
+        to_me = m[2] == "10" and me is not None and at.get(m[3]) == me or own_port(a[:i] + [x[3:]], i)
+        if me is not None and to_me and p.keys() == q.keys() and d and all(at.get(k) == me and (p[k], q[k]) == ("4", "14") for k in d): return "self-connection"
     if op == "connect" and " -> 0 |" in x and "ECONNREFUSED" in y and re.search(rf" {x.split()[1]}:(4|2005)\b", x) and re.search(rf" {x.split()[1]}:14", y): return "self-connection"
     # A host whose kernel was changed to refuse what Linux allows (`one_way`): it can't be the reference there.
     if y.split(" |")[0].split()[-1] != "EINVAL" and " -> EINVAL" in x and op in ("connect", "listen") and any(l.startswith({"connect": "listen", "listen": "connect"}[op]) for l in a[:i]) and one_way(): return "this host's kernel"
@@ -168,6 +195,13 @@ def allowed(seq, a, b, i):
     # A listener with a full queue: Linux drops the first packet of a call that does not wait, and connects a second later; snowglob lets it in.
     no = lambda l: re.sub(r":([0-9a-f]+)\b", lambda m: ":%x" % (int(m[1], 16) & ~4), l.split(" |")[-1])
     if no(x) == no(y) and any(re.match(r"connect .* EINPROGRESS", l) for l in a[:i + 1]) and any(l.startswith("listen") for l in a): return "full listener"
+    # The same for a blocking connect there that a signal ended (EINTR: the itimer in the foreground, `join` in the background, which
+    # says "asleep" when it had to send the signal) while no other call waited on that socket: Linux's SYN_SENT goes on and connects
+    # later, snowglob lets it in at once (crates/crystal/src/net.rs, `connect_interrupted`). So that socket alone may have POLLOUT here
+    # and not on Linux, with the calls' answers the same, up to the next join. The cases: seq-test.py.
+    if x.split(" |")[0] == y.split(" |")[0] and (f := let_in(a[:i + 1])):
+        p, q = (dict(t.split(":") for t in l.split(" |")[-1].split()) for l in (x, y))
+        if p.keys() == q.keys() and (d := {k for k in p if p[k] != q[k]}) and d <= f and all(int(q[k], 16) == int(p[k], 16) | 4 != int(p[k], 16) for k in d): return "full listener"
     # Linux forgets the address of a connected UDP socket's partner over one datagram that was put together (MSG_MORE) for somebody else: what follows without an address goes there. Here it goes to the partner.
     if any((m := re.match(r"send \d \d \d+ (\d+) (-?\d+)", l)) and int(m[1]) & 0x8000 and (m[2] != "-1" or l.split()[2] == "5") for l in a[:i]) and any(re.match(r"connect .* -> 0", l) for l in a[:i]) and op in ("send", "recv", "drain", "fill", "epwait"): return "Linux's lost partner"
     # Edge-triggered epoll that says "there is room": Linux says it again after any news, also news that was read since; snowglob when there is new room, and once more than needed on a stream.
