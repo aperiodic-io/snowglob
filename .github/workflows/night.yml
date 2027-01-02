@@ -367,6 +367,10 @@ jobs:
             echo "perf-gate.sh --against HEAD: the FIRST run measures the noise against itself."
             echo "REPORTS WITHOUT GATING until the noise of a shared runner is known."
           fi
+          # The case server keeps its data in target/gate/native/*/data. The step after this one gives target to the runner's user, the
+          # cache keeps it, and the next night's server, started as root, refuses a data directory of user 1001 (run 53240455654, every
+          # round). The server makes it anew, as on the first night.
+          sudo rm -rf target/gate/native/*/data
           rc=0
           sudo env PATH="$PATH" HOME="$HOME" sh -c "ulimit -c 0; exec timeout -k 20 160m scripts/perf-gate.sh --against $against" || rc=$?
           if [ ! -f target/last-night-sha/sha ]; then
