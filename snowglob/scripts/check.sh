@@ -219,7 +219,7 @@ controls() {
     ! has storage || cargo test "${how[@]}" -p snowglob-storage --features hostile --lib "${r[@]}" --exact \
         image::tests::without_the_sum_changed_files_are_read staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed wal::tests::a_reserve_that_is_not_given_back_is_noticed \
         wal::tests::a_flood_that_holds_up_others_is_noticed wal::tests::more_in_memory_than_was_given_is_noticed \
-        wal::tests::a_key_over_its_share_of_a_small_buffer_is_noticed wal::tests::a_record_over_the_limit_is_noticed || rc=1
+        wal::tests::a_key_over_its_share_of_a_small_buffer_is_noticed wal::tests::a_record_over_the_limit_is_noticed wal::tests::control_a_log_with_bytes_and_no_number_is_noticed || rc=1
     ! has base-edge || cargo test "${how[@]}" -p snowglob-base-edge --features hostile --lib "${r[@]}" --exact \
         front::tests::lookups_not_counted_for_their_address_are_noticed http::tests::sign_ins_in_any_place_are_noticed \
         front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
