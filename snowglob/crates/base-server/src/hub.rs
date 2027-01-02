@@ -477,10 +477,10 @@ impl Hub {
     fn most_read(&self) -> u64 {
         read_most(self.cfg.tenant_kib, self.given.load(Relaxed), self.sockets())
     }
-    /// Buffers of the host's kernel for connections of one tenant: 96 to the outside and 96 to services, up to 1 MiB each.
+    /// Buffers of the host's kernel for connections of one tenant (`SOCKETS`), behind a front and with rules for the outside.
     fn sockets(&self) -> u64 {
         if self.cfg.behind_front && self.cfg.outbound.is_some() {
-            192 << 10
+            SOCKETS
         } else {
             0
         }
@@ -953,6 +953,9 @@ impl Hub {
     }
 }
 
+/// Buffers of the host's kernel for connections of one tenant, KiB: 96 to the outside and 96 to services, up to 1 MiB each. A worker with
+/// rules for the outside counts them from its start, and the front takes it to hold them before it said anything.
+pub const SOCKETS: u64 = 192 << 10;
 /// How long a guest waits at the limit for room for a page of an image, behind a front: the front gives more every 20 ms as a tenant holds
 /// more, and `Room` looks every second.
 const READ_PATIENCE_MS: u64 = 3000;
