@@ -322,6 +322,12 @@ fn a_message_sent_before_accept_says_who_sent_it() {
 fn a_filter_for_all_threads_gives_them_no_new_privs() {
     against_linux("tsync_nnp")
 }
+/// A filter program shifts by the X register as Linux does, the count taken modulo 32, for every count a guest can put there;
+/// a shift by a constant of 32 or more is refused when the program is loaded.
+#[test]
+fn filter_shifts_by_x_are_as_in_linux() {
+    against_linux("filter_shift")
+}
 /// A terminal that is another session's is taken away only with the right to, and a descriptor open only for writing can't make
 /// one the caller's without it.
 #[test]
