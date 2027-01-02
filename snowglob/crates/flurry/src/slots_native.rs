@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 /// Of one machine. A guest with more processes than this has some of them mapped anew.
 const SLOTS: usize = 256;
-/// Of all machines. Above it, those of machines that rest go, the longest rest first.
-const LIVE: u64 = 1024;
+/// Of all machines, where the host's limit for tasks is not known.
+const UNKNOWN: u64 = 1024;
 /// A machine that rests longer than this gives its processes back.
 const REST: Duration = Duration::from_secs(10);
 /// Free guest memory to keep, MiB.
@@ -228,7 +228,13 @@ pub(crate) fn take<M: crate::guest::Memory>(m: &mut M) -> Procs {
     let mut g = table();
     let own = g.remove(&t.inst);
     drop(g);
-    while native::live() > LIVE.min(native::places() / 4 * 3) && relief() {}
+    // Above three quarters of what the host allows now (open files, tasks, places), those of machines that rest go, the longest rest first; the rest is for
+    // machines that run. No fixed number below it: machines that wake in turn always find the next to wake the one that rested
+    // longest, so beyond such a number every turn started all of a machine's processes anew, and with about 550 machines that each
+    // start a process every second nobody got a turn any more (issue 175, tests/resting.rs of crystal).
+    // Where the limit for tasks is not known (`native::know_tasks` was not called, or a limit can't be read), as before: 1,024.
+    let most = if native::tasks_known() { native::places() / 4 * 3 } else { UNKNOWN.min(native::places() / 4 * 3) };
+    while native::live() > most && relief() {}
     // Whoever swaps two machines' marks gets none of the other's processes.
     own.map(|p| p.1).filter(|p| p.files == files).unwrap_or_else(|| Procs { files, ..Procs::new() })
 }
