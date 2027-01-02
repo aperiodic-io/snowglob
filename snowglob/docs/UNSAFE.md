@@ -65,7 +65,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**513 sites** in 68 files: 71 with a test, a proof or a switch named beside them, 442 by reading only or not settled by reading.
+**511 sites** in 68 files: 71 with a test, a proof or a switch named beside them, 440 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -78,7 +78,6 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `claim_keys` | block | `a5c3f481` | the buffer is ours and of this length | by reading only |
 | `peer_gone` | block | `4ad3b69a` | one valid pollfd entry referring to an open socket | by reading only |
 
 ## crates/base-server/src/api/mod.rs
@@ -899,7 +898,6 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `nonce` | block | `b29842fc` | the buffer is ours and as long as we say | by reading only |
 | `forget` | block | `57e3501b` | plain call on a descriptor we own. It is advice: if it fails, the page cache answers again | by reading only |
 | `Tree::create_with` | block | `c5d65485` | plain call on a descriptor we own | by reading only |
 
