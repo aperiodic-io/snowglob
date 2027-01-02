@@ -436,7 +436,7 @@ impl K<'_> {
             match self.m.fs.resolve_parent(b, path, &self.files_as()) {
                 Ok((d, _)) if d == self.m.proc_ino => return Err(Errno::EPERM),
                 Err(Errno::ENOENT) => {}
-                r => return r.map(|(d, n)| (self.m.first(d), d, n)),
+                r => return r.map(|(d, n)| (self.m.first(d, d), d, n)),
             }
         }
         if path.is_empty() {
@@ -586,7 +586,7 @@ impl K<'_> {
     fn create_target(&mut self, dfd: u64, base: Loc, path: &[u8], follow: bool) -> Result<(Loc, Vec<u8>), Errno> {
         if let Some(b) = self.plain(base).filter(|_| follow) {
             if let Ok(t) = self.m.fs.resolve_create(b, path, &self.files_as()) {
-                return Ok((self.m.first(t.dir), t.name));
+                return Ok((self.m.first(t.dir, t.dir), t.name));
             }
         }
         let (mut dir, _, mut name) = self.parent(dfd, path)?;

@@ -310,6 +310,13 @@ fn readv_says_what_a_descriptor_cant_do_first() {
 fn descriptors_without_room_for_their_numbers_are_not_given() {
     against_linux("rights_no_room")
 }
+/// A message sent to an AF_UNIX stream or seqpacket socket before it is accepted carries its sender, as Linux's `maybe_add_creds`
+/// adds it while the receiver has no socket of its own: SO_PASSCRED set after accept tells who sent it (issue 315, found by
+/// sockets/seq.py with seed 24367111).
+#[test]
+fn a_message_sent_before_accept_says_who_sent_it() {
+    against_linux("creds_before_accept")
+}
 /// A filter given to all threads by one with no_new_privs gives them no_new_privs too.
 #[test]
 fn a_filter_for_all_threads_gives_them_no_new_privs() {
@@ -896,6 +903,56 @@ fn fallocate_reserves_blocks() {
 #[test]
 fn atime_moves_only_where_linux_moves_it() {
     against_linux("atime_flags")
+}
+/// The cgroup mount at /sys/fs/cgroup is read-only, as a container runtime mounts it: nothing there can be written, made,
+/// renamed or removed, also by root in the machine's first namespace, where paths are followed without a look at the mounts. A
+/// program that writes a limit there learns that it didn't take. As on Linux with the same mount, in the namespace that has it and
+/// in a user and mount namespace of its own (guest/cgroupmount.c).
+#[test]
+fn the_cgroup_mount_is_read_only_as_in_linux() {
+    against_linux("cgroupmount")
+}
+/// An image with `/etc/x` linked in as `/sys/fs/cgroup/y`, and `/sys/fs/cgroup/z` linked out as `/etc/z` (the newest link of
+/// each is the other one), and symlinks to both across the line: a file is read-only by the path that reaches it, on the
+/// cgroup mount or not, as on Linux. Where only the initial mounts are, paths are followed without the mounts, and the folder a
+/// file was last linked into must not decide, also once that name is gone.
+#[test]
+fn a_linked_file_is_read_only_by_the_path_taken() {
+    let Some(bin) = build("cgrouplinks") else { return };
+    let mut fs = Fs::new();
+    put_file(&mut fs, "/t", &std::fs::read(&bin).unwrap(), 0o755);
+    put_file(&mut fs, "/etc/x", b"x", 0o644);
+    put_file(&mut fs, "/sys/fs/cgroup/z", b"z", 0o644);
+    let c = Cred::root();
+    let at = |fs: &Fs, p: &[u8]| fs.resolve(snowglob_fs::ROOT, p, true, &c).unwrap();
+    let (x, z, cg, etc) = (at(&fs, b"/etc/x"), at(&fs, b"/sys/fs/cgroup/z"), at(&fs, b"/sys/fs/cgroup"), at(&fs, b"/etc"));
+    fs.link(x, cg, b"y", &c).unwrap();
+    fs.link(z, etc, b"z", &c).unwrap();
+    // And symlinks to each across the line: the path goes on where they lead.
+    fs.symlink(etc, b"sz", b"/sys/fs/cgroup/z", &c).unwrap();
+    fs.symlink(cg, b"sx", b"/etc/x", &c).unwrap();
+    // Relative ones, and one to another one.
+    fs.symlink(etc, b"rz", b"../sys/fs/cgroup/z", &c).unwrap();
+    fs.symlink(etc, b"chain", b"sz", &c).unwrap();
+    fs.symlink(cg, b"rx", b"../../../etc/x", &c).unwrap();
+    let mut vm = Vm::new(Machine::new(fs, config()));
+    assert_eq!(vm.exec(spawn(&["/t"])), 0, "{}", String::from_utf8_lossy(&vm.out));
+    let each = |outside: &str| {
+        format!(
+            "/etc/x: open for writing 0, read-only 0
+/sys/fs/cgroup/y: open for writing EROFS, read-only 1
+/sys/fs/cgroup/z: open for writing EROFS, read-only 1
+{outside}/etc/sz: open for writing EROFS, read-only 1
+/sys/fs/cgroup/sx: open for writing 0, read-only 0
+/etc/rz: open for writing EROFS, read-only 1
+/etc/chain: open for writing EROFS, read-only 1
+/sys/fs/cgroup/rx: open for writing 0, read-only 0
+"
+        )
+    };
+    let (with, gone) = (each("/etc/z: open for writing 0, read-only 0\n"), each(""));
+    let unlinked = "unlink /etc/z: 0\n/sys/fs/cgroup/z: open for writing EROFS, read-only 1\n";
+    assert_eq!(String::from_utf8_lossy(&vm.out), format!("first namespace\n{with}{unlinked}its own\n{gone}"));
 }
 /// Issue #280: `fcntl(F_SETFL, O_NOATIME)` is for the owner alone, as `open` with it is, and a refused call changes nothing.
 #[test]

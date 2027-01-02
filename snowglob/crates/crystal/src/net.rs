@@ -97,6 +97,10 @@ const NOBODY: (u32, u32, u32) = (0, 65534, 65534);
 const CALLED: i32 = 5;
 /// An AF_UNIX datagram socket that others than its own partner may have for a partner.
 const SOUGHT: i32 = 6;
+/// An AF_UNIX socket of a connection that waits in its listener's queue: Linux's has no `struct socket` yet, and whatever is sent
+/// to it carries its sender (`maybe_add_creds`). Machines stored by earlier versions lack it on such sockets: their next messages
+/// are told without a sender, as before.
+const UNACCEPTED: i32 = 8;
 /// See `stream_out`.
 enum Out {
     /// So many bytes are dealt with.
@@ -1025,6 +1029,9 @@ impl K<'_> {
         n.uid = ls.uid;
         n.serial = self.m.syscalls * 2;
         n.opts.push((PRIVATE, CALLED, 1));
+        if fam == UNIX {
+            n.opts.push((PRIVATE, UNACCEPTED, 1));
+        }
         // TCP's new socket is a copy of the listener, with what `shutdown` ended before `listen`: Linux keeps that, and the
         // end goes out with the answer to the call (sockets/seqs, #368 to #370).
         let ended = fam != UNIX && ls.wr_shut;
@@ -1090,6 +1097,7 @@ impl K<'_> {
             }
         };
         self.s_mut(id)?.accept.pop_front();
+        self.s_mut(c)?.opts.retain(|o| (o.0, o.1) != (PRIVATE, UNACCEPTED));
         self.m.wake(Chan::SockW(id));
         if let Peer::Host(conn) = peer {
             self.m.emit(Event::Accepted { conn });
@@ -1680,7 +1688,7 @@ impl K<'_> {
         s.wmem += truesize(len);
         let (from, owner, asked) = (s.local.clone(), (id, s.serial), s.flag(1, 16));
         let q = self.s_mut(target)?;
-        let cred = ctl.cred.unwrap_or(if asked || q.flag(1, 16) { me } else { NOBODY });
+        let cred = ctl.cred.unwrap_or(if asked || q.flag(1, 16) || q.opt(PRIVATE, UNACCEPTED).is_some() { me } else { NOBODY });
         q.rq_bytes += len + MSG_COST;
         q.rq.push_back(Msg { data, from, files: files.to_vec(), cred, way: Way { time: now, ..Way::default() }, owner });
         q.rgen += 1;
