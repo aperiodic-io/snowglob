@@ -272,6 +272,8 @@ impl Machine {
         }
         self.fscs.iter().for_each(|(_, c)| v.extend([c.cwd.m, c.root.m]));
         self.procs.iter().for_each(|(_, p)| v.extend([p.exe_m]));
+        // A mapping holds a file that was opened for writing, and so its mount.
+        self.mms.iter().for_each(|(_, mm)| v.extend(mm.vmas().iter().filter_map(|x| x.mnt.checked_sub(1))));
         // What still hangs on an unmounted one lasts as long as that, but not the other way round.
         let kids = self.kids();
         let mut todo: Vec<u32> = v.iter().copied().collect();
@@ -756,8 +758,10 @@ impl K<'_> {
             if lost != 0 || m.locked & MS_STRICTATIME != 0 && keep & ATIMES != m.flags & ATIMES {
                 return Err(Errno::EPERM);
             }
-            // Someone has it open for writing.
-            if keep & MS_RDONLY != 0 && self.m.files.iter().any(|(_, x)| x.m == at.m && x.kind == FileKind::Reg && x.flags & O_ACCMODE != 0)
+            // Someone has it open for writing, or a mapping holds such a file.
+            let open = self.m.files.iter().any(|(_, x)| x.m == at.m && x.kind == FileKind::Reg && x.flags & O_ACCMODE != 0);
+            if keep & MS_RDONLY != 0
+                && (open || self.m.mms.iter().any(|(_, mm)| mm.vmas().iter().any(|v| v.mnt.checked_sub(1) == Some(at.m))))
             {
                 return Err(Errno::EBUSY);
             }

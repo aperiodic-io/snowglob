@@ -44,7 +44,7 @@ engine implements for it is a door.
 | Items | Why |
 |---|---|
 | `mm::{PAGE, R, WR, X, SHARED, MAYWRITE, HEAP, STACK, VDSO, NOEXEC, LOCKED, MIN_ADDR, VDSO_VA, VVAR_VA, CLOCK_VA, STACK_TOP, MMAP_TOP, PIE_BASE}` | constants |
-| `mm::Vma`, `mm::Vma.{start, end, ino, off, shm, prot, flags}`, `mm::Vma::{shared, page_of, told}`, `mm::Vma: Clone` | a description; it counts only once `insert` has accepted it |
+| `mm::Vma`, `mm::Vma.{start, end, ino, off, shm, mnt, prot, flags}`, `mm::Vma::{shared, page_of, told}`, `mm::Vma: Clone` | a description; it counts only once `insert` has accepted it |
 | `mm::Mm`, `mm::Mm::new` | its mappings, pages, name, plans and lists of what is to be told are private |
 | `mm::Mm.{brk0, brk, users, origin, filtered, charged, freed, small, pool_try, full, claimed}` | numbers for Linux's own use; the engine only stores them |
 | `mm::Mm.pool` | the engine hands the program only the pool that `open_pool` made |

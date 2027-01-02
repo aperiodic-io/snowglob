@@ -129,7 +129,10 @@ fn turns(m: &Machine) -> bool {
 }
 
 fn segments(m: &Machine) -> bool {
-    let there = |v: &crate::mm::Vma| v.shm == 0 || m.shms.get(v.shm - 1).is_some_and(|s| s.ino == v.ino);
+    let there = |v: &crate::mm::Vma| {
+        (v.shm == 0 || m.shms.get(v.shm - 1).is_some_and(|s| s.ino == v.ino))
+            && v.mnt.checked_sub(1).is_none_or(|i| m.mounts.get(i).is_some())
+    };
     m.shms.iter().all(|(_, s)| m.fs.stat(s.ino).is_ok() && s.size != 0 && s.size <= 1 << 36 && (s.dead || m.ipcs.get(s.ns).is_some()))
         && m.mms.iter().all(|(_, mm)| mm.vmas().iter().all(there))
 }

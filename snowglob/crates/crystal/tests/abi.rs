@@ -805,6 +805,17 @@ fn mounts_on_the_folder_of_a_process_go_with_it() {
 fn devices_of_mounts_are_numbered_as_in_linux() {
     against_linux("mount_devs")
 }
+/// A read-only remount refused with EBUSY while a mapping holds a file that was opened for writing through that mount, as in Linux:
+/// else a program could go on writing through its mapping into a mount that says it is read-only.
+#[test]
+fn a_read_only_remount_waits_for_mappings_of_files_open_for_writing() {
+    against_linux("remount_mapped")
+}
+/// The same, saved and read back at many moments: which mount a mapping holds is stored with it.
+#[test]
+fn a_read_only_remount_waits_for_mappings_when_stored() {
+    same_when_stored("remount_mapped")
+}
 /// arch_prctl with bases that are no program's, and ARCH_GET_FS to an address that isn't mapped (N5). A host with five levels of page
 /// tables takes bases up to 1 << 56, so 1 << 47 and the last page below it too (a runner of CI, 30 December 2026); ours has four, as the
 /// machines it runs, and refuses them.
