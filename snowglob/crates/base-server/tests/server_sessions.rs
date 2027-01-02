@@ -873,3 +873,33 @@ fn timeouts_that_are_explained_together_end() {
     }
     assert_eq!(exec(&mut s.client(), "after", "echo still").unwrap().1.trim(), "still");
 }
+
+/// What the server says at its start about confined processes counts the limit for threads too (issue 175, a review of #330):
+/// each has a thread for its lane and one for its helper, here with one CPU for each session, and a quarter stays for the
+/// server's own. Before, it said 16,384 under any `ulimit -u`, and machines that rest kept processes until no thread was left.
+#[test]
+fn the_start_says_how_many_confined_processes_the_limit_of_threads_allows() {
+    use std::os::unix::process::CommandExt;
+    const LIMIT: u64 = 20_000;
+    let out = std::env::temp_dir().join(format!("snowglob-e2e-tasks-{}.out", std::process::id()));
+    let s = Server::new_with("tasks", "delta", |c| {
+        c.stdout(std::fs::File::create(&out).unwrap());
+        // SAFETY: a plain system call between fork and exec.
+        unsafe {
+            c.pre_exec(|| {
+                let r = libc::rlimit { rlim_cur: LIMIT, rlim_max: LIMIT };
+                libc::setrlimit(libc::RLIMIT_NPROC, &r);
+                Ok(())
+            });
+        }
+    });
+    let said = std::fs::read_to_string(&out).unwrap();
+    drop(s);
+    let _ = std::fs::remove_file(&out);
+    let n: u64 = said
+        .split("at most ")
+        .nth(1)
+        .and_then(|l| l.split_whitespace().next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no number of confined processes: {said}"));
+    assert!(n <= LIMIT / 4 * 3 / 2, "at most {n} confined processes under ulimit -u {LIMIT}: {said}");
+}
