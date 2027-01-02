@@ -3,7 +3,7 @@
 use crate::error::{Error, Result};
 use crate::reference::clip;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
 use ureq::http::{header, Uri};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
@@ -341,36 +341,13 @@ fn may_reach(ip: IpAddr, own: Option<&[IpAddr]>) -> bool {
             Err(_) => return false,
         },
     };
-    reach(ip, |a| own.contains(&a) || is_own(a))
+    reach(ip, |a| own.contains(&a) || snowglob_flake::is_own(a))
 }
 fn reach(ip: IpAddr, own: impl Fn(IpAddr) -> bool) -> bool {
     // The address a packet goes to, and the one a tunnel takes it on to, if any.
     let (plain, carried) = (snowglob_seal::addr::plain(ip), snowglob_seal::addr::carried(snowglob_seal::addr::plain(ip)));
     is_public(ip) && !own(ip) && !own(plain) && !carried.is_some_and(|a| own(a.into()))
 }
-
-/// Whether `ip` belongs to this host, public or not: what listens there may take a connection from here for a trusted one.
-/// The kernel is asked: it binds a socket only to its own addresses. Nothing is sent. A public address that a router in
-/// front translates to this host is not found out.
-fn is_own(ip: IpAddr) -> bool {
-    // Where `ip_nonlocal_bind` is set, every address can be bound, one from the documentation too. Then the way there tells:
-    // from itself leads only to one of our own (though a second address on an interface may be missed).
-    let nobody: IpAddr =
-        if ip.is_ipv4() { Ipv4Addr::new(192, 0, 2, 1).into() } else { Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into() };
-    match UdpSocket::bind((ip, 0)) {
-        Ok(s) if UdpSocket::bind((nobody, 0)).is_ok() => {
-            drop(s);
-            let any: IpAddr = if ip.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
-            let from = UdpSocket::bind((any, 0)).and_then(|s| s.connect((ip, 9)).and_then(|()| s.local_addr()));
-            from.is_ok_and(|a| a.ip() == ip)
-        }
-        Ok(_) => true,
-        // Not ours, or no such protocol here. Anything else is no answer, and so a refusal.
-        Err(e) => !matches!(e.raw_os_error(), Some(EADDRNOTAVAIL | EAFNOSUPPORT)),
-    }
-}
-const EAFNOSUPPORT: i32 = 97;
-const EADDRNOTAVAIL: i32 = 99;
 
 /// Whether `ip` is an address of the internet: the broker's rules for a guest that permits nothing (`snowglob_seal::addr`).
 pub fn is_public(ip: IpAddr) -> bool {
@@ -380,6 +357,7 @@ pub fn is_public(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use snowglob_flake::is_own;
 
     /// A pull and a guest's connection are judged alike: an address that the broker refuses to a guest is not one a pull may go to,
     /// whatever form it takes. One checker for both (snowglob_seal::addr): two disagreed on 6to4, ISATAP's other identifiers and
@@ -514,12 +492,19 @@ mod tests {
     fn an_address_that_is_ours_by_a_route_is_not_reached() {
         const ROUTE: &str = "n=socket.socket(socket.AF_NETLINK,socket.SOCK_RAW,0)\n\
             at=lambda t,d: struct.pack('HH',4+len(d),t)+d\n\
-            b=struct.pack('BBBBBBBBI',2,24,0,0,255,3,254,2,0)+at(1,socket.inet_aton('8.8.4.0'))+at(4,struct.pack('I',socket.if_nametoindex('lo')))\n\
-            n.send(struct.pack('IHHII',16+len(b),24,0x405,1,0)+b)\n\
-            assert struct.unpack('i',n.recv(4096)[16:20])[0]==0\n";
+            for f,bits,net,scope in ROUTES:\n\
+            \x20b=struct.pack('BBBBBBBBI',f,bits,0,0,255,3,scope,2,0)+at(1,socket.inet_pton(f,net))+at(4,struct.pack('I',socket.if_nametoindex('lo')))\n\
+            \x20n.send(struct.pack('IHHII',16+len(b),24,0x405,1,0)+b)\n\
+            \x20assert struct.unpack('i',n.recv(4096)[16:20])[0]==0\n\
+            \x20open('/proc/sys/net/ipv%d/ip_nonlocal_bind'%(4 if f==2 else 6),'w').write(BIND)\n";
+        let six = std::path::Path::new("/proc/net/if_inet6").exists();
+        if !six {
+            crate::not_run::not_run("this kernel has no IPv6, so only a route of IPv4 was tried");
+        }
+        let routes = if six { "(2,24,'8.8.4.0',254),(10,64,'2606:4700:1::',0)" } else { "(2,24,'8.8.4.0',254)," };
+        let routed = if six { "8.8.4.4 2606:4700:1::1" } else { "8.8.4.4" };
         for bind in ["0", "1"] {
-            let setup = format!("{ROUTE}open('/proc/sys/net/ipv4/ip_nonlocal_bind','w').write('{bind}')\n");
-            in_a_namespace(&setup, "OWN=8.7.6.5 ROUTED=8.8.4.4");
+            in_a_namespace(&format!("BIND='{bind}'\nROUTES=[{routes}]\n{ROUTE}"), &format!("OWN=8.7.6.5 ROUTED='{routed}'"));
         }
     }
     /// A public address of this host, by itself and wrapped into others that lead to it. The host knows only the first as its own.

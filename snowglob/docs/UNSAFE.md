@@ -65,7 +65,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**516 sites** in 68 files: 76 with a test, a proof or a switch named beside them, 440 by reading only or not settled by reading.
+**517 sites** in 68 files: 76 with a test, a proof or a switch named beside them, 441 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -485,6 +485,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
 | `own_addresses` | block | `9a9035f7` | the list is read only between `getifaddrs` and `freeifaddrs`, and each address as the type its family says | by reading only; exercised by `own_addresses_are_asked`, `a_private_range_does_not_open_this_host` |
+| `leads_here` | block | `3ba3b4f6` | the kernel writes at most `len` bytes, the size of `size`, and the socket is open | by reading only; exercised by `an_address_that_is_ours_by_a_route_is_not_dialled` |
 
 ## crates/flake/src/arena.rs
 
