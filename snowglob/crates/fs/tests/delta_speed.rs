@@ -28,15 +28,16 @@ fn a_small_delta_reads_back_in_the_time_of_its_change() {
             t.create(dir, format!("f{f}").as_bytes(), 0o644, &c).unwrap();
         }
     }
-    t.freeze();
-    let mut m = at_rest(|| t.clone());
+    // SAFETY: a file system of this test alone, which no guest maps.
+    unsafe { at_rest(|| t.freeze()) };
+    let mut m = unsafe { at_rest(|| t.clone()) };
     let new = m.create(ROOT, b"new", 0o644, &c).unwrap();
     let (mut out, mut store) = (Vec::new(), Store(vec![]));
     m.encode_pages(Some(&t), &mut out, &mut store);
     let mut us = Vec::new();
     for _ in 0..30 {
         let start = std::time::Instant::now();
-        let back = at_rest(|| Fs::decode_pages(Some(&t), &out, &mut store)).expect("own output decodes");
+        let back = unsafe { at_rest(|| Fs::decode_pages(Some(&t), &out, &mut store)) }.expect("own output decodes");
         us.push(start.elapsed().as_micros());
         assert_eq!(back.lookup(ROOT, b"new", &c), Ok(new));
         assert_eq!(back.usage(), m.usage());

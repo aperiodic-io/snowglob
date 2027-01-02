@@ -1037,7 +1037,7 @@ mod tests {
             libc::WEXITSTATUS(st)
         };
         std::fs::remove_dir_all(&d).unwrap();
-        if snowglob_net::walls::version() < 1 {
+        if snowglob_net::walls::version().unwrap() < 1 {
             return eprintln!("SKIPPED: this kernel has no Landlock");
         }
         assert_eq!(st, 1);

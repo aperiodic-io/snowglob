@@ -27,12 +27,16 @@ pub trait Layout: Memory {
     /// The pages that nobody else has go to a file in `dir`, for a machine that does not run and will not soon. It stays usable: whoever looks at a page
     /// reads it back. After an error some may have gone, and nothing is lost. `held`: pages the caller has one more reference to each, and which it keeps
     /// everybody from until this is over.
-    fn send_away(&mut self, dir: &std::path::Path, held: &[u32]) -> (crate::away::Away, std::io::Result<()>) {
+    ///
+    /// # Safety
+    /// No guest may run or begin, and `let_go` gives up every confined process that maps these pages before they are sent.
+    unsafe fn send_away(&mut self, dir: &std::path::Path, held: &[u32]) -> (crate::away::Away, std::io::Result<()>) {
         self.tlb().let_go();
         let mut v = self.only_mine(held);
         // Some may be in a file already: in one of its own, or in that of a machine it was copied from.
         v.retain(|&i| !snowglob_flake::cold::seems(i));
-        crate::away::Away::put(dir, v)
+        // SAFETY: the caller keeps the machine at rest; `let_go` and `only_mine` leave these frames exclusive and unmapped.
+        unsafe { crate::away::Away::put(dir, v) }
     }
     /// All of them back at once, which is faster than one by one.
     fn fetch_back(&mut self, a: crate::away::Away, held: &[u32]) {
@@ -91,7 +95,8 @@ pub trait Layout: Memory {
                 all.push((i, Some(f)));
             }
             let n = all.iter().filter(|(_, f)| f.as_ref().is_none_or(|f| !moved.contains_key(&f.index()))).count();
-            let mut new = snowglob_flake::Frame::extent(n);
+            // SAFETY: every returned frame is zeroed for a gap or filled by a full-page copy below before it is shared.
+            let mut new = unsafe { snowglob_flake::Frame::extent(n) };
             let mut out = vec![];
             for (i, f) in all {
                 let Some(f) = f else {

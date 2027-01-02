@@ -516,6 +516,35 @@ class Trouble(Case):
         a.call("rewind", to=re.search(r"to='(#\w+)'", t)[1] if TODAY else re.search(r"(#\d+)  before `echo 1", a.call("rewind"))[1])
         self.assertEqual(a.run("ls"), "(no output)")
 
+    def test_no_token_in_a_pipe(self):
+        """Without a secret the HTTP server makes a token. A pipe or a log (the journal, `docker logs`) is kept and read by others:
+        it must not get the token. The control: on a terminal it is shown, and the same search finds it there."""
+        import os
+        import shutil
+        import subprocess
+        from harness import MCP
+        env = {k: v for k, v in os.environ.items() if k != "SNOWGLOB_MCP_SECRET"}
+        env.update(SNOWGLOB_URL=self.fake.url, SNOWGLOB_API_KEY=self.fake.secret)
+        argv = [str(MCP / "snowglob-mcp"), "http", "--port", "0"]
+
+        def said(cmd):
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+            try:
+                lines = [p.stdout.readline().decode(errors="replace") for _ in range(2)]
+            finally:
+                p.terminate()
+                p.wait(10)
+                p.stdout.close()
+            return "".join(lines)
+
+        text = said(argv)
+        self.assertIn("/mcp", text)
+        self.assertNotRegex(text, r"mmcp\.\w+\.\d+\.", "a token in a pipe")
+        self.assertIn("snowglob-mcp token NAME", text)
+        if not shutil.which("script"):
+            self.skipTest("NOT RUN: the control needs `script` (util-linux) for a terminal")
+        self.assertRegex(said(["script", "-qc", " ".join(argv), "/dev/null"]), r"mmcp\.\w+\.\d+\.", "no token on a terminal")
+
 
 if __name__ == "__main__":
     unittest.main()

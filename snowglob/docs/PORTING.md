@@ -15,9 +15,9 @@ hosts; it is gone, and with it every test on such a host.
 ## Checking
 | script | checks |
 |---|---|
-| `snowglob check` | whether this host can run guests, what is slower or limited here |
+| `snowglob check` | whether this host can run guests, what is slower or limited here. A line "not tried" needs what another line calls IMPOSSIBLE: mend that one first |
 | `scripts/restricted.sh BINARY` | as nobody without capabilities and W+X memory, with 256 descriptors and 84 GiB of address space, a guest runs; with 64 descriptors, 8 GiB or no /proc, snowglob says what is missing and stops. Inside Docker, under its default seccomp profile, where Docker runs. Needs root |
-| `scripts/ordering.sh` | memory ordering of page reference counts, exhaustively, under the C11 model |
+| `scripts/ordering.sh` | memory ordering of page reference counts, of cold pages and of the table of measured CPUs, exhaustively, under the C11 model |
 | `scripts/check.sh full` | all of these and each test suite |
 
 Build needs beyond Rust: `gcc`, and `musl-tools` for the static program (`ring`, a dependency of the TLS library, contains C code).
@@ -34,6 +34,17 @@ Build needs beyond Rust: `gcc`, and `musl-tools` for the static program (`ring`,
 | Landlock (Linux 5.13) | without it `snowglob serve` refuses to start, unless `--allow-no-landlock` accepts that files are guarded by the system call filter alone | `crates/dome/src/walls.rs` |
 
 Memory ordering in `crates/flake`: counts are taken with `Relaxed`, dropped with `AcqRel`, and in-place writes follow an `Acquire` load of 1; the
-free list is under a mutex. `scripts/ordering.sh` checks every execution the C11 model allows of that protocol, and shows that a weaker load or
-drop would be caught. That covers this protocol only: everything else was run on processors with amd64's strong order, and a port to arm64 has
-to look at each atomic access again.
+free list is under a mutex. A page that another thread read in is seen through its cold bit or, once no page is cold, through the count of cold
+pages: both are cleared with `Release` and looked at with `Acquire`. The offset of a measured CPU (`crates/flurry/src/watchdog.rs`) and, where it
+is not 0, that the host is skewed are stored before its bit, which is set with `Release` and read with `Acquire`; `Go::load` reads the table
+before the mode, and the guest's reader takes a bit only with the mode that was there after it. `scripts/ordering.sh` checks every execution the C11 model allows of these protocols (the one with two writers of the clock page
+within 3 preemptions), and shows that each weaker ordering or other order would be caught.
+
+Every other atomic access of the workspace was read once for a processor that reorders (January 2027): the rest are counters and switches
+that publish nothing but their own value, are read under the lock that wrote them, or are `SeqCst`. Two things are outside the C11 model and
+were only read: words shared with the confined processes, which are handed over by system calls (a wake of a futex, a notification of seccomp)
+that order memory in the kernel; and the clock page, whose mode and offsets `Go::load` writes before the bits, which it sets with `Release`. Lanes write that page
+without the machine's lock, one perhaps with an older table than another, so the mode, the bits and the table's number only grow there
+(`fetch_max`, `fetch_or`), and offsets are written only for CPUs of the writer's table. The guest's
+reader, `vdso/amd64.c`, reads the mode, then the bit and the offset, then the mode again, and reads all again if it changed; the model in
+`scripts/ordering.sh` checks that order with amd64's loads, each of which acquires. A port's reader needs an acquire between these loads.

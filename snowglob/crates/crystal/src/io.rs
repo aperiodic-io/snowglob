@@ -7,6 +7,7 @@ use snowglob_fs::{cap, Errno, Ino};
 
 use crate::guest::{Iov, MAX_RW};
 use crate::kern::{Machine, Res, BLOCK, BUSY, COPY_SHIFT, K, MORE};
+use crate::pipe::{Pipe, PAGE};
 use crate::signal::*;
 use crate::state::*;
 use crate::time::Limit;
@@ -25,8 +26,10 @@ const EP_PATHS: [u32; EP_NESTS as usize + 1] = [u32::MAX, 500, 100, 50, 10];
 /// each is looked at once.
 #[derive(Default)]
 pub struct Walk {
-    /// Sets and whether they are ready.
-    ready: BTreeMap<u32, bool>,
+    /// Sets, whether they are ready, and their news (see `ep_news`) where it was asked for.
+    ready: BTreeMap<u32, (bool, Option<u64>)>,
+    /// Whether the file now looked at is watched with EPOLLET, so that a set must say its news.
+    news: bool,
     /// Sets, and files with whether writing is waited for, whose channels are noted.
     sets: BTreeSet<u32>,
     files: BTreeSet<(u32, bool)>,
@@ -47,7 +50,6 @@ struct Nest {
 }
 /// Copying to or from a file gives up the lock after so many bytes: nobody waits longer for one call.
 pub const STEP: u64 = 1 << 20;
-const PIPE_BUF: usize = 4096;
 /// Most bytes one pass of a system call hands to the host.
 const HOST_CHUNK: usize = 256 << 10;
 
@@ -157,16 +159,14 @@ impl K<'_> {
         Ok(n)
     }
 
-    pub fn read_file(&mut self, id: u32, iov: &Iov, at: Option<u64>) -> Res {
+    /// What a descriptor can't do for a read at `at`, said before anything else is looked at: readv and preadv say it before they
+    /// read their list of places, as Linux's `vfs_readv` and `do_preadv` do.
+    pub fn may_read(&self, id: u32, at: Option<u64>) -> Result<(), Errno> {
         let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
-        if crate::vfs::no_read(f.flags) && !matches!(f.kind, FileKind::Pipe(..)) {
+        if matches!(f.kind, FileKind::Path(_)) {
             return Err(Errno::EBADF);
         }
-        iov.outside()?;
-        let nb = f.flags & O_NONBLOCK != 0;
-        if at.is_some_and(|a| a > i64::MAX as u64) {
-            return Err(Errno::EINVAL);
-        }
+        // Without a position first: also the end of a pipe that is for writing.
         if at.is_some()
             && !matches!(
                 f.kind,
@@ -182,6 +182,27 @@ impl K<'_> {
             )
         {
             return Err(Errno::ESPIPE);
+        }
+        let readable = match f.kind {
+            FileKind::Pipe(_, read, _) => read,
+            _ => !crate::vfs::no_read(f.flags),
+        };
+        if !readable {
+            return Err(Errno::EBADF);
+        }
+        // Nothing can be read from these at all: Linux's `FMODE_CAN_READ`, also for a read of no bytes.
+        if matches!(f.kind, FileKind::Epoll(_) | FileKind::Pidfd(_)) {
+            return Err(Errno::EINVAL);
+        }
+        Ok(())
+    }
+    pub fn read_file(&mut self, id: u32, iov: &Iov, at: Option<u64>) -> Res {
+        self.may_read(id, at)?;
+        let f = self.m.files.get(id).ok_or(Errno::EBADF)?;
+        iov.outside()?;
+        let nb = f.flags & O_NONBLOCK != 0;
+        if at.is_some_and(|a| a > i64::MAX as u64) {
+            return Err(Errno::EINVAL);
         }
         let len = iov.len();
         // No file goes on behind the last position there is.
@@ -221,7 +242,7 @@ impl K<'_> {
                     return Ok(0);
                 }
                 let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
-                if q.buf.is_empty() {
+                if q.is_empty() {
                     let ended = q.writers == 0;
                     self.m.sigio_only(Chan::PipeW(p));
                     if ended {
@@ -229,24 +250,19 @@ impl K<'_> {
                     }
                     return Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::PipeR(p)) });
                 }
+                // As Linux's `pipe_read`, a writer that waits with EPOLLET hears of a read only when it makes room where none was.
+                let (was_full, want) = (self.m.pipe_room(q) == 0, q.ahead(len));
                 let q = self.m.pipes.get_mut(p).ok_or(Errno::EBADF)?;
-                let mut buf = std::mem::take(&mut q.buf);
-                let packet = q.packets.pop_front().map(|n| n as usize);
-                let r = self.drain_to(&mut buf, iov, 0, packet.unwrap_or(usize::MAX), packet.unwrap_or(PIPE_BUF).max(1), false);
-                if let (Some(n), Ok(got)) = (packet, r) {
-                    // What does not fit in the reader's buffer is lost.
-                    buf.drain(..(n - got.min(n)).min(buf.len()));
-                }
-                if let Some(q) = self.m.pipes.get_mut(p) {
-                    q.buf = buf;
-                    if let (Some(n), Err(_)) = (packet, &r) {
-                        // It stays, and so does its end.
-                        q.packets.push_front(n as u32);
-                    }
-                    q.wgen += 1;
-                }
+                let mut buf = q.take();
+                let r = self.drain_to(&mut buf, iov, 0, want, 1, true);
+                let q = self.m.pipes.get_mut(p).ok_or(Errno::EBADF)?;
+                let (n, freed) = q.read(buf, r.unwrap_or(0), want);
+                q.wgen = q.wgen.wrapping_add((was_full && freed) as u64);
                 self.m.wake(Chan::PipeW(p));
-                r.map(|n| n as u64)
+                if n == 0 {
+                    return Err(Errno::EFAULT);
+                }
+                Ok(n as u64)
             }
             // Nothing asked for: Linux doesn't even look at the socket.
             FileKind::Sock(_) if len == 0 => Ok(0),
@@ -389,7 +405,7 @@ impl K<'_> {
         if pos >= size {
             return Ok(0);
         }
-        let alias = self.mm().maps_ino(ino);
+        let alias = self.mm().maps_ino(ino) && !direct();
         let mut c = iov.seek(self.did());
         let mut done = 0u64;
         while let Some((va, n)) = iov.chunk(&mut c) {
@@ -410,8 +426,8 @@ impl K<'_> {
     /// Atime of a file that was read, as the mount's flags say: never under `noatime` or through a read-only mount, not for a
     /// directory under `nodiratime`, always under `strictatime`, and under `relatime` (the default)
     /// only when atime is behind mtime or ctime or a day old. ctime does not move, as on Linux.
-    fn update_atime(&mut self, ino: Ino, m: u32) {
-        use crate::mount::{MS_NOATIME, MS_NODIRATIME, MS_RDONLY, MS_RELATIME, MS_STRICTATIME};
+    pub(crate) fn update_atime(&mut self, ino: Ino, m: u32) {
+        use crate::mount::{MS_NOATIME, MS_NODIRATIME, MS_RDONLY, MS_RELATIME};
         let flags = self.m.mnt_flags(m);
         if flags & (MS_NOATIME | MS_RDONLY) != 0 {
             return;
@@ -421,12 +437,11 @@ impl K<'_> {
             return;
         }
         let now = self.wall() as i64;
-        if flags & MS_STRICTATIME == 0 {
-            // Relatime (also when no atime flag is set at all): only what is behind or a day old.
-            let relatime = flags & MS_RELATIME != 0 || flags & (MS_NOATIME | MS_STRICTATIME) == 0;
-            if relatime && s.atime > s.mtime && s.atime > s.ctime && now.saturating_sub(s.atime) < 24 * 60 * 60 * 1_000_000_000 {
-                return;
-            }
+        // Relatime: only what is behind or a day old. A mount keeps MS_RELATIME unless it was made `noatime` or
+        // `strictatime` (mount.rs), as Linux's MNT_RELATIME; without it, and without MS_NOATIME, atime is strict.
+        let fresh = s.atime > s.mtime && s.atime > s.ctime && now.saturating_sub(s.atime) < 24 * 60 * 60 * 1_000_000_000;
+        if flags & MS_RELATIME != 0 && fresh {
+            return;
         }
         if s.atime != now {
             let _ = self.fsw().touch_atime(ino);
@@ -468,7 +483,7 @@ impl K<'_> {
             }
             self.drop_suid(ino);
         }
-        let alias = self.mm().maps_ino(ino);
+        let alias = self.mm().maps_ino(ino) && !direct();
         let t = self.wall();
         self.m.fs.set_time(t as i64);
         let epoch = self.m.fs.epoch();
@@ -562,31 +577,31 @@ impl K<'_> {
                 }
                 self.m.weigh();
                 let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
-                let room = self.m.pipe_room(q);
                 let left = len - done;
+                let (behind, most) = q.plan(self.m.pipe_room(q), left, !self.resumed);
                 // Linux tells the readers once for each call, and before each wait for room.
-                let wrote = room > 0 && (left <= room || left > PIPE_BUF);
+                let wrote = most > 0;
                 if wrote {
                     let q = self.m.pipes.get_mut(p).ok_or(Errno::EBADF)?;
-                    let mut buf = std::mem::take(&mut q.buf);
+                    let mut buf = q.take();
                     let had = buf.len();
-                    // The end of a write goes into the last page, if there is room.
-                    let first = if had % PIPE_BUF != 0 && had % PIPE_BUF + len % PIPE_BUF <= PIPE_BUF { len % PIPE_BUF } else { PIPE_BUF };
-                    let r = self.gather(iov, done, room, |p| p.push_to_ring(&mut buf));
-                    let r = r.and_then(|n| self.pieces(iov, done, n, left.min(room), (first, PIPE_BUF)));
+                    // The first piece ends where the pages of this call begin.
+                    let first = match (done % PAGE, behind) {
+                        (0, 0) => PAGE,
+                        (0, b) => b,
+                        (d, _) => d,
+                    };
+                    let r = self.gather(iov, done, most, |p| p.push_to_ring(&mut buf));
+                    let r = r.and_then(|n| self.pieces(iov, done, n, most, (first, PAGE)));
                     buf.truncate(had + r.unwrap_or(0));
                     if let Some(q) = self.m.pipes.get_mut(p) {
-                        let new = buf.len().saturating_sub(had);
-                        q.buf = buf;
-                        q.rgen += 1;
-                        if flags & O_DIRECT != 0 || !q.packets.is_empty() {
-                            q.packets.extend(packets(new));
-                        }
+                        q.written(buf, behind, flags & O_DIRECT != 0);
+                        q.rgen = q.rgen.wrapping_add(1);
                     }
                     self.m.wake(Chan::PipeR(p));
                     match r {
                         // An unmapped tail cannot appear later, so stop here.
-                        Ok(n) if n < left.min(room) => return Ok((done + n) as u64),
+                        Ok(n) if n < most => return Ok(done.saturating_add(n) as u64),
                         Ok(n) => done += n,
                         Err(e) => return if done > 0 { Ok(done as u64) } else { Err(e) },
                     }
@@ -604,7 +619,7 @@ impl K<'_> {
                 Err(self.block_on(Chan::PipeW(p)))
             }
             FileKind::Sock(s) => self.sock_send(s, iov, if nb { MSG_DONTWAIT } else { 0 }, None, Default::default()),
-            FileKind::HostOut(pid, fd) => self.write_host(iov, PIPE_BUF, |data| Event::Output { pid, fd, data }),
+            FileKind::HostOut(pid, fd) => self.write_host(iov, PAGE, |data| Event::Output { pid, fd, data }),
             FileKind::Null | FileKind::Zero | FileKind::Random | FileKind::Text(_) | FileKind::Maps(..) => Ok(len as u64),
             FileKind::ProcFile(p) => self.proc_write(f.m, p, iov),
             FileKind::Full => Err(Errno::ENOSPC),
@@ -689,6 +704,21 @@ impl K<'_> {
         let uid = self.creds().ruid();
         self.m.send_sig(pid, Some(tid), SigInfo { sig: SIGPIPE, code: SI_USER, pid, uid, val: 0 });
         Err(Errno::EPIPE)
+    }
+    /// Linux's `wait_for_space` before sendfile or splice read a file into pipe `p`: `EPIPE` without readers, then wait for
+    /// room, or `EAGAIN` with `nb`. Before the file is read, so a call that finds no room leaves its atime alone.
+    /// The pages there is room for.
+    fn pipe_space(&mut self, p: u32, nb: bool) -> Result<usize, Errno> {
+        self.m.weigh();
+        let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
+        if q.readers == 0 {
+            return self.epipe().map(|_| 0);
+        }
+        let free = self.m.pipe_room(q);
+        if free > 0 {
+            return Ok(free);
+        }
+        Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::PipeW(p)) })
     }
 
     /// Where reading of `maps` stands after `pos` bytes: the address to go on at and what is left of a record.
@@ -794,17 +824,6 @@ impl K<'_> {
                 }
                 r
             }
-            FileKind::Pipe(p, _, true) => {
-                let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
-                if q.readers == 0 {
-                    return self.epipe().map(|n| n as usize);
-                }
-                match self.m.pipe_push(p, b) {
-                    0 if nb => Err(Errno::EAGAIN),
-                    0 => Err(self.block_on(Chan::PipeW(p))),
-                    n => Ok(n),
-                }
-            }
             FileKind::Sock(s) => self.sock_push(s, b, nb),
             FileKind::HostOut(pid, fd) => {
                 self.m.emit(Event::Output { pid, fd, data: b.to_vec() });
@@ -827,7 +846,7 @@ impl K<'_> {
             return Err(Errno::EINVAL);
         }
         let (iid, i) = self.file(inp)?;
-        let (ikind, iflags, ino, ipos) = (i.kind.clone(), i.flags, i.ino, i.pos);
+        let (ikind, iflags, ino, ipos, im) = (i.kind.clone(), i.flags, i.ino, i.pos, i.m);
         let (oid, o) = self.file(out)?;
         let (okind, mut oflags, oino, opos) = (o.kind.clone(), o.flags, o.ino, o.pos);
         if crate::vfs::no_read(iflags) || crate::vfs::no_write(oflags) {
@@ -856,16 +875,26 @@ impl K<'_> {
         if src > i64::MAX as u64 || dst > i64::MAX as u64 || far(src) || far(dst) {
             return Err(Errno::EINVAL);
         }
-        let len = len.min(65536) as usize;
+        if let (&FileKind::Pipe(from, ..), &FileKind::Pipe(to, ..)) = (&ikind, &okind) {
+            return self.between_pipes(from, to, len, (iflags | oflags) & O_NONBLOCK != 0, true);
+        }
+        let mut len = len.min(if op { MAX_RW } else { 65536 }) as usize;
         let b = match ikind {
             FileKind::Pipe(p, ..) => match self.pipe_peek(p, len, (iflags | oflags) & O_NONBLOCK != 0)? {
                 b if b.is_empty() => return Ok(0),
                 b => b,
             },
             FileKind::Reg => {
+                // Into a pipe (the other end is one): room first, as on Linux, and only then is the file read.
+                if let FileKind::Pipe(p, ..) = okind {
+                    len = len.min(Pipe::paged_room(self.pipe_space(p, oflags & O_NONBLOCK != 0)?, src));
+                }
                 let mut b = vec![0; len];
                 let n = self.m.fs.read_at(ino, src, &mut b)?;
                 b.truncate(n);
+                if iflags & crate::vfs::O_NOATIME == 0 {
+                    self.update_atime(ino, im);
+                }
                 if n == 0 {
                     return Ok(0);
                 }
@@ -877,23 +906,12 @@ impl K<'_> {
             self.drop_suid(oino);
         }
         self.cpu.icount += b.len() as u64 >> COPY_SHIFT;
-        let n = self.sink(&okind, oflags, oino, dst, &b)?;
+        let n = match okind {
+            FileKind::Pipe(p, ..) => self.m.pipe_paged(p, src, &b),
+            _ => self.sink(&okind, oflags, oino, dst, &b)?,
+        };
         if let FileKind::Pipe(p, ..) = ikind {
-            if let Some(q) = self.m.pipes.get_mut(p) {
-                q.buf.drain(..n.min(q.buf.len()));
-                // What is left of a packet stays one.
-                let mut gone = n;
-                while let Some(p) = q.packets.front_mut() {
-                    if gone < *p as usize {
-                        *p -= gone as u32;
-                        break;
-                    }
-                    gone -= *p as usize;
-                    q.packets.pop_front();
-                }
-                q.wgen += 1;
-            }
-            self.m.wake(Chan::PipeW(p));
+            self.m.pipe_spliced(p, n);
         } else if off_in != 0 {
             self.put_u64(off_in, src + n as u64)?;
         } else if let Some(f) = self.m.files.get_mut(iid) {
@@ -911,10 +929,30 @@ impl K<'_> {
     }
     fn pipe_peek(&mut self, p: u32, len: usize, nb: bool) -> Result<Vec<u8>, Errno> {
         let q = self.m.pipes.get(p).ok_or(Errno::EBADF)?;
-        if q.buf.is_empty() && q.writers > 0 {
+        if q.is_empty() && q.writers > 0 {
             return Err(if nb { Errno::EAGAIN } else { self.block_on(Chan::PipeR(p)) });
         }
-        Ok(q.buf.iter().take(len).copied().collect())
+        Ok(q.first(len))
+    }
+    /// splice (`moved`) and tee from pipe `from` to pipe `to`, page by page. As Linux, first wait for something to take, or for
+    /// the last writer to go, and then for room.
+    fn between_pipes(&mut self, from: u32, to: u32, len: u64, nb: bool, moved: bool) -> Res {
+        self.pipe_peek(from, 0, nb)?;
+        let free = self.pipe_space(to, nb)?;
+        let b = self.m.pipes.get(from).ok_or(Errno::EBADF)?.pieces(free, len.min(MAX_RW) as usize, moved);
+        let n = b.len();
+        if n == 0 {
+            return Ok(0);
+        }
+        self.cpu.icount = self.cpu.icount.saturating_add(n as u64 >> COPY_SHIFT);
+        let q = self.m.pipes.get_mut(to).ok_or(Errno::EBADF)?;
+        q.add(b);
+        q.rgen = q.rgen.wrapping_add(1);
+        self.m.wake(Chan::PipeR(to));
+        if moved {
+            self.m.pipe_spliced(from, n);
+        }
+        Ok(n as u64)
     }
     pub fn sys_tee(&mut self, inp: u64, out: u64, len: u64, flags: u64) -> Res {
         if flags & !0xf != 0 {
@@ -932,12 +970,7 @@ impl K<'_> {
         if p == q {
             return Err(Errno::EINVAL);
         }
-        let b = self.pipe_peek(p, len.min(65536) as usize, nb)?;
-        if b.is_empty() {
-            return Ok(0);
-        }
-        let kind = FileKind::Pipe(q, false, true);
-        self.sink(&kind, if nb { O_NONBLOCK } else { 0 }, 0, 0, &b).map(|n| n as u64)
+        self.between_pipes(p, q, len, nb, false)
     }
     /// sendfile, and copy_file_range if `range` holds its flags: move `len` bytes between descriptors through host memory.
     pub fn sys_sendfile(&mut self, out: u64, inp: u64, off_in: u64, off_out: u64, len: u64, range: Option<u64>) -> Res {
@@ -945,7 +978,7 @@ impl K<'_> {
         let (oid, o) = self.file(out)?;
         let (okind, oflags, oino) = (o.kind.clone(), o.flags, o.ino);
         let (iid, i) = self.file(inp)?;
-        let (ino, ipos) = (i.ino, i.pos);
+        let (ino, ipos, iflags, im) = (i.ino, i.pos, i.flags, i.m);
         if !matches!(i.kind, FileKind::Reg) || (copy_range && okind != FileKind::Reg) {
             return Err(Errno::EINVAL);
         }
@@ -992,13 +1025,24 @@ impl K<'_> {
             // In one go, or the call would find its own copy behind the end when it goes on.
             len = if ino == oino { len.min(STEP) } else { len };
         }
-        let len = len.min(MAX_RW) as usize;
+        let mut len = len.min(MAX_RW) as usize;
         if self.did() > 0 && okind != FileKind::Reg {
             return Ok(self.did());
         }
+        // Into a pipe, as Linux's splice_file_to_pipe: room first, and a call for nothing reads nothing. Into a file or a
+        // socket the file is read first (atime moves also for nothing, and when the socket then takes nothing);
+        // copy_file_range stops before that when there is nothing to copy.
+        let pipe = if let FileKind::Pipe(p, ..) = okind { Some(p) } else { None };
+        if let Some(p) = pipe {
+            // And no more than there is room for now, in one go.
+            len = len.min(Pipe::paged_room(self.pipe_space(p, oflags & O_NONBLOCK != 0)?, src));
+        }
+        if (len > 0 || !copy_range && pipe.is_none()) && iflags & crate::vfs::O_NOATIME == 0 {
+            self.update_atime(ino, im);
+        }
         let start = (self.done & !BUSY) as usize;
         let mut done = start;
-        let mut b = vec![0u8; 65536.min(len)];
+        let mut b = vec![0u8; if pipe.is_some() { len } else { 65536.min(len) }];
         let mut fail = None;
         while done < len {
             let want = (len - done).min(b.len());
@@ -1007,6 +1051,10 @@ impl K<'_> {
                 break;
             }
             self.cpu.icount += n as u64 >> COPY_SHIFT;
+            if let Some(p) = pipe {
+                done = self.m.pipe_paged(p, src, &b[..n]);
+                break;
+            }
             // Not before there is something to write: Linux leaves a file alone that gets nothing.
             if done == start && okind == FileKind::Reg {
                 self.drop_suid(oino);
@@ -1093,8 +1141,7 @@ impl K<'_> {
         if self.m.no_more_queues() {
             return Err(Errno::ENFILE);
         }
-        let cap = self.m.buf_cap();
-        let p = self.m.pipes.insert(Pipe { cap, readers: 1, writers: 1, ropens: 1, wopens: 1, ..Default::default() });
+        let p = self.m.pipes.insert(Pipe::open(self.m.pipe_pages()));
         let nb = flags & O_NONBLOCK;
         let r = match self.m.new_file(FileKind::Pipe(p, true, false), nb, 0) {
             Ok(r) => r,
@@ -1126,12 +1173,12 @@ impl K<'_> {
         if w && !r && nb && !peer {
             return Err(Errno::ENXIO);
         }
-        let cap = self.m.buf_cap();
+        let pages = self.m.pipe_pages();
         let p = match have {
             Some(p) => p,
             None => {
                 self.m.fs.incref(ino);
-                self.m.pipes.insert(Pipe { cap, fifo: ino, ..Default::default() })
+                self.m.pipes.insert(Pipe::named(pages, ino))
             }
         };
         let q = self.m.pipes.get_mut(p).ok_or(Errno::ENXIO)?;
@@ -1213,11 +1260,11 @@ impl K<'_> {
                 let Some(q) = self.m.pipes.get(p) else { return (ERR, 0, 0) };
                 let mut m = 0;
                 if r {
-                    m |= if q.buf.is_empty() { 0 } else { RD };
+                    m |= if q.is_empty() { 0 } else { RD };
                     m |= if q.writers == 0 && q.wopens > 0 { HUP } else { 0 };
                 }
                 if w {
-                    m |= if self.m.pipe_room(q) >= PIPE_BUF { WR } else { 0 };
+                    m |= if self.m.pipe_room(q) > 0 { WR } else { 0 };
                     m |= if q.readers == 0 { ERR } else { 0 };
                 }
                 (m, q.rgen, q.wgen)
@@ -1231,31 +1278,45 @@ impl K<'_> {
             FileKind::Timer(t) => self.m.timerfds.get(t).map_or((ERR, 0, 0), |t| (if t.fired > 0 { IN } else { 0 }, t.gen, 0)),
             FileKind::Signal(m) => {
                 let set = (self.task().pending.set | self.proc().pending.set) & m;
-                (if set != 0 { IN } else { 0 }, set, 0)
+                (if set != 0 { IN } else { 0 }, self.task().pending.count.wrapping_add(self.proc().pending.count), 0)
             }
             FileKind::Pidfd(p) => (if self.m.procs.get(p).is_none_or(|p| p.exit.is_some()) { RD } else { 0 }, 0, 0),
             FileKind::PosixMsgQ(q) => self.m.posix_msgqs.get(q).map_or((ERR, 0, 0), |q| {
                 let rd = if q.msgs.is_empty() { 0 } else { RD };
                 let wr = if q.msgs.len() as i64 >= q.max_msgs { 0 } else { WR };
-                (rd | wr, 0, 0)
+                (rd | wr, q.gens.0, q.gens.1)
             }),
             FileKind::Epoll(e) => {
-                let known = walk.ready.get(&e).copied();
-                let ready = known.unwrap_or_else(|| {
+                // Looked at once, or twice when its news is asked for after a look that didn't need it.
+                let known = walk.ready.get(&e).copied().filter(|k| k.1.is_some() || !walk.news);
+                let (ready, news) = known.unwrap_or_else(|| {
                     // Said before the look, so that not even a circle would be followed.
-                    walk.ready.insert(e, false);
-                    let ready = depth <= EP_NESTS
-                        && self.m.epolls.get(e).is_some_and(|v| {
-                            v.iter().any(|i| {
+                    walk.ready.insert(e, (false, Some(0)));
+                    let (mut ready, mut news) = (false, walk.news.then_some(0u64));
+                    let asked = walk.news;
+                    if depth <= EP_NESTS {
+                        if let Some(v) = self.m.epolls.get(e) {
+                            for i in v.iter() {
                                 walk.looked = walk.looked.saturating_add(1);
+                                // An item with EPOLLET needs the news of what it watches, to see whether there is any.
+                                walk.news = asked || i.events & ET != 0;
                                 let (m, r, w) = self.poll_file(i.file, depth.saturating_add(1), walk);
-                                ep_ready(i, m, r, w) != 0
-                            })
-                        });
-                    walk.ready.insert(e, ready);
-                    ready
+                                ready |= ep_ready(i, m, r, w) != 0;
+                                // News on any item is news on the set: then each is looked at, else up to the first ready.
+                                match &mut news {
+                                    Some(n) => *n = n.wrapping_add(ep_news(i, r, w)),
+                                    None if ready => break,
+                                    None => {}
+                                }
+                            }
+                            walk.news = asked;
+                        }
+                    }
+                    walk.ready.insert(e, (ready, news));
+                    (ready, news)
                 });
-                (if ready { RD } else { 0 }, 0, 0)
+                let news = news.unwrap_or(0);
+                (if ready { RD } else { 0 }, news, news)
             }
             FileKind::Tty(t) => self.tty_poll(t, false),
             FileKind::Ptm(t) => self.tty_poll(t, true),
@@ -1616,7 +1677,7 @@ impl K<'_> {
         let full = op == 1 && len >= 64 && self.m.epolls.iter().map(|e| e.1.len()).sum::<usize>() >= WATCHES;
         self.cpu.icount += len as u64 / 4;
         // Items are charged by whole steps (`epoll_bytes`): a set about to take one more step needs room for it.
-        if op == 1 && len.saturating_add(1).is_multiple_of(crate::kern::ITEM_STEP) {
+        if op == 1 && len.is_multiple_of(crate::kern::ITEM_STEP) {
             self.m.room_for(crate::kern::epoll_bytes(len.saturating_add(1)).saturating_sub(crate::kern::epoll_bytes(len)))?;
         }
         let at = self.m.epolls.get(e).ok_or(Errno::EBADF)?.iter().position(|i| i.fd == fd as i32 && i.file == file);
@@ -1624,16 +1685,25 @@ impl K<'_> {
         if op == 1 && !(full && at.is_none()) {
             self.epoll_nesting(e, file, at.is_none())?;
         }
+        // An item added or changed starts afresh for a set that watches this one with EPOLLET: news only if it is ready.
+        let mut it = EpItem { fd: fd as i32, file, events, data, seen: (0, 0), salt: self.m.ep_serial, base: 0 };
+        if op == 1 || op == 3 {
+            self.m.ep_serial = self.m.ep_serial.wrapping_add(1);
+            let mut walk = Walk { news: true, ..Walk::default() };
+            let (m, r, w) = self.poll_file(file, 1, &mut walk);
+            self.cpu.icount = self.cpu.icount.saturating_add(walk.looked);
+            let c = ep_count(&it, r, w);
+            it.base = if ep_ready(&it, m, r, w) != 0 { c.wrapping_sub(1) } else { c };
+        }
         let v = self.m.epolls.get_mut(e).ok_or(Errno::EBADF)?;
         match (op, at) {
             (1, None) if full => return Err(Errno::ENOSPC),
-            (1, None) => v.push(EpItem { fd: fd as i32, file, events, data, seen: (0, 0) }),
+            (1, None) => v.push(it),
             (1, Some(_)) => return Err(Errno::EEXIST),
             (2, Some(i)) => drop(v.remove(i)),
             (3, Some(i)) if v[i].events & 1 << 28 != 0 => return Err(Errno::EINVAL),
             (3, Some(i)) => {
-                let it = &mut v[i];
-                (it.events, it.data, it.seen) = (events, data, (0, 0));
+                v[i] = it;
             }
             (2 | 3, None) => return Err(Errno::ENOENT),
             _ => return Err(Errno::EINVAL),
@@ -1660,6 +1730,7 @@ impl K<'_> {
         let mut walk = Walk::default();
         for i in 0..n {
             let Some(it) = self.m.epolls.get(e).and_then(|v| v.get(i)) else { break };
+            walk.news = it.events & ET != 0;
             let (m, r, w) = self.poll_file(it.file, 1, &mut walk);
             let ev = ep_ready(it, m, r, w);
             if ev != 0 {
@@ -1758,7 +1829,12 @@ impl K<'_> {
             4 => {
                 // O_ASYNC is not among them: only the file's `fasync` changes it, and a kind without one keeps it as it is.
                 const SET: u32 = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME;
-                if (arg as u32 ^ f.flags) & O_ASYNC != 0 {
+                let had = f.flags;
+                // As at open: only for who may act as the owner. Looked at before anything changes.
+                if arg as u32 & !had & O_NOATIME != 0 && !self.cred().owns(&self.stat_file(id)?.0) {
+                    return Err(Errno::EPERM);
+                }
+                if (arg as u32 ^ had) & O_ASYNC != 0 {
                     match self.fasync(fd, id, arg as u32 & O_ASYNC != 0) {
                         Err(Errno::ENOTTY) => {}
                         r => r?,
@@ -1841,7 +1917,7 @@ impl K<'_> {
                 // As much for all pipes as an ordinary user gets on Linux (`pipe-user-pages-soft`), and with the same errno.
                 const ALL: usize = 64 << 20;
                 let roomy = self.m.buf_cap() >= 65536;
-                let others = if cmd == 1031 { self.m.pipes.iter().filter(|q| q.0 != p).map(|q| q.1.cap).sum() } else { 0 };
+                let others = if cmd == 1031 { self.m.pipes.iter().filter(|q| q.0 != p).map(|q| q.1.size()).sum() } else { 0 };
                 // Linux's pipe_set_size: past `pipe-max-size` only with CAP_SYS_RESOURCE, past the pages of a user also with
                 // CAP_SYS_ADMIN; whoever has the right is refused only when the memory isn't there (ENOMEM, as for 1 GiB). We give
                 // nobody more, and tell a caller with the right that way.
@@ -1849,16 +1925,21 @@ impl K<'_> {
                 let q = self.m.pipes.get_mut(p).ok_or(Errno::EBADF)?;
                 if cmd == 1031 {
                     let want = (arg as u32).max(4096).checked_next_power_of_two().ok_or(Errno::EINVAL)? as usize;
-                    if want > q.cap && (want > 1 << 20 || !roomy || others + want > ALL) {
+                    if want > q.size() && (want > 1 << 20 || !roomy || others.saturating_add(want) > ALL) {
                         let right = if want > 1 << 20 { resource } else { resource || admin };
                         return Err(if right { Errno::ENOMEM } else { Errno::EPERM });
                     }
-                    if want < q.buf.len() {
+                    if !q.resize(want / PAGE) {
                         return Err(Errno::EBUSY);
                     }
-                    q.cap = want;
+                    // There may be more room for those who wait to write. Linux tells them each time,
+                    // but sends nobody SIGIO.
+                    q.wgen = q.wgen.wrapping_add(1);
+                    let size = q.size() as u64;
+                    self.m.wake_only(Chan::PipeW(p));
+                    return Ok(size);
                 }
-                Ok(q.cap as u64)
+                Ok(q.size() as u64)
             }
             // F_GETLEASE: none.
             1025 if f.kind == FileKind::Reg => Ok(2),
@@ -2057,7 +2138,7 @@ impl K<'_> {
             }
             0x541b => {
                 let n = match kind {
-                    FileKind::Pipe(p, ..) => self.m.pipes.get(p).map_or(0, |p| p.buf.len()),
+                    FileKind::Pipe(p, ..) => self.m.pipes.get(p).map_or(0, |p| p.len()),
                     FileKind::Sock(s) if self.m.socks.get(s).is_some_and(|s| s.listening) => return Err(Errno::EINVAL),
                     FileKind::Sock(s) => self.m.socks.get(s).map_or(0, |s| {
                         if s.ty == 1 {
@@ -2079,9 +2160,10 @@ impl K<'_> {
             }
             _ => {}
         }
+        let (readable, m) = (!crate::vfs::no_read(self.file(fd)?.1.flags), self.file(fd)?.1.m);
         match kind {
-            FileKind::Tty(t) => self.tty_ioctl(t, false, cmd, arg),
-            FileKind::Ptm(t) => self.tty_ioctl(t, true, cmd, arg),
+            FileKind::Tty(t) => self.tty_ioctl(t, false, cmd, arg, readable, m),
+            FileKind::Ptm(t) => self.tty_ioctl(t, true, cmd, arg, readable, m),
             FileKind::Sock(s) if (0x8910..0x8950).contains(&cmd) => self.if_ioctl(s, cmd, arg),
             FileKind::Path(_) => Err(Errno::EBADF),
             _ => Err(Errno::ENOTTY),
@@ -2101,7 +2183,7 @@ impl K<'_> {
     }
 }
 /// Wait channel of an epoll set itself, for changes made by other threads.
-const EP_CHAN: u32 = 1 << 31;
+pub(crate) const EP_CHAN: u32 = 1 << 31;
 
 fn ep_ready(i: &EpItem, m: u32, rgen: u64, wgen: u64) -> u32 {
     let armed = i.events & 0x0fff_ffff;
@@ -2122,32 +2204,73 @@ fn ep_ready(i: &EpItem, m: u32, rgen: u64, wgen: u64) -> u32 {
     }
 }
 
+/// What the file of an item has had that the item's interest takes: the sum of the generations of the sides it waits for.
+/// Errors and hang-ups, which every item takes, move the generation of the side they end. An item that waits for neither side
+/// but its end counts both, rather than miss the end; one disarmed after EPOLLONESHOT counts nothing, as on Linux.
+fn ep_count(i: &EpItem, rgen: u64, wgen: u64) -> u64 {
+    let armed = i.events & 0x0fff_ffff & !(ERR | HUP);
+    let (reads, writes) = (armed & !(WR | WRBAND) != 0, armed & (WR | WRBAND) != 0);
+    let both = !reads && !writes && i.events & 0x0fff_ffff != 0;
+    (if reads || both { rgen } else { 0 }).wrapping_add(if writes || both { wgen } else { 0 })
+}
+
+/// What an item adds to the news of its set, which an outer set watching the set with EPOLLET compares. On Linux that set is
+/// told of each event on an item that the item's interest takes (`ep_poll_callback`), and of an item added or changed that is
+/// ready. So an item adds nothing until its file has news since it was added (`base`), and then a mix of that news and of its
+/// own number (`salt`), which no other item, also one later in the same slot, shares: a ready item read empty, another one
+/// written as often, or a new file where an old one was, is no news, and its end is.
+fn ep_news(i: &EpItem, rgen: u64, wgen: u64) -> u64 {
+    // splitmix64's finish: summed, the terms of different items don't cancel out.
+    let mix = |mut x: u64| {
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    };
+    let salt = mix(i.salt);
+    mix(salt ^ ep_count(i, rgen, wgen)).wrapping_sub(mix(salt ^ i.base))
+}
+
 impl Machine {
-    /// What a pipe takes now.
-    pub fn pipe_room(&self, q: &Pipe) -> usize {
-        self.queue_room(q.cap.saturating_sub(q.buf.len()), q.buf.len())
-    }
+    /// The host writes to a pipe of the guest: how much of it went in.
     pub fn pipe_push(&mut self, p: u32, data: &[u8]) -> usize {
         self.weigh();
-        let room = self.pipes.get(p).map_or(0, |q| self.pipe_room(q));
-        let Some(q) = self.pipes.get_mut(p) else { return 0 };
-        if q.readers == 0 {
-            return 0;
-        }
-        let n = data.len().min(room);
+        let Some(q) = self.pipes.get(p).filter(|q| q.readers > 0) else { return 0 };
+        let (behind, n) = q.plan(self.pipe_room(q), data.len(), true);
         if n > 0 {
-            q.buf.extend(&data[..n]);
-            if !q.packets.is_empty() {
-                q.packets.extend(packets(n));
+            if let Some(q) = self.pipes.get_mut(p) {
+                let mut buf = q.take();
+                buf.extend(&data[..n]);
+                q.written(buf, behind, false);
+                q.rgen = q.rgen.wrapping_add(1);
             }
-            q.rgen += 1;
             self.wake(Chan::PipeR(p));
         }
         n
     }
+    /// What sendfile and splice read from position `at` of a file goes into pipe `p`, which has room for it (`Pipe::paged_room`).
+    fn pipe_paged(&mut self, p: u32, at: u64, data: &[u8]) -> usize {
+        if let Some(q) = self.pipes.get_mut(p).filter(|_| !data.is_empty()) {
+            q.paged(at, data);
+            q.rgen = q.rgen.wrapping_add(1);
+            self.wake(Chan::PipeR(p));
+        }
+        data.len()
+    }
+    /// splice took `n` bytes out of pipe `p`. Unlike a read, it tells writers of each page that became free, and of nothing else, on
+    /// Linux too.
+    fn pipe_spliced(&mut self, p: u32, n: usize) {
+        if let Some(q) = self.pipes.get_mut(p) {
+            if q.taken(n) {
+                q.wgen = q.wgen.wrapping_add(1);
+                self.wake(Chan::PipeW(p));
+            }
+        }
+    }
 }
 
-/// Sizes of the packets `n` bytes written at once to an O_DIRECT pipe are split into.
-fn packets(n: usize) -> impl Iterator<Item = u32> {
-    (0..n.div_ceil(PIPE_BUF)).map(move |i| (n - i * PIPE_BUF).min(PIPE_BUF) as u32)
+/// PK_ALIASDIRECT=1: a file that this address space maps is read and written as if it were not, straight between the guest's page and
+/// the file's, which may be the same page. The control of `reads_and_writes_through_the_files_own_mapping` and `writes_from_the_files_own_mapping` (tests/abi.rs).
+fn direct() -> bool {
+    static DIRECT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DIRECT.get_or_init(|| snowglob_flurry::mem::switch("PK_ALIASDIRECT").is_ok())
 }

@@ -136,28 +136,7 @@ fn the_console_switch_is_said_and_demo_needs_it() {
     let dir = std::env::temp_dir().join(format!("snowglob-e2e-console-switch-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let data = dir.join("data").to_str().unwrap().to_string();
-    let snowglob = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("snowglob");
-    // What it says until it has said whether there is a console, or ends; then it is stopped.
-    let start = |more: &[&str]| {
-        let log = dir.join("log");
-        let mut c = Command::new(&snowglob);
-        c.args(["serve", "--listen", "127.0.0.1:0", "--data", &data, "--allow-no-landlock"]).args(more);
-        c.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &dir);
-        c.stdout(std::fs::File::create(&log).unwrap()).stderr(std::fs::File::options().append(true).open(&log).unwrap());
-        let mut c = c.spawn().unwrap();
-        let t = Instant::now();
-        let said = |s: &str| s.contains("console") || s.contains("confined");
-        while !said(&std::fs::read_to_string(&log).unwrap()) && c.try_wait().unwrap().is_none() && t.elapsed() < Duration::from_secs(60) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        // Whatever comes right after it, too.
-        std::thread::sleep(Duration::from_millis(300));
-        let ended = c.try_wait().unwrap();
-        let _ = c.kill();
-        c.wait().unwrap();
-        (ended.and_then(|e| e.code()), std::fs::read_to_string(&log).unwrap())
-    };
+    let start = |more: &[&str]| start_serve(&dir, &[&["--listen", "127.0.0.1:0"][..], more].concat());
     let (_, text) = start(&[]);
     assert!(text.contains("the console is off") && text.contains("--console"), "without: {text}");
     let (code, text) = start(&["--demo"]);
@@ -166,6 +145,52 @@ fn the_console_switch_is_said_and_demo_needs_it() {
     assert!(code.is_none() && !text.contains("the console is off"), "control, with --console: {code:?} {text}");
     let (code, text) = start(&["--demo", "--console"]);
     assert!(code.is_none() && !text.contains("needs --console"), "control, --demo with --console: {code:?} {text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The real program, `snowglob serve` with `args`, in `dir`: how it ended, if it did, and what it said until it had said whether there
+/// is a console; then it is stopped.
+fn start_serve(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String) {
+    let data = dir.join("data").to_str().unwrap().to_string();
+    let snowglob = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("snowglob");
+    let log = dir.join("log");
+    let mut c = Command::new(&snowglob);
+    c.args(["serve", "--data", &data, "--allow-no-landlock"]).args(args);
+    c.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", dir);
+    c.stdout(std::fs::File::create(&log).unwrap()).stderr(std::fs::File::options().append(true).open(&log).unwrap());
+    let mut c = c.spawn().unwrap();
+    let t = Instant::now();
+    let said = |s: &str| s.contains("console") || s.contains("confined");
+    while !said(&std::fs::read_to_string(&log).unwrap()) && c.try_wait().unwrap().is_none() && t.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Whatever comes right after it, too.
+    std::thread::sleep(Duration::from_millis(300));
+    let ended = c.try_wait().unwrap();
+    let _ = c.kill();
+    c.wait().unwrap();
+    (ended.and_then(|e| e.code()), std::fs::read_to_string(&log).unwrap())
+}
+
+/// The real program: a console that others can reach, on an address beyond this host or behind a proxy, needs `--public-url`, because
+/// only that says from which page a browser may use it; the start is refused without it, and says so. On this host alone it starts as
+/// before, and so does a server without the console (the controls).
+#[test]
+fn a_console_that_others_reach_needs_a_public_url() {
+    let dir = std::env::temp_dir().join(format!("snowglob-e2e-console-public-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let start = |more: &[&str]| start_serve(&dir, more);
+    for wide in [&["--listen", "0.0.0.0:0"][..], &["--listen", "127.0.0.1:0", "--proxy", "127.0.0.1"]] {
+        let (code, text) = start(&[wide, &["--console"]].concat());
+        assert!(code == Some(2) && text.contains("--public-url"), "{wide:?} without --public-url: {code:?} {text}");
+        let (code, text) = start(&[wide, &["--console", "--public-url", "https://snowglob.example.com"]].concat());
+        assert!(code.is_none() && !text.contains("--public-url"), "control, {wide:?} with --public-url: {code:?} {text}");
+        let (code, text) = start(wide);
+        assert!(code.is_none() && text.contains("the console is off"), "control, {wide:?} without the console: {code:?} {text}");
+    }
+    let (code, text) = start(&["--listen", "127.0.0.1:0", "--console"]);
+    assert!(code.is_none() && !text.contains("--public-url"), "control, on this host: {code:?} {text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -350,7 +375,11 @@ fn wrong_sign_ins_hold_up_nobody() {
         }
     });
     slow.sort();
-    println!("{n} requests, {refused} refused, p50 {:?}, most {:?}", slow.get(slow.len() / 2), slow.last());
+    // For tests/sign_ins.py: a line it can read, and the same in words.
+    let ms = |d: Option<&Duration>| d.map_or(0.0, |d| d.as_secs_f64() * 1e3);
+    let (p50, p99, most) = (ms(slow.get(slow.len() / 2)), ms(slow.get(slow.len() * 99 / 100)), ms(slow.last()));
+    println!("SIGN_INS requests={n} refused={refused} p50_ms={p50:.1} p99_ms={p99:.1} most_ms={most:.1}");
+    println!("{n} requests, {refused} refused, p50 {p50:.1} ms, p99 {p99:.1} ms, most {most:.1} ms");
     assert!(n > 20 && refused == 0, "{refused} of {n} requests with a key were refused");
 }
 
@@ -908,14 +937,14 @@ fn the_cookie_is_secure_over_https() {
         t.read_to_string(&mut r).unwrap();
         r.lines().find_map(|l| l.strip_prefix("Set-Cookie: ")).unwrap_or_else(|| panic!("{r}")).to_string()
     };
-    assert!(cookie("Origin: https://x\r\n").contains("; Secure"));
     assert!(cookie("X-Forwarded-Proto: https\r\n").contains("; Secure"));
     assert!(!cookie("Origin: http://x\r\n").contains("Secure"));
     assert!(!cookie("").contains("Secure"));
 }
 
 /// A page at `http://` of our own name can be anybody's on the way there. The server can't see how a browser came, as TLS ends at the proxy, but if
-/// the operator says where it is to be found, only pages from exactly there may use a cookie to change something, or sign somebody in.
+/// the operator says where it is to be found, only pages from exactly there may use a cookie to change something, or sign somebody in. Without
+/// the option only the address that the server itself speaks is ours: `http://` and the `Host` of the request, never `https://`.
 #[test]
 fn a_page_from_another_scheme_is_another_page() {
     for (public, mode) in [(Some("https://x"), "off"), (Some("https://x"), "multi"), (None, "off")] {
@@ -944,14 +973,16 @@ fn a_page_from_another_scheme_is_another_page() {
         let cookie = cookie.split(';').next().unwrap();
         let change = |origin: &str| post("/v1/exec", &format!("Cookie: {cookie}\r\n{origin}"), "{}");
         let refused = |r: &str| r.starts_with("HTTP/1.1 403 ");
-        assert!(!refused(&change("Origin: https://x\r\n")), "{}", change("Origin: https://x\r\n"));
-        // Without the option it is as it was: only the name is compared.
+        // With the option exactly that address is ours; without it the one this server speaks: http, and the name that `Host` says.
+        assert_eq!(refused(&change("Origin: https://x\r\n")), public.is_none(), "{public:?}, {mode}");
+        assert_eq!(refused(&login("Origin: https://x\r\n")), public.is_none(), "{public:?}, {mode}");
         assert_eq!(refused(&change("Origin: http://x\r\n")), public.is_some(), "{public:?}, {mode}");
-        assert_eq!(refused(&login("Origin: http://x\r\n")), public.is_some());
-        for other in ["", "Origin: https://y\r\n", "Origin: null\r\n", "Origin: https://x:444\r\n"] {
+        assert_eq!(refused(&login("Origin: http://x\r\n")), public.is_some(), "{public:?}, {mode}");
+        for other in ["", "Origin: https://y\r\n", "Origin: null\r\n", "Origin: https://x:444\r\n", "Origin: http://x:444\r\n"] {
             assert!(refused(&change(other)), "{other}: {}", change(other));
         }
-        assert!(login("Origin: https://x\r\n").contains("Set-Cookie: "));
+        let ours = if public.is_some() { "Origin: https://x\r\n" } else { "Origin: http://x\r\n" };
+        assert!(login(ours).contains("Set-Cookie: "), "{public:?}, {mode}");
     }
 }
 #[test]
@@ -1217,6 +1248,68 @@ fn sign_in_and_out_only_from_our_own_pages() {
     assert_ne!(made("Origin: null\r\n"), "200", "no Host, and an Origin without a host");
 }
 
+/// Without `--public-url` the server itself is what browsers reach, and it speaks plain http: a page is ours only if its `Origin` is
+/// `http://` and the `Host` of the request, scheme, name and port alike. A page at `https://` of the same name, or at another port, is
+/// somebody else's, for signing in and out and for every change that the console's cookie may make. The control: the same requests from
+/// our own page pass this check.
+#[test]
+fn without_a_public_url_only_the_address_we_serve_is_ours() {
+    let s = Server::new("exact-origin", "off");
+    let host = format!("127.0.0.1:{}", s.port);
+    let login = format!("{{\"token\":\"{}\"}}", s.key);
+    let ask = |m: &str, path: &str, head: &str, body: &str| {
+        raw(
+            s.port,
+            &format!("{m} {path} HTTP/1.1\r\nHost: {host}\r\n{head}Connection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()),
+        )
+    };
+    let refused = |r: &str| r.starts_with("HTTP/1.1 403 ") && r.contains("cross-origin request refused");
+    let cookie = sign_in(s.port, &login).unwrap();
+    let ours = format!("http://{host}");
+    let theirs = [
+        format!("https://{host}"),
+        format!("http://127.0.0.1:{}", s.port.wrapping_add(1).max(1)),
+        format!("https://127.0.0.1:{}", s.port.wrapping_add(1).max(1)),
+        "https://127.0.0.1".to_string(),
+        "http://127.0.0.1".to_string(),
+        format!("ftp://{host}"),
+        format!("HTTP://{host}"),
+        format!("http://{host}/"),
+    ];
+    // What the console's cookie may change: every endpoint that is not a GET.
+    let changes: [(&str, &str, &str); 10] = [
+        ("POST", "/api/console/keys", r#"{"label":"x"}"#),
+        ("DELETE", "/api/console/keys/none", ""),
+        ("DELETE", "/api/console/sessions/none", ""),
+        ("POST", "/api/console/templates", r#"{"name":"t","image":"local:x"}"#),
+        ("DELETE", "/api/console/templates/none", ""),
+        ("POST", "/api/console/playground", "{}"),
+        ("POST", "/api/console/burst", r#"{"count":1}"#),
+        ("POST", "/v1/sessions", "{}"),
+        ("DELETE", "/v1/sessions/none", ""),
+        ("POST", "/v1/exec", "{}"),
+    ];
+    for o in &theirs {
+        let r = ask("POST", "/api/console/login", &format!("Origin: {o}\r\n"), &login);
+        assert!(refused(&r) && !r.contains("Set-Cookie"), "{o}: sign in: {r}");
+        let r = ask("POST", "/api/console/logout", &format!("Origin: {o}\r\nCookie: {cookie}\r\n"), "");
+        assert!(refused(&r), "{o}: sign out: {r}");
+        for (m, path, body) in changes {
+            let r = ask(m, path, &format!("Origin: {o}\r\nCookie: {cookie}\r\n"), body);
+            assert!(refused(&r), "{o}: {m} {path}: {r}");
+        }
+    }
+    // The cookie still counts: nobody above signed it out.
+    for (m, path, body) in changes {
+        let r = ask(m, path, &format!("Origin: {ours}\r\nCookie: {cookie}\r\n"), body);
+        assert!(!refused(&r), "control, our page: {m} {path}: {r}");
+    }
+    let r = ask("POST", "/api/console/logout", &format!("Origin: {ours}\r\nCookie: {cookie}\r\n"), "");
+    assert!(r.starts_with("HTTP/1.1 200 "), "control, our page signs out: {r}");
+    let r = ask("POST", "/api/console/login", &format!("Origin: {ours}\r\n"), &login);
+    assert!(r.starts_with("HTTP/1.1 200 ") && r.contains("Set-Cookie"), "control, our page signs in: {r}");
+}
+
 /// A key signs in as often as it likes, and the server keeps the newest of these sign-ins: an older one is signed out, and they take
 /// no more room however often it signs in.
 #[test]
@@ -1245,4 +1338,323 @@ fn the_playground_does_not_name_the_host() {
     let b = String::from_utf8_lossy(&b).into_owned();
     assert_eq!(st, 200, "{b}");
     assert!(!b.contains(&format!("\"{name}\"")) && b.contains(&format!("\"{id}\"")), "{b}");
+}
+
+fn local_key_file(s: &Server) -> PathBuf {
+    let data = if s.mode == "multi" { snowglob_base_server::front::tenant_dir(&s.dir, "local") } else { s.dir.clone() };
+    snowglob_base_edge::front::keys_of(&data, "local")
+}
+fn read_key_file(s: &Server) -> J {
+    J::parse(&std::fs::read(local_key_file(s)).unwrap()).unwrap()
+}
+fn write_key_file(s: &Server, j: &J) {
+    wal::write_atomic(&local_key_file(s), j.to_string().as_bytes()).unwrap();
+}
+fn key_field<'a>(j: &'a mut J, name: &str) -> &'a mut J {
+    match j {
+        J::Obj(o) => {
+            let at = o.iter().rposition(|(n, _)| n == name).unwrap();
+            &mut o[at].1
+        }
+        _ => panic!("not an object"),
+    }
+}
+fn key_records(j: &mut J) -> &mut Vec<J> {
+    match key_field(j, "keys") {
+        J::Arr(a) => a,
+        _ => panic!("not an array"),
+    }
+}
+fn key_record<'a>(j: &'a mut J, key: &str) -> &'a mut J {
+    let hash = snowglob_base_edge::util::hex(&snowglob_base_edge::util::sha256(key.as_bytes()));
+    key_records(j).iter_mut().find(|r| r.get("sha256").str() == Some(hash.as_str())).unwrap()
+}
+fn key_server(name: &str, mode: &'static str) -> (Server, String) {
+    let s = Server::new(name, mode);
+    let key = if mode == "multi" { tenant(&s, "local") } else { s.key.clone() };
+    wait_for_key(&s, "the test key did not count", || key_status(&s, &key, "/v1/sessions") == 200);
+    (s, key)
+}
+fn key_status(s: &Server, key: &str, path: &str) -> u16 {
+    Client::new(&format!("127.0.0.1:{}", s.port), key).and_then(|mut c| c.call("GET", path, b"")).map(|r| r.0).unwrap_or(0)
+}
+fn sign_in_code(s: &Server, key: &str) -> u16 {
+    let body = format!("{{\"token\":\"{key}\"}}");
+    let r = raw(
+        s.port,
+        &format!("POST /api/console/login HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()),
+    );
+    r.split(' ').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+fn wait_for_key(s: &Server, what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(6), "{what}: {}", log_of(&s.dir));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+fn stop_key_server(s: &mut Server) {
+    // SAFETY: the child is our own server, and this asks it to run its ordinary shutdown save.
+    unsafe { libc::kill(s.child.id() as i32, libc::SIGTERM) };
+    let start = Instant::now();
+    while s.child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(20) {
+            let _ = s.child.kill();
+            let _ = s.child.wait();
+            panic!("the server did not stop: {}", log_of(&s.dir));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn key_file_record(mode: &'static str) {
+    let (s, key) = key_server(&format!("key-record-{mode}"), mode);
+    let mut j = read_key_file(&s);
+    *key_field(key_record(&mut j, &key), "manage") = J::Bool(false);
+    key_records(&mut j).push(J::Obj(vec![("id".into(), J::Str("broken".into()))]));
+    write_key_file(&s, &j);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(sign_in_code(&s, &key), 200, "a damaged record changed an earlier one");
+    key_records(&mut j).pop();
+    write_key_file(&s, &j);
+    wait_for_key(&s, "the valid manage edit did not count", || sign_in_code(&s, &key) == 403);
+}
+
+fn key_file_hash(mode: &'static str) {
+    let (s, key) = key_server(&format!("key-hash-{mode}"), mode);
+    let new = format!("sg_{:048x}", 0x1234);
+    let mut j = read_key_file(&s);
+    let record = key_record(&mut j, &key);
+    *key_field(record, "sha256") = J::Str(snowglob_base_edge::util::hex(&snowglob_base_edge::util::sha256(new.as_bytes())));
+    *key_field(record, "prefix") = J::Str("sg_".into());
+    *key_field(record, "manage") = J::Bool(false);
+    write_key_file(&s, &j);
+    wait_for_key(&s, "the changed hash did not count", || key_status(&s, &new, "/v1/sessions") == 200);
+    assert_eq!(key_status(&s, &key, "/v1/sessions"), 401, "the old hash still counts");
+    assert_eq!(sign_in_code(&s, &new), 403, "the changed manage flag did not count");
+    *key_field(key_record(&mut j, &new), "manage") = J::Bool(true);
+    write_key_file(&s, &j);
+    wait_for_key(&s, "a later manage edit did not count", || sign_in_code(&s, &new) == 200);
+}
+
+fn key_file_manage_type(mode: &'static str) {
+    let (s, key) = key_server(&format!("key-manage-type-{mode}"), mode);
+    let mut j = read_key_file(&s);
+    *key_field(key_record(&mut j, &key), "manage") = J::Bool(false);
+    write_key_file(&s, &j);
+    wait_for_key(&s, "the valid manage control did not count", || sign_in_code(&s, &key) == 403);
+    *key_field(key_record(&mut j, &key), "manage") = J::Str("false".into());
+    write_key_file(&s, &j);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(sign_in_code(&s, &key), 403, "a string manage flag changed the key's rights");
+    assert!(log_of(&s.dir).contains("key file is damaged"), "the type error was not logged: {}", log_of(&s.dir));
+    *key_field(key_record(&mut j, &key), "manage") = J::Bool(true);
+    write_key_file(&s, &j);
+    wait_for_key(&s, "the repaired file did not count", || sign_in_code(&s, &key) == 200);
+}
+
+fn remove_key_dir(root: &std::path::Path) {
+    let start = Instant::now();
+    loop {
+        match std::fs::remove_dir_all(root) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if start.elapsed() < Duration::from_secs(5) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("cannot remove {}: {e}", root.display()),
+        }
+    }
+}
+fn key_file_start(mode: &'static str, contents: &str, name: &str) {
+    let root = std::env::temp_dir().join(format!("snowglob-e2e-key-empty-{name}-{mode}-{}", std::process::id()));
+    remove_key_dir(&root);
+    let data = if mode == "multi" { snowglob_base_server::front::tenant_dir(&root, "local") } else { root.clone() };
+    std::fs::create_dir_all(&data).unwrap();
+    Auth::open(Some(&data), "local", LIMITS).unwrap();
+    let file = snowglob_base_edge::front::keys_of(&data, "local");
+    std::fs::write(&file, contents).unwrap();
+    std::fs::write(data.join("existing-data"), "keep").unwrap();
+    let output = root.join("output.log");
+    let log = std::fs::File::create(&output).unwrap();
+    let mut child = Command::new(Server::binary())
+        .arg(&root)
+        .arg(free_port().to_string())
+        .arg(mode)
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let _ = child.kill();
+    let _ = child.wait();
+    let said = std::fs::read_to_string(&output).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), contents.as_bytes(), "the start replaced the existing file with new keys: {said}");
+    assert!(!said.contains("admin token"), "an existing file minted a first-run key: {said}");
+    remove_key_dir(&root);
+}
+fn key_file_empty_start(mode: &'static str) {
+    key_file_start(mode, "{}", "object");
+}
+fn key_file_empty_set_start(mode: &'static str) {
+    key_file_start(mode, "{\"keys\":[]}", "set");
+}
+
+fn key_file_reload_log(mode: &'static str) {
+    let (s, key) = key_server(&format!("key-reload-log-{mode}"), mode);
+    let mut j = read_key_file(&s);
+    key_records(&mut j).push(J::Obj(vec![("id".into(), J::Str("broken".into()))]));
+    wal::write_atomic(&local_key_file(&s), j.to_string().as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(2200));
+    assert_eq!(sign_in_code(&s, &key), 200, "the old table was not kept");
+    key_records(&mut j).pop();
+    key_records(&mut j).push(J::Obj(vec![("id".into(), J::Str("broken".into())), ("tenant".into(), J::Int(7))]));
+    wal::write_atomic(&local_key_file(&s), j.to_string().as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(2200));
+    let log = log_of(&s.dir);
+    let lines = log.lines().filter(|l| l.contains("key file is damaged")).count();
+    assert_eq!(lines, 2, "one line per changed file was not written: {log}");
+    key_records(&mut j).pop();
+    write_key_file(&s, &j);
+    wait_for_key(&s, "the repaired file did not count", || sign_in_code(&s, &key) == 200);
+}
+
+fn key_file_delete(mode: &'static str) {
+    let (mut s, key) = key_server(&format!("key-delete-{mode}"), mode);
+    let file = local_key_file(&s);
+    std::fs::remove_file(&file).unwrap();
+    let start = Instant::now();
+    while key_status(&s, &key, "/v1/sessions") != 401 && start.elapsed() < Duration::from_secs(4) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let revoked = key_status(&s, &key, "/v1/sessions") == 401;
+    stop_key_server(&mut s);
+    assert!(revoked, "deleting the file revoked nothing");
+    assert!(!file.exists(), "the shutdown save wrote the deleted file back: {}", log_of(&s.dir));
+}
+
+macro_rules! both_key_file_modes {
+    ($helper:ident, $single:ident, $multi:ident) => {
+        #[test]
+        fn $single() {
+            $helper("off");
+        }
+        #[test]
+        fn $multi() {
+            $helper("multi");
+        }
+    };
+}
+both_key_file_modes!(key_file_record, key_file_record_single, key_file_record_multi);
+both_key_file_modes!(key_file_hash, key_file_hash_single, key_file_hash_multi);
+both_key_file_modes!(key_file_manage_type, key_file_manage_type_single, key_file_manage_type_multi);
+both_key_file_modes!(key_file_empty_start, key_file_empty_start_single, key_file_empty_start_multi);
+both_key_file_modes!(key_file_empty_set_start, key_file_empty_set_start_single, key_file_empty_set_start_multi);
+both_key_file_modes!(key_file_reload_log, key_file_reload_log_single, key_file_reload_log_multi);
+both_key_file_modes!(key_file_delete, key_file_delete_single, key_file_delete_multi);
+
+fn tenant_key_file(s: &Server, t: &str) -> PathBuf {
+    snowglob_base_edge::front::keys_of(&snowglob_base_server::front::tenant_dir(&s.dir, t), t)
+}
+/// With `--multi` the front reads a tenant's key file too, to find whose a key is. A damaged file changes nothing there either:
+/// not a file that isn't JSON, not the records before a damaged one, not a field of the wrong type, not one larger than 16 MiB.
+#[test]
+fn a_damaged_key_file_changes_nothing_at_the_front() {
+    let damage: [(&str, fn(&mut J, &str) -> String); 4] = [
+        ("not json", |j, _| format!("{j},")),
+        ("a damaged last record", |j, key| {
+            *key_field(key_record(j, key), "active") = J::Bool(false);
+            key_records(j).push(J::Obj(vec![("id".into(), J::Str("broken".into()))]));
+            j.to_string()
+        }),
+        ("a string for a flag", |j, key| {
+            *key_field(key_record(j, key), "active") = J::Str("true".into());
+            j.to_string()
+        }),
+        ("a file larger than 16 MiB", |j, _| {
+            let mut text = j.to_string();
+            text.push_str(&" ".repeat(snowglob_base_edge::keys::KEYS_MAX as usize + 10 - text.len()));
+            text
+        }),
+    ];
+    let s = Server::new("key-front-damage", "multi");
+    let key = tenant(&s, "acme");
+    let file = tenant_key_file(&s, "acme");
+    wait_for_key(&s, "the tenant's key did not count", || key_status(&s, &key, "/v1/sessions") == 200);
+    let good = J::parse(&std::fs::read(&file).unwrap()).unwrap();
+    for (what, bad) in damage {
+        let mut j = good.clone();
+        wal::write_atomic(&file, bad(&mut j, &key).as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(key_status(&s, &key, "/v1/sessions"), 200, "{what} changed the tenant's keys: {}", log_of(&s.dir));
+    }
+    // The control: a good file that revokes the key counts at once.
+    let mut j = good.clone();
+    *key_field(key_record(&mut j, &key), "active") = J::Bool(false);
+    wal::write_atomic(&file, j.to_string().as_bytes()).unwrap();
+    wait_for_key(&s, "a good revocation did not count", || key_status(&s, &key, "/v1/sessions") == 401);
+}
+
+/// The server never writes a key file that its readers would refuse (larger than 16 MiB): a new key is refused with 507 and a reason,
+/// and the file stays as it was. A revocation, which adds a byte, still fits: a new key leaves room for that.
+#[test]
+fn the_server_writes_no_key_file_larger_than_its_readers_take() {
+    let s = Server::new("key-file-full", "off");
+    let a = Auth::open(Some(&s.dir), "local", LIMITS).unwrap();
+    let admin = a.add("operator", true, None).0;
+    a.save().unwrap();
+    let file = local_key_file(&s);
+    let mut j = read_key_file(&s);
+    let max = snowglob_base_edge::keys::KEYS_MAX as usize;
+    let filler = |i: usize, label: &str| {
+        J::Obj(vec![
+            ("id".into(), J::Str(format!("key_{i:012x}"))),
+            ("sha256".into(), J::Str(format!("{i:064x}"))),
+            ("prefix".into(), J::Str("sg_".into())),
+            ("label".into(), J::Str(label.into())),
+            ("tenant".into(), J::Str("local".into())),
+            ("admin".into(), J::Bool(false)),
+            ("manage".into(), J::Bool(false)),
+            ("active".into(), J::Bool(false)),
+            ("requests".into(), J::Int(0)),
+            ("created".into(), J::Int(0)),
+        ])
+    };
+    let one = filler(0, "").to_string().len() + 1;
+    let target = max - 100;
+    let n = (target - j.to_string().len()) / one - 1;
+    for i in 0..n {
+        key_records(&mut j).push(filler(i, ""));
+    }
+    let short = target - j.to_string().len() - one;
+    key_records(&mut j).push(filler(n, &"x".repeat(short)));
+    let text = j.to_string();
+    assert_eq!(text.len(), target);
+    wal::write_atomic(&file, text.as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    let mut o = Client::new(&format!("127.0.0.1:{}", s.port), &admin).unwrap();
+    let (st, b) = o.call("POST", "/api/console/keys", b"{\"label\":\"x\"}").unwrap();
+    let b = String::from_utf8_lossy(&b).into_owned();
+    let size = std::fs::metadata(&file).unwrap().len() as usize;
+    assert!(size <= max, "the server wrote a key file of {size} bytes; the answer was {st} {b}");
+    assert_eq!(st, 507, "{b}");
+    assert!(b.contains("16 MiB"), "the answer does not say why: {b}");
+    // The control: a revocation still fits, and counts.
+    let l = J::parse(&o.call("GET", "/api/console/keys", b"").unwrap().1).unwrap();
+    let hash = snowglob_base_edge::util::hex(&snowglob_base_edge::util::sha256(s.key.as_bytes()));
+    let id = read_key_file(&s)
+        .get("keys")
+        .arr()
+        .iter()
+        .find(|r| r.get("sha256").str() == Some(hash.as_str()))
+        .unwrap()
+        .get("id")
+        .str()
+        .unwrap()
+        .to_string();
+    assert!(l.to_string().contains(&id));
+    let (st, b) = o.call("DELETE", &format!("/api/console/keys/{id}"), b"").unwrap();
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    assert!(std::fs::metadata(&file).unwrap().len() as usize <= max);
+    assert_eq!(key_status(&s, &s.key, "/v1/sessions"), 401);
 }

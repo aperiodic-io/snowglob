@@ -72,6 +72,8 @@ pub fn prepare() {
         }
     }
     snowglob_flurry::host::FILES.store(files() as u64, std::sync::atomic::Ordering::Relaxed);
+    // Before the process confines itself: later it may not read its control group.
+    snowglob_flurry::host::know_tasks();
 }
 fn signals() -> libc::sigset_t {
     // SAFETY: the set is initialised by sigemptyset.
@@ -136,7 +138,7 @@ pub fn restrict(
         Err(e) => return Err(io::Error::new(e.kind(), format!("could not shut the descriptors inherited across the start: {e}"))),
     }
     // Asked before the walls go up, after which the call is not allowed: the same version that the rules below are made for.
-    let v = snowglob_dome::walls::version();
+    let v = snowglob_dome::walls::version()?;
     // Every helper that needs the default handler has been started. Drain and change the handler
     // before the filter goes up: waitpid is not one of the confined server's calls.
     if matches!(role, crate::sandbox::Role::Server | crate::sandbox::Role::Front) {
@@ -208,8 +210,19 @@ fn may_write(d: &std::path::Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{d} belongs to user {u}, and {how}")))
 }
 
+/// Connections that wait for the thread that accepts them, at most. The kernel takes no more than `net.core.somaxconn` (4096 since
+/// Linux 5.4). A full queue drops a new connection, whose client tries again only after a second: that was the wait of clients
+/// beside a burst of others, with the 128 of the standard library.
+const BACKLOG: i32 = 4096;
+
 pub fn listen(at: SocketAddr) -> io::Result<TcpListener> {
-    TcpListener::bind(at).map_err(|e| io::Error::new(e.kind(), format!("cannot listen on {at}: {e}. Choose another address with --listen")))
+    let l = TcpListener::bind(at)
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot listen on {at}: {e}. Choose another address with --listen")))?;
+    // SAFETY: a plain call on our own socket, which listens already: this only makes its queue longer.
+    if unsafe { libc::listen(l.as_raw_fd(), BACKLOG) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(l)
 }
 /// What the broker of this server needs, if it may have one.
 fn network(cfg: &Cfg, o: &Options, port: u16) -> io::Result<Option<crate::outbound::Setup>> {
@@ -300,15 +313,40 @@ fn socket_rights(socket: Option<&std::path::Path>) -> Vec<PathBuf> {
     }
 }
 
+/// Write the first keys to `path`: a new file of mode 0600 under a temporary name, never one that was there nor a link, then
+/// renamed over `path`.
+fn write_keys(path: &std::path::Path, data: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension("tmp");
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let write = || {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        crate::wal::sync_dir(path.parent().unwrap_or(std::path::Path::new(".")))
+    };
+    write().inspect_err(|_| _ = std::fs::remove_file(&tmp))
+}
+
 /// Run the API server until a termination signal.
 pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: impl FnOnce(&Arc<Hub>)) -> io::Result<()> {
     prepare();
     snowglob_glint::hook();
+    // Asked before the walls go up: the filter of system calls answers the isatty probe with ENOTTY, so after
+    // `confine` a terminal would look like a pipe and the first keys would never be shown on one.
+    use std::io::IsTerminal;
+    let stdout_is_terminal = std::io::stdout().is_terminal();
     // SAFETY: the front passes the link as descriptor 3, and nothing has touched it yet.
     let link = o.worker.is_some().then(|| unsafe { std::os::unix::net::UnixStream::from_raw_fd(3) });
     if let Some(l) = &link {
         // SAFETY: a plain call on a descriptor we own. No program that we start may hold it.
-        unsafe { libc::fcntl(l.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        if unsafe { libc::fcntl(l.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
         let mut tag = [0; crate::front::TAG];
         io::Read::read_exact(&mut &*l, &mut tag)?;
         cfg.tag = String::from_utf8_lossy(&tag).into_owned();
@@ -342,7 +380,7 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         reap_children();
     }
     let auth = Auth::open(cfg.data.as_deref(), o.worker.as_deref().unwrap_or("local"), o.limits)?;
-    let first = auth.all().is_empty().then(|| {
+    let first = auth.first_start().then(|| {
         let a = auth.add("admin", true, None).0;
         // The operator's own, for everything that a newcomer does: also templates and the console.
         let k = auth.add_with("first run", false, true, None).0;
@@ -352,6 +390,30 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     if first.is_some() {
         auth.save()?;
     }
+    // Keys go to a terminal only: a pipe or a file (the journal, `docker logs`) is read by others and kept. Elsewhere they go
+    // to a file of this user's alone, written now, beside the key set, so that a start that fails below doesn't lose them.
+    // Written whole under another name and renamed: a reader never sees half of it. Whatever lies under either name is
+    // replaced, not reused: the temporary one is removed and made anew (O_EXCL, O_NOFOLLOW), so it is always a file of
+    // mode 0600 and never a link, and the rename replaces `initial-keys` itself, a link too. The control of the test
+    // (PK_KEYSINPIPE=1) takes the check away, as before.
+    let shown = stdout_is_terminal || snowglob_flake::switch("PK_KEYSINPIPE").is_ok();
+    let keys_file = match (&first, cfg.data.as_deref()) {
+        (Some((a, k)), Some(d)) if !shown => {
+            let path = d.join("initial-keys");
+            let text = format!("admin token (console sign-in): {a}\nAPI key: {k}\nDelete this file once they are kept elsewhere.\n");
+            write_keys(&path, text.as_bytes()).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "the first keys were made but cannot be written to {}: {e}. 'snowglob keys admin LABEL' and 'snowglob keys manager LABEL' make others",
+                        path.display()
+                    ),
+                )
+            })?;
+            Some(path)
+        }
+        _ => None,
+    };
     let hub = Hub::open(cfg, auth, make, kind)?;
     let rec = lock(&hub.recovered).clone();
     if rec.sessions > 0 {
@@ -388,7 +450,18 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         println!("listening on http://{}", l.local_addr()?);
     }
     match first {
-        Some((a, k)) => println!("admin token (console sign-in): {a}\nAPI key: {k}\nThese are shown once."),
+        Some((a, k)) => {
+            if shown {
+                println!("admin token (console sign-in): {a}\nAPI key: {k}\nThese are shown once.");
+            } else if let Some(path) = &keys_file {
+                println!(
+                    "admin token and API key: in {} (mode 0600, only this user; delete it once read); 'snowglob keys add LABEL' makes a new one",
+                    path.display()
+                );
+            } else {
+                println!("admin token and API key were made but not shown: stdout is not a terminal and there is no data directory. Restart with --data DIR; 'snowglob keys add LABEL' then makes a new one.");
+            }
+        }
         None if l.is_some() => println!("keys as before; 'snowglob keys add LABEL' makes a new one"),
         None => {}
     }
@@ -456,6 +529,68 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
 
 #[cfg(test)]
 mod tests {
+    /// Connections that come faster than one thread accepts them wait in the listener's queue. A full queue drops a new one, whose
+    /// client tries again only a second later: so the queue holds more than a burst of clients at once.
+    #[test]
+    fn many_connections_at_once_wait_for_their_turn() {
+        use std::os::fd::AsRawFd;
+        use std::time::{Duration, Instant};
+        const AT_ONCE: usize = 500;
+        // The kernel makes no queue longer than this.
+        let most = std::fs::read_to_string("/proc/sys/net/core/somaxconn").ok().and_then(|s| s.trim().parse::<usize>().ok());
+        if most.is_none_or(|m| m < AT_ONCE) {
+            return crate::not_run::not_run(&format!("net.core.somaxconn is {most:?}, less than the {AT_ONCE} connections of the test"));
+        }
+        let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: plain calls on our own limit; more descriptors for the test's process, as many as it may have.
+        unsafe {
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut r);
+            r.rlim_cur = r.rlim_cur.max((AT_ONCE as u64 + 64).min(r.rlim_max));
+            libc::setrlimit(libc::RLIMIT_NOFILE, &r);
+        }
+        if r.rlim_cur < AT_ONCE as u64 + 64 {
+            return crate::not_run::not_run(&format!("{} descriptors, too few for {AT_ONCE} connections", r.rlim_cur));
+        }
+        let l = super::listen("127.0.0.1:0".parse().unwrap()).unwrap();
+        let to = l.local_addr().unwrap();
+        // Nobody accepts: each that finds room is connected, each that doesn't waits for its second try.
+        let all: Vec<std::net::TcpStream> = (0..AT_ONCE).map(|_| begin(to)).collect();
+        let t = Instant::now();
+        let connected = loop {
+            let n = all.iter().filter(|s| writable(s.as_raw_fd())).count();
+            if n == AT_ONCE || t.elapsed() > Duration::from_millis(500) {
+                break n;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(connected, AT_ONCE, "of {AT_ONCE} connections at once only {connected} found room in the queue");
+    }
+    /// A connection begun without waiting for it.
+    fn begin(to: std::net::SocketAddr) -> std::net::TcpStream {
+        use std::os::fd::FromRawFd;
+        // SAFETY: plain calls on a new descriptor, which the stream then owns.
+        unsafe {
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0);
+            assert!(fd >= 0);
+            let s = std::net::TcpStream::from_raw_fd(fd);
+            let std::net::SocketAddr::V4(v4) = to else { unreachable!() };
+            let a = libc::sockaddr_in {
+                sin_family: libc::AF_INET as u16,
+                sin_port: v4.port().to_be(),
+                sin_addr: libc::in_addr { s_addr: u32::from(*v4.ip()).to_be() },
+                sin_zero: [0; 8],
+            };
+            let r = libc::connect(fd, &a as *const _ as *const libc::sockaddr, std::mem::size_of_val(&a) as u32);
+            assert!(r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EINPROGRESS));
+            s
+        }
+    }
+    /// Its connection is made.
+    fn writable(fd: i32) -> bool {
+        let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+        // SAFETY: one pollfd.
+        unsafe { libc::poll(&mut p, 1, 0) == 1 && p.revents & libc::POLLOUT != 0 }
+    }
     /// The socket of `--socket` is named before the walls go up, so the server needs no right to make files where it is, which is often
     /// /tmp or /run, shared with everybody: there it could have put a socket or a file in the place of any other that it may remove.
     #[test]
@@ -467,7 +602,7 @@ mod tests {
             assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
             return;
         }
-        if snowglob_net::walls::version() < 1 {
+        if snowglob_net::walls::version().unwrap() < 1 {
             eprintln!("NOT RUN: serve.rs: the_server_may_not_write_where_its_socket_is: this host has no Landlock");
             return;
         }
@@ -534,6 +669,8 @@ mod tests {
         match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(s) => Some(s.rsplit_once(") ").expect("a process name in stat").1.split(' ').next().unwrap().to_string()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // Reaped between the open and the read: the file is there, and reading it says the process is gone.
+            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => None,
             Err(e) => panic!("cannot read /proc/{pid}/stat: {e}"),
         }
     }

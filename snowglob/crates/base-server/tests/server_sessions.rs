@@ -320,6 +320,81 @@ fn forks_are_independent_delta() {
     forks("fork-d", "delta");
 }
 
+/// One thread reads the connections to the services of all sessions. A machine whose slice takes long, a call that hangs in the
+/// host or a read from a slow disk, holds up its own clients there, not those of other sessions: one session would stop the
+/// traffic of all others. The scripted guest holds its slice for MS ms when a client says `stall MS`.
+#[test]
+fn a_stuck_machine_holds_up_no_other_sessions_clients() {
+    const STALL: Duration = Duration::from_secs(5);
+    // What a trip of a neighbour's client may take meanwhile, far below the stall. The control looks for these words.
+    const BOUND: Duration = Duration::from_millis(1000);
+    let s = Server::new("stuck-svc", "delta");
+    let c = &mut s.client();
+    let mut port = |n: &str| {
+        assert_eq!(exec(c, n, "serve 7000").unwrap().0, 0);
+        let (_, b) = c.call("GET", &format!("/v1/sessions/{n}/services"), b"").unwrap();
+        J::parse(&b).unwrap().get("services").arr()[0].get("tap_port").u64().unwrap() as u16
+    };
+    let (stuck, calm) = (port("stuck"), port("calm"));
+    let connect = |p: u16| {
+        let t = TcpStream::connect(("127.0.0.1", p)).unwrap();
+        t.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        t
+    };
+    let trip = |t: &mut TcpStream, m: &str| {
+        let at = Instant::now();
+        t.write_all(m.as_bytes()).unwrap();
+        let mut b = vec![0; m.len()];
+        t.read_exact(&mut b).unwrap();
+        assert_eq!(b, m.as_bytes());
+        at.elapsed()
+    };
+    let (mut a, mut b) = (connect(stuck), connect(calm));
+    trip(&mut a, "first\n");
+    trip(&mut b, "first\n");
+    let t = Instant::now();
+    let said = format!("stall {}\n", STALL.as_millis());
+    a.write_all(said.as_bytes()).unwrap();
+    // Long enough for the line to be read and the slice to begin, far shorter than the stall.
+    std::thread::sleep(Duration::from_millis(300));
+    // On a connection that is open, and on one that opens now.
+    let mut worst = (0..10).map(|i| trip(&mut b, &format!("calm {i}\n"))).max().unwrap();
+    let new = Instant::now();
+    trip(&mut connect(calm), "new\n");
+    worst = worst.max(new.elapsed());
+    let calm_done = t.elapsed();
+    // The stall did happen: the stuck machine answers only after it, so a fault that runs nothing can't pass the control.
+    let mut back = vec![0; said.len()];
+    a.read_exact(&mut back).unwrap();
+    let stuck_back = t.elapsed();
+    assert_eq!(back, said.as_bytes());
+    eprintln!("the neighbour's worst trip {worst:?}, all of them done after {calm_done:?}, the stuck one answered after {stuck_back:?}");
+    assert!(stuck_back >= STALL, "the machine did not stall: it answered after {stuck_back:?}");
+    assert!(
+        worst < BOUND && calm_done < stuck_back,
+        "another session's client waited for a stuck machine: a trip took {worst:?}, the stall {STALL:?}"
+    );
+}
+
+/// The control of the test above: with machines driven by the thread that reads the connections (SNOWGLOB_NET_DRIVES=1), as
+/// they were until January 2027, the neighbour waits for the stuck machine, and it is noticed.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_machines_on_the_connections_thread_a_stuck_one_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("SNOWGLOB_NET_DRIVES", "1");
+        }
+        let out = c.args(["--exact", "a_stuck_machine_holds_up_no_other_sessions_clients", "--nocapture"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{fault}: {:?}", text.lines().filter(|l| l.contains("the neighbour's worst trip")).collect::<Vec<_>>());
+        (out.status.success() && text.contains("1 passed"), text.contains("waited for a stuck machine"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+
 #[test]
 fn a_forked_service_has_its_own_port_and_clients() {
     let s = Server::new("fork-svc", "delta");
@@ -429,28 +504,56 @@ fn old_sessions_go_however_busy() {
 /// own time limits hold.
 #[test]
 fn busy_guests_do_not_stop_time() {
+    // A server that answers nothing must fail the test, not hang it. The control looks for these words.
+    const DEADLINE: Duration = Duration::from_secs(20);
     let s = Server::new("spin", "delta");
+    let client = || {
+        let mut c = s.client();
+        c.deadline(DEADLINE).unwrap();
+        c
+    };
+    // Two workers (examples/fakeserve).
     for n in 1..=4 {
         std::thread::scope(|t| {
             for i in 0..n {
-                let s = &s;
+                let client = &client;
                 t.spawn(move || {
                     let q = b"{\"command\":\"spin\",\"create_if_missing\":true,\"timeout_ms\":4000}";
                     let t = Instant::now();
-                    let r = s.client().call("POST", &format!("/v1/sessions/spin{i}/exec"), q).unwrap().1;
+                    let r = client().call("POST", &format!("/v1/sessions/spin{i}/exec"), q);
+                    let r = r.unwrap_or_else(|e| panic!("{n} guests: no answer in {DEADLINE:?} to a command with a limit: {e}")).1;
                     assert!(String::from_utf8(r).unwrap().contains("\"exit_code\":124"));
                     assert!(t.elapsed() < Duration::from_secs(8), "{n} guests: stopped after {:?}", t.elapsed());
                 });
             }
             std::thread::sleep(Duration::from_millis(200));
-            let c = &mut s.client();
+            let c = &mut client();
             for _ in 0..8 {
                 let t = Instant::now();
-                exec(c, "calm", "sleep 100").unwrap();
+                exec(c, "calm", "sleep 100").unwrap_or_else(|e| panic!("{n} guests: no answer in {DEADLINE:?} to a neighbour: {e}"));
                 assert!(t.elapsed() < Duration::from_millis(1500), "{n} guests: 100 ms took {:?}", t.elapsed());
             }
         });
     }
+}
+
+/// The control of the test above: with turns that end only when a machine is told to stop (SNOWGLOB_NO_SLICE=1), guests that never rest
+/// keep the workers, and it is noticed.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn without_turns_busy_guests_are_noticed() {
+    let run = |fault: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("SNOWGLOB_NO_SLICE", "1");
+        }
+        let out = c.args(["--exact", "busy_guests_do_not_stop_time", "--nocapture"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        println!("{fault}: {:?}", text.lines().filter(|l| l.contains(" guests: ")).collect::<Vec<_>>());
+        (out.status.success() && text.contains("1 passed"), text.contains(" guests: "))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
 }
 
 #[test]
@@ -894,4 +997,34 @@ fn timeouts_that_are_explained_together_end() {
         assert!(r.as_ref().is_ok_and(|r| r.contains("\"exit_code\":124")), "{r:?}");
     }
     assert_eq!(exec(&mut s.client(), "after", "echo still").unwrap().1.trim(), "still");
+}
+
+/// What the server says at its start about confined processes counts the limit for threads too (issue 175, a review of #330):
+/// each has a thread for its lane and one for its helper, here with one CPU for each session, and a quarter stays for the
+/// server's own. Before, it said 16,384 under any `ulimit -u`, and machines that rest kept processes until no thread was left.
+#[test]
+fn the_start_says_how_many_confined_processes_the_limit_of_threads_allows() {
+    use std::os::unix::process::CommandExt;
+    const LIMIT: u64 = 20_000;
+    let out = std::env::temp_dir().join(format!("snowglob-e2e-tasks-{}.out", std::process::id()));
+    let s = Server::new_with("tasks", "delta", |c| {
+        c.stdout(std::fs::File::create(&out).unwrap());
+        // SAFETY: a plain system call between fork and exec.
+        unsafe {
+            c.pre_exec(|| {
+                let r = libc::rlimit { rlim_cur: LIMIT, rlim_max: LIMIT };
+                libc::setrlimit(libc::RLIMIT_NPROC, &r);
+                Ok(())
+            });
+        }
+    });
+    let said = std::fs::read_to_string(&out).unwrap();
+    drop(s);
+    let _ = std::fs::remove_file(&out);
+    let n: u64 = said
+        .split("at most ")
+        .nth(1)
+        .and_then(|l| l.split_whitespace().next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no number of confined processes: {said}"));
+    assert!(n <= LIMIT / 4 * 3 / 2, "at most {n} confined processes under ulimit -u {LIMIT}: {said}");
 }

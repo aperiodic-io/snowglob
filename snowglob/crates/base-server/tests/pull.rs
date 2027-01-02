@@ -45,6 +45,52 @@ fn start(dir: &Path) {
     pull::start_with(Path::new(env!("CARGO_BIN_EXE_snowglob")), dir, false).expect("a starter");
 }
 
+#[test]
+fn a_failed_parent_death_wall_stops_the_starter() {
+    let dir = data("parent-death-wall");
+    if !alone("a_failed_parent_death_wall_stops_the_starter") {
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    }
+    unsafe {
+        let mut p = [
+            libc::sock_filter { code: 0x20, jt: 0, jf: 0, k: 0 },
+            libc::sock_filter { code: 0x15, jt: 0, jf: 3, k: libc::SYS_prctl as u32 },
+            libc::sock_filter { code: 0x20, jt: 0, jf: 0, k: 16 },
+            libc::sock_filter { code: 0x15, jt: 0, jf: 1, k: libc::PR_SET_PDEATHSIG as u32 },
+            libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: 0x0005_0000 | libc::EPERM as u32 },
+            libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: 0x7fff_0000 },
+        ];
+        let g = libc::sock_fprog { len: p.len() as u16, filter: p.as_mut_ptr() };
+        assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+        assert_eq!(libc::syscall(libc::SYS_seccomp, 1, 0, &g), 0, "seccomp: {}", std::io::Error::last_os_error());
+    }
+    let result = pull::start_with(Path::new(env!("CARGO_BIN_EXE_snowglob")), &dir, false);
+    assert!(result.is_err(), "the starter ran without its parent-death wall: {result:?}");
+}
+
+#[test]
+fn an_unreadable_descriptor_directory_stops_the_starter() {
+    let dir = data("descriptor-error");
+    if !alone("an_unreadable_descriptor_directory_stops_the_starter") {
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    }
+    unsafe {
+        let mut p = [
+            libc::sock_filter { code: 0x20, jt: 0, jf: 0, k: 0 },
+            libc::sock_filter { code: 0x15, jt: 0, jf: 1, k: libc::SYS_getdents64 as u32 },
+            libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: 0x0005_0000 | libc::EPERM as u32 },
+            libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: 0x7fff_0000 },
+        ];
+        let g = libc::sock_fprog { len: p.len() as u16, filter: p.as_mut_ptr() };
+        assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+        assert_eq!(libc::syscall(libc::SYS_seccomp, 1, 0, &g), 0, "seccomp: {}", std::io::Error::last_os_error());
+    }
+    let result = pull::start_with(Path::new(env!("CARGO_BIN_EXE_snowglob")), &dir, false);
+    assert!(result.is_err(), "the starter started without reading its descriptor directory: {result:?}");
+}
+
 fn bounds(req: &snowglob_mold::PullRequest) -> Bounds {
     Bounds::of(req, 1 << 30)
 }

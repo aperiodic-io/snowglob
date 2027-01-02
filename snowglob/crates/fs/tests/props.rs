@@ -13,6 +13,10 @@ fn rng(mut s: u64) -> impl FnMut(u64) -> u64 {
 fn root() -> Cred {
     Cred::root()
 }
+fn rest<R>(f: impl FnOnce() -> R) -> R {
+    // SAFETY: these model filesystems have no guest mappings.
+    unsafe { snowglob_flake::at_rest(f) }
+}
 
 /// Everything observable about a filesystem, by inode.
 fn dump(fs: &Fs) -> Vec<String> {
@@ -33,7 +37,7 @@ fn dump(fs: &Fs) -> Vec<String> {
             }
             Kind::File => {
                 fs.pages(i).unwrap().for_each(0..snowglob_flake::MAX_PAGES, |k, f| {
-                    line += &format!(" {k}:{:?}", f.bytes().iter().fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(*b as u64)))
+                    line += &format!(" {k}:{:?}", unsafe { f.bytes() }.iter().fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(*b as u64)))
                 });
             }
             Kind::Symlink => line += &format!("{:?}", fs.readlink(i).unwrap()),
@@ -49,7 +53,7 @@ fn mutate(fs: &mut Fs, r: &mut impl FnMut(u64) -> u64) {
     let c = root();
     let mut dirs = vec![ROOT];
     let mut files = vec![];
-    for i in 1..800 {
+    for i in 1..small(800, 100) as u64 {
         match fs.stat(i).map(|s| (s.kind, s.nlink)) {
             Ok((Kind::Dir, n)) if n > 0 => dirs.push(i),
             Ok((Kind::File, _)) => files.push(i),
@@ -73,7 +77,8 @@ fn mutate(fs: &mut Fs, r: &mut impl FnMut(u64) -> u64) {
         8 => fs.rename(d, &a, d2, &b, r(3) as u32, &c),
         9..=10 => fs.write_at(f, r(60_000), &vec![r(3) as u8; r(9000) as usize]).map(|_| ()),
         11 => fs.truncate(f, r(60_000)),
-        12 => fs.page_mut(f, r(16)).map(|p| p[r(4096) as usize] = 5),
+        // SAFETY: a byte of a page of this file system alone, which nobody else reads or writes meanwhile.
+        12 => fs.page_ptr(f, r(16)).map(|p| unsafe { *p.add(r(4096) as usize) = 5 }),
         13 => fs.anon_inode(r(2) == 0).map(|i| fs.incref(i)),
         _ => fs.mount_tmpfs(d, &a, 0o1777).map(|_| ()),
     };
@@ -92,26 +97,35 @@ impl PageSource for Store {
     }
 }
 
+/// `n`, or `miri` under Miri (scripts/miri.sh), which is about a hundred times slower.
+fn small(n: usize, miri: usize) -> usize {
+    if cfg!(miri) {
+        miri
+    } else {
+        n
+    }
+}
+
 #[test]
 fn snapshots_deltas_and_images() {
-    for seed in 1..12 {
+    for seed in 1..small(12, 3) as u64 {
         let mut r = rng(seed * 7919);
         let mut template = Fs::new();
-        (0..400).for_each(|_| mutate(&mut template, &mut r));
-        template.freeze();
+        (0..small(400, 15)).for_each(|_| mutate(&mut template, &mut r));
+        rest(|| template.freeze());
         let frozen = dump(&template);
         let mut img = vec![];
-        template.encode(&mut img).unwrap();
+        rest(|| template.encode(&mut img)).unwrap();
         let reloaded = Fs::decode(&mut &img[..]).unwrap();
         assert_eq!(dump(&reloaded), frozen);
-        let mut live = vec![(snowglob_flake::at_rest(|| template.clone()), frozen.clone())];
-        for step in 0..1500 {
+        let mut live = vec![(unsafe { snowglob_flake::at_rest(|| template.clone()) }, frozen.clone())];
+        for step in 0..small(1500, 5) {
             let i = r(live.len() as u64) as usize;
             mutate(&mut live[i].0, &mut r);
             if r(20) == 0 {
                 let d = dump(&live[i].0);
                 live[i].1 = d.clone();
-                let c = (snowglob_flake::at_rest(|| live[i].0.clone()), d);
+                let c = (unsafe { snowglob_flake::at_rest(|| live[i].0.clone()) }, d);
                 if live.len() < 6 {
                     live.push(c)
                 } else {
@@ -122,14 +136,16 @@ fn snapshots_deltas_and_images() {
                 let (a, b) = (&live[i].0, &live[(i + 1) % live.len()].0);
                 // changes_since is complete and has no false creations or removals.
                 let ch: BTreeMap<_, _> = a.changes_since(b).into_iter().collect();
-                for ino in 1..500 {
+                for ino in 1..small(500, 100) as u64 {
                     match (a.stat(ino), b.stat(ino)) {
                         (Ok(_), Err(_)) => assert_eq!(ch[&ino], Change::Created),
                         (Err(_), Ok(_)) => assert_eq!(ch[&ino], Change::Removed),
                         (Ok(x), Ok(y)) => {
                             let mut pages = vec![];
                             if let (Some(p), Some(q)) = (a.pages(ino), b.pages(ino)) {
-                                pages = (0..32).filter(|&k| p.get(k).map(Frame::bytes) != q.get(k).map(Frame::bytes)).collect();
+                                pages = (0..32)
+                                    .filter(|&k| p.get(k).map(|f| unsafe { f.bytes() }) != q.get(k).map(|f| unsafe { f.bytes() }))
+                                    .collect();
                             }
                             match ch.get(&ino) {
                                 Some(Change::Modified { pages: got }) => assert!(pages.iter().all(|p| got.contains(p))),
@@ -145,35 +161,40 @@ fn snapshots_deltas_and_images() {
                     [(Some(&template), Some(&template)), (Some(&template), Some(&reloaded)), (Some(b), Some(b)), (None, None)]
                 {
                     let (mut out, mut store) = (Vec::new(), Store(vec![]));
-                    a.encode_pages(base, &mut out, &mut store);
-                    let back = snowglob_flake::at_rest(|| Fs::decode_pages(dbase, &out, &mut store)).expect("own output decodes");
+                    rest(|| a.encode_pages(base, &mut out, &mut store));
+                    let back =
+                        unsafe { snowglob_flake::at_rest(|| Fs::decode_pages(dbase, &out, &mut store)) }.expect("own output decodes");
                     assert_eq!(dump(&back), dump(a));
                     assert_eq!(back.usage(), a.usage());
                     // And keeps working as a filesystem of its own, with the same inode numbers.
-                    let (mut x, mut y, s) = (back, snowglob_flake::at_rest(|| a.clone()), r(1 << 40) + 1);
+                    let (mut x, mut y, s) = (back, unsafe { snowglob_flake::at_rest(|| a.clone()) }, r(1 << 40) + 1);
                     let (mut r1, mut r2) = (rng(s), rng(s));
-                    (0..30).for_each(|_| {
+                    (0..small(30, 3)).for_each(|_| {
                         mutate(&mut x, &mut r1);
                         mutate(&mut y, &mut r2)
                     });
                     assert_eq!(dump(&x), dump(&y));
                 }
                 assert!(
-                    snowglob_flake::at_rest(|| Fs::decode_pages(
-                        Some(&Fs::new()),
-                        &{
-                            let mut o = vec![];
-                            a.encode_pages(Some(&template), &mut o, &mut Store(vec![]));
-                            o
-                        },
-                        &mut Store(vec![])
-                    ))
+                    unsafe {
+                        snowglob_flake::at_rest(|| {
+                            Fs::decode_pages(
+                                Some(&Fs::new()),
+                                &{
+                                    let mut o = vec![];
+                                    rest(|| a.encode_pages(Some(&template), &mut o, &mut Store(vec![])));
+                                    o
+                                },
+                                &mut Store(vec![]),
+                            )
+                        })
+                    }
                     .is_none(),
                     "wrong template"
                 );
                 let (mut one, mut two) = (vec![], vec![]);
-                a.encode(&mut one).unwrap();
-                Fs::decode(&mut &one[..]).unwrap().encode(&mut two).unwrap();
+                rest(|| a.encode(&mut one)).unwrap();
+                rest(|| Fs::decode(&mut &one[..]).unwrap().encode(&mut two)).unwrap();
                 assert_eq!(one, two);
             }
         }
@@ -181,8 +202,8 @@ fn snapshots_deltas_and_images() {
         // Whoever was not mutated since its last snapshot still matches it; all must be sound.
         for (f, _) in &live {
             let u = f.usage();
-            let mut g = snowglob_flake::at_rest(|| f.clone());
-            g.freeze();
+            let mut g = unsafe { snowglob_flake::at_rest(|| f.clone()) };
+            rest(|| g.freeze());
             assert_eq!(u.inodes, g.usage().inodes);
         }
     }
@@ -202,10 +223,10 @@ fn clone_is_a_snapshot() {
     for i in 0..3000 {
         mutate(&mut fs, &mut r);
         if i % 40 == 0 {
-            snaps.push((snowglob_flake::at_rest(|| fs.clone()), dump(&fs)));
+            snaps.push((unsafe { snowglob_flake::at_rest(|| fs.clone()) }, dump(&fs)));
         }
         if i == 1500 {
-            fs.freeze();
+            rest(|| fs.freeze());
         }
     }
     for (f, d) in snaps {
@@ -216,7 +237,7 @@ fn clone_is_a_snapshot() {
 /// Poke at whatever a corrupt image decoded to: anything but a panic or a hang is fine.
 fn exercise(mut fs: Fs, r: &mut impl FnMut(u64) -> u64) {
     let c = root();
-    for i in 0..60 {
+    for i in 0..small(60, 20) as u64 {
         let _ = fs.path_of(i);
         let _ = fs.resolve(i, b"../file1/../file2/file3", true, &c);
         if let Ok(d) = fs.readdir(i, 0) {
@@ -227,43 +248,43 @@ fn exercise(mut fs: Fs, r: &mut impl FnMut(u64) -> u64) {
         }
         fs.decref(i);
     }
-    (0..100).for_each(|_| {
+    (0..small(100, 5)).for_each(|_| {
         if fs.stat(ROOT).is_ok() {
             mutate(&mut fs, r)
         }
     });
     fs.changes_since(&Fs::new());
-    fs.freeze();
+    rest(|| fs.freeze());
 }
 
 #[test]
 fn corrupt_input_is_an_error() {
     let mut r = rng(4242);
     let mut t = Fs::new();
-    (0..300).for_each(|_| mutate(&mut t, &mut r));
-    t.freeze();
-    let mut fs = snowglob_flake::at_rest(|| t.clone());
-    (0..200).for_each(|_| mutate(&mut fs, &mut r));
+    (0..small(300, 15)).for_each(|_| mutate(&mut t, &mut r));
+    rest(|| t.freeze());
+    let mut fs = unsafe { snowglob_flake::at_rest(|| t.clone()) };
+    (0..small(200, 8)).for_each(|_| mutate(&mut fs, &mut r));
     let mut img = Vec::new();
-    fs.encode(&mut img).unwrap();
+    rest(|| fs.encode(&mut img)).unwrap();
     // The image is checksummed: any damage at all is noticed.
-    for _ in 0..3000 {
-        let mut b = snowglob_flake::at_rest(|| img.clone());
+    for _ in 0..small(3000, 10) {
+        let mut b = unsafe { snowglob_flake::at_rest(|| img.clone()) };
         let at = r(b.len() as u64) as usize;
         b[at] ^= 1 << r(8);
         assert!(Fs::decode(&mut &b[..]).is_err(), "flip at {at}");
     }
-    for _ in 0..300 {
+    for _ in 0..small(300, 20) {
         assert!(Fs::decode(&mut &img[..r(img.len() as u64) as usize]).is_err());
     }
     // The pages form is not, so damage may decode to something else, which must be harmless.
     let (mut full, mut delta, mut s1, mut s2) = (vec![], vec![], Store(vec![]), Store(vec![]));
-    fs.encode_pages(None, &mut full, &mut s1);
-    fs.encode_pages(Some(&t), &mut delta, &mut s2);
-    let (mut survived, n) = (0, std::env::var("SNOWGLOB_FS_FUZZ").map_or(20_000, |v| v.parse().unwrap()));
+    rest(|| fs.encode_pages(None, &mut full, &mut s1));
+    rest(|| fs.encode_pages(Some(&t), &mut delta, &mut s2));
+    let (mut survived, n) = (0, std::env::var("SNOWGLOB_FS_FUZZ").map_or(small(20_000, 20), |v| v.parse().unwrap()));
     for i in 0..n {
         let (src, base, store) = if i % 2 == 0 { (&full, None, &mut s1) } else { (&delta, Some(&t), &mut s2) };
-        let mut b = snowglob_flake::at_rest(|| src.clone());
+        let mut b = unsafe { snowglob_flake::at_rest(|| src.clone()) };
         for _ in 0..1 + r(3) {
             let at = r(b.len() as u64) as usize;
             match r(6) {
@@ -279,17 +300,17 @@ fn corrupt_input_is_an_error() {
                 _ => b[at] ^= 1 << r(8),
             }
         }
-        if let Some(f) = snowglob_flake::at_rest(|| Fs::decode_pages(base, &b, store)) {
+        if let Some(f) = unsafe { snowglob_flake::at_rest(|| Fs::decode_pages(base, &b, store)) } {
             survived += 1;
             exercise(f, &mut r);
         }
     }
     assert!(survived > 0);
-    for i in 0..delta.len() {
-        assert!(snowglob_flake::at_rest(|| Fs::decode_pages(Some(&t), &delta[..i], &mut s2)).is_none());
+    for i in (0..delta.len()).step_by(small(1, delta.len() / 10 + 1)) {
+        assert!(unsafe { snowglob_flake::at_rest(|| Fs::decode_pages(Some(&t), &delta[..i], &mut s2)) }.is_none());
     }
     // Garbage from the start.
-    for _ in 0..5000 {
+    for _ in 0..small(5000, 20) {
         let b: Vec<u8> = (0..r(200)).map(|_| r(256) as u8).collect();
         assert!(Fs::decode_pages(None, &b, &mut s1).is_none());
         let _ = decode_page_map(None, &mut &b[..], &mut s1);
@@ -332,12 +353,12 @@ fn hostile_arguments() {
                 for j in inos {
                     for m in &names {
                         for fl in [0, 1, 2, 3, u32::MAX] {
-                            let _ = snowglob_flake::at_rest(|| fs.clone()).rename(i, n, j, m, fl, c);
+                            let _ = unsafe { snowglob_flake::at_rest(|| fs.clone()) }.rename(i, n, j, m, fl, c);
                         }
                     }
-                    let _ = snowglob_flake::at_rest(|| fs.clone()).link(j, i, n, c);
+                    let _ = unsafe { snowglob_flake::at_rest(|| fs.clone()) }.link(j, i, n, c);
                 }
-                let mut g = snowglob_flake::at_rest(|| fs.clone());
+                let mut g = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
                 let _ = (g.create(i, n, u32::MAX, c), g.mkdir(i, n, u32::MAX, c), g.symlink(i, n, n, c));
                 let _ = (g.unlink(i, n, c), g.rmdir(i, n, c), g.lookup(i, n, c));
                 let _ = (g.resolve(i, n, true, c), g.resolve_parent(i, n, c), g.resolve_create(i, n, c));
@@ -346,21 +367,21 @@ fn hostile_arguments() {
                 }
             }
             for a in offs {
-                let mut g = snowglob_flake::at_rest(|| fs.clone());
+                let mut g = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
                 let mut b = [0; 9000];
                 g.read_at(i, a, &mut b).unwrap();
-                let _ = (g.write_at(i, a, &b), g.truncate(i, a), g.page_mut(i, a).is_ok(), g.readdir(i, a).map(|d| d.count()));
+                let _ = (g.write_at(i, a, &b), g.truncate(i, a), g.page_ptr(i, a).is_ok(), g.readdir(i, a).map(|d| d.count()));
                 g.read_at(i, a, &mut b).unwrap();
                 for l in offs {
                     let _ = g.punch_hole(i, a, l);
                 }
                 let _ = g.write_at(i, 1, &b);
-                g.freeze();
+                rest(|| g.freeze());
             }
-            let mut g = snowglob_flake::at_rest(|| fs.clone());
+            let mut g = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
             let _ = (g.chmod(i, u32::MAX, c), g.chown(i, Some(u32::MAX), Some(u32::MAX), c));
             let _ = (g.utimens(i, SetTime::At(i64::MIN), SetTime::At(i64::MAX), c), g.path_of(i), g.readlink(i).is_ok());
-            g.encode(&mut Vec::new()).unwrap();
+            rest(|| g.encode(&mut Vec::new())).unwrap();
             g.decref(i);
             g.decref(i);
             g.incref(i);
@@ -383,7 +404,7 @@ fn deep_trees_and_symlink_loops() {
     assert_eq!(fs.path_of(at), Err(Errno::ENAMETOOLONG));
     assert_eq!(fs.rename(ROOT, b"d", at, b"x", 0, &c), Err(Errno::EINVAL));
     let mut img = vec![];
-    fs.encode(&mut img).unwrap();
+    rest(|| fs.encode(&mut img)).unwrap();
     assert_eq!(Fs::decode(&mut &img[..]).unwrap().usage(), fs.usage());
     drop(fs);
 
@@ -406,9 +427,10 @@ fn limits_and_accounting() {
     assert_eq!(fs.write_at(f, 10 * 4096, &[1]), Err(Errno::ENOSPC));
     assert_eq!(fs.write_at(f, 5, &[2]), Ok(1));
     fs.truncate(f, 1 << 30).unwrap();
-    assert_eq!(fs.page_mut(f, 100).err(), Some(Errno::ENOSPC));
+    assert_eq!(fs.page_ptr(f, 100).err(), Some(Errno::ENOSPC));
     fs.punch_hole(f, 0, 4096).unwrap();
-    fs.page_mut(f, 100).unwrap()[0] = 1;
+    // SAFETY: a byte of a page of this file system alone, which nobody else reads or writes meanwhile.
+    unsafe { *fs.page_ptr(f, 100).unwrap() = 1 };
     assert_eq!(fs.usage().bytes, 10 * 4096);
     fs.link(f, ROOT, b"g", &c).unwrap();
     fs.link(f, ROOT, b"h", &c).unwrap();
@@ -488,12 +510,12 @@ fn freeze_shares_identical_pages_and_elides_zeroes() {
     let data = [vec![7u8; 4096], vec![0; 8192], vec![8; 100]].concat();
     fs.write_at(a, 0, &data).unwrap();
     fs.write_at(b, 0, &data).unwrap();
-    fs.freeze();
+    rest(|| fs.freeze());
     let idx = |i, k| fs.pages(i).unwrap().get(k).map(Frame::index);
     assert_eq!((idx(a, 0), idx(a, 1), idx(a, 3)), (idx(b, 0), None, idx(b, 3)));
     assert_eq!(fs.usage().bytes, 4 * 4096);
     let mut img = vec![];
-    fs.encode(&mut img).unwrap();
+    rest(|| fs.encode(&mut img)).unwrap();
     assert!(img.len() < 5000);
     let mut back = Fs::decode(&mut &img[..]).unwrap();
     back.write_at(a, 0, b"!").unwrap();
@@ -516,9 +538,10 @@ fn epoch_tracks_moved_pages() {
             0..=1 => drop(fs.write_at(f, r(40_000), &vec![1; r(10_000) as usize]).unwrap()),
             2 => fs.truncate(f, r(50_000)).unwrap(),
             3 => fs.punch_hole(f, r(50_000), r(10_000)).unwrap(),
-            4 => drop(fs.page_mut(f, r(12)).map(|p| p[1] = 1)),
+            // SAFETY: a byte of a page of this file system alone, which nobody else reads or writes meanwhile.
+            4 => drop(fs.page_ptr(f, r(12)).map(|p| unsafe { *p.add(1) = 1 })),
             _ => {
-                snaps.push(snowglob_flake::at_rest(|| fs.clone()));
+                snaps.push(unsafe { snowglob_flake::at_rest(|| fs.clone()) });
                 if snaps.len() > 3 {
                     snaps.remove(0);
                 }
@@ -564,8 +587,8 @@ fn a_fork_point_frozen_again_after_a_restart_still_reads_its_copies() {
         template.write_at(ino, 0, &[vec![i as u8 + 1; 4096], vec![0; 4096], vec![9; 4096]].concat()).unwrap();
         files.push(ino);
     }
-    template.freeze();
-    let mut session = snowglob_flake::at_rest(|| template.clone());
+    rest(|| template.freeze());
+    let mut session = rest(|| template.clone());
     session.write_at(files[0], 4096, b"changed").unwrap();
     let fresh = session.create(ROOT, b"fresh", 0o644, &c).unwrap();
     session.write_at(fresh, 0, &[vec![0; 4096], vec![5; 4096], vec![5; 4096]].concat()).unwrap();
@@ -573,19 +596,19 @@ fn a_fork_point_frozen_again_after_a_restart_still_reads_its_copies() {
     let (mut stored, mut s0) = (vec![], Store(vec![]));
     session.encode_pages(Some(&template), &mut stored, &mut s0);
     let mut fork_point = session;
-    fork_point.freeze();
+    rest(|| fork_point.freeze());
     let frame = |fs: &Fs, ino, k| fs.pages(ino).unwrap().get(k).map(Frame::index);
     assert_eq!((frame(&fork_point, fresh, 0), frame(&fork_point, fresh, 1)), (None, frame(&fork_point, fresh, 2)));
     assert_eq!(frame(&fork_point, files[7], 0), frame(&template, files[7], 0), "a file of the template is not touched");
-    let mut copy = snowglob_flake::at_rest(|| fork_point.clone());
+    let mut copy = rest(|| fork_point.clone());
     copy.write_at(files[3], 0, b"the copy's").unwrap();
     let (mut ck, mut s1) = (vec![], Store(vec![]));
     copy.encode_pages(Some(&fork_point), &mut ck, &mut s1);
     // The restart.
-    let mut again = snowglob_flake::at_rest(|| Fs::decode_pages(Some(&template), &stored, &mut s0)).expect("the fork point decodes");
-    again.freeze();
+    let mut again = rest(|| Fs::decode_pages(Some(&template), &stored, &mut s0)).expect("the fork point decodes");
+    rest(|| again.freeze());
     assert_eq!(dump(&again), dump(&fork_point));
-    let back = snowglob_flake::at_rest(|| Fs::decode_pages(Some(&again), &ck, &mut s1)).expect("the copy decodes against it");
+    let back = rest(|| Fs::decode_pages(Some(&again), &ck, &mut s1)).expect("the copy decodes against it");
     assert_eq!(dump(&back), dump(&copy));
     assert_eq!(back.usage(), copy.usage());
 }

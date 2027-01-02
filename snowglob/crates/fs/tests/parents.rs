@@ -27,9 +27,10 @@ fn a_delta_read_back_keeps_the_counts_of_children() {
     let b = t.mkdir(a, b"b", 0o700, &c).unwrap();
     let d = t.mkdir(ROOT, b"c", 0o700, &c).unwrap();
     let f = t.create(d, b"f", 0o600, &c).unwrap();
-    t.freeze();
+    // SAFETY: a file system of this test alone, which no guest maps.
+    unsafe { at_rest(|| t.freeze()) };
     let before = t.usage().inodes;
-    let mut m = at_rest(|| t.clone());
+    let mut m = unsafe { at_rest(|| t.clone()) };
     m.incref(b);
     m.rmdir(a, b"b", &c).unwrap();
     m.rmdir(ROOT, b"a", &c).unwrap();
@@ -38,7 +39,7 @@ fn a_delta_read_back_keeps_the_counts_of_children() {
     m.rmdir(ROOT, b"c", &c).unwrap();
     let (mut out, mut store) = (Vec::new(), Store(vec![]));
     m.encode_pages(Some(&t), &mut out, &mut store);
-    let mut back = at_rest(|| Fs::decode_pages(Some(&t), &out, &mut store)).expect("own output decodes");
+    let mut back = unsafe { at_rest(|| Fs::decode_pages(Some(&t), &out, &mut store)) }.expect("own output decodes");
     assert_eq!(back.lookup(b, b"..", &c), Ok(a), "the way up from the held folder");
     back.decref(d);
     assert!(back.stat(d).is_err(), "nothing names the let-go folder as parent any more");

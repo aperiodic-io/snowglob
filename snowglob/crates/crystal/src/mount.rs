@@ -44,7 +44,10 @@ const KEPT: u32 = MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC;
 const DEV_FIRST: u32 = 0x15;
 /// The initial mounts.
 pub const M_ROOT: u32 = 0;
+const CGROUP_DEV: u32 = 0x17;
 const SHM_DEV: u32 = 0x18;
+/// The first number of a file system mounted in the machine.
+const DEV_NEW: u32 = 0x20;
 
 #[derive(Clone)]
 pub struct Mount {
@@ -147,7 +150,7 @@ impl Machine {
         self.mounts.insert(m(0, At::Fs(ROOT), At::Fs(ROOT), TMPFS, DEV_FIRST, b"overlay", MS_RELATIME));
         self.mounts.insert(m(0, At::Fs(i), At::Proc(P::Root), PROC, 0x16, b"proc", sys));
         if let Ok(c) = self.fs.resolve(ROOT, b"/sys/fs/cgroup", true, &snowglob_fs::Cred::root()) {
-            self.mounts.insert(m(0, At::Fs(c), At::Fs(c), CGROUP, 0x17, b"cgroup2", sys | MS_RDONLY));
+            self.mounts.insert(m(0, At::Fs(c), At::Fs(c), CGROUP, CGROUP_DEV, b"cgroup2", sys | MS_RDONLY));
         }
         if let Some(s) = self.fs.resolve(ROOT, b"/dev/shm", true, &snowglob_fs::Cred::root()).ok().filter(|&s| snowglob_fs::in_memory(s)) {
             self.mounts.insert(m(0, At::Fs(s), At::Fs(s), TMPFS, SHM_DEV, b"shm", MS_RELATIME));
@@ -188,6 +191,13 @@ impl Machine {
     }
     pub fn dev_of(&self, m: u32) -> u64 {
         self.mounts.get(m).map_or(0x15, |m| m.dev as u64)
+    }
+    /// The device number of a new file system: the lowest that no mount has, as Linux gives them out again. So mounting and
+    /// unmounting over and over never runs a number round to that of a mount in use; with at most `MOUNT_MAX` mounts the
+    /// numbers stay below `DEV_NEW + MOUNT_MAX`, far below the 2^20 minors that Linux has.
+    fn free_dev(&self) -> u32 {
+        let used: BTreeSet<u32> = self.mounts.iter().map(|m| m.1.dev).collect();
+        (DEV_NEW..).find(|d| !used.contains(d)).unwrap_or(DEV_NEW)
     }
 
     // ---- working folder and root ----
@@ -262,6 +272,8 @@ impl Machine {
         }
         self.fscs.iter().for_each(|(_, c)| v.extend([c.cwd.m, c.root.m]));
         self.procs.iter().for_each(|(_, p)| v.extend([p.exe_m]));
+        // A mapping holds a file that was opened for writing, and so its mount.
+        self.mms.iter().for_each(|(_, mm)| v.extend(mm.vmas().iter().filter_map(|x| x.mnt.checked_sub(1))));
         // What still hangs on an unmounted one lasts as long as that, but not the other way round.
         let kids = self.kids();
         let mut todo: Vec<u32> = v.iter().copied().collect();
@@ -342,6 +354,21 @@ impl Machine {
         }
     }
 
+    /// The process `pid` was reaped, or only its thread `tid` if that is not 0: what is mounted on their places in /proc comes off
+    /// in every namespace, as by a lazy unmount, as Linux forgets those entries. Else a process that gets the number later would
+    /// find somebody else's mount on its own folder.
+    pub fn unmount_on_proc(&mut self, pid: u32, tid: u32) {
+        let on = |m: &Mount| match m.point {
+            At::Proc(p) => p.whose().is_some_and(|(p, t)| p == pid && (tid == 0 || t == tid)),
+            At::Fs(_) => false,
+        };
+        let gone: Vec<u32> = self.mounts.iter().filter(|(k, m)| m.parent != *k && m.ns != NONE && on(m)).map(|m| m.0).collect();
+        if !gone.is_empty() {
+            gone.into_iter().for_each(|x| self.detach(x));
+            self.sweep();
+        }
+    }
+
     // ---- following paths ----
     /// What is mounted on this place, if anything, and on that.
     pub fn onto(&self, mut l: Loc) -> Loc {
@@ -388,17 +415,29 @@ impl Machine {
     pub fn is_plain(&self, root: Loc) -> bool {
         root == Loc::fs(M_ROOT, ROOT) && self.mntns.get(0).is_some_and(|n| n.plain)
     }
-    /// The place of a file that was reached with only the initial mounts there: what is in memory is in /dev/shm.
-    pub fn first(&self, i: Ino) -> Loc {
-        let shm = || self.mounts.iter().find(|m| m.1.dev == SHM_DEV).map(|m| m.0);
-        Loc::fs(if snowglob_fs::in_memory(i) { shm().unwrap_or(M_ROOT) } else { M_ROOT }, i)
+    /// The place of a file `i` that was reached with only the initial mounts there, found as a name in the folder `d` (`d` is `i`
+    /// for a folder asked about by itself): what is in memory is in /dev/shm, and what lies below /sys/fs/cgroup is in the
+    /// read-only cgroup mount there. Unlike the real /proc, the folder it covers is not empty, so a path into it doesn't fail on the
+    /// way and find the mount that way. A folder has one parent, which tells; a file is decided by the folder its path names: its
+    /// parent is the folder of its newest link, which may lie on the other side, also once that name is gone.
+    pub fn first(&self, d: Ino, i: Ino) -> Loc {
+        if snowglob_fs::in_memory(i) {
+            let shm = self.mounts.iter().find(|m| m.1.dev == SHM_DEV).map(|m| m.0);
+            return Loc::fs(shm.unwrap_or(M_ROOT), i);
+        }
+        // The initial mounts have the first numbers; once unmounted, it is in no namespace.
+        let cgroup = (0..4)
+            .find_map(|id| self.mounts.get(id).filter(|m| m.ns == 0 && m.kind == CGROUP && m.dev == CGROUP_DEV).map(|m| (id, m.root)));
+        let Some((id, At::Fs(top))) = cgroup else { return Loc::fs(M_ROOT, i) };
+        let by = if self.fs.stat(i).is_ok_and(|s| s.kind == Kind::Dir) { i } else { d };
+        Loc::fs(if self.fs.is_above(top, by) { id } else { M_ROOT }, i)
     }
     /// Follow a path for a process, or for one that is yet to be.
     pub fn find_path(&self, me: Me, cred: &snowglob_fs::Cred, root: Loc, base: Loc, path: &[u8], follow: bool) -> Result<Loc, Errno> {
         if let (Loc { m: M_ROOT, at: At::Fs(b) }, true) = (base, self.is_plain(root)) {
             if !path.starts_with(b"/proc") {
-                match self.fs.resolve(b, path, follow, cred) {
-                    Ok(i) if i != self.proc_ino => return Ok(self.first(i)),
+                match self.fs.resolve_in(b, path, follow, cred) {
+                    Ok((d, i)) if i != self.proc_ino => return Ok(self.first(d, i)),
                     // The real /proc is empty, so a path through it fails this way.
                     Ok(_) | Err(Errno::ENOENT) => {}
                     Err(e) => return Err(e),
@@ -719,8 +758,10 @@ impl K<'_> {
             if lost != 0 || m.locked & MS_STRICTATIME != 0 && keep & ATIMES != m.flags & ATIMES {
                 return Err(Errno::EPERM);
             }
-            // Someone has it open for writing.
-            if keep & MS_RDONLY != 0 && self.m.files.iter().any(|(_, x)| x.m == at.m && x.kind == FileKind::Reg && x.flags & O_ACCMODE != 0)
+            // Someone has it open for writing, or a mapping holds such a file.
+            let open = self.m.files.iter().any(|(_, x)| x.m == at.m && x.kind == FileKind::Reg && x.flags & O_ACCMODE != 0);
+            if keep & MS_RDONLY != 0
+                && (open || self.m.mms.iter().any(|(_, mm)| mm.vmas().iter().any(|v| v.mnt.checked_sub(1) == Some(at.m))))
             {
                 return Err(Errno::EBUSY);
             }
@@ -797,7 +838,7 @@ impl K<'_> {
                 }
             }
         }
-        let dev = 0x20 + self.m.next_serial().wrapping_sub(0xf000_0100);
+        let dev = self.m.free_dev();
         let source = src.unwrap_or(b"none".to_vec()).into();
         let ns = self.proc().ns.mnt;
         let m = Mount {

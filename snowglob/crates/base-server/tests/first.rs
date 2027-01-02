@@ -27,7 +27,9 @@ impl Server {
     fn start(dir: &Path, listen: &str) -> Server {
         let mut c = Command::new(SNOWGLOB);
         c.args(["serve", "--image", "127.0.0.1:1/x:1", "--listen", listen, "--data"]).arg(dir);
-        let mut c = c.env_remove("SNOWGLOB_ENGINE").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        Server::of(c.env_remove("SNOWGLOB_ENGINE").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+    }
+    fn of(mut c: Child) -> Server {
         let (tx, rx) = channel();
         fn read(from: impl std::io::Read + Send + 'static, tx: std::sync::mpsc::Sender<String>) {
             std::thread::spawn(move || BufReader::new(from).lines().map_while(Result::ok).for_each(|l| _ = tx.send(l)));
@@ -145,22 +147,124 @@ fn a_client_without_a_key_or_with_a_bad_name() {
 #[test]
 fn the_start_says_what_runs_and_how_the_template_ended() {
     let dir = place("start");
+    // A file of that name left there, readable by all (a copy, a restore): the keys must not go into it.
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(dir.join("initial-keys"), "old\n").unwrap();
+    std::fs::set_permissions(dir.join("initial-keys"), std::fs::Permissions::from_mode(0o644)).unwrap();
     let mut s = Server::start(&dir, "127.0.0.1:0");
     let arch = if cfg!(feature = "native") { ["native", "amd64"] } else { ["engine", "riscv64"] };
     s.says(&arch, 10);
     // It goes on, since other templates may work. But whoever waits for this one has to hear of it.
     let l = s.says(&["template default", "failed"], 10);
     assert!(l.contains("127.0.0.1:1"), "{l}");
-    s.says(&["API key: sg_"], 10);
+    // stdout is a pipe here: no key in it, but a file of mode 0600 in the data directory, and its path said.
+    s.says(&["initial-keys"], 10);
+    // Everything up to the end of the start, stdout and stderr both: the keys would be before this line.
+    s.says(&["open files"], 10);
     assert!(s.0.try_wait().unwrap().is_none());
+    let keys_file = dir.join("initial-keys");
+    let meta = std::fs::metadata(&keys_file).expect("no keys file in the data directory");
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600, "the keys file is not mode 0600");
+    let keys = first_keys(&std::fs::read_to_string(&keys_file).unwrap());
+    assert!(keys.iter().all(|k| !s.2.contains(k.as_str())), "a key in the piped output: {}", s.2);
     // It is the operator's own and does all that a newcomer does: templates too.
     let o = Command::new(SNOWGLOB).args(["keys", "list", "--data"]).arg(&dir).output().unwrap();
     let list = String::from_utf8(o.stdout).unwrap();
     assert!(list.lines().any(|l| l.ends_with("first run") && l.contains(" manager ")), "{list}");
-    // The key was shown once. Next time the way to another one is.
+    // The key was shown once. Next time the way to another one is, and no key.
     drop(s);
-    Server::start(&dir, "127.0.0.1:0").says(&["snowglob keys add"], 10);
+    let mut again = Server::start(&dir, "127.0.0.1:0");
+    again.says(&["snowglob keys add"], 10);
+    again.says(&["open files"], 10);
+    assert!(keys.iter().all(|k| !again.2.contains(k.as_str())), "a key in the output of a restart: {}", again.2);
+    drop(again);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What lies beside the keys file under its temporary name is not used: a file left there at 0644 would keep its mode through
+/// the rename, and a link would be written through.
+#[test]
+fn a_file_left_under_the_temporary_name_is_not_used() {
+    use std::os::unix::fs::PermissionsExt;
+    for how in ["file", "link"] {
+        let dir = place(&format!("tmp-{how}"));
+        let (tmp, victim) = (dir.join("initial-keys.tmp"), dir.join("victim"));
+        std::fs::write(&victim, "victim\n").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if how == "file" {
+            std::fs::copy(&victim, &tmp).unwrap();
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        } else {
+            std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+        }
+        let mut s = Server::start(&dir, "127.0.0.1:0");
+        s.says(&["open files"], 10);
+        let keys_file = dir.join("initial-keys");
+        let meta = std::fs::symlink_metadata(&keys_file).unwrap_or_else(|e| panic!("{how}: no keys file ({e}): {}", s.2));
+        assert!(meta.file_type().is_file(), "{how}: the keys file is not a plain file");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{how}: the keys file is not mode 0600");
+        first_keys(&std::fs::read_to_string(&keys_file).unwrap());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "victim\n", "{how}: written through the link");
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The admin token and the API key in what the first start wrote, both there: a search for them can find them.
+fn first_keys(held: &str) -> Vec<String> {
+    let find = |p: &str| held.lines().find_map(|l| l.strip_prefix(p)).unwrap_or_else(|| panic!("no {p:?} in {held}")).trim().to_string();
+    let keys = vec![find("admin token (console sign-in): "), find("API key: ")];
+    assert!(keys.iter().all(|k| k.starts_with("sg_")), "{keys:?}");
+    keys
+}
+
+/// The control of the test above: with the check taken away (PK_KEYSINPIPE=1), the same search finds the keys in the pipe.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn the_control_finds_the_keys_in_a_pipe() {
+    let dir = place("control");
+    let mut c = Command::new(SNOWGLOB);
+    c.args(["serve", "--image", "127.0.0.1:1/x:1", "--listen", "127.0.0.1:0", "--data"]).arg(&dir);
+    let c = c.env_remove("SNOWGLOB_ENGINE").env("PK_KEYSINPIPE", "1").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut s = Server::of(c);
+    s.says(&["open files"], 10);
+    assert!(!dir.join("initial-keys").exists(), "a keys file, though the keys were shown");
+    let said = s.2.clone();
+    let keys = first_keys(&said);
+    assert!(keys.iter().all(|k| said.contains(k.as_str())), "{said}");
+    drop(s);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A start on a terminal still shows the key: the control that the search above can find one.
+#[test]
+fn a_start_on_a_terminal_still_shows_the_key() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("NOT RUN: first.rs: a_start_on_a_terminal_still_shows_the_key: no `script` for a pty");
+        return;
+    }
+    let dir = place("tty");
+    let o = Command::new("script")
+        .args([
+            "-qc",
+            &format!("timeout 10 {} serve --image 127.0.0.1:1/x:1 --listen 127.0.0.1:0 --data {}", SNOWGLOB, dir.display()),
+            "/dev/null",
+        ])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert!(said.contains("API key: sg_") || said.contains("admin token (console sign-in): sg_admin_"), "no key on a terminal: {said}");
+    assert!(!dir.join("initial-keys").exists(), "a keys file, though the keys were shown");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// release.sh holds this line against the sources it built from, and an operator reads it before moving machines over.
+#[test]
+fn version_names_the_guest_version() {
+    let o = Command::new(SNOWGLOB).arg("version").output().unwrap();
+    let out = String::from_utf8(o.stdout).unwrap();
+    let want = format!("guest snowglob-{}/{}", env!("CARGO_PKG_VERSION"), snowglob_crystal::GUEST_VERSION);
+    assert!(out.lines().any(|l| l == want), "no line {want:?} in {out:?}");
 }
 
 /// `snowglob inspect | head` is what people type.

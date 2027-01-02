@@ -1,9 +1,10 @@
 //! The common base behind snowglob/bench/agent/PROTOCOL.md: requests on stdin, answers on stdout, one JSON object per line.
 //! Every session is a machine with NK_CPUS CPUs (all of the host's by default) and has a thread that waits for its commands.
 use serde_json::{json, Value};
-use snowglob_crystal::smp::Smp;
+use snowglob_crystal::smp::{Hold, Smp};
 use snowglob_crystal::*;
 use snowglob_flurry::host as native;
+use snowglob_flurry::host::Layout;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::atomic::Ordering::Relaxed;
@@ -25,7 +26,8 @@ impl Shared {
             *c = c.wrapping_add(1);
             [*c; 32]
         };
-        let m = snowglob_flake::at_rest(|| from.instantiate(seed));
+        // SAFETY: `from` is a sealed template or a stopped copy; the new instance has no CPUs yet.
+        let m = unsafe { snowglob_flake::at_rest(|| from.instantiate(seed)) };
         let (tx, rx) = channel();
         self.to.lock().unwrap().insert(name.into(), tx);
         let all = self.clone();
@@ -84,11 +86,16 @@ fn hello(q: &Value) -> Result<(Machine, Shared), String> {
     // As in the prototype's own measurements: runs of consecutive frames, and children that start with their parent's mappings.
     let knob = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     native::PLAN_FORK.store(knob("NK_PLAN", 2), Relaxed);
-    if knob("NK_LAYOUT", 1) == 1 {
-        m.lay_out();
-    } else {
-        m.seal();
-    }
+    // SAFETY: this machine was just unpacked and has not run.
+    unsafe {
+        snowglob_flake::at_rest(|| {
+            if knob("NK_LAYOUT", 1) == 1 {
+                m.lay_out();
+            } else {
+                m.seal();
+            }
+        })
+    };
     let env = q["env"].as_object().ok_or("no env")?.iter().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or("")).into_bytes()).collect();
     Ok((m, Shared { env, ..Shared::default() }))
 }
@@ -138,7 +145,7 @@ impl Session {
         }
     }
     /// The machine with every register in it.
-    fn still<R>(&self, f: impl FnOnce(&mut Machine, &mut Procs) -> R) -> R {
+    fn still<R>(&self, f: impl FnOnce(&mut Machine, &mut Hold) -> R) -> R {
         self.smp.freeze();
         let r = self.smp.with(f);
         self.smp.thaw();
@@ -167,13 +174,15 @@ impl Session {
                 let mut c = self.still(|m, _| m.clone());
                 // Only the newest one has processes ready.
                 self.saved.values_mut().for_each(Machine::forget_return);
-                snowglob_flake::at_rest(|| c.expect_return());
+                // SAFETY: `c` is a stopped copy made by `still`, not the running session.
+                unsafe { snowglob_flake::at_rest(|| c.expect_return()) };
                 self.saved.insert(text("checkpoint"), c);
                 Ok(json!({}))
             }
             "rewind" => {
                 let then = self.saved.get(&text("checkpoint")).ok_or("no such checkpoint")?;
-                let mut new = snowglob_flake::at_rest(|| then.clone());
+                // SAFETY: a saved checkpoint has no CPUs of its own.
+                let mut new = unsafe { snowglob_flake::at_rest(|| then.clone()) };
                 drop(self.still(|m, c| {
                     c.adopt(m, &mut new);
                     std::mem::replace(m, new)

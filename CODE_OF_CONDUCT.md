@@ -60,9 +60,9 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement through
-[GitHub's private vulnerability reporting](https://github.com/aperiodic-io/snowglob/security/advisories/new)
+[GitHub's private vulnerability reporting](https://github.com/leader0-hq/snowglob/security/advisories/new)
 of this repository, which only the maintainers read, or in its
-[issues](https://github.com/aperiodic-io/snowglob/issues) where the report need not
+[issues](https://github.com/leader0-hq/snowglob/issues) where the report need not
 be private. All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

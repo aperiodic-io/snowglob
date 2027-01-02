@@ -12,7 +12,7 @@ import os, re, subprocess, sys
 
 # The lists of CONTRIBUTING.md; commit-msg-test.py finds it when they part.
 TYPES = "feat fix docs style refactor perf test build ci chore revert merge".split()
-SCOPES = ("flake flurry fs crystal net dome pk base-server storage mold scene glint seal base-edge base-sched sdk python mcp console queue verify tests docs "
+SCOPES = ("flake flurry fs crystal net dome pk base-server storage mold glint seal base-edge base-sched sdk python mcp console queue verify tests docs "
           "agents clearances").split()
 # The crates' names until 28 December 2026 (docs/NAMES.md). In a range (--commits) they are let through, so that branches from before the
 # rename need no new history; the hook, which sees new messages only, refuses them.

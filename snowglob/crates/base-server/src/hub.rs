@@ -250,8 +250,8 @@ pub struct Hub {
     /// Threads that run guests may not open files; they send such work here.
     clerk: Mutex<mpsc::Sender<Task>>,
     pub recovered: Mutex<Recovered>,
-    /// Any machine of the kind in use, for decoding.
-    pub kind: Box<dyn Vm>,
+    /// An unused machine of the kind in use, for decoding. It is never run; only decoded copies are mutable and runnable.
+    pub(crate) kind: Box<dyn Vm>,
     _lock: Option<std::fs::File>,
 }
 #[derive(Default, Clone, Debug)]
@@ -416,7 +416,8 @@ impl Hub {
         let mut known: Vec<_> = lock(&hub.templates).values().filter_map(|e| e.t.clone()).filter(|t| t.main.is_none()).collect();
         known.sort_by_key(|t| t.name != "default");
         if !known.is_empty() {
-            hub.warm_code(known.iter().map(|t| t.warm_up_job()).collect())?;
+            // SAFETY: these published templates' private machines have no guest CPUs; only disposable copies run.
+            unsafe { hub.warm_code(known.iter().map(|t| t.warm_up_job()).collect()) }?;
         }
         Ok(hub)
     }
@@ -451,6 +452,12 @@ impl Hub {
     pub fn blamed(&self, number: u16) -> Option<Blame> {
         let (u, l) = self.memory(number);
         judge_running(&u, &l).err().map(|f| f.blame(&u, &l))
+    }
+    /// Whether a machine of the key `number` with `kib` on the disk may come back (`room::comes_back`). `gone`: one of the key `n` with so
+    /// many KiB goes to the disk first.
+    pub fn comes_back(&self, number: u16, kib: u64, alone: bool, gone: Option<(u16, u64)>) -> bool {
+        let (u, l) = self.memory(number);
+        crate::room::comes_back(&u, &l, kib, alone, gone.map(|(n, g)| (n == number, g)))
     }
     /// The session, other than this one, of which the most could be taken back: of its key, or of all.
     pub fn largest_other(&self, me: &Arc<Cell>, blame: Blame) -> Option<Arc<Cell>> {
@@ -631,7 +638,8 @@ impl Hub {
         seed: Option<[u8; 32]>,
         access: Option<&Access>,
     ) -> (Core, Result<(), String>) {
-        let mut vm = t.vm().dup();
+        // SAFETY: `Template`'s constructors require rest for every copy; only this new copy will run.
+        let mut vm = unsafe { t.vm().dup() };
         // Without a seed it is an exact copy, which has the time of the original as well.
         if let Some(seed) = seed {
             vm.apply(&Input::Identity { wall, seed });
@@ -750,7 +758,8 @@ impl Hub {
         // What the copies share with their parent from the start, as it was counted before the copy was taken: afterwards none of it is
         // the parent's own, and whether a count was due then decided whether each copy waited for all of it again.
         let had = s.had_kib;
-        let t = self.fork_point(parent, s, owner)?;
+        // SAFETY: `Snap` can be made only between guest turns; optional secret renewal settles again before this call.
+        let t = unsafe { self.fork_point(parent, s, owner) }?;
         let keep = self.keep().filter(|_| parent.durable);
         let (mut cells, mut recs) = (vec![], vec![]);
         for name in names {
@@ -777,6 +786,11 @@ impl Hub {
                 c.first_lsn = w.durable();
             }
             cells.push(cell);
+        }
+        // Each has a head of its own (name, network policies, key), which may be longer than its parent's. One whose first state is over
+        // what a record holds could never be stored, and would hold the log for as long as it exists.
+        if let Some(k) = keep {
+            k.can_store(&cells).map_err(|why| (507, format!("no copy was made, its state could not be stored: {why}")))?;
         }
         let mut lsn = 0;
         // One for each record, all before the lock: after the first wait the others are there at once.
@@ -838,9 +852,13 @@ impl Hub {
     // ---- checkpoints ----
 
     /// A good moment for one.
-    pub fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core) {
+    ///
+    /// # Safety
+    /// No guest of `core` or its history may run or begin while the frozen copy is made.
+    pub unsafe fn checkpoint(&self, cell: &Arc<Cell>, core: &mut Core) {
         if let Some(k) = self.keep().filter(|_| cell.durable && !core.deleted) {
-            k.checkpoint(cell, core);
+            // SAFETY: the caller keeps this core and its history at rest.
+            unsafe { k.checkpoint(cell, core) };
         }
     }
 
@@ -873,7 +891,8 @@ impl Hub {
             let r = catch_unwind(AssertUnwindSafe(|| {
                 let mut core = lock(&c.core);
                 core.go_live(self, c);
-                self.checkpoint(c, &mut core);
+                // SAFETY: recovery decoded this core and has not given it a guest turn; `go_live` only repairs host-side state.
+                unsafe { self.checkpoint(c, &mut core) };
                 drop(core);
                 c.tick(&self.sched);
             }));
@@ -928,7 +947,8 @@ impl Hub {
         // In the order they were made, so that a stop goes the same way each time.
         cells.sort_by_key(|c| c.created_ns);
         if let Some(k) = self.keep() {
-            k.finish(&cells);
+            // SAFETY: `sched.stop` has finished every running slice before final states are written.
+            unsafe { k.finish(&cells) };
         }
     }
 }

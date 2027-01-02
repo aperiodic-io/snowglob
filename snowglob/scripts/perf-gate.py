@@ -239,7 +239,10 @@ def verdict(ratios):
     return math.exp(m), a, b, "WORSE" if a > LOSS else "better" if b < 1 / LOSS else "same" if b < LOSS else "unclear"
 
 
-def quiet(patience=120):
+def quiet(patience=300):
+    """Whether the load falls below 0.7 within `patience` s. Right after building both trees, as the night's job does, the load of a
+    machine with 4 CPUs is about 4, and its 1-minute average falls by e in a minute, so from 4 to 0.7 over an idle load of 0.3 takes
+    ln(3.7 / 0.4) = 2.2 minutes, from 8 three: 120 s were too few (night run 53235206888, load 0.87 after them)."""
     end = time.time() + patience
     while os.getloadavg()[0] > 0.7:
         if time.time() > end:

@@ -43,8 +43,8 @@ engine implements for it is a door.
 
 | Items | Why |
 |---|---|
-| `mm::{PAGE, R, WR, X, SHARED, MAYWRITE, HEAP, STACK, VDSO, NOEXEC, LOCKED, MIN_ADDR, VDSO_VA, VVAR_VA, STACK_TOP, MMAP_TOP, PIE_BASE}` | constants |
-| `mm::Vma`, `mm::Vma.{start, end, ino, off, shm, prot, flags}`, `mm::Vma::{shared, page_of, told}`, `mm::Vma: Clone` | a description; it counts only once `insert` has accepted it |
+| `mm::{PAGE, R, WR, X, SHARED, MAYWRITE, HEAP, STACK, VDSO, NOEXEC, LOCKED, MIN_ADDR, VDSO_VA, VVAR_VA, CLOCK_VA, STACK_TOP, MMAP_TOP, PIE_BASE}` | constants |
+| `mm::Vma`, `mm::Vma.{start, end, ino, off, shm, mnt, prot, flags}`, `mm::Vma::{shared, page_of, told}`, `mm::Vma: Clone` | a description; it counts only once `insert` has accepted it |
 | `mm::Mm`, `mm::Mm::new` | its mappings, pages, name, plans and lists of what is to be told are private |
 | `mm::Mm.{brk0, brk, users, origin, filtered, charged, freed, small, pool_try, full, claimed}` | numbers for Linux's own use; the engine only stores them |
 | `mm::Mm.pool` | the engine hands the program only the pool that `open_pool` made |
@@ -53,6 +53,7 @@ engine implements for it is a door.
 | `mm::Mm::insert` | refuses what isn't whole pages below `VA_LIMIT`, or overlaps |
 | `mm::Mm::{remove, protect, drop_pages, move_pages, release}` | write down what changed, whoever asked; the process hears it before it runs, or, if it runs, before the turn's frames are free |
 | `mm::Mm::{show, poke, freeze}` | go by way of `Pages`: a page that somebody else has is copied before it is written to (proven: `verify/pagestate`). Without a mapping over it, nobody sees such a page |
+| `mm::clock_word` | returns a raw pointer, whose dereference is unsafe. It makes the page the machine's own first, as a write would (`Fs::page_ptr`), so a write through it changes no copy, and keeps no reference that could make the page look shared |
 | `mm::Mm::{set_dontfork, lock, code_changed}` | marks |
 | `mm::Mm::pages` | to look at. Who has the map can keep a page, so from there on none counts as alone |
 | `mm::Mm::{vmas, find, overlapping, maps_as, maps_ino, inodes, mapped_bytes, list_frames, cost, find_gap, find_gap_below, has_page, first_page, count_pages, own_frames, present, most, file_pages, locked, first_writes, may_move}` | answers |
@@ -85,7 +86,16 @@ engine implements for it is a door.
 | `Access`, `Access: Clone`, `Exit`, `Exit: Clone` | values |
 | `guess::Hints`, `guess::Hints::{begin, end}`, `guess::Hints: Clone`, `guess::Hints: Default`, `guess::Guess`, `guess::Guess: Clone`, `guess::Guess: Default` | lists of page numbers, looked up before use |
 | `mem::{Frame, PageMap, MAX_PAGES}` | `snowglob-flake` counts who has a frame, and nothing safe makes one from a number. One that is written to belongs to its only owner |
-| `mem::{Cost, costs, count_on, counted_on}` | accounts: a wrong number charges the wrong one |
+| `mem::Frame: Clone`, `mem::Frame: Drop`, `mem::Frame::{index, is_unique, zeroed, from_slice}` | reference counts and limbo keep a mapped page live; `zeroed` and `from_slice` fill every byte; the others are numbers |
+| `mem::Frame::{assign, ready, ptr, own_ptr, copy, peek, seems_cold, is_cold, cold}` | `ready`, `ptr` and `own_ptr` return a raw pointer, whose dereference is unsafe; `copy` and `peek` read each byte once; cold pages come from a checked `Source`; the others are accounting or hints |
+| `mem::Frame::{bytes, read}` | unsafe: the caller keeps the page in memory and nobody writes it while the returned slice is in use; `read` first brings a cold page in |
+| `mem::Frame::make_mut` | unsafe: the page is in memory and the caller keeps every other reader and writer away while the returned slice is in use |
+| `mem::Frame::{extent, run}` | unsafe: the caller overwrites every returned page before sharing it, reading it or mapping it for a guest |
+| `mem::Frame::from_raw` | unsafe: the source is readable for `len` bytes and `len <= PAGE_SIZE` |
+| `mem::PageMap: Clone`, `mem::PageMap: Default`, `mem::PageMap::{new, get, own_frames, for_each, diff, freeze, insert, remove, remove_range}` | persistent nodes and frame references are counted; a map obtained from `Mm::pages` or `Fs::pages` is already shared with the engine; replacements and removals go through limbo |
+| `mem::PageMap::{own_ptr, is_owned}` | `own_ptr` copies a shared page before returning a raw pointer, whose dereference and cached translations obey the crate contract; `is_owned` is a number |
+| `mem::PageMap::get_mut` | unsafe: the page is in memory and the caller keeps every other reader and writer away while the returned slice is in use |
+| `mem::{Cost, costs, count_on, counted_on}`, `mem::Cost: Default`, `mem::Cost: Drop`, `mem::Cost::{give, set}` | accounts: a wrong number charges the wrong one |
 | `mem::switch` | as `slots::fault` |
 
 ## Tables (`util`)

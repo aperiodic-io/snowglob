@@ -34,6 +34,24 @@ const FEW: u64 = 16 << 10;
 const SLOW: Duration = Duration::from_millis(100);
 /// So long what others did to us may last before somebody is ended for it.
 const OTHERS: Duration = Duration::from_secs(60);
+/// So long one that stood still for memory waits for one that keeps working, and so long one that came back may go on, before the two
+/// change places: one large session that never stands still would else keep the others of its key on the disk until its time limit.
+/// Each change writes what the one that goes has in memory to the disk, so not more often than this.
+pub const TURN_MS: u64 = 5_000;
+/// A turn is for one that is small beside the one that goes: it has at most this part of what that one holds. Two large ones that both
+/// never end would else write each other to the disk and read it back at every turn (8 GiB for two of 512 MiB in 40 s each, 10 times
+/// what main wrote), and neither would be done sooner for it. So one large one still waits for another, as before.
+pub const SMALL: u64 = 4;
+
+/// Milliseconds on a clock that only goes forward, since the first time somebody asked. For `Seen::since`.
+pub fn now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+/// Whether a machine with this order stands still: held, or waiting for memory.
+pub fn stands(o: u8) -> bool {
+    matches!(o, HOLD | WAIT)
+}
 
 #[derive(Default)]
 pub struct Pause {
@@ -71,6 +89,12 @@ pub struct Seen {
     pub stays: bool,
     /// A copy of it is being stored. Until that is over nothing of it can go.
     pub copied: bool,
+    /// It stands still and there is something to do.
+    pub wanted: bool,
+    /// Since when (`now_ms`) it goes on, or stands still with something to do: when it last changed between the two, or began to want.
+    pub since: u64,
+    /// KiB of it on the disk.
+    pub away: u64,
 }
 /// One that does nothing, the one unused for longest first.
 pub fn idle(all: &[Seen]) -> Option<usize> {
@@ -105,6 +129,25 @@ pub fn last(all: &[Seen]) -> Option<usize> {
     }
     let waits = || here().filter(|(_, s)| s.waits);
     waits().filter(|(_, s)| s.kib >= FEW).max_by_key(|(_, s)| s.born).or_else(|| waits().max_by_key(|(_, s)| s.kib)).map(|v| v.0)
+}
+/// Of those that are held and have something to do, the one that may come back first: the one that stood still longest. Not the oldest,
+/// or the one that was sent away to give another a turn would come back at once.
+/// `ok` passes over some for the moment.
+pub fn next(all: &[Seen], ok: impl Fn(usize) -> bool) -> Option<usize> {
+    let v = all.iter().enumerate().filter(|&(i, s)| s.held && s.wanted && ok(i));
+    v.min_by_key(|(_, s)| (s.since, s.born)).map(|v| v.0)
+}
+/// A turn: (who gets it, who goes to the disk for it). The one that stood still longest, held with something to do, for `TURN_MS` at
+/// least, and the one that has gone on longest since it last stood still, also for `TURN_MS` at least, that works and has much in memory
+/// that can go, `SMALL` times what the other has on the disk at least. None while one of them is not that far. So one that only needs a
+/// moment beside a large one that never ends goes on, is done, and the large one comes back. Two large ones don't change places.
+pub fn turn(all: &[Seen], now: u64) -> Option<(usize, usize)> {
+    let long = |s: &Seen| now.saturating_sub(s.since) >= TURN_MS;
+    let starved = next(all, |_| true).filter(|&i| long(&all[i]))?;
+    let small = all[starved].away.max(FEW).saturating_mul(SMALL);
+    let gives = |s: &Seen| s.busy && !s.held && !s.waits && !s.stays && !s.copied && s.kib >= small && long(s);
+    let goes = all.iter().enumerate().filter(|&(i, s)| i != starved && gives(s));
+    goes.min_by_key(|(_, s)| (s.since, s.born)).map(|(i, _)| (starved, i))
 }
 
 /// How many sessions of a template are remembered.
@@ -205,6 +248,8 @@ fn seen(hub: &Hub) -> (Vec<Arc<Machine>>, Vec<Seen>) {
 pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
     // SNOWGLOB_NO_PAUSE=1, the control: machines are ended at once.
     let dir = hub.cfg.data.clone().filter(|_| snowglob_flake::switch("SNOWGLOB_NO_PAUSE").is_err());
+    // The control of the turns: without them one that never stands still keeps the others on the disk.
+    let no_turn = snowglob_flake::switch("PK_NOTURN").is_ok();
     let p = &hub.pause;
     // After a disk that took nothing: not before.
     let again = Cell::new(Instant::now());
@@ -234,6 +279,18 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
     let make = |cells: &[Arc<Machine>], all: &[Seen]| match (rest(all), &dir) {
         (Some(i), Some(d)) if Instant::now() >= again.get() => away(&cells[i], d),
         _ => p.nap(Duration::from_millis(10)),
+    };
+    // One that stood still for a turn gets it, if it can't come back as it is but can once the one that went on longest is on the disk.
+    let give_turn = |cells: &[Arc<Machine>], all: &[Seen]| -> bool {
+        let Some(((i, j), d)) = turn(all, now_ms()).zip(dir.as_ref()).filter(|_| !no_turn && Instant::now() >= again.get()) else {
+            return false;
+        };
+        let (n, kib) = (cells[i].number, all[i].away);
+        if hub.comes_back(n, kib, false, None) || !hub.comes_back(n, kib, false, Some((cells[j].number, all[j].kib))) {
+            return false;
+        }
+        away(&cells[j], d);
+        true
     };
     let mut looked = None::<Instant>;
     while !quit.load(Relaxed) {
@@ -295,6 +352,9 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
                 away(&cells[i], d);
                 continue;
             }
+            if give_turn(&cells, &all) {
+                continue;
+            }
             // Nobody can make room but by ending. One at a time, and only if somebody needs it. A disk may have room again soon, and others on
             // the host may give back what they took.
             let Some(i) = last(&all) else {
@@ -334,14 +394,15 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
             p.nap(Duration::from_millis(5));
             continue;
         }
-        // The oldest that has something to do.
-        let next = held.into_iter().filter(|&i| cells[i].wanted()).filter(|i| !slow(i)).min_by_key(|&i| all[i].born);
+        // The one that stood still longest and has something to do, and of all those the first that can go on once it is back: one that
+        // can't (the rule for keys holds it while others of its key are in memory) must not keep the others behind it on the disk, a small
+        // one of another key that would fit at once too. Turns, and trying all the same, are for the first alone.
         let alone = !all.iter().any(Seen::counts);
+        let ready = next(&all, |i| !slow(&i) && hub.comes_back(cells[i].number, all[i].away, alone, None));
+        let next = next(&all, |i| !slow(&i));
         match next {
-            Some(i)
-                if level.fits(cells[i].away_kib.load(Relaxed), alone)
-                    || alone && level.ours_with(cells[i].away_kib.load(Relaxed)) && rest(&all).is_none() =>
-            {
+            Some(i) if ready.is_some() || alone && level.ours_with(all[i].away) && rest(&all).is_none() => {
+                let i = ready.unwrap_or(i);
                 starves = None;
                 p.back.fetch_add(fetch(hub, &cells[i], GO) as _, Relaxed);
                 hub.room.again();
@@ -357,7 +418,9 @@ pub fn tend(hub: &Arc<Hub>, quit: &AtomicBool) {
                 continue;
             }
             _ => {
-                make(&cells, &all);
+                if !give_turn(&cells, &all) {
+                    make(&cells, &all);
+                }
                 continue;
             }
         }
@@ -389,10 +452,11 @@ fn send(hub: &Arc<Hub>, cell: &Arc<Machine>, dir: &Path) -> std::io::Result<()> 
     let before = crate::room::processes() as u64;
     // Its slice ends first, in 4 ms or little more. One that takes longer is passed over: we have to see to the others too.
     let t = Instant::now();
+    // SAFETY: acquiring the core lock waits for `drive` to park the guest; the storage layer holds every listed frame.
     let r = loop {
         match cell.core.try_lock() {
-            Ok(mut core) => break core.leave(hub, cell, dir),
-            Err(TryLockError::Poisoned(p)) => break p.into_inner().leave(hub, cell, dir),
+            Ok(mut core) => break unsafe { core.leave(hub, cell, dir) },
+            Err(TryLockError::Poisoned(p)) => break unsafe { p.into_inner().leave(hub, cell, dir) },
             Err(_) if t.elapsed() < SLOW => std::thread::sleep(Duration::from_micros(200)),
             Err(_) => {
                 if !held {
@@ -440,7 +504,8 @@ fn fetch(hub: &Arc<Hub>, cell: &Arc<Machine>, o: u8) -> bool {
             }
         }
     };
-    core.come_back(hub, cell);
+    // SAFETY: this lock is acquired only between guest turns, and the storage layer holds every listed frame.
+    unsafe { core.come_back(hub, cell) };
     cell.order(o);
     drop(core);
     // Whoever drives it finds out by himself what there is to do.
@@ -468,7 +533,7 @@ fn disk_room(hub: &Hub, dir: &Path) -> std::io::Result<u64> {
 mod tests {
     use super::*;
     fn m(born: u64, kib: u64, busy: bool, held: bool) -> Seen {
-        Seen { born: (born, 0), used: born, kib, busy, held, waits: false, stays: false, copied: false }
+        Seen { born: (born, 0), used: born, kib, busy, held, waits: false, stays: false, copied: false, wanted: false, since: 0, away: 0 }
     }
     const BIG: u64 = 1 << 20;
     #[test]
@@ -505,5 +570,43 @@ mod tests {
         assert_eq!(last(&[m(1, 9, true, true), m(2, BIG, true, false)]), None);
         assert_eq!(last(&[m(3, BIG, false, true)]), None);
         assert_eq!(last(&[]), None);
+    }
+    /// One that stood still for memory for a turn gets it from the one that went on longest, if that went on for a turn too; one that
+    /// came back a moment ago, or one that can give nothing, is left alone. The held ones come back in the order they stood still.
+    #[test]
+    fn one_that_stood_still_for_a_turn_gets_it() {
+        const T: u64 = TURN_MS;
+        let runs = |born, since| Seen { since, ..m(born, BIG, true, false) };
+        let held = |born, since| Seen { wanted: true, since, ..m(born, 9, true, true) };
+        // The large one works since 0, the neighbour stood still since 1000.
+        let all = [runs(1, 0), held(2, 1000)];
+        assert_eq!(turn(&all, 1000 + T - 1), None, "not before it stood still for a turn");
+        assert_eq!(turn(&all, 1000 + T), Some((1, 0)));
+        // The one that came back a moment ago goes on for its turn.
+        assert_eq!(turn(&[runs(1, 1000), held(2, 0)], 1000 + T - 1), None);
+        // Of two that work, the one that went on longest goes; a small one, one that waits, is held, is stored or was just tried stays.
+        let all = [runs(1, 500), runs(2, 100), held(3, 0)];
+        assert_eq!(turn(&all, 2 * T), Some((2, 1)));
+        for other in [
+            Seen { kib: 9, ..runs(2, 100) },
+            Seen { waits: true, ..runs(2, 100) },
+            Seen { copied: true, ..runs(2, 100) },
+            Seen { stays: true, ..runs(2, 100) },
+            Seen { busy: false, ..runs(2, 100) },
+        ] {
+            assert_eq!(turn(&[other.clone(), held(3, 0)], 2 * T), None, "{other:?}");
+        }
+        // Nobody held with something to do: no turn.
+        assert_eq!(turn(&[runs(1, 0), Seen { wanted: false, ..held(2, 0) }], 2 * T), None);
+        assert_eq!(turn(&[], 2 * T), None);
+        // Only one that is small beside the one that goes: two large ones don't change places.
+        assert_eq!(turn(&[runs(1, 0), Seen { away: BIG / SMALL, ..held(2, 0) }], 2 * T), Some((1, 0)));
+        assert_eq!(turn(&[runs(1, 0), Seen { away: BIG / SMALL + 1, ..held(2, 0) }], 2 * T), None);
+        assert_eq!(turn(&[Seen { kib: FEW * SMALL - 1, ..runs(1, 0) }, held(2, 0)], 2 * T), None, "nor a small one for a smaller one");
+        // Held ones come back in the order they stood still, not by age: else the one sent away for a turn would come back at once.
+        let all = [held(1, 900), held(2, 100), Seen { wanted: false, ..held(3, 0) }];
+        assert_eq!(next(&all, |_| true), Some(1));
+        assert_eq!(next(&all, |i| i != 1), Some(0));
+        assert_eq!(next(&[held(1, 100), held(2, 100)], |_| true), Some(0), "the same moment: the oldest");
     }
 }

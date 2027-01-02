@@ -277,6 +277,7 @@ impl K<'_> {
             unlinked: false,
             refs: 1,
             payer,
+            gens: (0, 0),
         };
         let id = self.m.posix_msgqs.insert(q);
         self.new_obj(FileKind::PosixMsgQ(id), flags, true).inspect_err(|_| self.m.mq_remove(id))
@@ -342,6 +343,7 @@ impl K<'_> {
         q.bytes += b.len();
         let at = q.msgs.partition_point(|(p, _)| *p >= prio);
         q.msgs.insert(at, (prio, b));
+        q.gens.0 = q.gens.0.wrapping_add(1);
         q.times.2 = now;
         let notify = if told && q.msgs.len() == 1 { q.notify.take().map(|n| (n, std::mem::take(&mut q.notify_pid))) } else { None };
         self.m.wake(Chan::MqR(id));
@@ -386,6 +388,7 @@ impl K<'_> {
         let q = self.m.posix_msgqs.get_mut(id).ok_or(Errno::EBADF)?;
         let (p, data) = q.msgs.pop_front().ok_or(Errno::EAGAIN)?;
         q.bytes = q.bytes.saturating_sub(data.len());
+        q.gens.1 = q.gens.1.wrapping_add(1);
         q.times.2 = now;
         // The message is taken whatever becomes of the caller's buffers, so there is room now.
         self.m.wake(Chan::MqW(id));

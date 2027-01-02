@@ -117,6 +117,9 @@ struct Conn {
     /// The guest's own bytes, in portions: how many, and the value of `written` from which they are on their
     /// way. Filters change lengths, so this cannot be read off `written`.
     owed: VecDeque<(u64, u32)>,
+    /// The sum of the portions in `owed`: what the worker has sent and waits to hear of. Never more than [`UNSENT_MAX`] bytes; as
+    /// no portion is empty, `owed` never has more than that many portions either.
+    owing: usize,
     /// The guest is done: tell the server once `up` is empty. The second flag: done that.
     up_end: (bool, bool),
     down_end: bool,
@@ -314,7 +317,21 @@ impl Loop {
             ToBroker::Data { conn, data } => {
                 let now = Instant::now();
                 if let Some(c) = self.conns.get_mut(&conn) {
-                    // `pass` queues what comes of them.
+                    // The control of a test (PK_UNSENT_UNCOUNTED=1) lets any amount and any number of portions through.
+                    let uncounted = snowglob_flake::switch("PK_UNSENT_UNCOUNTED").is_ok();
+                    // Our worker sends no message without bytes, and each would be kept as a portion: the connection ends.
+                    if data.is_empty() && !uncounted {
+                        return self.cut(conn, "worker sent an empty message");
+                    }
+                    // More than it may have under way: as for one that lets too much pile up below, the connection ends. So that no
+                    // count can miss it, also for more portions than that.
+                    let portions = c.owed.len();
+                    let room = |o: &usize| (*o <= UNSENT_MAX && portions < UNSENT_MAX) || uncounted;
+                    let Some(owing) = c.owing.checked_add(data.len()).filter(room) else {
+                        return self.cut(conn, "worker ignores flow control");
+                    };
+                    c.owing = owing;
+                    // `pass` queues what comes of them. A frame holds less than 4 GiB.
                     c.owed.push_back((u64::MAX, data.len() as u32));
                 }
                 self.pass(conn, now, |f, out| f.guest_sent(&data, out));
@@ -413,6 +430,7 @@ impl Loop {
             queued: 0,
             written: 0,
             owed: VecDeque::new(),
+            owing: 0,
             up_end: (false, false),
             down_end: false,
             gone: false,
@@ -580,9 +598,12 @@ impl Loop {
         // Dropping the socket now is `close`: the host's kernel still delivers what it has, and answers what comes later with
         // a reset.
         let done = c.up_end.1 && (c.down_end || c.gone);
-        let mut n = 0;
+        // At most `owing`, which fits: a count that would not is a broken worker's.
+        let mut n = 0u32;
         while let Some(o) = c.owed.front().filter(|o| o.0 <= c.written) {
-            n += o.1;
+            let Some(more) = n.checked_add(o.1) else { return self.cut(id, "worker ignores flow control") };
+            n = more;
+            c.owing = c.owing.saturating_sub(o.1 as usize);
             c.owed.pop_front();
         }
         if n > 0 {

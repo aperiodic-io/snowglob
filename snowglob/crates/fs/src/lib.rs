@@ -543,7 +543,11 @@ impl Fs {
             let take = (n - done).min(PAGE_SIZE - o);
             let d = dst.add(done);
             match m.get(at / PAGE) {
-                Some(f) => snowglob_flake::raw::copy(self.seen(f.ready())?.add(o), d, take),
+                Some(f) => {
+                    let s = self.seen(f.ready())?.add(o);
+                    apart(s, d, take);
+                    snowglob_flake::raw::copy(s, d, take)
+                }
                 None => snowglob_flake::raw::clear(d, take),
             }
             done += take;
@@ -619,6 +623,7 @@ impl Fs {
                         break;
                     }
                 };
+                apart(sp, p.add(o), take);
                 // SAFETY: `take` bytes within one page; `sp` from the caller; non-overlapping per contract.
                 snowglob_flake::raw::copy(sp, p.add(o), take);
                 was.map_or(mappable, |w| m.get(idx).is_some_and(|f| f.index() != w.0))
@@ -791,14 +796,14 @@ impl Fs {
     pub fn own_frames(&self) -> usize {
         self.own_files().iter().map(|m| m.own_frames()).sum()
     }
-    /// Would `page_mut` give the page that is there now, because no copy of this file system has it as well? The map of the file alone
+    /// Would `page_ptr` give the page that is there now, because no copy of this file system has it as well? The map of the file alone
     /// can't tell: a copy shares the whole file at first.
     #[cfg(feature = "native")]
     pub fn page_alone(&self, ino: Ino, idx: u64) -> bool {
         matches!(self.delta.alone(ino), Some(Slot::Live(i)) if Arc::strong_count(i) == 1 && i.file().is_some_and(|m| m.is_owned(idx)))
     }
     /// Raw access. Pages added this way are not charged against the limits: prefer
-    /// [`Fs::page_mut`]. Any page may be another one afterwards, so all of them count as moved.
+    /// [`Fs::page_ptr`]. Any page may be another one afterwards, so all of them count as moved.
     pub fn pages_mut(&mut self, ino: Ino) -> Option<&mut PageMap> {
         self.map_of(ino)?;
         self.epoch += 1;
@@ -862,11 +867,6 @@ impl Fs {
             self.note_moved(ino, idx);
         }
         Ok(page)
-    }
-    /// The same, for files that no guest has mapped.
-    pub fn page_mut(&mut self, ino: Ino, idx: u64) -> Result<&mut [u8; PAGE_SIZE], Errno> {
-        // SAFETY: a live page of this file system alone, and `self` stays borrowed.
-        self.page_ptr(ino, idx).map(|p| unsafe { &mut *p.cast() })
     }
     /// Nobody is interested in earlier moves any more.
     pub fn forget_moves(&mut self) {
@@ -977,12 +977,15 @@ impl Fs {
     }
     /// Seal as a template: fold everything into the shared base layer, store identical pages once
     /// and turn zero pages into holes. Clone the result to boot from it.
+    /// The caller must have declared the machine at rest; otherwise `may_copy` refuses the read.
     pub fn freeze(&mut self) {
         self.freeze_except(&Default::default());
     }
     /// `freeze`, but the pages of the files in `keep` stay the frames they are, zero pages too. Database pages are in shared memory and
     /// in a file: merging them would scatter memory that was just laid out.
+    /// The caller must have declared the machine at rest; otherwise `may_copy` refuses the read.
     pub fn freeze_except(&mut self, keep: &std::collections::BTreeSet<Ino>) {
+        snowglob_flake::may_copy();
         let first = self.base.is_none();
         let mut seen: HashMap<u64, Frame> = HashMap::new();
         let mut freed = vec![];
@@ -1009,8 +1012,9 @@ impl Fs {
                     if first && f.seems_cold() {
                         return;
                     }
-                    let h = codec::hash(f.bytes());
-                    if merge && h == codec::ZERO_PAGE && f.bytes() == &[0; PAGE_SIZE] {
+                    // SAFETY: `may_copy` above refuses a machine whose guests may write these pages.
+                    let h = unsafe { codec::hash(f.bytes()) };
+                    if merge && h == codec::ZERO_PAGE && unsafe { f.bytes() } == &[0; PAGE_SIZE] {
                         edits.push((idx, None));
                         return;
                     }
@@ -1022,7 +1026,7 @@ impl Fs {
                             e.insert(f.clone());
                         }
                         MapEntry::Occupied(e) => {
-                            if e.get().index() != f.index() && e.get().bytes() == f.bytes() {
+                            if e.get().index() != f.index() && unsafe { e.get().bytes() } == unsafe { f.bytes() } {
                                 edits.push((idx, Some(e.get().clone())));
                             }
                         }
@@ -1160,10 +1164,28 @@ pub fn all_of(new: &PageMap, old: &PageMap) -> Vec<u64> {
     });
     v.into_iter().collect()
 }
+/// A copy of `n` bytes between a file's page and `other` stops if they overlap: the caller of `read_raw` or `write_raw` let a
+/// page of the file itself through, where it should have staged the bytes in a buffer. A test of the caller in crystal
+/// (`with_the_buffer_left_out_a_copy_onto_the_files_own_page_is_noticed`, control `PK_ALIASDIRECT`) and
+/// `a_read_into_the_files_own_page_stops` and `a_write_from_the_files_own_page_stops` here make sure it does.
+#[inline(always)]
+fn apart(page: *const u8, other: *const u8, n: usize) {
+    if (page as usize).abs_diff(other as usize) < n {
+        overlap(n)
+    }
+}
+#[cold]
+#[inline(never)]
+fn overlap(n: usize) -> ! {
+    panic!("a copy of {n} bytes overlaps the page of the file it is copied with")
+}
 /// Zero `[from, to)`, which lies within one page. True if that page moved.
 fn clear(m: &mut PageMap, from: u64, to: u64) -> Result<bool, Unread> {
     let (idx, a) = (from / PAGE, (from % PAGE) as usize);
     let n = to.saturating_sub(from) as usize;
+    // Past the page lies a page of somebody else. Checked, not believed: `a_piece_across_a_page_is_not_cleared`, and the random
+    // sequences of tests/props.rs run into it with every cut and hole.
+    assert!(a + n <= PAGE_SIZE, "clear: {n} bytes from {a} leave the page");
     let Some(f) = m.get(idx) else { return Ok(false) };
     let mut b = [0u8; PAGE_SIZE];
     // The file may be mapped. SAFETY: within one page.
@@ -1243,6 +1265,56 @@ pub fn moved_pages(e: u64) -> Option<std::ops::Range<u64>> {
 mod tests {
     use super::*;
 
+    /// A file of two pages, 1 to 8192, and where its first page lies.
+    fn two_pages() -> (Fs, Ino, *mut u8) {
+        let mut fs = Fs::new();
+        let f = fs.create(ROOT, b"f", 0o644, &Cred::root()).unwrap();
+        let data: Vec<u8> = (0..2 * PAGE_SIZE).map(|i| (i % 251) as u8).collect();
+        assert_eq!(fs.write_at(f, 0, &data), Ok(data.len()));
+        let p = fs.page_ptr(f, 0).unwrap();
+        (fs, f, p)
+    }
+    /// The bytes of the file's first page read into that page itself, one byte further on: the copy would read what it has just
+    /// written. Without the check in `read_raw` it goes through, and the file is changed by a read.
+    #[test]
+    #[should_panic(expected = "overlaps the page of the file")]
+    fn a_read_into_the_files_own_page_stops() {
+        let (fs, f, p) = two_pages();
+        // SAFETY: 100 bytes of the file's own page, which is live while `fs` is; the call is to stop before it writes.
+        let _ = unsafe { fs.read_raw(f, 0, p.add(1), 100) };
+    }
+    /// The other way: bytes of the first page written to the file from that page, one byte further on.
+    #[test]
+    #[should_panic(expected = "overlaps the page of the file")]
+    fn a_write_from_the_files_own_page_stops() {
+        let (mut fs, f, p) = two_pages();
+        // SAFETY: as above.
+        let _ = unsafe { fs.write_raw(f, 1, p, 100) };
+    }
+    /// Beside the pages that overlap, the check lets the others through: a page of the file read into its other page, and written
+    /// back from there, are copies between two pages.
+    #[test]
+    fn another_page_of_the_same_file_is_no_overlap() {
+        let (mut fs, f, p) = two_pages();
+        let q = fs.page_ptr(f, 1).unwrap();
+        assert_ne!(p, q);
+        // SAFETY: the file's pages, live while `fs` is; each copy is between two different pages.
+        assert_eq!(unsafe { fs.read_raw(f, 0, q, PAGE_SIZE) }, Ok(PAGE_SIZE));
+        assert_eq!(unsafe { fs.write_raw(f, 0, q.add(1), 100) }, Ok(100));
+        let mut b = [0u8; 101];
+        assert_eq!(fs.read_at(f, 0, &mut b), Ok(101));
+        let want: Vec<u8> = (1..101).chain([100]).map(|i| (i % 251) as u8).collect();
+        assert_eq!(b[..], want[..]);
+    }
+    /// `clear` of a piece that leaves its page stops before it reads or writes the page behind.
+    #[test]
+    #[should_panic(expected = "leave the page")]
+    fn a_piece_across_a_page_is_not_cleared() {
+        let mut m = PageMap::new();
+        m.own_ptr(0).unwrap();
+        let _ = clear(&mut m, 4000, 4200);
+    }
+
     #[test]
     fn moves_are_known_for_a_while_and_never_pile_up() {
         let mut m = Moved::default();
@@ -1279,7 +1351,7 @@ mod tests {
         for i in 0..4 * Moved::MAX as u64 {
             m.note([(7, i)]);
             if i % 100 == 0 {
-                kept.push(snowglob_flake::at_rest(|| m.clone()));
+                kept.push(unsafe { snowglob_flake::at_rest(|| m.clone()) });
                 kept.drain(..kept.len().saturating_sub(64));
             }
         }
