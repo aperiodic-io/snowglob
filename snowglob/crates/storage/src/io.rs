@@ -36,6 +36,10 @@ impl Buf {
         if want > self.cap && !planted::short() {
             let mut b = Buf::with_capacity(want.max(self.cap.saturating_mul(2)));
             b.extend(self);
+            // The control PK_BUFTWICE (`planted`): for a moment a second buffer owns the new allocation, and gives it back.
+            if planted::twice() {
+                drop(Buf { p: b.p, len: 0, cap: b.cap });
+            }
             *self = b;
         }
     }
@@ -75,6 +79,16 @@ mod planted {
         static ON: OnceLock<bool> = OnceLock::new();
         fault("PK_BUFSHORT", &ON)
     }
+    /// PK_BUFTWICE: two buffers own one allocation.
+    pub fn twice() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        fault("PK_BUFTWICE", &ON)
+    }
+    /// PK_BUFRACY: a read through `&self` writes, too.
+    pub fn racy() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        fault("PK_BUFRACY", &ON)
+    }
     /// PK_BUFUNWRITTEN: one byte more is shown than was written, where there is room.
     pub fn unwritten() -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
@@ -84,6 +98,12 @@ mod planted {
 impl std::ops::Deref for Buf {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
+        // Planted for the control PK_BUFRACY (`planted`): a write through `&self`, which `Sync` says never happens. Undefined
+        // behaviour on purpose when two threads read at once; only in builds with the feature hostile, and only with the switch.
+        if planted::racy() && self.len > 0 {
+            // SAFETY: none; this is the fault.
+            unsafe { self.p.write_volatile(self.p.read_volatile()) };
+        }
         // SAFETY: the first `len` bytes are initialised.
         unsafe { std::slice::from_raw_parts(self.p, self.len) }
     }
@@ -149,6 +169,21 @@ mod tests {
         b.iter_mut().for_each(|x| *x = x.wrapping_add(1));
         b.extend(&[9]);
         assert_eq!(&b[..], &[2, 3, 4, 1, 1, 9]);
+    }
+    /// A buffer made here goes to another thread (`Send`), is read there by two threads at once (`Sync`), and is given back there.
+    /// Under Miri (scripts/miri.sh), whose controls PK_BUFTWICE (two buffers own one allocation) and PK_BUFRACY (a read through `&self`
+    /// writes) must be found.
+    #[test]
+    fn it_goes_to_another_thread_and_is_read_by_two() {
+        let mut b = Buf::with_capacity(1);
+        b.extend(&[5; 5000]);
+        let sum = std::thread::spawn(move || {
+            let b = std::sync::Arc::new(b);
+            let read = |b: std::sync::Arc<Buf>| move || b.iter().map(|&x| x as u64).sum::<u64>();
+            let (one, two) = (std::thread::spawn(read(b.clone())), std::thread::spawn(read(b.clone())));
+            one.join().unwrap() + two.join().unwrap()
+        });
+        assert_eq!(sum.join().unwrap(), 50_000);
     }
     #[test]
     fn it_grows_and_keeps_what_it_has() {

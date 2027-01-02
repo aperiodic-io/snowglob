@@ -19,6 +19,7 @@ extern "C" fn after_fork() {
 }
 
 extern "C" fn register_fork_handler() {
+    // SAFETY: `after_fork` is a function of ours, which lives as long as the program.
     let r = unsafe { libc::pthread_atfork(None, None, Some(after_fork)) };
     assert_eq!(r, 0, "pthread_atfork failed: {r}");
 }
@@ -35,8 +36,11 @@ pub fn random<const N: usize>() -> [u8; N] {
         if *used + N > pool.len() {
             let mut n = 0;
             while n < pool.len() {
+                let rest = &mut pool[n..];
+                // The control PK_RANDLONG asks for 64 bytes more than there is room for: past the pool, and past what holds it.
+                let len = rest.len() + if long() { 64 } else { 0 };
                 // SAFETY: the pointer and length describe the rest of a live array.
-                let r = unsafe { libc::getrandom(pool[n..].as_mut_ptr().cast(), pool.len() - n, 0) };
+                let r = unsafe { libc::getrandom(rest.as_mut_ptr().cast(), len, 0) };
                 if r < 0 {
                     let e = std::io::Error::last_os_error();
                     assert_eq!(e.kind(), std::io::ErrorKind::Interrupted, "no randomness: {e}");
@@ -116,6 +120,11 @@ fn quarters_hw(p: &[u8; 4096]) -> [u8; 16] {
         ];
     }
     join(c.map(|c| !(c as u32)))
+}
+/// PK_RANDLONG: the control of `random_never_repeats` under Miri, which must find the bytes written past the pool.
+fn long() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    fault("PK_RANDLONG", &ON)
 }
 /// PK_CRCBLIND: the control of `a_checksum_uses_the_instruction_only_where_the_processor_has_it`, of its sibling for a page, and of
 /// `crc_vectors_and_agreement` in util.rs, under Miri.

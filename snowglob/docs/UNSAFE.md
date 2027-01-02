@@ -65,7 +65,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**511 sites** in 68 files: 71 with a test, a proof or a switch named beside them, 440 by reading only or not settled by reading.
+**512 sites** in 68 files: 76 with a test, a proof or a switch named beside them, 436 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -870,11 +870,12 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `unsafe impl Send for Buf` | impl | `dc7ac62b` | `Buf` owns its allocation alone; no reference to it escapes but through `&`/`&mut self` | by reading only |
-| `unsafe impl Sync for Buf` | impl | `b13ee91c` | as `Send`: shared access is through `&self` and reads only | by reading only |
+| `unsafe impl Send for Buf` | impl | `dc7ac62b` | `Buf` owns its allocation alone; no reference to it escapes but through `&`/`&mut self` | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `it_goes_to_another_thread_and_is_read_by_two` makes a buffer on one thread, grows it, and reads and drops it on another; its control `PK_BUFTWICE` lets a second buffer own the allocation for a moment, and Miri finds the use after it was given back |
+| `unsafe impl Sync for Buf` | impl | `b13ee91c` | as `Send`: shared access is through `&self` and reads only | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): the same test reads one buffer on two threads at once; its control `PK_BUFRACY` writes in `deref`, and Miri reports the data race |
 | `Buf::with_capacity` | block | `57ee98a4` | non-zero size | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `an_empty_buffer_has_a_page`, whose control `PK_BUFEMPTY` asks for no bytes |
 | `Buf::extend` | block | `2e5fa2fb` | just reserved; the regions belong to different objects (`&mut self` and `d` can't be the same) | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `it_grows_and_keeps_what_it_has`, whose control `PK_BUFSHORT` never grows, so that the copy goes past the end |
 | `Buf::zeroes` | block | `0ce04634` | just reserved | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `zeroes_make_it_grow`, control `PK_BUFSHORT` |
+| `Buf::deref` | block | `c44fc5bd` | planted, only in builds with the feature hostile and with the switch `PK_BUFRACY`: a write through `&self`. Undefined behaviour on purpose when another thread reads | the control of `it_goes_to_another_thread_and_is_read_by_two` in `scripts/miri.sh`, which fails unless Miri reports the data race under both models |
 | `Buf::deref` | block | `ed596568` | the first `len` bytes are initialised | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `what_it_shows_was_written`, which reads every byte; its control `PK_BUFUNWRITTEN` counts one byte that was not written |
 | `Buf::deref_mut` | block | `295ddf2f` | as above, and unique (`&mut self`) | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `what_it_shows_can_be_changed`, control `PK_BUFUNWRITTEN` |
 | `Buf::drop` | block | `cade9bd1` | allocated with this layout | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): every test of io.rs ends with it; the control `PK_BUFHALF` remembers half the capacity, and Miri refuses the layout given back (`it_grows_and_keeps_what_it_has`) |
@@ -883,8 +884,8 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `register_fork_handler` | block | `ce9579bf` | `pthread_atfork` with a function of ours that lives as long as the program (no `SAFETY` comment) | by reading only |
-| `random` | block | `0d14cf77` | the pointer and length describe the rest of a live array | by reading only |
+| `register_fork_handler` | block | `ce9579bf` | `pthread_atfork` with a function of ours that lives as long as the program: an item, `'static` by its type | that it was taken and runs in each child: `random_pool_is_not_shared_after_fork`, whose control switches the reset off (`RESET_ON_FORK`) and must see the child draw the parent's numbers |
+| `random` | block | `00f2d626` | the pointer and length are those of the rest of a live array (`rest`) | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `random_never_repeats`, whose control `PK_RANDLONG` asks for 64 bytes more: Miri's getrandom writes them, and Miri refuses the access past the pool |
 | `crc32c` | block | `a48d33a6` | the feature was just checked | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): Miri's processor has no SSE4.2 and calls the use of the instruction there undefined behaviour: `a_checksum_uses_the_instruction_only_where_the_processor_has_it`, whose control `PK_CRCBLIND` uses it without asking |
 | `page_sum` | block | `f936d098` | just checked | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): as `crc32c`: `a_page_sum_uses_the_instruction_only_where_the_processor_has_it`, control `PK_CRCBLIND` |
 
