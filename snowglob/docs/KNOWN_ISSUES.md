@@ -3,6 +3,32 @@
 Found by use and not fixed. Security problems are in [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) instead. Each entry says what happens, how to reproduce it, and on which commit;
 where no second reproduction is recorded, start by reproducing. Remove an entry when its fix is pushed.
 
+## With `--multi`, each busy tenant's server may spin a quarter of a core, charged to nobody (2 January 2027, PR #345, open)
+
+**What happens.** Since PR #345 (issue #335), a worker that has nothing to do stays awake while the clients of a service
+send messages less than 1 ms apart, so that the next message needn't wait for a thread to wake up. If the next message is
+still far off, the worker dozes, then spins briefly before it arrives. The spinning is bounded per server by a token bucket:
+`SPIN_BUDGET` (25 ms) in each `SPIN_WINDOW` (100 ms) in `crates/base-sched/src/sched.rs`, so at most a quarter of one core.
+
+* With `--multi` every tenant is a server of its own, with its own budget. N tenants whose services' clients all send faster
+  than every 1 ms may take N quarters of a core host-wide.
+* The spin is not charged to a tenant or a key. Any client that reaches a published port can start it. It costs less than the
+  traffic that causes it, which already costs the server about a third of a core at 500 µs gaps (`examples/servicetrips.rs`).
+
+**Until it is fixed:** an operator who can't afford this can build with a smaller `SPIN_BUDGET`, or set 0 to turn the spin
+off. Alternatively, limit the CPU of the server's service unit (for example systemd's `CPUQuota=`) or of its cgroup.
+
+**What would close it:** one spin token for the whole host, held by one tenant's server at a time, or the spin charged to the
+key whose message warmed the scheduler, with warming stopped for a key over its share.
+
+**A minor case:** a timer armed with an earlier time while the only free worker dozes is not seen by that worker. `wake_at`
+wakes a sleeper, not the dozer. The timer then waits until the doze ends, at most about 1 ms after the last message, unless
+another worker sleeps and is woken for it.
+
+To reproduce: `servicetrips 2000 5 500 FAKESERVE` prints the server's CPU per trip. The test
+`a_client_cannot_make_the_workers_spin_beyond_the_budget` measures the workers' CPU against the budget, with a control that
+lifts it.
+
 ## Store `tree` is experimental (30 December 2026, by decision)
 
 The owner's decision of 30 December 2026: `--store tree` is outside of what [STORAGE_CONTRACT.md](STORAGE_CONTRACT.md) promises for 1.0 and may be

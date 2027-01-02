@@ -2270,8 +2270,12 @@ impl Core {
         let u = self.s.vm.usage();
         if !keep {
             // Detach the machine now, free it after the reply.
-            self.deleted = true;
-            hub.ram_kib.fetch_sub(cell.ram_kib.swap(0, Relaxed), Relaxed);
+            if snowglob_flake::switch("PK_FINISHKEEPS").is_ok() {
+                self.deleted = true;
+                hub.ram_kib.fetch_sub(cell.ram_kib.swap(0, Relaxed), Relaxed);
+            } else {
+                self.end(hub, cell);
+            }
             garbage.push(std::mem::replace(&mut self.s, State::new(Box::new(Nothing), String::new(), Arc::default(), None)));
         }
         if let Some(w) = hub.keep().filter(|_| lsn > 0) {
@@ -2497,7 +2501,9 @@ impl Core {
                 Event::Accepted { .. } | Event::Sync => {}
             }
         }
-        if services {
+        // `finish` may have ended an ephemeral machine in the middle of these events, and its ports are closed: one that it opened after
+        // that would be bound for good. The control of a test (PK_LATELISTEN): it is bound all the same.
+        if services && (!self.deleted || snowglob_flake::switch("PK_LATELISTEN").is_ok()) {
             self.sync_services(hub, cell);
         }
     }
@@ -2524,7 +2530,7 @@ impl Core {
         let gone: Vec<u16> = self.bound.keys().filter(|p| !self.s.svcs.contains_key(p)).copied().collect();
         for p in gone {
             self.bound.remove(&p);
-            hub.net.unbind(cell.sid, p);
+            hub.net.unbind(cell, p);
         }
         self.unbound.retain(|p| self.s.svcs.contains_key(p));
         for &p in self.s.svcs.keys() {
