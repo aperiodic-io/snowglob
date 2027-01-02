@@ -5915,7 +5915,6 @@ connect 0 11 2 -> EADDRNOTAVAIL | 0:14 1:4 2:4
 listen 0 5 -> EADDRINUSE | 0:14 1:4 2:4
 shutdown 0 2 -> ENOTCONN | 0:2015 1:4 2:4
 close 2 -> 0 | 0:2015 1:2005
-connect 0 10 1 -> EADDRNOTAVAIL | 0:2015 1:2005
 shutdown 1 2 -> 0 | 0:2015 1:2015
 connect 0 10 1 -> EINPROGRESS | 0:201d 1:2015
 connect 0 10 1 -> ECONNREFUSED | 0:14 1:2015

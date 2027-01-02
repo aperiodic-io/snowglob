@@ -6266,7 +6266,6 @@ connect 0 11 2
 listen 0 5
 shutdown 0 2
 close 2
-connect 0 10 1
 shutdown 1 2
 connect 0 10 1
 connect 0 10 1

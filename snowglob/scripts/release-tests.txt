@@ -78,6 +78,7 @@ abi tests/abi.rs clone3_attacks
 abi tests/abi.rs clone3_threads_and_namespaces
 abi tests/abi.rs clones_run_their_own_code
 abi tests/abi.rs code_pages_across_workers
+abi tests/abi.rs connect_over_closed
 abi tests/abi.rs corrupt_input_is_rejected_or_harmless
 abi tests/abi.rs creds_random
 abi tests/abi.rs delta_encoding_and_forks
