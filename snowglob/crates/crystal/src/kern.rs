@@ -933,6 +933,7 @@ impl Machine {
         }
         let spawned = self.procs.get(pid).is_some_and(|p| p.spawned);
         let exit_cwd = if spawned { self.fscs.get(fsc).and_then(|c| self.path_seen(c.cwd, c.root).ok()).map(|p| p.0) } else { None };
+        self.connect_ends(tid);
         self.drop_fdt(fdt, pid);
         self.reap_task(tid, status);
         self.wake(Chan::Vfork(tid));
@@ -1013,6 +1014,7 @@ impl Machine {
             if let Some(head) = self.tasks.get(t).map(|t| t.robust).filter(|&r| r != 0) {
                 self.robust_exit(mm, self.vpid(ns, t), head);
             }
+            self.connect_ends(t);
             if let Some(task) = self.tasks.get(t) {
                 let (fsc, fdt) = (task.fsc, task.fdt);
                 if spawned && exit_cwd.is_none() {

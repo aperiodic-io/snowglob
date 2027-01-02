@@ -596,6 +596,7 @@ impl K<'_> {
         }
         if group {
             let pid = self.pid();
+            self.connects_end();
             self.m.exit_group(pid, st);
         } else {
             let cur = self.m.cur;

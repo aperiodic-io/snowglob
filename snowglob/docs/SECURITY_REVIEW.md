@@ -193,8 +193,10 @@ acknowledged work; availability.
 
 Under Miri (since 2 January 2027; `scripts/miri.sh`, step `miri` of `check.sh full` and the job `miri` of the night): the tests of
 the `unsafe` code that makes no host call, with Stacked Borrows and with Tree Borrows, and faults planted that Miri must find: a
-second reference to a CPU, and in storage's buffer an allocation of nothing, writes past its end, a byte read that was not written
-and a layout given back that was not allocated, and the checksum instruction used without asking the processor. That is flake's frames, page map and slab on a heap backing, fs's codec, storage's buffer, checksums and log
+second reference to a CPU, and in storage's buffer an allocation of nothing, writes past its end, a byte read that was not written,
+a layout given back that was not allocated, two buffers that own one allocation and a read through `&self` that writes while
+another thread reads; the checksum instruction used without asking the processor; and getrandom asked for more than its array.
+That is flake's frames, page map and slab on a heap backing, fs's codec, storage's buffer, checksums and log
 records, and flurry's CPU slots, guest memory copies, address spaces and page tracking without a confined process; the script
 lists each part it leaves out and why: system calls, memfd arenas, mmap and seccomp (all of dome), files, and tests too large
 for an interpreter. Where an instruction has no meaning for Miri (`rep movsb` in `flake/src/raw.rs`, the cycle counter), Miri

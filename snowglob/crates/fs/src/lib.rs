@@ -796,14 +796,14 @@ impl Fs {
     pub fn own_frames(&self) -> usize {
         self.own_files().iter().map(|m| m.own_frames()).sum()
     }
-    /// Would `page_mut` give the page that is there now, because no copy of this file system has it as well? The map of the file alone
+    /// Would `page_ptr` give the page that is there now, because no copy of this file system has it as well? The map of the file alone
     /// can't tell: a copy shares the whole file at first.
     #[cfg(feature = "native")]
     pub fn page_alone(&self, ino: Ino, idx: u64) -> bool {
         matches!(self.delta.alone(ino), Some(Slot::Live(i)) if Arc::strong_count(i) == 1 && i.file().is_some_and(|m| m.is_owned(idx)))
     }
     /// Raw access. Pages added this way are not charged against the limits: prefer
-    /// [`Fs::page_mut`]. Any page may be another one afterwards, so all of them count as moved.
+    /// [`Fs::page_ptr`]. Any page may be another one afterwards, so all of them count as moved.
     pub fn pages_mut(&mut self, ino: Ino) -> Option<&mut PageMap> {
         self.map_of(ino)?;
         self.epoch += 1;
@@ -867,14 +867,6 @@ impl Fs {
             self.note_moved(ino, idx);
         }
         Ok(page)
-    }
-    /// The same, for files that no guest has mapped.
-    ///
-    /// # Safety
-    /// No guest or other thread may read or write the page while the returned slice is in use.
-    pub unsafe fn page_mut(&mut self, ino: Ino, idx: u64) -> Result<&mut [u8; PAGE_SIZE], Errno> {
-        // SAFETY: a live page of this file system alone, and `self` stays borrowed; the caller keeps other readers and writers away.
-        self.page_ptr(ino, idx).map(|p| unsafe { &mut *p.cast() })
     }
     /// Nobody is interested in earlier moves any more.
     pub fn forget_moves(&mut self) {

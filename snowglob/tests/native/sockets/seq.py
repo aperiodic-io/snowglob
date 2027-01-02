@@ -114,6 +114,16 @@ def one_way():
     with socket.socket() as l, socket.socket() as s:
         l.bind(("127.0.0.1", 0)); l.listen(); s.listen(); s.shutdown(socket.SHUT_RDWR); no = s.connect_ex(l.getsockname()) == errno.EINVAL
     return no
+def let_in(lines):
+    """The sockets that a connect at a full listener may have been let into when a signal ended it (see `allowed`), since the last join."""
+    f, bg = set(), None
+    for l in lines:
+        w = l.split()
+        if w[0] == "join" or w[0] == "bg": f = set()
+        if w[0] == "bg": bg = w[1:3] if " -> waits" in l else None
+        elif w[0] == "join": f, bg = ({bg[1]} if bg and bg[0] == "connect" and l.startswith(("join -> back: EINTR ", "join -> asleep ")) else set()), None
+        elif w[0] == "connect" and " -> EINTR " in l: f.add(w[1])
+    return f
 def allowed(seq, a, b, i):
     """Why this difference is no fault, or None."""
     if i >= min(len(a), len(b)): return None
@@ -150,6 +160,13 @@ def allowed(seq, a, b, i):
     # A listener with a full queue: Linux drops the first packet of a call that does not wait, and connects a second later; snowglob lets it in.
     no = lambda l: re.sub(r":([0-9a-f]+)\b", lambda m: ":%x" % (int(m[1], 16) & ~4), l.split(" |")[-1])
     if no(x) == no(y) and any(re.match(r"connect .* EINPROGRESS", l) for l in a[:i + 1]) and any(l.startswith("listen") for l in a): return "full listener"
+    # The same for a blocking connect there that a signal ended (EINTR: the itimer in the foreground, `join` in the background, which
+    # says "asleep" when it had to send the signal) while no other call waited on that socket: Linux's SYN_SENT goes on and connects
+    # later, snowglob lets it in at once (crates/crystal/src/net.rs, `connect_interrupted`). So that socket alone may have POLLOUT here
+    # and not on Linux, with the calls' answers the same, up to the next join. The cases: seq-test.py.
+    if x.split(" |")[0] == y.split(" |")[0] and (f := let_in(a[:i + 1])):
+        p, q = (dict(t.split(":") for t in l.split(" |")[-1].split()) for l in (x, y))
+        if p.keys() == q.keys() and (d := {k for k in p if p[k] != q[k]}) and d <= f and all(int(q[k], 16) == int(p[k], 16) | 4 != int(p[k], 16) for k in d): return "full listener"
     # Linux forgets the address of a connected UDP socket's partner over one datagram that was put together (MSG_MORE) for somebody else: what follows without an address goes there. Here it goes to the partner.
     if any((m := re.match(r"send \d \d \d+ (\d+) (-?\d+)", l)) and int(m[1]) & 0x8000 and (m[2] != "-1" or l.split()[2] == "5") for l in a[:i]) and any(re.match(r"connect .* -> 0", l) for l in a[:i]) and op in ("send", "recv", "drain", "fill", "epwait"): return "Linux's lost partner"
     # Edge-triggered epoll that says "there is room": Linux says it again after any news, also news that was read since; snowglob when there is new room, and once more than needed on a stream.
