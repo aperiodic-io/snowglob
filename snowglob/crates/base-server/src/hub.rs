@@ -867,10 +867,13 @@ impl Hub {
     fn recover(self: &Arc<Hub>) -> io::Result<()> {
         let Some(dir) = self.dir.clone() else { return Ok(()) };
         let t0 = Instant::now();
-        let mut by_id = self.load_templates(&dir)?;
+        // Pages read at this start are shared by their contents, so that copies keep across the restart what they
+        // shared while running (issue #176). It dies with the recovery: what it holds is held by the machines too.
+        let seen = crate::room::Seen::default();
+        let mut by_id = self.load_templates(&dir, &seen)?;
         let mut info = Recovered::default();
         let (cells, keep) = match self.cfg.store {
-            Store::Files => Files::recover(self, &dir, &mut by_id, &mut info)?,
+            Store::Files => Files::recover(self, &dir, &mut by_id, &mut info, &seen)?,
             Store::Tree => Stored::recover(self, &dir, &mut by_id, &mut info)?,
         };
         info.failed.iter().for_each(|f| eprintln!("snowglob: recovery: {f}"));

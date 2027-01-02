@@ -215,18 +215,23 @@ as a whole, never single files. Method: `snowglob/arch/faults/report.md` on a br
 
 Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` (the restart also with the default store: 10.5 GiB and 14.5 s); scripts in `snowglob/bench/demos/pg100` on a branch since removed.
 
-* **A restart loses the sharing of copies.** Every fork call is read back whole: its file is a template, and only a template file larger than
-  `--image-in-memory-mib` keeps its pages on the disk. Since 31 December 2026 a session of the default store keeps its pages on the disk
-  until they are looked at (`ImageFile::read_cold`); with the program above that was not measured again, so the figures are from before.
-  The next checkpoint takes those pages over into its file and closes the one before, all of them or none. None, where a copy has one
-  that is in no newer file (the original changed it since or was deleted, and it belongs to the copy point, which no session stores
-  again): then the old file stays open without a name until such pages were read or nobody needs them, and a later checkpoint takes the
-  rest. However many checkpoints follow, that is at most one such file for each session that was read back at the last start: one
-  descriptor, and its size on the disk, which counts on the key's share (`--key-stored-mib`), not on the session's own
-  (`--session-stored-mib`).
-  Eight calls with one copy each: 1.9 GiB while running, 9.6 GiB and 16 s at the next start. With 350 to 400 copies Linux killed the server
-  at every start that was tried: the data is intact, but can't be opened on that host, only on one with more memory. Until the repair: make
-  copies with few calls (`count`) and delete what isn't needed.
+* **A restart loses the sharing of copies.** Repaired on 2 January 2027 (issue #176, store `files`, #363): pages read at a start are shared by
+  their contents — one frame for each distinct page, however many sessions and templates name it, and compared byte by byte before a page
+  is shared — so copies keep across the restart what they shared while running, with the usual copy-on-write when one of them writes.
+  Before, each file read gave its pages frames of their own. Since 31 December 2026 a session of the default store keeps its pages on the
+  disk until they are looked at (`ImageFile::read_cold`); a template file larger than `--image-in-memory-mib` still does, a smaller one is
+  read whole, and what two files name the same is now one frame either way. The next checkpoint takes those pages over into its file and
+  closes the one before, all of them or none. None, where a copy has one that is in no newer file (the original changed it since or was
+  deleted, and it belongs to the copy point, which no session stores again): then the old file stays open without a name until such pages
+  were read or nobody needs them, and a later checkpoint takes the rest. However many checkpoints follow, that is at most one such file
+  for each session that was read back at the last start: one descriptor, and its size on the disk, which counts on the key's share
+  (`--key-stored-mib`), not on the session's own (`--session-stored-mib`).
+  The figures of the introduction above are from before the repair. Measured after it, with the scripted guest that keeps its files' pages
+  (`copies_across_a_restart_measures` in `crates/base-server/tests/server_store.rs`, one run each, 5 CPUs): 50 copies of one machine
+  with 4 MiB of files, 4352 KiB of live frames while running against 4356 KiB after the restart (213,660 KiB before the repair); 350
+  copies with 1 MiB, 1280 KiB against 1284 KiB (364,548 KiB before); the start took 1.4 s and 2.0 s against 1.3 s and 2.2 s before. With
+  real images the saving is the same mechanism but was not measured again (needs `SNOWGLOB_REAL_DATA`). The `tree` store has its own
+  reading path and is unchanged.
 * **More running guest processes in all machines together than the host allows confined processes, and everything gets slow.** Each needs a confined
   process of the host. Machines that rest keep theirs up to three quarters of what the host allows (the server says how many at its start: `at most N
   confined processes`, fewer with a low `ulimit -n`, `ulimit -u` or `pids.max` of the control group, such as `TasksMax` of

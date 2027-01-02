@@ -13,7 +13,7 @@ use crate::hub::{state, state_since_large, Hub};
 use crate::image::{ImageFile, Pager};
 use crate::obj;
 use crate::registry::Registry;
-use crate::room::{count_on, Whose};
+use crate::room::{count_on, share_pages, Seen, Whose};
 use crate::session::Cell;
 use crate::session::{Carried, Env, Snap, State};
 use crate::share::Share;
@@ -169,10 +169,15 @@ impl Template {
         p: &Path,
         known: &HashMap<u64, Arc<Template>>,
         number: &dyn Fn(&str) -> u16,
+        seen: &Seen,
     ) -> io::Result<Option<Result<Template, u64>>> {
         match ImageFile::read(p) {
             // SAFETY: the only callers pass the hub's unused factory and sealed templates from `known`.
-            Ok((_file, meta, mut pages)) => Ok(unsafe { Template::decode(kind, &meta, &mut pages, known, number) }),
+            Ok((_file, meta, mut pages)) => {
+                // What this file names is shared with every other file read at this start that names it.
+                share_pages(&mut pages, seen);
+                Ok(unsafe { Template::decode(kind, &meta, &mut pages, known, number) })
+            }
             Err(e) if wal::from_host(&e) => Err(wal::cannot_read(p, &e)),
             Err(_) => Ok(None),
         }
@@ -442,7 +447,7 @@ impl Hub {
         self.store_file(&t).map_err(|m| format!("cannot store template {name}: {m}"))?;
         // It goes first: both together would need twice the memory.
         drop(t);
-        let r = Template::load(&*self.kind, &p, &HashMap::new(), &|k| self.number(k));
+        let r = Template::load(&*self.kind, &p, &HashMap::new(), &|k| self.number(k), &Seen::default());
         r.map_err(|e| e.to_string())?.and_then(Result::ok).ok_or_else(|| {
             let _ = std::fs::remove_file(&p);
             format!("template {name} cannot be read right after it was stored")
@@ -487,7 +492,7 @@ impl Hub {
         let l = g.iter().filter_map(|(n, e)| Some(obj! {"name" => n.as_str(), "id" => there(e)?}));
         wal::write_atomic(&d.join("templates.json"), J::Arr(l.collect()).to_string().as_bytes()).map_err(|e| e.to_string())
     }
-    pub(crate) fn load_templates(&self, dir: &Path) -> io::Result<HashMap<u64, Arc<Template>>> {
+    pub(crate) fn load_templates(&self, dir: &Path, seen: &Seen) -> io::Result<HashMap<u64, Arc<Template>>> {
         let mut by_id = HashMap::new();
         let mut files = vec![];
         for e in std::fs::read_dir(dir)? {
@@ -504,8 +509,9 @@ impl Hub {
             let mut later = vec![];
             let n = files.len();
             for p in files {
-                let r =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Template::load(&*self.kind, &p, &by_id, &|k| self.number(k))));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    Template::load(&*self.kind, &p, &by_id, &|k| self.number(k), seen)
+                }));
                 // Without it its sessions would count as damaged.
                 match r.unwrap_or(Ok(None)).or_else(|e| if self.cfg.accept_loss { Ok(None) } else { Err(e) })? {
                     Some(Ok(mut t)) => {

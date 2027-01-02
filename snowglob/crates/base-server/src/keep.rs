@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use crate::hub::{invalid, same_state, state, Damaged, Durability, Hub, Recovered, ENGINE};
 use crate::image::{absorb, ImageFile, Pager, Pages, Records};
 use crate::outbound::Access;
-use crate::room::{count_on, Whose};
+use crate::room::{count_on, share_pages, Seen, Whose};
 use crate::session::{rec, Cell, CkState, Core, Limits, Msg};
 use crate::share::PAGE;
 use crate::tmpl::{template_file, Template};
@@ -777,6 +777,7 @@ impl Files {
         dir: &Path,
         by_id: &mut HashMap<u64, Arc<Template>>,
         info: &mut Recovered,
+        seen: &Seen,
     ) -> io::Result<(Vec<Arc<Cell>>, Option<Arc<dyn Keep>>)> {
         if snowglob_storage::tree::Tree::exists(&dir.join("store")) {
             eprintln!("snowglob: {} also has sessions kept with --store tree; they are not visible now", dir.display());
@@ -830,7 +831,7 @@ impl Files {
         let mut bad = vec![];
         // A disk that didn't delete a file may not let us read it either. Nobody wants what is in it.
         for ((sid, gen), p) in files.into_iter().filter(|f| !ended.contains(&(f.0).0)) {
-            let r = catch_unwind(AssertUnwindSafe(|| load_session(hub, &p, sid, gen, by_id)));
+            let r = catch_unwind(AssertUnwindSafe(|| load_session(hub, &p, sid, gen, by_id, seen)));
             match r.unwrap_or_else(|_| Err(invalid("the decoder failed"))) {
                 Ok((c, pages)) => {
                     // A newer generation is complete, so an older file is a leftover.
@@ -1004,7 +1005,7 @@ impl Files {
             // SNOWGLOB_PLANT_OPEN_FAILS=NAME, for tests: that session's records can't be taken at this start, as with a fault of the
             // decoder that a later version repairs.
             let planted = snowglob_flake::switch("SNOWGLOB_PLANT_OPEN_FAILS").is_ok_and(|n| n == cell.name);
-            let r = if planted { Ok(Err("planted".into())) } else { catch_unwind(AssertUnwindSafe(|| newest(cell, recs, pages))) };
+            let r = if planted { Ok(Err("planted".into())) } else { catch_unwind(AssertUnwindSafe(|| newest(cell, recs, pages, seen))) };
             if let Err(e) = r.unwrap_or_else(|_| Err("the machine crashed".into())) {
                 lock(&failed).push((cell.sid, e));
             }
@@ -1090,7 +1091,7 @@ type Head = (String, u64, String, u64, u64, Limits, String, Option<Arc<Access>>)
 fn session_head(hub: &Hub, d: &mut Dec) -> Option<Head> {
     Some((d.s()?, d.u()?, d.s()?, d.u()?, d.u()?, Limits::decode(d)?, d.s()?, Access::decode(d, hub.cfg.outbound.as_deref())?))
 }
-fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Result<(Arc<Cell>, Pages)> {
+fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById, seen: &Seen) -> io::Result<(Arc<Cell>, Pages)> {
     // `read_cold`, not `load`: the pages stay on the disk until somebody looks at them, whatever the
     // file's size. At a start every session is read back, and holding all their pages in memory at once
     // is what made a restart lose the sharing between copies. A session is decoded against its template,
@@ -1115,6 +1116,10 @@ fn load_session(hub: &Hub, p: &Path, sid: u64, gen: u64, by_id: &ById) -> io::Re
     let t = by_id.get(&tid).ok_or_else(|| invalid("its template is missing"))?;
     let number = hub.number(&owner);
     let _counted = count_on(number);
+    // What this file names is shared with every other file read at this start that names it, so that copies keep
+    // across the restart the pages they shared while running (issue #176). Before the machine is decoded and before
+    // its pager is made of the pages, so that both hold the same frames.
+    share_pages(&mut pages, seen);
     // A page that the disk doesn't give now ends the decoder: that is the host's error, as when `load` could not read the file, and
     // the start is refused with the file left alone. Taken for damage, the file was put aside as `.bad` (disk::each, ReadFails 72 1).
     // SAFETY: the template's private machine has no guest CPUs and the decoded core has not run.
@@ -1161,13 +1166,23 @@ fn count(cell: &Cell, core: &Core, ck: &mut CkState) {
     ck.made = None;
 }
 /// The last image in the log is the machine.
-fn newest(cell: &Cell, recs: &[Vec<u8>], pages: &mut Pages) -> Result<(), String> {
+fn newest(cell: &Cell, recs: &[Vec<u8>], pages: &mut Pages, seen: &Seen) -> Result<(), String> {
+    if recs.is_empty() {
+        return Ok(());
+    }
     let mut image = None;
+    // Which pages the log gives anew: only those are shared here, the rest was shared when the file was read.
+    let had: HashMap<u64, u32> = pages.0.iter().map(|(id, f)| (*id, f.index())).collect();
     for r in recs {
         let mut d = Dec(&r[1..]);
         d.u();
         d.u();
         image = absorb(d.0, pages).map(<[u8]>::to_vec).or(image);
+    }
+    for (id, f) in pages.0.iter_mut() {
+        if had.get(id) != Some(&f.index()) {
+            *f = seen.share(f.clone());
+        }
     }
     if let Some(m) = image {
         let mut core = lock(&cell.core);
@@ -1381,7 +1396,7 @@ mod tests {
         // The host goes down, and the server starts again.
         let (_, _, mut pages) = ImageFile::load(&session_file(&dir, cell.sid, 1)).unwrap();
         let recs: Vec<_> = wal.records().iter().filter(|r| r.0 > at && r.0 <= wal.durable()).map(|r| r.1.clone()).collect();
-        newest(&cell, &recs, &mut pages).expect("the session is lost");
+        newest(&cell, &recs, &mut pages, &Seen::default()).expect("the session is lost");
         let is = lock(&cell.core).s.vm.read_file("/f", 1 << 20).unwrap();
         assert!([1, 3].contains(&is[0]) && is[4096] == 2, "{} {}", is[0], is[4096]);
         std::fs::remove_dir_all(dir).unwrap();
@@ -1427,11 +1442,77 @@ mod tests {
         files.write_checkpoint(&cell, &frozen, wal.end(), false).unwrap();
         // The host goes down, and the server starts again: the session is read back by `load_session`.
         let by_id = [(t.id, t.clone())].into_iter().collect();
-        let (read, pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id).unwrap();
+        let (read, pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id, &Seen::default()).unwrap();
         assert!(!pages.0.is_empty(), "the control: there are pages");
         assert_eq!(lock(&read.core).s.vm.read_file("/f", 1 << 20).unwrap(), [[7u8; 4096], [8u8; 4096]].concat());
         std::fs::remove_dir_all(dir).unwrap();
     }
+    /// Two sessions whose files name the same pages come back from a start sharing one frame per page, as copies
+    /// do while they run: a restart must not multiply the pages (issue #176). Before pages were shared by their
+    /// contents, each read gave every page a frame of its own, and the server's memory grew with the number of
+    /// copies. The end-to-end proof, with the server's own count of its frames, is `copies_share_their_pages_after_a_restart`.
+    #[test]
+    #[cfg(feature = "native")]
+    fn sessions_read_back_share_their_pages() {
+        use crate::vm::{fake::Fake, Slot};
+        let dir = std::env::temp_dir().join(format!("snowglob-shared-sessions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let wal = Arc::new(fake::Log::default());
+        let files = Files {
+            dir: dir.clone(),
+            wal: wal.clone(),
+            segment_bytes: 1 << 20,
+            ckpt: Mutex::new(mpsc::channel().0),
+            frozen: Mutex::default(),
+            gone: Mutex::default(),
+            order: RwLock::default(),
+            lost: Mutex::default(),
+            lost_max: 1,
+        };
+        // Two sessions with the same files, each stored in a file of its own, as two copies of one machine are.
+        let data: Vec<u8> = (0..64).flat_map(|i| [i as u8 + 1; 4096]).collect();
+        let mut sids = vec![];
+        for name in ["a", "b"] {
+            let cell = hub.create(Some(name), &t, &[], Limits::default(), None, false, "shared").map_err(|e| e.1).unwrap().0;
+            {
+                let mut core = lock(&cell.core);
+                core.s.vm.place("/f", &data).unwrap();
+                unsafe { files.mark(&cell, &core, 0) };
+            }
+            let frozen = unsafe { lock(&cell.core).freeze() };
+            files.write_checkpoint(&cell, &frozen, wal.end(), false).unwrap();
+            sids.push(cell.sid);
+        }
+        // The host goes down, and the server starts again: both are read back, and the pages they name are shared.
+        let by_id = [(t.id, t.clone())].into_iter().collect();
+        let seen = Seen::default();
+        let (ra, pa) = load_session(&hub, &session_file(&dir, sids[0], 1), sids[0], 1, &by_id, &seen).unwrap();
+        let (rb, pb) = load_session(&hub, &session_file(&dir, sids[1], 1), sids[1], 1, &by_id, &seen).unwrap();
+        assert!(!pa.0.is_empty(), "the control: there are pages");
+        assert_eq!(pa.0.len(), pb.0.len());
+        for (id, f) in &pa.0 {
+            assert_eq!(pb.0[id].index(), f.index(), "page {id} came back as two frames");
+        }
+        for cell in [&ra, &rb] {
+            assert_eq!(lock(&cell.core).s.vm.read_file("/f", 1 << 20).unwrap(), data, "a session read back without its data");
+        }
+        // What is shared stays each one's own: a write through one frame copies it, and the other keeps its contents.
+        let id = *pa.0.keys().next().unwrap();
+        let mut mine = pb.0[&id].clone();
+        let other = pa.0[&id].clone();
+        assert_eq!(mine.index(), other.index(), "the control: the pages are one frame");
+        let was = unsafe { other.bytes() }[0];
+        unsafe { mine.make_mut()[0] ^= 0xff };
+        assert_eq!(unsafe { other.bytes() }[0], was, "a write to a shared page changed the other session's page");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// What a checkpoint does to the pages that a session left in its file at the last start: one that fails leaves them where they are,
     /// with the file; one that is stored takes them over, and the old file is closed. Pages that only a copy still has are in no other
     /// file: it stays open for them, counted on the key, also when the session is deleted, until the copy gives them up.
@@ -1477,7 +1558,7 @@ mod tests {
         place(&cell, 1);
         store(&cell).unwrap();
         let by_id = [(t.id, t.clone())].into_iter().collect();
-        let (read, pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id).unwrap();
+        let (read, pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id, &Seen::default()).unwrap();
         drop(cell);
         // Open files without a name, and with one.
         let open = || {
@@ -1582,7 +1663,7 @@ mod tests {
         files.write_checkpoint(&cell, &frozen, wal.end(), false).unwrap();
         let by_id = [(t.id, t.clone())].into_iter().collect();
         let before = snowglob_flake::held(cell.number).1;
-        let (read, _pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id).unwrap();
+        let (read, _pages) = load_session(&hub, &session_file(&dir, cell.sid, 1), cell.sid, 1, &by_id, &Seen::default()).unwrap();
         // The scripted guest has read every page by now.
         let after = snowglob_flake::held(cell.number).1;
         assert_eq!(read.number, cell.number);
@@ -1689,7 +1770,7 @@ mod tests {
         let before = snowglob_flake::held(cell.number).1;
         let recs: Vec<_> = wal.records().iter().map(|r| r.1.clone()).collect();
         let mut pages = Pages::default();
-        newest(&cell, &recs, &mut pages).expect("the session is lost");
+        newest(&cell, &recs, &mut pages, &Seen::default()).expect("the session is lost");
         let after = snowglob_flake::held(cell.number).1;
         assert!(after >= many, "of {many} pages read back, {after} are counted on the key, {before} were before");
     }
@@ -1723,7 +1804,7 @@ mod tests {
         };
         let read_back = || {
             let recs: Vec<_> = wal.records().iter().filter(|r| r.1[0] == rec::IMAGE).map(|r| r.1.clone()).collect();
-            newest(&cell, &recs, &mut Pages::default()).expect("the session is lost");
+            newest(&cell, &recs, &mut Pages::default(), &Seen::default()).expect("the session is lost");
         };
         lock(&cell.core).s.vm.place("/told", b"told").unwrap();
         assert!(files.commit(unsafe { files.mark(&cell, &lock(&cell.core), 0) }));
@@ -1804,7 +1885,7 @@ mod tests {
                 (0, Pages::default())
             };
             let recs: Vec<_> = wal.records().iter().filter(|r| r.0 > from && r.0 <= wal.durable()).map(|r| r.1.clone()).collect();
-            newest(&cell, &recs, &mut pages).unwrap_or_else(|e| panic!("{fails} failed before; stored: {stored}: {e}"));
+            newest(&cell, &recs, &mut pages, &Seen::default()).unwrap_or_else(|e| panic!("{fails} failed before; stored: {stored}: {e}"));
             let is = lock(&cell.core).s.vm.read_file("/f", 1 << 20).unwrap();
             assert_eq!((is[0], is[4096]), (1, 2), "{fails} failed before");
             std::fs::remove_dir_all(dir).unwrap();
