@@ -816,6 +816,12 @@ fn a_read_only_remount_waits_for_mappings_of_files_open_for_writing() {
 fn a_read_only_remount_waits_for_mappings_when_stored() {
     same_when_stored("remount_mapped")
 }
+/// TIOCGPTPEER and the numbers of terminals of a devpts of its own, as in Linux: each instance counts from 0, and the peer is the file of
+/// that instance, not one of the same number elsewhere.
+#[test]
+fn the_peer_of_a_terminal_of_a_devpts_of_its_own() {
+    against_linux("pty_peer")
+}
 /// arch_prctl with bases that are no program's, and ARCH_GET_FS to an address that isn't mapped (N5). A host with five levels of page
 /// tables takes bases up to 1 << 56, so 1 << 47 and the last page below it too (a runner of CI, 30 December 2026); ours has four, as the
 /// machines it runs, and refuses them.

@@ -643,7 +643,7 @@ impl K<'_> {
                         let n = self.m.new_file(FileKind::PosixMsgQ(q), keep, 0);
                         return n.inspect_err(|_| self.m.drop_posix_msgq(q));
                     }
-                    FileKind::Tty(t) => return self.open_tty(t, keep, f.ino),
+                    FileKind::Tty(t) => return self.open_tty(t, keep, f.ino, f.m),
                     FileKind::Epoll(_) | FileKind::Event(_) | FileKind::Timer(_) | FileKind::Ptm(_) => return Err(Errno::EACCES),
                     k => {
                         let n = self.m.new_file(k, keep, f.ino)?;
@@ -784,12 +784,16 @@ impl K<'_> {
                     }
                     DEV_TTY | DEV_CONSOLE => {
                         let t = self.proc().tty.ok_or(Errno::ENXIO)?;
-                        return self.open_tty(t, keep, ino);
+                        return self.open_tty(t, keep, ino, NO_MOUNT);
                     }
                     DEV_PTMX => return self.open_ptmx(keep, ino, loc.m),
                     d if d >> 8 == PTS_MAJOR => {
-                        let t = (d & 0xff) as u32;
-                        let f = self.open_tty(t, keep, ino)?;
+                        // The terminal of that number in the devpts that the file is in, or in that of the machine.
+                        let own = self.m.mounts.get(loc.m).filter(|m| m.kind == crate::mount::DEVPTS);
+                        let dir = own.map_or(0, |m| m.top);
+                        let n = (d & 0xff) as u32;
+                        let t = self.m.ttys.iter().find(|(_, x)| x.dir == dir && x.host == 0 && x.n == n).map_or(u32::MAX, |x| x.0);
+                        let f = self.open_tty(t, keep, ino, loc.m)?;
                         if flags & O_NOCTTY == 0 {
                             self.maybe_ctty(t);
                         }
@@ -854,7 +858,7 @@ impl K<'_> {
             _ => (Kind::File, 0o600, 0),
         };
         let rdev = match f.kind {
-            FileKind::Tty(t) => PTS_MAJOR << 8 | t as u64,
+            FileKind::Tty(t) => PTS_MAJOR << 8 | self.m.pts_number(t) as u64,
             FileKind::Ptm(_) => DEV_PTMX,
             FileKind::Null => DEV_NULL,
             _ => 0,

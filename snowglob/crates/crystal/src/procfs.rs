@@ -563,7 +563,9 @@ impl K<'_> {
                     FileKind::ProcFile(p) | FileKind::Maps(p, ..) => self.loc_path(Loc::proc(f.m, *p)),
                     FileKind::Text(_) | FileKind::IdMap(..) => b"/proc".to_vec(),
                     FileKind::Tty(t) if self.m.ttys.get(*t).is_some_and(|t| t.host != 0) => b"/dev/console".to_vec(),
-                    FileKind::Tty(t) => format!("/dev/pts/{t}").into_bytes(),
+                    // Its file where it was opened, in the devpts that shows it.
+                    FileKind::Tty(_) if f.m != NO_MOUNT && f.ino != 0 => self.loc_path(Loc::fs(f.m, f.ino)),
+                    FileKind::Tty(t) => format!("/dev/pts/{}", self.m.pts_number(*t)).into_bytes(),
                     FileKind::Null if f.ino == 0 => b"/dev/null".to_vec(),
                     _ => self.loc_path(Loc::fs(f.m, f.ino)),
                 }
@@ -1013,7 +1015,10 @@ impl K<'_> {
         let _ = match name {
             "comm" => writeln!(s, "{comm}"),
             "stat" => {
-                let (tty, fg) = p.tty.and_then(|t| self.m.ttys.get(t).map(|x| (136 << 8 | t as i64, v(x.fg) as i64))).unwrap_or((0, -1));
+                let (tty, fg) = p
+                    .tty
+                    .and_then(|t| self.m.ttys.get(t).map(|x| (136 << 8 | self.m.pts_number(t) as i64, v(x.fg) as i64)))
+                    .unwrap_or((0, -1));
                 let nice = self.m.nice_of(own).unwrap_or(p.nice);
                 let cpu = if tid != 0 { self.thread_time(tid) } else { self.cpu_time_of(p.pid) } / 10_000_000;
                 // Fields 31 to 34: what the thread has pending, has blocked, ignores and catches, without real-time signals: those are only in

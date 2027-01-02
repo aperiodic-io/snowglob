@@ -2160,10 +2160,10 @@ impl K<'_> {
             }
             _ => {}
         }
-        let readable = !crate::vfs::no_read(self.file(fd)?.1.flags);
+        let (readable, m) = (!crate::vfs::no_read(self.file(fd)?.1.flags), self.file(fd)?.1.m);
         match kind {
-            FileKind::Tty(t) => self.tty_ioctl(t, false, cmd, arg, readable),
-            FileKind::Ptm(t) => self.tty_ioctl(t, true, cmd, arg, readable),
+            FileKind::Tty(t) => self.tty_ioctl(t, false, cmd, arg, readable, m),
+            FileKind::Ptm(t) => self.tty_ioctl(t, true, cmd, arg, readable, m),
             FileKind::Sock(s) if (0x8910..0x8950).contains(&cmd) => self.if_ioctl(s, cmd, arg),
             FileKind::Path(_) => Err(Errno::EBADF),
             _ => Err(Errno::ENOTTY),
