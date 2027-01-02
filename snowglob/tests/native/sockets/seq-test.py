@@ -12,6 +12,11 @@ FULL = ["sock 0 2 1 0 -> 0 | 0:14", "listen 0 0 -> 0 | 0:0", "sock 1 2 1 0 -> 0 
         "sock 2 2 1 0 -> 0 | 0:1 1:4 2:14", "bg connect 2 10 0 -> waits | 0:1 1:4 2:0"]
 # A connect on the same socket that the itimer ends: Linux's SYN_SENT goes on, snowglob lets it in (crystal's `connect_interrupted`).
 EINTR = "connect 2 10 0 -> EINTR | 0:1 1:4 2:0"
+# A socket bound to 127.0.0.1 and the port of 1, shut down; a connect from it to 0.0.0.0 and the port of 4, which is the same (seq.c: % 3).
+# States with neither POLLOUT alone (4) nor 14: after a `bg connect`, those take an older "self-connection" excuse of seq.py.
+P = "0:1 1:5 2:0 3:10"
+SELF = ["sock 3 2 1 0 -> 0 | " + P, "bind 3 0 1 -> 0 | " + P, "shutdown 3 2 -> 0 | " + P]
+CONN = "connect 3 1 4 -> "
 # (what, the lines after FULL natively, in snowglob, the excuse or None)
 CASES = [
     ("the socket that still waits is writable, with no EINTR (#332)",
@@ -44,6 +49,15 @@ CASES = [
      ["join -> back: EINTR | 0:1 1:4 2:0", "join -> - | 0:1 1:4 2:0", "name 2 1 -> ENOTCONN | 0:1 1:4 2:4"], None),
     ("the join ends something else with EINTR", ["bg recv 1 10 0 -> waits | 0:1 1:4 2:0", "join -> back: EINTR | 0:1 1:4 2:0"],
      ["bg recv 1 10 0 -> waits | 0:1 1:4 2:0", "join -> back: EINTR | 0:1 1:4 2:4"], None),
+    # A TCP socket that connects to the port it is bound to connects to itself on Linux, which we refuse (`own_port`).
+    ("a connect after shutdown to the socket's own port", SELF + [CONN + "ECONNABORTED | " + P], SELF + [CONN + "ECONNREFUSED | " + P],
+     "self-connection"),
+    ("to another port", SELF[:-1] + ["connect 3 1 5 -> ECONNABORTED | " + P], SELF[:-1] + ["connect 3 1 5 -> ECONNREFUSED | " + P], None),
+    ("to an address other than loopback's", SELF + ["connect 3 2 4 -> ECONNABORTED | " + P], SELF + ["connect 3 2 4 -> ECONNREFUSED | " + P], None),
+    ("after a bind that failed", [SELF[0], "bind 3 0 1 -> EADDRINUSE | " + P, SELF[2], CONN + "ECONNABORTED | " + P],
+     [SELF[0], "bind 3 0 1 -> EADDRINUSE | " + P, SELF[2], CONN + "ECONNREFUSED | " + P], None),
+    ("from a socket that took the number since", SELF + ["close 3 -> 0 | " + P, SELF[0], CONN + "ECONNABORTED | " + P],
+     SELF + ["close 3 -> 0 | " + P, SELF[0], CONN + "ECONNREFUSED | " + P], None),
 ]
 
 
