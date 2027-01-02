@@ -273,8 +273,8 @@ impl Front {
             Some((_, fd)) => fd.map(|fd| Arc::new(std::fs::File::from(fd))),
             None => return Err(io::Error::other("no more workers are started")),
         };
-        let (old_tasks, tasks) = if no_split() {
-            (0, 0)
+        let tasks = if no_split() {
+            0
         } else {
             let _guard = lock(&self.task_lock);
             let left = self.task_left(tenant);
@@ -286,15 +286,15 @@ impl Front {
             }
             let given = left.min(TASK_FLOOR + TASK_GROW);
             send(&link, &frame(TASKS, given), None)?;
-            (self.tasks, given)
+            given
         };
         // Until it says what it holds, it holds what one does at least.
         let floor = self.floor();
         let (said, held, tell) = (Arc::new(AtomicU64::new(floor)), Arc::new(AtomicU64::new(floor)), Arc::new(link.try_clone()?));
         let given = Arc::new(AtomicU64::new(u64::MAX));
         let task_needed = Arc::new(AtomicU64::new(TASK_FLOOR.min(tasks)));
-        let task_ack = Arc::new(AtomicU64::new(old_tasks));
-        let task_given = Arc::new(AtomicU64::new(old_tasks));
+        let task_ack = Arc::new(AtomicU64::new(0));
+        let task_given = Arc::new(AtomicU64::new(0));
         let task_pending = Arc::new(AtomicU64::new(tasks));
         *lock(&slot.view) = Some(View {
             said,
@@ -987,19 +987,18 @@ mod tests {
     }
 
     #[test]
-    fn a_start_waits_for_the_first_task_acknowledgement() {
+    fn a_start_reserves_only_its_pending_task_share() {
         let (mut f, starter) = slow_front(1 << 30);
-        Arc::get_mut(&mut f).unwrap().tasks = 1024;
+        Arc::get_mut(&mut f).unwrap().tasks = 4 * TASK_FLOOR;
         assert!(f.give("a", &connection(), true).unwrap());
         let slot = lock(&f.workers)["a"].clone();
         let view = lock(&slot.view).clone().unwrap();
-        assert_eq!(task_reserved(&view), 1024, "the old whole limit stays reserved until the first answer");
-        assert!(f.give("b", &connection(), true).is_err(), "no second worker starts before the first answer");
+        assert_eq!(task_reserved(&view), 2 * TASK_FLOOR, "only the pending share is reserved before the first answer");
 
-        view.task_ack.store(TASK_FLOOR + TASK_GROW, Relaxed);
         f.split_tasks(&f.views(None));
-        assert_eq!(task_reserved(&view), TASK_FLOOR + TASK_GROW);
-        assert!(f.give("b", &connection(), true).unwrap(), "the acknowledged remainder admits the next tenant");
+        assert_eq!(task_reserved(&view), 2 * TASK_FLOOR, "a stale answer does not release the pending share");
+        assert_eq!(view.task_pending.load(Relaxed), 2 * TASK_FLOOR);
+        assert!(f.give("b", &connection(), true).unwrap(), "the unallocated remainder admits the next tenant");
         drop(f);
         assert_eq!(starter.join().unwrap().len(), 2);
     }
