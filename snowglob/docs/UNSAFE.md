@@ -64,7 +64,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**501 sites** in 67 files: 42 with a test, a proof or a switch named beside them, 459 by reading only or not settled by reading.
+**502 sites** in 68 files: 42 with a test, a proof or a switch named beside them, 460 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -128,6 +128,12 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `limits` | block | `e0ec65f4` | fills a local structure | by reading only |
 | `command` | block | `8b620454` | fills a local structure | by reading only |
 | `command` | block | `2d2eac0b` | the kernel ends these strings with a zero | by reading only |
+
+## crates/base-server/src/check/settings.rs
+
+| Where | Kind | Mark | Invariant | Checked by |
+|---|---|---|---|---|
+| `call` | block | `29666c1f` | its callers in `tried` pass numbers, or pointers to their own arrays and strings (perf's and BPF's attributes, the instructions, the licence) that live across the call; each call is made in a child of `ask` | by reading only |
 
 ## crates/base-server/src/front.rs
 

@@ -8,6 +8,7 @@ For whoever keeps a server alive. Installing is in [INSTALL.md](INSTALL.md); wha
 | [A machine hangs](#a-machine-hangs) or [crashes](#a-machine-crashes) | [Update](#update) |
 | [The server hangs or crashes](#the-server-hangs-or-crashes) | [Backup](#backup) |
 | [A key is lost or has leaked](#keys-and-access) | [Numeric flags](#numeric-flags) |
+| | [Host settings](#host-settings) |
 
 Below, `DATA` is the data directory: `~/.local/share/snowglob` if you started `snowglob serve` yourself, `/var/lib/snowglob` as a service,
 `/data` in the container. Stop and start with `systemctl stop snowglob`, `docker stop -t 90 snowglob` or Ctrl-C.
@@ -211,6 +212,42 @@ All of these take `--data DATA` and run as the same user as the server:
 * A damaged file (not JSON, a field missing or of the wrong type, `"manage": "false"`, larger than 16 MiB) changes nothing, not even the keys before the damage: the server keeps the keys it had, and the log says so
   once for each change of the file. With `--multi` the front reads a tenant's file only when it needs to, and keeps what it last read; so a key added just before the file was damaged may get 401 until the file is
   repaired, but no key counts there that the tenant's process refused.
+
+## Host settings
+
+These are host settings that narrow what the server relies on. The server builds its own walls (a filter of system calls, Landlock, no
+capabilities); each setting below narrows the part of the kernel that every process of the host can reach, beyond those walls. The server
+needs none of them open. `snowglob check` gives an `advice` line for each one that leaves more open than that, and is quiet for the
+others. Advice never changes its verdict or stops a server.
+
+Where it runs without capabilities, as its own user should, the check also tries what it asks about, each in a child process: a kernel
+or a security module can differ from what its settings say. As root it reads the settings only, since root may do all of it anyway.
+
+| setting | set it to | what snowglob needs | why | kernel documentation |
+|---|---|---|---|---|
+| `kernel.perf_event_paranoid` | 2, or 3 and more where the kernel knows them (Debian, Ubuntu) | nothing: it doesn't use perf | below 2, users without capabilities may watch the kernel with perf; 2 keeps them to their own processes, 3 and more (distribution patches) forbid perf to them | [sysctl/kernel](https://docs.kernel.org/admin-guide/sysctl/kernel.html), [perf security](https://docs.kernel.org/admin-guide/perf-security.html) |
+| who may place uprobes: `uprobe_events` in tracefs (`/sys/kernel/tracing`) and the capability `CAP_SYS_ADMIN` | the file writable by root alone (600 or 640, owner root); the capability only for administrators | nothing: it doesn't use uprobes | a uprobe acts in a process that its placer chooses, this server's too. On recent kernels the two system calls of uprobes (`uretprobe`, `uprobe`) pass every seccomp filter (`seccomp_uprobe_exception` in [kernel/seccomp.c](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/kernel/seccomp.c)), so a guest can't use them: they do something only where a probe was placed. Whoever may place probes on the host is what counts | [uprobe tracer](https://docs.kernel.org/trace/uprobetracer.html) |
+| Landlock | version 6 or later (Linux 6.12) | at least version 1 (Linux 5.13), switched on in the boot parameter `lsm=`: without it the server doesn't start unless `--allow-no-landlock` | from version 6 it also keeps the server's signals and abstract sockets to itself, a second wall behind the filter for other tenants who run as the same user. The check says which version it found | [Landlock](https://docs.kernel.org/userspace-api/landlock.html) |
+| user namespaces for users without capabilities: `user.max_user_namespaces`, `kernel.apparmor_restrict_unprivileged_userns` (Ubuntu), `kernel.unprivileged_userns_clone` (Debian) | 0, 1, 0 respectively, if nothing else on the host needs them | nothing: the server makes none. Its test suite `tests/native` does, and so do rootless containers and the sandboxes of some browsers | in a namespace of their own, users without capabilities hold capabilities, which reaches parts of the kernel that are otherwise for root | [sysctl/user](https://docs.kernel.org/admin-guide/sysctl/user.html) |
+| `kernel.unprivileged_bpf_disabled` | 2 (1 can't be undone until the next boot) | nothing: its filters of system calls are classic BPF, which this setting leaves alone | at 0 users without capabilities may load BPF programs into the kernel | [sysctl/kernel](https://docs.kernel.org/admin-guide/sysctl/kernel.html) |
+| `kernel.kptr_restrict` | 1 (2 hides them from root too) | nothing | at 0 the kernel may show its addresses, in `/proc/kallsyms` for example, to users without capabilities | [sysctl/kernel](https://docs.kernel.org/admin-guide/sysctl/kernel.html) |
+| `kernel.dmesg_restrict` | 1 | nothing: the `dmesg` in "What to watch" is for the operator, as root | at 0 users without capabilities may read the kernel's log | [sysctl/kernel](https://docs.kernel.org/admin-guide/sysctl/kernel.html) |
+| `kernel.yama.ptrace_scope` | 1, or 2 where nobody debugs on the host | nothing: it attaches to no process and runs with 1, 2 and 3. A kernel without Yama is advised too | at 0 every process may attach to the others of its user. 3 forbids ptrace to everybody and can't be undone until the next boot | [Yama](https://docs.kernel.org/admin-guide/LSM/Yama.html) |
+| `vm.unprivileged_userfaultfd`, and `/dev/userfaultfd` | 0, and the file to root (600) | nothing: it doesn't use userfaultfd | at 1, or through the file, users without capabilities may handle faults that the kernel takes in their memory. At 0 they keep faults in their own code (`UFFD_USER_MODE_ONLY`) | [sysctl/vm](https://docs.kernel.org/admin-guide/sysctl/vm.html), [userfaultfd](https://docs.kernel.org/admin-guide/mm/userfaultfd.html) |
+
+What snowglob does need from the host, the check tests and names when it is missing: seccomp with notifications, memory files with code
+(`vm.memfd_noexec` 0 or 1), Landlock, and limits of processes, files and address space. As a file in `/etc/sysctl.d/`, loaded with `sysctl --system`
+(leave out what something else on the host needs: `user.max_user_namespaces = 0` holds for root too, so Docker's `userns-remap` and rootless containers stop working; a setting that the kernel doesn't know is refused with a message and the others still count):
+
+```
+kernel.perf_event_paranoid = 2
+kernel.unprivileged_bpf_disabled = 2
+kernel.kptr_restrict = 1
+kernel.dmesg_restrict = 1
+kernel.yama.ptrace_scope = 1
+vm.unprivileged_userfaultfd = 0
+user.max_user_namespaces = 0
+```
 
 ## Numeric flags
 
