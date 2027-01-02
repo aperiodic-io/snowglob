@@ -3,8 +3,8 @@
 // snowglob's socket stood as a fresh one meanwhile, POLLOUT|POLLHUP (the random sequences of tests/native/sockets, seed 29761193).
 // Then each way the wait ends: accept makes room; the listener is closed (the next SYN gets a RST); SO_SNDTIMEO ends it
 // (EINPROGRESS, and the connection goes on); a signal interrupts it (EINTR, and it goes on; with SA_RESTART it waits on);
-// shutdown ends it (ECONNRESET); a process that waits there on a socket it shares is killed (and it goes on). Where the connection
-// goes on, what a connect and poll say once it had time to be made.
+// shutdown ends it (ECONNRESET); a process that waits there on a socket it shares is killed (and it goes on), or on one of its own
+// (and it goes with it). Where the connection goes on, what a connect and poll say once it had time to be made.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -139,6 +139,42 @@ static void killed(const char *what, int also, int ends) {
     close(l), close(waiter), close(first);
 }
 
+// A child with a socket of its own waits to connect there and is killed (`ends`: a thread of it waits, and the child exits). Linux's
+// socket closes in SYN_SENT and the listener gets nothing; at first the fix above let such a socket in just before it went.
+static void *own_dial(void *x) {
+    (void)x;
+    int w = socket(AF_INET, SOCK_STREAM, 0);
+    connect(w, (void *)&to, sizeof to);
+    return 0;
+}
+static void own(const char *what, int ends) {
+    full();
+    close(waiter);
+    pid_t p = fork();
+    if (!p) {
+        pthread_t c;
+        if (ends) {
+            pthread_create(&c, 0, own_dial, 0);
+            usleep(200000);
+            _exit(0);
+        }
+        own_dial(0);
+        _exit(0);
+    }
+    if (!ends) {
+        usleep(300000);
+        kill(p, SIGKILL);
+    }
+    waitpid(p, 0, 0);
+    int a = accept(l, 0, 0);
+    usleep(1200000);
+    int f = fcntl(l, F_GETFL);
+    fcntl(l, F_SETFL, f | O_NONBLOCK);
+    int b = accept(l, 0, 0);
+    printf("%s: the listener has another: %s\n", what, call(b));
+    close(a), close(b), close(l), close(first);
+}
+
 int main(void) {
     setvbuf(stdout, 0, _IONBF, 0);
     struct sigaction sa = {.sa_handler = nothing}, sr = {.sa_handler = nothing, .sa_flags = SA_RESTART};
@@ -183,5 +219,7 @@ int main(void) {
     killed("killed", 0, 0);
     killed("killed, and a thread too", 1, 0);
     killed("a thread of a process that ends", 0, 1);
+    own("a socket of its own, killed", 0);
+    own("a socket of its own, and the process ends", 1);
     return 0;
 }

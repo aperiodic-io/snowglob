@@ -871,8 +871,10 @@ impl K<'_> {
         }
     }
     /// The process ends, by a fatal signal or exit_group, while threads of it sleep in connect at a full listener: as after EINTR,
-    /// each socket is let in when the last call there ends, so that its SYN_SENT goes on as Linux's does (#334). Those threads are
-    /// then out of their calls, and `connect_ends` passes them by. One with a descriptor table of its own is left to it.
+    /// each socket is let in when the last call there ends, so that its SYN_SENT goes on as Linux's does (#334). But only a socket
+    /// that somebody else still has (`kept`): Linux's own closes in SYN_SENT with the process, and the listener never hears of it;
+    /// the others only lose the call from their count. Those threads are then out of their calls, and `connect_ends` passes them by.
+    /// One with a descriptor table of its own is left to it.
     pub fn connects_end(&mut self) {
         let (me, fdt) = (self.m.cur, self.task().fdt);
         let args = |x: &[u64; 32]| crate::arch::translate(x[17], [x[10], x[11], x[12], x[13], x[14], x[15]]);
@@ -887,12 +889,31 @@ impl K<'_> {
         }
         for (t, (nr, a)) in calls {
             if nr == 203 {
-                self.connect_interrupted(a[0], a[1], a[2], false);
+                let kept = self.kept(a[0]);
+                self.connect_interrupted(a[0], a[1], a[2], !kept);
                 if let Some(task) = self.m.tasks.get_mut(t) {
                     task.in_sys = false;
                 }
             }
         }
+    }
+    /// Does the file of this descriptor outlive the process that ends: a reference of it that is neither in the descriptor table that
+    /// goes with the process nor held by a call of the process (`Task::held`), such as a descriptor in another process after fork, or one
+    /// on its way in a message.
+    fn kept(&self, fd: u64) -> bool {
+        let fdt = self.task().fdt;
+        let Some((file, f)) = self.fd(fd).ok().and_then(|i| Some((i, self.m.files.get(i)?))) else { return false };
+        let threads = self.proc().threads.iter().filter_map(|&t| self.m.tasks.get(t));
+        let (mut with_table, mut held) = (0usize, 0usize);
+        for t in threads {
+            with_table = with_table.saturating_add(usize::from(t.fdt == fdt));
+            held = held.saturating_add(t.held.iter().filter(|h| h.1 == file).count());
+        }
+        let table = self.m.fdts.get(fdt);
+        // A table that threads of another process share stays.
+        let here =
+            table.filter(|d| d.users as usize <= with_table).map_or(0, |d| d.fds.iter().flatten().filter(|d| d.file == file).count());
+        f.refs as usize > here.saturating_add(held)
     }
     /// How many calls sleep in connect on this socket at a full listener; none takes the mark away.
     fn sleepers(&mut self, id: u32, n: i32) -> Result<(), Errno> {
