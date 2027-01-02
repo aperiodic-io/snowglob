@@ -59,7 +59,7 @@ fn tasks_needed() -> u64 {
     tasks_for(snowglob_flurry::host::live(), each)
 }
 
-fn task_share(current: u64, needed: u64, requested: u64) -> u64 {
+pub(crate) fn task_share(current: u64, needed: u64, requested: u64) -> u64 {
     if requested < crate::front::TASK_FLOOR || requested < current && needed > requested {
         current
     } else {
@@ -67,10 +67,22 @@ fn task_share(current: u64, needed: u64, requested: u64) -> u64 {
     }
 }
 
-fn give_tasks(requested: u64) {
-    use std::sync::atomic::Ordering::Relaxed;
+/// The number of the last share that `give_tasks` took or refused.
+static ANSWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn give_tasks(requested: u64, seq: u64) {
+    use std::sync::atomic::Ordering::{Relaxed, Release};
     let current = snowglob_flurry::host::TASKS.load(Relaxed);
     snowglob_flurry::host::TASKS.store(task_share(current, tasks_needed(), requested), Relaxed);
+    // After the share: a report that names this number has the share that answers it.
+    ANSWERED.store(seq, Release);
+}
+
+/// The number of the last share answered, read before the share.
+fn tasks_answered() -> (u64, u64) {
+    use std::sync::atomic::Ordering::{Acquire, Relaxed};
+    let seq = ANSWERED.load(Acquire);
+    (seq, snowglob_flurry::host::TASKS.load(Relaxed))
 }
 
 /// Block termination signals in this thread and all it starts, allow many descriptors, and take
@@ -376,7 +388,7 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         if !crate::front::no_split() {
             let mut part = Default::default();
             match crate::front::recv_link(l, &mut part) {
-                Some(crate::front::FromFront::Tasks(n)) => give_tasks(n),
+                Some(crate::front::FromFront::Tasks(n, seq)) => give_tasks(n, seq),
                 Some(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "the first word from the front is not a task share")),
                 None => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the front gave no task share")),
             }
@@ -519,7 +531,10 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     if let Some(l) = link.as_ref().filter(|_| !crate::front::no_split()) {
         let (l, h) = (l.try_clone()?, hub.clone());
         std::thread::Builder::new().name("tell".into()).spawn(move || {
-            crate::front::tell(l, || (h.holds(), tasks_needed(), snowglob_flurry::host::TASKS.load(std::sync::atomic::Ordering::Relaxed)))
+            crate::front::tell(l, || {
+                let (seq, share) = tasks_answered();
+                crate::front::Report { memory: h.holds(), needed: tasks_needed(), seq, share }
+            })
         })?;
     }
     std::thread::Builder::new().name("accept".into()).spawn(move || match (l, link) {
@@ -530,7 +545,7 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
                 match m {
                     crate::front::FromFront::Connection(s) => pool.enter(s),
                     crate::front::FromFront::Limit(kib) => given.give(kib),
-                    crate::front::FromFront::Tasks(n) => give_tasks(n),
+                    crate::front::FromFront::Tasks(n, seq) => give_tasks(n, seq),
                 }
             }
             gone.store(true, std::sync::atomic::Ordering::Relaxed);
