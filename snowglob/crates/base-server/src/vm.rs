@@ -652,6 +652,13 @@ pub mod fake {
                     }
                 }
                 ["panic"] => panic!("guest asked for it"),
+                // The command ends, and what it left in the background listens in the same slice: Exit, then Listen.
+                ["exit-serve", port] => {
+                    let port = port.parse().unwrap();
+                    self.exit(pid, 0);
+                    self.listen.insert(port, pid);
+                    self.ev.push(Event::Listen { port });
+                }
                 ["serve", port] => {
                     // Continues in the background as its own process, like `server &`.
                     let port = port.parse().unwrap();

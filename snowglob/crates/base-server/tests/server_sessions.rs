@@ -82,6 +82,22 @@ fn ephemeral_listeners_close_and_named_ports_stay() {
     assert_eq!(echo(named, "named after").unwrap(), b"named after\n");
 }
 
+/// A port that is opened after the command has ended, in the same slice, finds the machine deleted: nobody would close it again.
+#[test]
+fn a_port_opened_after_the_end_of_an_ephemeral_command_is_not_bound() {
+    let s = Server::new("ephemeral-late", "delta");
+    let mut c = s.client();
+    let before = listening(s.child.id());
+    for _ in 0..20 {
+        let (st, j) = ephemeral_exec(&mut c, "exit-serve 7000", 10_000).unwrap();
+        assert_eq!(st, 200, "{j}");
+        assert_eq!(j.get("result").get("exit_code").u64(), Some(0), "{j}");
+    }
+    // The answer goes out before the rest of the slice's events are taken.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(listening(s.child.id()), before, "a late ephemeral listener stayed open");
+}
+
 #[test]
 fn a_timed_out_ephemeral_listener_closes() {
     let s = Server::new("ephemeral-timeout", "delta");
@@ -147,6 +163,7 @@ fn ephemeral_listener_controls_are_noticed() {
     };
     for (name, fault, needle) in [
         ("ephemeral_listeners_close_and_named_ports_stay", "PK_FINISHKEEPS", "ephemeral listeners stayed open"),
+        ("a_port_opened_after_the_end_of_an_ephemeral_command_is_not_bound", "PK_LATELISTEN", "a late ephemeral listener stayed open"),
         ("a_timed_out_ephemeral_listener_closes", "PK_FINISHKEEPS", "a timed out ephemeral listener stayed open"),
         ("simultaneous_ephemeral_listeners_keep_their_own", "PK_UNBIND_SID", "an ephemeral crash closed another machine's listener"),
     ] {

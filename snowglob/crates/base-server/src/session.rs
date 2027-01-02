@@ -2501,7 +2501,9 @@ impl Core {
                 Event::Accepted { .. } | Event::Sync => {}
             }
         }
-        if services {
+        // `finish` may have ended an ephemeral machine in the middle of these events, and its ports are closed: one that it opened after
+        // that would be bound for good. The control of a test (PK_LATELISTEN): it is bound all the same.
+        if services && (!self.deleted || snowglob_flake::switch("PK_LATELISTEN").is_ok()) {
             self.sync_services(hub, cell);
         }
     }
