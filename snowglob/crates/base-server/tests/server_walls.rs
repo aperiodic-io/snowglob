@@ -621,6 +621,84 @@ fn each_line_of_the_check_reports_its_own_failure_and_no_other() {
         eprintln!("NOT RUN: tests/server_walls.rs: each_line_of_the_check: the line on capset, which needs root");
     }
 }
+/// Host settings that narrow what the server relies on (docs/OPERATING.md, "Host settings"): the check gives its advice for each one that
+/// is open and stays quiet for each one that is narrow, and neither changes its verdict. What a trial finds is planted by a filter that
+/// answers the trial's call: 0 where it worked (without doing it), EPERM or EACCES where it was refused. The narrow answer goes against
+/// this host where it is open (kernel.perf_event_paranoid 1 here): the trial decides, not the setting. Without capabilities, since the
+/// check tries only then. kernel.kptr_restrict (as the trial reads /proc/kallsyms) and kernel.yama.ptrace_scope are read, not tried:
+/// their lines are held against the files as this test reads them.
+#[test]
+fn the_check_advises_each_open_host_setting_and_is_quiet_for_a_narrow_one() {
+    use libc::*;
+    use snowglob_base_server::check::settings::{self, PERF_CLOEXEC};
+    let args = ["check", "--no-sandbox"];
+    let advice = |text: &str| text.lines().filter(|l| l.starts_with("advice ")).map(String::from).collect::<Vec<_>>();
+    let (code, text) = snowglob_as(true, 9999, 0, 0, &args);
+    let sound = advice(&text);
+    let mut wrong = vec![];
+    let uprobes = std::path::Path::new("/sys/bus/event_source/devices/uprobe/type").exists();
+    let is = |arg, value: usize| (arg, u32::MAX, value as u32);
+    for (what, nr, when, refused) in [
+        (settings::PERF, SYS_perf_event_open, &[is(4, PERF_CLOEXEC)][..], EACCES),
+        (settings::UPROBES, SYS_perf_event_open, &[is(4, 0)], EACCES),
+        (settings::USERNS, SYS_unshare, &[], EPERM),
+        (settings::BPF, SYS_bpf, &[], EPERM),
+        (settings::DMESG, SYS_syslog, &[], EPERM),
+        (settings::USERFAULTFD, SYS_userfaultfd, &[], EPERM),
+    ] {
+        if what == settings::UPROBES && !uprobes {
+            eprintln!("NOT RUN: tests/server_walls.rs: the_check_advises_each_open_host_setting: uprobes, which this kernel doesn't have");
+            continue;
+        }
+        let run = |err| {
+            let o = snowglob_planted(true, nr, when, err, &args).output().unwrap();
+            (o.status.code(), advice(&String::from_utf8_lossy(&o.stdout)))
+        };
+        let others = |v: &[String]| v.iter().filter(|l| !l.contains(what)).cloned().collect::<Vec<_>>();
+        let (open_code, open) = run(0);
+        if open.iter().filter(|l| l.contains(what)).count() != 1 || others(&open) != others(&sound) || open_code != code {
+            wrong.push(format!("{what}, open: {open_code:?} {open:#?}"));
+        }
+        let (narrow_code, narrow) = run(refused);
+        // /dev/userfaultfd opened to others is advised whatever the trial says.
+        let dev = std::fs::metadata("/dev/userfaultfd").is_ok_and(|m| {
+            use std::os::unix::fs::MetadataExt;
+            m.mode() & 0o006 != 0 || m.uid() != 0
+        });
+        if what == settings::USERFAULTFD && dev {
+            eprintln!("NOT RUN: tests/server_walls.rs: the_check_advises_each_open_host_setting: userfaultfd narrow, /dev/userfaultfd is open here");
+        } else if narrow.iter().any(|l| l.contains(what)) || others(&narrow) != others(&sound) || narrow_code != code {
+            wrong.push(format!("{what}, narrow: {narrow_code:?} {narrow:#?}"));
+        }
+    }
+    // A kernel without Landlock, or with it switched off.
+    let o = snowglob_planted(true, SYS_landlock_create_ruleset, &[], ENOSYS, &args).output().unwrap();
+    let missing = advice(&String::from_utf8_lossy(&o.stdout));
+    if !missing.iter().any(|l| l.contains(settings::LANDLOCK) && l.contains("no Landlock")) {
+        wrong.push(format!("Landlock missing: {missing:#?}"));
+    }
+    let version = snowglob_net::walls::version().unwrap();
+    if sound.iter().any(|l| l.contains(settings::LANDLOCK)) != (version < 6) {
+        wrong.push(format!("Landlock version {version}: {sound:#?}"));
+    }
+    if version < 6 {
+        eprintln!("NOT RUN: tests/server_walls.rs: the_check_advises_each_open_host_setting: quiet for Landlock version 6, this host has {version}");
+    }
+    let read = |p: &str| std::fs::read_to_string(p).ok().and_then(|s| s.trim().parse::<i64>().ok());
+    let said = |what| sound.iter().any(|l| l.contains(what));
+    let kallsyms =
+        std::fs::read_to_string("/proc/kallsyms").ok().and_then(|s| s.split_whitespace().next().map(|a| a.chars().any(|c| c != '0')));
+    // The test holds capabilities and reads the addresses as root would; the check without them, as others do. So where kptr_restrict
+    // is 0 this can't say which; where it is 1 or more, nobody without capabilities sees them.
+    if read("/proc/sys/kernel/kptr_restrict").is_some_and(|k| k > 0) && said(settings::KPTR) {
+        wrong.push(format!("kptr_restrict is narrow here: {sound:#?} ({kallsyms:?})"));
+    }
+    let scope = read("/proc/sys/kernel/yama/ptrace_scope");
+    if said(settings::PTRACE) != scope.is_none_or(|s| s == 0) {
+        wrong.push(format!("ptrace_scope {scope:?}: {sound:#?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
 /// The check says "runs here" exactly where a server starts, for each Landlock call and each way to refuse it, with the flags that change
 /// what a server needs. Before #274 the check made no rule, so a host that refuses `landlock_add_rule` was fine for it, and for no server.
 #[test]
