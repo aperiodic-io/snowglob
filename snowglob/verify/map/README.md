@@ -6,8 +6,8 @@ written in place only if nobody else has it, and [pagestate](../pagestate/README
 granted. This is the first piece of the proof under it.
 
 **Proven** with Verus for the file as it is shipped, for all trees and pages, under the [assumptions](../ASSUMPTIONS.md): the
-functions of the slabs (a new cell is one not in use, counts go up and down by one), and `entry`, which says that the store is whole
-when a call comes in.
+functions of the slabs (a new cell is one not in use, counts go up and down by one), and `entry`, which says that when a call comes in the
+store is the slabs' real state, every count is exact, and the store is whole.
 
 1. **A copy counts exactly** (`own`). When the way down to a page meets a node that others have too, the copy has one reference, the
    node one less, and everything the node names, nodes or frames, one more for each slot that names it. No other count changes. A node
@@ -23,8 +23,10 @@ when a call comes in.
 6. The store stays whole through all of these: every node in use has a count above 0, 64 slots and a level below 6, and names only
    nodes in use one level below.
 
-"Ours alone" is with one reference, and that means one owner only because the counts are exact: item 1 shows that for the copy, and
-`entry` assumes it for whatever the other functions did before. Another CPU may give up a reference at any moment, which can make a
+"Ours alone" is with one reference, and that means one owner only because the counts are exact: item 1 shows that the copy keeps them
+so, and `entry` assumes it, in so many words, for whatever the other functions did before. `entry` also assumes that the store is the
+real state of the slabs, and that it is whole ([ASSUMPTIONS.md](../ASSUMPTIONS.md), row `entry`). Exactness can't go into the
+specification yet: the store would have to know every holder of a reference, the other trees, the `Frame`s and the lists of `limbo`. Another CPU may give up a reference at any moment, which can make a
 page ours alone, never the other way: a node with one reference is named by this tree only, so nobody else can add one.
 
 `heart.py map` takes about 4 seconds. `heart.py --plant map` puts 21 faults into a copy, in about a minute: 18 must make the proof

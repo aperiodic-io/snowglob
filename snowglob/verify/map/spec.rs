@@ -78,7 +78,8 @@ impl PageMap {
     /// Frames that this map is charged for.
     pub closed spec fn frames(&self) -> nat { self.own as nat }
 }
-/// What the store is when a call comes in from code that no proof looks at yet: whole, and the tree in it. ASSUMPTIONS.md says why.
+/// What the store is when a call comes in from code that no proof looks at yet: the real state of the slabs, with every count exact (both only
+/// in words: ASSUMPTIONS.md, row `entry`), whole, and the tree in it.
 #[verifier::external_body]
 proof fn entry(m: &PageMap) -> (tracked st: Store)
     ensures st.wf(), st.holds(m.delta), m.own < usize::MAX
