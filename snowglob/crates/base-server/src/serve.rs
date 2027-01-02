@@ -224,18 +224,21 @@ pub fn listen(at: SocketAddr) -> io::Result<TcpListener> {
     }
     Ok(l)
 }
+/// The rules for the outside of `tenant`'s server, if it has any: a directory of them has a file for each tenant that has some, and a file
+/// is for every tenant. The front's starter asks the same, for the front's count of what a worker holds.
+pub(crate) fn rules_of(rules: &std::path::Path, tenant: &str) -> Option<PathBuf> {
+    if !rules.is_dir() {
+        return Some(rules.to_path_buf());
+    }
+    let r = rules.join(format!("{tenant}.json"));
+    r.exists().then_some(r)
+}
 /// What the broker of this server needs, if it may have one.
 fn network(cfg: &Cfg, o: &Options, port: u16) -> io::Result<Option<crate::outbound::Setup>> {
     let Some((rules, user)) = &o.network else { return Ok(None) };
     let data = cfg.data.as_deref().ok_or_else(|| io::Error::other("--network needs a data directory"))?;
     let tenant = o.worker.as_deref().unwrap_or("local");
-    let mut rules = std::path::absolute(rules)?;
-    if rules.is_dir() {
-        rules.push(format!("{tenant}.json"));
-        if !rules.exists() {
-            return Ok(None);
-        }
-    }
+    let Some(rules) = rules_of(&std::path::absolute(rules)?, tenant) else { return Ok(None) };
     // SAFETY: a plain query.
     if unsafe { libc::geteuid() } == 0 && user.is_none() {
         let why = "the broker of the outbound network does not run as root; give it a user of its own: --network-user UID[:GID]";
@@ -529,6 +532,18 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
 
 #[cfg(test)]
 mod tests {
+    /// The worker and the front's starter find the same rules for the outside: in a directory the file of the tenant, if there is
+    /// one; a file is everybody's.
+    #[test]
+    fn the_rules_of_a_tenant_are_its_file_or_everybodys() {
+        let dir = std::env::temp_dir().join(format!("snowglob-rules-of-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.json"), "{}").unwrap();
+        assert_eq!(super::rules_of(&dir, "a"), Some(dir.join("a.json")));
+        assert_eq!(super::rules_of(&dir, "b"), None);
+        assert_eq!(super::rules_of(&dir.join("a.json"), "b"), Some(dir.join("a.json")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     /// Connections that come faster than one thread accepts them wait in the listener's queue. A full queue drops a new one, whose
     /// client tries again only a second later: so the queue holds more than a burst of clients at once.
     #[test]
