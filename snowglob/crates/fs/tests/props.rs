@@ -77,7 +77,8 @@ fn mutate(fs: &mut Fs, r: &mut impl FnMut(u64) -> u64) {
         8 => fs.rename(d, &a, d2, &b, r(3) as u32, &c),
         9..=10 => fs.write_at(f, r(60_000), &vec![r(3) as u8; r(9000) as usize]).map(|_| ()),
         11 => fs.truncate(f, r(60_000)),
-        12 => unsafe { fs.page_mut(f, r(16)) }.map(|p| p[r(4096) as usize] = 5),
+        // SAFETY: a byte of a page of this file system alone, which nobody else reads or writes meanwhile.
+        12 => fs.page_ptr(f, r(16)).map(|p| unsafe { *p.add(r(4096) as usize) = 5 }),
         13 => fs.anon_inode(r(2) == 0).map(|i| fs.incref(i)),
         _ => fs.mount_tmpfs(d, &a, 0o1777).map(|_| ()),
     };
@@ -369,7 +370,7 @@ fn hostile_arguments() {
                 let mut g = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
                 let mut b = [0; 9000];
                 g.read_at(i, a, &mut b).unwrap();
-                let _ = (g.write_at(i, a, &b), g.truncate(i, a), unsafe { g.page_mut(i, a) }.is_ok(), g.readdir(i, a).map(|d| d.count()));
+                let _ = (g.write_at(i, a, &b), g.truncate(i, a), g.page_ptr(i, a).is_ok(), g.readdir(i, a).map(|d| d.count()));
                 g.read_at(i, a, &mut b).unwrap();
                 for l in offs {
                     let _ = g.punch_hole(i, a, l);
@@ -426,9 +427,10 @@ fn limits_and_accounting() {
     assert_eq!(fs.write_at(f, 10 * 4096, &[1]), Err(Errno::ENOSPC));
     assert_eq!(fs.write_at(f, 5, &[2]), Ok(1));
     fs.truncate(f, 1 << 30).unwrap();
-    assert_eq!(unsafe { fs.page_mut(f, 100) }.err(), Some(Errno::ENOSPC));
+    assert_eq!(fs.page_ptr(f, 100).err(), Some(Errno::ENOSPC));
     fs.punch_hole(f, 0, 4096).unwrap();
-    unsafe { fs.page_mut(f, 100) }.unwrap()[0] = 1;
+    // SAFETY: a byte of a page of this file system alone, which nobody else reads or writes meanwhile.
+    unsafe { *fs.page_ptr(f, 100).unwrap() = 1 };
     assert_eq!(fs.usage().bytes, 10 * 4096);
     fs.link(f, ROOT, b"g", &c).unwrap();
     fs.link(f, ROOT, b"h", &c).unwrap();
@@ -536,7 +538,8 @@ fn epoch_tracks_moved_pages() {
             0..=1 => drop(fs.write_at(f, r(40_000), &vec![1; r(10_000) as usize]).unwrap()),
             2 => fs.truncate(f, r(50_000)).unwrap(),
             3 => fs.punch_hole(f, r(50_000), r(10_000)).unwrap(),
-            4 => drop(unsafe { fs.page_mut(f, r(12)) }.map(|p| p[1] = 1)),
+            // SAFETY: a byte of a page of this file system alone, which nobody else reads or writes meanwhile.
+            4 => drop(fs.page_ptr(f, r(12)).map(|p| unsafe { *p.add(1) = 1 })),
             _ => {
                 snaps.push(unsafe { snowglob_flake::at_rest(|| fs.clone()) });
                 if snaps.len() > 3 {

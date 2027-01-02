@@ -322,7 +322,7 @@ mod tests {
         drop(unsafe { snowglob_flake::at_rest(|| fs.clone()) });
         let old = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
         let seen = Seen::of(&fs);
-        let p = unsafe { fs.page_mut(ino, 0) }.unwrap().as_mut_ptr();
+        let p = fs.page_ptr(ino, 0).unwrap();
         drop(old);
         assert!(fs.moved_len() > seen.at, "control: it moved");
         assert!(check(&fs, p, seen), "control: nobody else has it, so it stays");
