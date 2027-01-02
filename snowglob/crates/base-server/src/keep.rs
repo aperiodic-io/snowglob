@@ -1448,10 +1448,26 @@ mod tests {
         let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
         unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
         let t = hub.template("default").map_err(|e| e.1).unwrap();
-        let mut cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "replaced").map_err(|e| e.1).unwrap().0;
-        // Stored with its key, as a durable session of a server with a data directory is.
-        hub.cells.write().unwrap().clear();
-        Arc::get_mut(&mut cell).unwrap().share = Arc::new(hub.share_of("replaced", Some(&t), 0));
+        // Built directly, not through `hub.create`: a cell that `create` returned is listed in `hub.cells`, and the pause
+        // thread clones every listed cell in `seen`; `Arc::get_mut` fails while that clone lives. Found on CI (2 January 2027).
+        let number = hub.number("replaced");
+        let _counted = count_on(number);
+        let (core, files) = Hub::clone_template(&t, &[], crate::util::unix_ns(), Some(crate::util::random()), None);
+        files.unwrap();
+        let mut cell = Cell::new(
+            u64::from_le_bytes(crate::util::random()) >> 1,
+            "a".into(),
+            t.clone(),
+            false,
+            core,
+            Limits::default().under(hub.cfg.limits),
+        );
+        {
+            let c = Arc::get_mut(&mut cell).unwrap();
+            c.number = number;
+            // Stored with its key, as a durable session of a server with a data directory is.
+            c.share = Arc::new(hub.share_of("replaced", Some(&t), 0));
+        }
         let wal = Arc::new(fake::Log::default());
         let files = Files {
             dir: dir.clone(),
@@ -1554,11 +1570,27 @@ mod tests {
         // A number that no other test in this process gives a key: counts are of the whole process.
         (0..4000).for_each(|i| _ = hub.number(&format!("filler-{i}")));
         let t = hub.template("default").map_err(|e| e.1).unwrap();
-        let mut cell = hub.create(Some("a"), &t, &[], Limits::default(), None, false, "restored").map_err(|e| e.1).unwrap().0;
-        assert!(cell.number > 4000, "{}", cell.number);
-        // Stored with its key, as a durable session of a server with a data directory is.
-        hub.cells.write().unwrap().clear();
-        Arc::get_mut(&mut cell).unwrap().share = Arc::new(hub.share_of("restored", Some(&t), 0));
+        // Built directly, not through `hub.create`: a cell that `create` returned is listed in `hub.cells`, and the pause
+        // thread clones every listed cell in `seen`; `Arc::get_mut` fails while that clone lives. Found on CI (2 January 2027).
+        let number = hub.number("restored");
+        let _counted = count_on(number);
+        let (core, files) = Hub::clone_template(&t, &[], crate::util::unix_ns(), Some(crate::util::random()), None);
+        files.unwrap();
+        let mut cell = Cell::new(
+            u64::from_le_bytes(crate::util::random()) >> 1,
+            "a".into(),
+            t.clone(),
+            false,
+            core,
+            Limits::default().under(hub.cfg.limits),
+        );
+        {
+            let c = Arc::get_mut(&mut cell).unwrap();
+            c.number = number;
+            assert!(c.number > 4000, "{}", c.number);
+            // Stored with its key, as a durable session of a server with a data directory is.
+            c.share = Arc::new(hub.share_of("restored", Some(&t), 0));
+        }
         let wal = Arc::new(fake::Log::default());
         let files = Files {
             dir: dir.clone(),

@@ -240,6 +240,12 @@ fn seen(hub: &Hub) -> (Vec<Arc<Machine>>, Vec<Seen>) {
     let g = hub.cells.read().unwrap_or_else(|e| e.into_inner());
     let mut v: Vec<_> = g.values().cloned().collect();
     drop(g);
+    // The control of the tests that cleared `hub.cells` and took a cell apart with `Arc::get_mut`: while this thread holds
+    // a clone, `get_mut` fails. SNOWGLOB_PAUSE_SEEN_HOLD sleeps here, after the read lock is dropped, so the clones stay
+    // held while a test runs, widening the race window that the old test code hit on CI (2 January 2027).
+    if let Ok(ms) = snowglob_flake::switch("SNOWGLOB_PAUSE_SEEN_HOLD") {
+        std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(50)));
+    }
     v.extend(lock(&hub.pause.others).iter().filter_map(Weak::upgrade));
     let s = v.iter().map(|c| c.seen()).collect();
     (v, s)
