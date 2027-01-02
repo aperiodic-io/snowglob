@@ -28,10 +28,25 @@ pub fn memory_file() -> Result<RawFd, i32> {
         fd => Ok(fd),
     }
 }
+/// Linux's numbers; older C library headers have none of them.
+const PR_SET_SPECULATION_CTRL: libc::c_int = 53;
+const PR_SPEC_INDIRECT_BRANCH: libc::c_ulong = 1;
+const PR_SPEC_FORCE_DISABLE: libc::c_ulong = 8;
+/// Restrict indirect branch speculation for the calling thread and all that it starts, for good: it stays across `exec`.
+fn restrict_own_branches() -> bool {
+    // SAFETY: a system call that takes numbers only.
+    unsafe { libc::prctl(PR_SET_SPECULATION_CTRL, PR_SPEC_INDIRECT_BRANCH, PR_SPEC_FORCE_DISABLE, 0, 0) == 0 }
+}
+/// Whether this host lets a process restrict its indirect branch speculation. Tried in a thread of its own, which ends with it.
+pub fn can_restrict_branches() -> std::io::Result<()> {
+    let tried = || if restrict_own_branches() { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    std::thread::Builder::new().spawn(tried)?.join().unwrap_or_else(|_| Err(std::io::Error::other("the thread that tried it ended")))
+}
 /// Start the zygote. It gets `given` on 3, 4 and 5 (the arena, the control pages and the pages of commands) and its end of the link on 6;
 /// every other descriptor of ours is closed before it runs, or it doesn't run. Returns our end of the link and its number. Call it while this process may
-/// still start a program: before it confines itself.
-pub fn spawn(given: [RawFd; 3]) -> std::io::Result<(OwnedFd, i32)> {
+/// still start a program: before it confines itself. With `restrict_branches`, it and every process that it starts, those that run
+/// guest code, run with indirect branch speculation restricted, or it doesn't run.
+pub fn spawn(given: [RawFd; 3], restrict_branches: bool) -> std::io::Result<(OwnedFd, i32)> {
     let exe = crate::stub::ELF;
     let bin = memory_file().map_err(std::io::Error::from_raw_os_error)?;
     // SAFETY: a new descriptor.
@@ -77,6 +92,7 @@ pub fn spawn(given: [RawFd; 3]) -> std::io::Result<(OwnedFd, i32)> {
             if libc::fcntl(hi[4], libc::F_SETFD, libc::FD_CLOEXEC) < 0
                 || libc::syscall(libc::SYS_close_range, 7, hi[4] - 1, 0) != 0
                 || libc::syscall(libc::SYS_close_range, hi[4] + 1, u32::MAX, 0) != 0
+                || restrict_branches && !restrict_own_branches()
             {
                 fail();
             }
@@ -166,7 +182,7 @@ mod tests {
         if planted {
             no_close_range();
         }
-        let (link, pid) = spawn(fds.each_ref().map(|f| f.as_raw_fd())).unwrap();
+        let (link, pid) = spawn(fds.each_ref().map(|f| f.as_raw_fd()), false).unwrap();
         // Until it runs the program, or ends.
         let t = std::time::Instant::now();
         let (mut held, mut st) = (vec![], 0);
@@ -195,6 +211,28 @@ mod tests {
         // Nor its own twice.
         assert!(held.len() <= 4, "the zygote has more than it was given: {held:?} (status {st})");
     }
+    /// With the restriction asked for, the zygote runs with it, and so does everything that it starts; without, it doesn't (the control).
+    #[test]
+    fn the_zygote_has_restricted_branches_only_when_asked() {
+        if let Err(e) = can_restrict_branches() {
+            crate::not_run::not_run(&format!("the host refuses to restrict indirect branches: {e}"));
+            return;
+        }
+        let fds = ["/dev/null"; 3].map(|p| std::fs::File::open(p).unwrap());
+        for ask in [false, true] {
+            let (link, pid) = spawn(fds.each_ref().map(|f| f.as_raw_fd()), ask).unwrap();
+            // Its first word comes once it runs its program.
+            let mut hello = [0i64; 2];
+            // SAFETY: a buffer of that size.
+            assert_eq!(unsafe { libc::recv(link.as_raw_fd(), hello.as_mut_ptr().cast(), 16, 0) }, 16);
+            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+            let line = status.lines().find(|l| l.starts_with("SpeculationIndirectBranch:")).expect("Linux 5.17 or later says it");
+            assert_eq!(line.contains("force disabled"), ask, "asked {ask}: {line}");
+            drop(link);
+            // SAFETY: our own child.
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+        }
+    }
     /// A host that gives no more processes refuses the zygote with the error, and the process that asked goes on (issue 100, 7.7:
     /// a fork that failed under a low pids.max ended servers). In a process of its own, as the fault stays. The control is the same
     /// start without the fault, which works: it is the planted fault that is answered, and not another.
@@ -202,7 +240,7 @@ mod tests {
     fn a_host_without_processes_refuses_the_zygote() {
         const ALONE: &str = "SNOWGLOB_TEST_NO_PROCESSES";
         let given = || ["/dev/null"; 3].map(|p| std::fs::File::open(p).unwrap());
-        let start = |fds: &[std::fs::File; 3]| spawn(fds.each_ref().map(|f| f.as_raw_fd()));
+        let start = |fds: &[std::fs::File; 3]| spawn(fds.each_ref().map(|f| f.as_raw_fd()), false);
         if std::env::var_os(ALONE).is_none() {
             let fds = given();
             let (link, pid) = start(&fds).expect("the control: without the fault the zygote starts");

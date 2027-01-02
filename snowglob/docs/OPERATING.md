@@ -256,6 +256,19 @@ vm.unprivileged_userfaultfd = 0
 user.max_user_namespaces = 0
 ```
 
+## Branch speculation, with several tenants
+
+On a processor that guesses where a branch goes, what one process has taught the guesser can affect what another does on the same
+core. `snowglob serve --restrict-branch-speculation` starts the processes that run guest code with that guessing restricted
+(Linux's `PR_SPEC_INDIRECT_BRANCH`, force-disabled, so that a guest can't turn it back). The server's own processes are not
+changed. It is off by default, and the server doesn't start with it where the host refuses the restriction.
+
+It is slower. Measured on one virtual machine with 4 CPUs and no hyper-threading (2 January 2027, Linux 6.18, 20 rounds, 10 for
+Postgres, alternating with and without): a loop of file lookups and a ping-pong between two processes took about twice as long,
+starting programs about 65% longer, Postgres transactions (`pgbench`) about 45 to 55% longer; Python that mostly computes showed
+no clear difference. Measure your own work on your own processor before you switch it on. It narrows one way in which tenants
+on a core can affect each other; it does not cover timing through caches, and it isn't core scheduling.
+
 ## Numeric flags
 
 `snowglob serve` refuses a numeric value outside its range with exit status 2, before it checks the host or changes the data directory. The error names the flag and its range. A zero is refused unless the table says what it disables. Here 1,048,576 MiB is 1 TiB and 1,048,576 KiB is 1 GiB.
