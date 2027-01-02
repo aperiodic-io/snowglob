@@ -148,6 +148,51 @@ impl Policy {
     }
 }
 
+/// The text of the operator's file, by the rule of [`Operator::load`]. `O_NONBLOCK`: a FIFO is refused at once, not waited for.
+fn operator_file(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let flags = libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    let mut f = std::fs::File::options().read(true).custom_flags(flags).open(path).map_err(|e| match e.raw_os_error() {
+        Some(libc::ELOOP) => "a link; name the file itself".to_string(),
+        _ => e.to_string(),
+    })?;
+    let m = f.metadata().map_err(|e| e.to_string())?;
+    // SAFETY: a plain query.
+    let me = unsafe { libc::geteuid() };
+    taken(m.mode(), m.uid(), me)?;
+    // A pause for a test (PK_POLICY_PAUSE=PATH): it makes PATH.here when it got here, and goes on when PATH is gone.
+    if let Ok(p) = snowglob_flake::switch("PK_POLICY_PAUSE") {
+        let _ = std::fs::write(format!("{p}.here"), "");
+        while Path::new(&p).exists() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    // The control of that test (PK_POLICY_BYPATH=1): the text is read again by the path, after the check, as before the repair.
+    if snowglob_flake::switch("PK_POLICY_BYPATH").is_ok() {
+        f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    }
+    let mut text = String::new();
+    f.take(TEXT_MAX as u64 + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    Ok(text)
+}
+/// Whether a file of this mode and owner is taken as the operator's, by a process of user `me`.
+fn taken(mode: u32, owner: u32, me: u32) -> Result<(), String> {
+    if mode & libc::S_IFMT != libc::S_IFREG {
+        return Err("not a plain file".into());
+    }
+    if owner != 0 && owner != me {
+        // A file mounted into a container keeps the owner it has outside.
+        return Err(format!(
+            "belongs to user {owner}, not to root or to user {me}, who runs this; give it to root where it lies, the mode first: chmod go-w FILE && sudo chown root: FILE"
+        ));
+    }
+    if mode & 0o022 != 0 {
+        return Err(format!("its group or anybody else may change it (mode {:o}); use chmod go-w", mode & 0o7777));
+    }
+    Ok(())
+}
+
 /// The operator's file: the most any session of the tenant may do.
 #[derive(Debug)]
 pub struct Operator {
@@ -160,8 +205,10 @@ pub struct Operator {
     text: String,
 }
 impl Operator {
+    /// The operator's file: a plain file, not reached through a link, of root or of the user who reads it (the server's), that
+    /// neither its group nor anybody else may change. It is opened once, and what is read is the file that was looked at.
     pub fn load(path: &Path) -> Result<Operator, String> {
-        let s = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let s = operator_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Operator::parse(&s).map_err(|e| format!("{}: {e}", path.display()))
     }
     pub fn parse(json: &str) -> Result<Operator, String> {
@@ -373,6 +420,25 @@ mod tests {
             Ok(Mode::Tls(_)) => 't',
             Ok(Mode::Secret { .. }) => 's',
             Err(_) => '-',
+        }
+    }
+
+    #[test]
+    fn the_operators_file_is_one_that_only_root_or_the_reader_may_change() {
+        let file = libc::S_IFREG;
+        for (mode, owner, me, ok) in [
+            (file | 0o644, 0, 1000, true),
+            (file | 0o600, 1000, 1000, true),
+            (file | 0o640, 0, 0, true),
+            (file | 0o644, 1000, 0, false),
+            (file | 0o644, 1001, 1000, false),
+            (file | 0o664, 1000, 1000, false),
+            (file | 0o646, 0, 1000, false),
+            (libc::S_IFIFO | 0o600, 1000, 1000, false),
+            (libc::S_IFDIR | 0o700, 1000, 1000, false),
+            (libc::S_IFLNK | 0o777, 0, 0, false),
+        ] {
+            assert_eq!(taken(mode, owner, me).is_ok(), ok, "mode {mode:o} of user {owner}, read by {me}");
         }
     }
 

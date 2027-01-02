@@ -187,11 +187,22 @@ acknowledged work; availability.
 |---|---|---|
 | **native engine** | `flurry/src/{native,shadow,procs,watchdog}.rs`, `flurry/src/{enter,place,regs,calls}.rs`, `dome/stub/*` | the worker's registers and pages are exclusively the engine's during a run; `Shadow` matches the real page table; the stub makes only the calls on its list |
 | **mem: arena, slab, map** | `flake/src/*` | indices come from `alloc`; contents change only at reference count 1; nodes change only when exclusively owned |
-| **kernel: guest copies** | `crystal/src/{kern,io}.rs` | the page is live and the length stays inside it; when a file is also mapped, data goes through a buffer so no slice overlaps |
+| **kernel: guest copies** | `crystal/src/{kern,io}.rs` | the page is live and the length stays inside it; when a file is also mapped, data goes through a buffer so no slice overlaps (a copy that would overlap its page of the file stops: `apart` in `fs/src/lib.rs`) |
 | **server: libc, descriptors, processes, sandbox** | `base-server/src/{serve,front,net,run}.rs`, `dome/src/{sandbox,walls,zygote}.rs` | async-signal-safe between fork and exec; structures match the kernel ABI |
 | **store: buffers** | `storage/src/*` | owns its allocation; reserved before writing |
 
-Nothing here has run under Miri, a sanitizer or a race checker.
+Under Miri (since 2 January 2027; `scripts/miri.sh`, step `miri` of `check.sh full` and the job `miri` of the night): the tests of
+the `unsafe` code that makes no host call, with Stacked Borrows and with Tree Borrows, and faults planted that Miri must find: a
+second reference to a CPU, and in storage's buffer an allocation of nothing, writes past its end, a byte read that was not written,
+a layout given back that was not allocated, two buffers that own one allocation and a read through `&self` that writes while
+another thread reads; the checksum instruction used without asking the processor; and getrandom asked for more than its array.
+That is flake's frames, page map and slab on a heap backing, fs's codec, storage's buffer, checksums and log
+records, and flurry's CPU slots, guest memory copies, address spaces and page tracking without a confined process; the script
+lists each part it leaves out and why: system calls, memfd arenas, mmap and seccomp (all of dome), files, and tests too large
+for an interpreter. Where an instruction has no meaning for Miri (`rep movsb` in `flake/src/raw.rs`, the cycle counter), Miri
+runs a stand-in, and what the instruction does itself is not checked. Nothing has run under a sanitizer or a race checker. Each
+site of these areas, with the invariant it rests on and where that is checked: [UNSAFE.md](UNSAFE.md); the boundaries and entry
+points: [THREAT_MODEL.md](THREAT_MODEL.md), [ATTACK_SURFACE.md](ATTACK_SURFACE.md).
 
 ## 5. Known weaknesses and open findings
 

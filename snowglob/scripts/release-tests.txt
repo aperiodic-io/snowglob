@@ -38,6 +38,8 @@ abi tests/abi.rs a_memfd_made_before_a_store
 abi tests/abi.rs a_memfd_that_cannot_run_is_noticed
 abi tests/abi.rs a_move_near_the_limit_of_mappings
 abi tests/abi.rs a_move_without_room_is_noticed
+abi tests/abi.rs a_pipe_counts_its_room_in_pages
+abi tests/abi.rs a_pipe_of_another_size_sends_no_sigio
 abi tests/abi.rs a_private_page_copied_before_a_cut_is_bus
 abi tests/abi.rs a_private_page_copied_before_a_cut_is_bus_after_store
 abi tests/abi.rs a_read_moves_atime_under_relatime
@@ -46,7 +48,10 @@ abi tests/abi.rs a_refused_send_leaves_who_waits_for_the_refused_sockets_queue_a
 abi tests/abi.rs a_refused_send_wakes_who_waited_before_the_socket_had_a_partner
 abi tests/abi.rs a_reservation_beyond_the_room_is_refused_at_once
 abi tests/abi.rs a_send_buffer_is_told_as_it_is_given
+abi tests/abi.rs a_signal_wakes_from_a_socket_call_after_a_restore
+abi tests/abi.rs a_small_pipe_never_fills_with_few_bytes
 abi tests/abi.rs a_stored_machine_resumes_a_vfork_wait
+abi tests/abi.rs a_stored_pipe_keeps_its_pages
 abi tests/abi.rs a_thread_opens_again_its_own_descriptor_through_proc
 abi tests/abi.rs a_thread_sees_what_is_its_own_in_proc
 abi tests/abi.rs a_thread_that_ends_closes_nothing_of_the_others
@@ -119,6 +124,7 @@ abi tests/abi.rs large_writes
 abi tests/abi.rs leftovers
 abi tests/abi.rs leftovers2
 abi tests/abi.rs list_access
+abi tests/abi.rs listen_then_connect
 abi tests/abi.rs maps_are_shown_to_who_may_look
 abi tests/abi.rs maps_text
 abi tests/abi.rs mqattack2
@@ -134,6 +140,7 @@ abi tests/abi.rs nice_limit
 abi tests/abi.rs no_number_in_a_snapshot_is_trusted
 abi tests/abi.rs noted_draws_are_bounded_by_the_machine
 abi tests/abi.rs odd_arguments
+abi tests/abi.rs only_the_owner_sets_noatime_later
 abi tests/abi.rs out_of_memory_choice_on_one_and_four_cpus
 abi tests/abi.rs out_of_memory_ends_the_one_linux_chooses
 abi tests/abi.rs pdeath_thread
@@ -141,6 +148,7 @@ abi tests/abi.rs pidfd_getfd_duplicates_a_descriptor
 abi tests/abi.rs pidfd_of_a_reaped_process
 abi tests/abi.rs pidfd_of_a_reaped_process_after_a_restore
 abi tests/abi.rs pidfd_of_a_reaped_process_with_a_pid_namespace
+abi tests/abi.rs pipe_cost
 abi tests/abi.rs pipe_partial
 abi tests/abi.rs pipes
 abi tests/abi.rs posix_message_queues
@@ -202,6 +210,7 @@ abi tests/abi.rs with_nothing_unmapped_at_the_limit_it_is_noticed
 abi tests/abi.rs with_the_clock_page_shared_a_changed_copy_is_noticed
 abi tests/abi.rs with_the_length_unchecked_a_short_control_message_is_noticed
 abi tests/abi.rs with_the_page_a_hole_a_copy_on_a_full_disk_is_noticed
+abi tests/abi.rs with_the_reason_of_a_wake_forgotten_it_is_noticed
 abi tests/abi.rs without_the_check_a_mapping_past_the_last_offset_is_noticed
 book tests/book.rs what_the_book_notices
 broker tests/broker.rs a_guest_that_does_not_read_stops_the_server
@@ -535,6 +544,9 @@ server_errors tests/server_errors.rs misdirected_connections_share_the_envelope
 server_errors tests/server_errors.rs rate_limits_share_the_envelope_and_retry_delay
 server_errors tests/server_errors.rs storage_refusals_share_the_envelope
 server_errors tests/server_errors.rs unavailable_templates_share_the_envelope_and_retry_delay
+server_readers tests/server_readers.rs a_client_of_the_socket_that_is_given_up_leaves_no_session
+server_readers tests/server_readers.rs many_small_replies_have_one_limit_together
+server_readers tests/server_readers.rs who_reads_too_slowly_is_given_up_and_who_keeps_up_is_not
 server_sessions tests/server_sessions.rs a_build_without_a_thread_is_over
 server_sessions tests/server_sessions.rs a_busy_host_does_not_make_forks_share_secrets
 server_sessions tests/server_sessions.rs a_client_that_leaves_ends_only_its_own_command
@@ -642,10 +654,12 @@ server_store tests/server_store.rs the_tree_store_says_it_is_experimental
 server_store tests/server_store.rs what_is_gone_is_refused_with_a_word
 server_walls tests/server_walls.rs a_second_start_leaves_the_socket_of_the_server_that_runs
 server_walls tests/server_walls.rs a_server_that_does_not_know_what_it_was_started_with_does_not_start
+server_walls tests/server_walls.rs each_line_of_the_check_reports_its_own_failure_and_no_other
 server_walls tests/server_walls.rs every_thread_is_confined
 server_walls tests/server_walls.rs no_landlock_no_server
 server_walls tests/server_walls.rs no_threads_at_the_start
 server_walls tests/server_walls.rs tenants_with_one_wall_of_two_are_told
+server_walls tests/server_walls.rs the_check_and_a_server_agree_about_landlock
 server_walls tests/server_walls.rs the_host_is_checked
 server_walls tests/server_walls.rs the_landlock_version_is_told
 server_walls tests/server_walls.rs the_server_and_front_reap_helpers_with_and_without_the_sandbox
@@ -692,6 +706,9 @@ snowglob_base_edge src/lib.rs http::tests::survives_noise
 snowglob_base_edge src/lib.rs http::tests::the_gate_is_asked_once_for_a_body
 snowglob_base_edge src/lib.rs json::tests::json
 snowglob_base_edge src/lib.rs keys::tests::new_keys_are_unguessable_and_say_whose
+snowglob_base_edge src/lib.rs pace::tests::a_reader_at_the_rate_has_none
+snowglob_base_edge src/lib.rs pace::tests::a_reader_below_the_rate_has_a_limited_time
+snowglob_base_edge src/lib.rs pace::tests::nothing_is_saved_up
 snowglob_base_edge src/lib.rs util::tests::a_lock_outlives_a_panic
 snowglob_base_sched src/lib.rs room::tests::a_new_machine_waits_only_for_what_others_give_back
 snowglob_base_sched src/lib.rs room::tests::reading_images_ends_before_the_host_is_full
@@ -830,6 +847,7 @@ snowglob_crystal src/lib.rs openssl::tests::a_segment_that_wraps_around_does_no_
 snowglob_crystal src/lib.rs openssl::tests::functions_are_found_by_name_and_forged_files_do_no_harm
 snowglob_crystal src/lib.rs openssl::tests::fuzz_places_millions
 snowglob_crystal src/lib.rs openssl::tests::programs_that_take_turns_do_not_have_their_files_read_again
+snowglob_crystal src/lib.rs pipe::tests::a_stored_pipe_that_we_cannot_have_made_is_refused
 snowglob_crystal src/lib.rs state::memfd_own::a_mark_no_memfd_has_is_refused
 snowglob_crystal src/lib.rs state::memfd_own::the_mark_of_a_memfd_is_stored
 snowglob_dome src/lib.rs broker::tests::a_confined_broker_has_no_capability_and_no_raw_socket

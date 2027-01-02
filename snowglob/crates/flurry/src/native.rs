@@ -417,23 +417,33 @@ impl Go {
         let (t0, per) = scale();
         // SAFETY: `ctl` never changes.
         let page = unsafe { &(*self.stub.lanes[0].get()).ctl };
-        for (o, v) in [(256, t0), (264, self.zero), (272, per), (280, mode())] {
+        // The table before the mode: a CPU whose bit is in it has its offset, and the mode says whether to take that off (`measure`).
+        let (n, known, off) = table();
+        for (o, v) in [(256, t0), (264, self.zero), (272, per)] {
             page.set(o, v);
         }
-        // Which CPUs were measured, and their offsets: written again only when they changed.
-        let (n, known, off) = table();
-        if page.word(288) != n {
-            for (i, k) in known.iter().enumerate() {
-                page.set(512 + 8 * i, *k);
-            }
-            for (c, o) in off.iter().enumerate() {
+        // Lanes write this page without the machine's lock, and one may have read an older table than another that wrote already.
+        // So what decides how the guest reads only grows: the mode (it does in `mode`, as `SKEWED` is never taken back), the bits
+        // and the table's number. An older writer can't put mode 1 back beside a newer one's bit with its offset. The guest may
+        // write these words too, and then harms only its own clock, as before.
+        page.atomic(280).fetch_max(mode(), Relaxed);
+        // Which CPUs were measured, and their offsets: written again only when they changed. Other lanes of the machine may run and
+        // read them meanwhile (vdso/amd64.c reads the mode, a CPU's bit, its offset, then the mode again).
+        if page.word(288) < n {
+            // Only offsets of CPUs in this table: they never change once measured, while another CPU's may be newer on the page.
+            for (c, o) in off.iter().enumerate().filter(|(c, _)| known[c / 64] >> (c % 64) & 1 != 0) {
                 page.set(1024 + 8 * c, o.load(Relaxed) as u64);
             }
             // PK_SKEW: how far each CPU's counter is behind, as the guest sees it; 0 in the product.
             for c in 0..56 {
                 page.set(576 + 8 * c, lags(c));
             }
-            page.set(288, n);
+            // Release: the mode and the offsets before the bits, also on a CPU that reorders stores; a bit seen without its offset,
+            // or with the mode before, would move the clock by that offset. Pairs with the guest's loads in that order.
+            for (i, k) in known.iter().enumerate() {
+                page.atomic(512 + 8 * i).fetch_or(*k, Release);
+            }
+            page.atomic(288).fetch_max(n, Relaxed);
         }
         true
     }
@@ -1683,5 +1693,24 @@ mod tests {
             assert!(r.is_ok(), "machine {i}: one that can get no process ended its caller");
         }
         assert_eq!(STATS.refused.load(Relaxed) - before, 2, "each machine is refused");
+    }
+    /// The nearest `pids.max` counts, and any lower one above it, of version 2 and of version 1's `pids`; `max` is none, and a file
+    /// that says something else is not known.
+    #[test]
+    fn the_lowest_pids_max_above_counts() {
+        use std::path::Path;
+        let files = |all: &'static [(&'static str, &'static str)]| {
+            move |p: &Path| all.iter().find(|(f, _)| Path::new(f) == p).map(|(_, v)| v.to_string())
+        };
+        let root = Path::new("/c");
+        let v2 = "0::/a/b/c\n";
+        assert_eq!(pids_max(v2, root, files(&[("/c/a/b/c/pids.max", "max\n"), ("/c/a/pids.max", "3000\n")])), Some(3000));
+        assert_eq!(pids_max(v2, root, files(&[("/c/a/b/c/pids.max", "500"), ("/c/a/pids.max", "3000")])), Some(500));
+        assert_eq!(pids_max(v2, root, files(&[("/c/a/b/c/pids.max", "max")])), Some(u64::MAX));
+        assert_eq!(pids_max("0::/\n", root, files(&[("/c/pids.max", "77")])), Some(77));
+        assert_eq!(pids_max(v2, root, files(&[("/c/a/b/pids.max", "many")])), None);
+        let v1 = "7:memory:/x\n4:pids:/x/y\n0::/\n";
+        assert_eq!(pids_max(v1, root, files(&[("/c/pids/x/pids.max", "900"), ("/c/a/pids.max", "1")])), Some(900));
+        assert_eq!(pids_max("", root, files(&[("/c/pids.max", "1")])), Some(u64::MAX));
     }
 }

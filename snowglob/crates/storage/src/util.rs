@@ -38,8 +38,9 @@ unsafe fn crc_hard(c: u32, b: &[u8]) -> u32 {
 }
 /// CRC-32C. `crc32c(crc32c(0, a), b)` is the checksum of `a` followed by `b`.
 pub fn crc32c(crc: u32, b: &[u8]) -> u32 {
+    // The control PK_CRCBLIND, as in shared.rs.
     #[cfg(target_arch = "x86_64")]
-    if std::is_x86_feature_detected!("sse4.2") {
+    if std::is_x86_feature_detected!("sse4.2") || crate::shared::blind() {
         // SAFETY: the feature was just detected.
         return !unsafe { crc_hard(!crc, b) };
     }

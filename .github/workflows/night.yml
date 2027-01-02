@@ -88,6 +88,9 @@ jobs:
         run: |
           . /etc/os-release && echo "image: $PRETTY_NAME"
           echo "kernel: $(uname -r)"; nproc; free -m; df -h . /tmp
+          # The server gives up root's capabilities, and then can't go through the runner's home directory (mode 750) to
+          # SNOWGLOB_REAL_DATA in the checkout: "Permission denied" from every test until 1 January 2027. setup.sh opens it.
+          sh packaging/public-ci/setup.sh
       - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with: { workspaces: snowglob, cache-on-failure: true, save-if: "true" }
@@ -100,10 +103,30 @@ jobs:
       - name: The tests
         run: |
           mkdir -p target/real-data
+          # What the caches brought back belongs to the runner's user. The server runs as root without its capabilities, may
+          # write only in directories of its own user, and refused every test's directory on 1 January 2027: root's, for the run.
+          sudo chown -R 0:0 target/real-data
+          set -o pipefail
           rc=0
-          sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never \
-              SNOWGLOB_REAL_DATA="$GITHUB_WORKSPACE/snowglob/target/real-data" \
-              sh -c 'umask 022; ulimit -c 0; exec timeout -k 20 100m cargo test --locked --release -p snowglob-base-server --test real -- --include-ignored --show-output --test-threads=1' || rc=$?
+          run() {
+            sudo env PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$RUSTUP_HOME" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never \
+                SNOWGLOB_REAL_DATA="$GITHUB_WORKSPACE/snowglob/target/real-data" sh -c "umask 022; ulimit -c 0; exec $*" 2>&1
+          }
+          # As shipped: all of them. Those that set switches (snowglob_flake::switch) say NOT RUN here, and count as passed.
+          run timeout -k 20 70m cargo test --locked --release -p snowglob-base-server --test real -- --include-ignored --show-output --test-threads=1 \
+              | tee "$RUNNER_TEMP/real.log" || rc=$?
+          # So they run in a build with the feature hostile, as check.sh's step controls runs them: each one by its name.
+          hostile=$(grep -A1 '^#\[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA' crates/base-server/tests/real.rs | sed -n 's/^fn \([a-z0-9_]*\)(.*/\1/p' | tr '\n' ' ')
+          [ -n "$hostile" ] || { echo "no test in real.rs needs the feature hostile"; rc=1; }
+          run timeout -k 20 40m cargo test --locked --release --target-dir target/hostile -p snowglob-base-server --features hostile --test real \
+              -- --exact --ignored --show-output --test-threads=1 $hostile | tee "$RUNNER_TEMP/real-hostile.log" || rc=$?
+          # A test that said NOT RUN passed nothing (CONTRIBUTING.md): as shipped only the ones above may, with the build hostile none.
+          if grep '^NOT RUN' "$RUNNER_TEMP/real.log" | grep -v 'it sets switches, which only a build with the feature hostile has'; then
+            echo "real-images: a test did not run"; rc=1
+          fi
+          n=$(echo $hostile | wc -w)
+          grep -qx "running $n tests" "$RUNNER_TEMP/real-hostile.log" || { echo "real-images: the build with the feature hostile did not run its $n tests"; rc=1; }
+          if grep '^NOT RUN' "$RUNNER_TEMP/real-hostile.log"; then echo "real-images: a test did not run in the build with the feature hostile"; rc=1; fi
           sudo chown -R "$(id -u):$(id -g)" target 2> /dev/null || true
           echo "exit $rc"; exit $rc
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -219,6 +242,9 @@ jobs:
         run: |
           . /etc/os-release && echo "image: $PRETTY_NAME"
           echo "kernel: $(uname -r)"; nproc; free -m; date +%T
+          # Linux as the reference, as in ci.yml's hostile job: "walls, user/root" compare with Linux in a new user namespace,
+          # where Ubuntu's AppArmor takes the capabilities away and its /dev is noexec (350 and 345 lines wrong until 1 January 2027).
+          sh packaging/public-ci/setup.sh
       - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with: { workspaces: snowglob, save-if: "true" }
@@ -230,8 +256,8 @@ jobs:
           sudo sh tests/native/guest/setup.sh; date +%T
       - name: The full set
         run: |
-          sudo env PATH="$PATH" sh -c 'ulimit -c 0; exec timeout -k 20 80m tests/native/test.sh ""' 2>&1 | tee native.log
-          grep -q "ALL AS EXPECTED" native.log
+          sudo env PATH="$PATH" sh -c 'ulimit -c 0; exec timeout -k 20 80m tests/native/test.sh ""' 2>&1 | tee native.log || true
+          tests/native/runner.sh native.log
 
   # One customer against the memory of all (packaging/memory.py), in a control group as the host.
   # Needs root and Docker.
@@ -252,15 +278,19 @@ jobs:
       - run: cargo build --locked --release -p snowglob-base-server
       - name: The memory tests
         run: |
+          sudo env PATH="$PATH" HOME="$HOME" sh -c '
+          echo 0 > /proc/self/oom_score_adj || exit 1
+          ulimit -c 0
           rc=0
           for how in "--times 2" "--how rewrite" "--how files" "--multi"; do
-            sudo env PATH="$PATH" HOME="$HOME" sh -c "ulimit -c 0; exec packaging/memory.py target/release/snowglob $how" || rc=1
+            packaging/memory.py target/release/snowglob $how || rc=1
           done
           # The control: without the limits the same attack ends the server.
-          if sudo env PATH="$PATH" HOME="$HOME" packaging/memory.py target/release/snowglob -- --memory-reserve-mib 0 --tenant-mib 100000; then
+          if packaging/memory.py target/release/snowglob -- --memory-reserve-mib 0 --tenant-mib 100000; then
             echo "the control did not fail"; rc=1
           fi
           exit $rc
+          '
 
   # What check.sh full also runs, and nothing else did: the advisories of every locked manifest, and the faults
   # planted for the damaged bytes (scripts/noise.py) and for the store's notes (verify/edges/plant_tree.py), each
@@ -308,8 +338,17 @@ jobs:
       - name: The containers
         run: |
           sudo apt-get install -qq -y bubblewrap musl-tools > /dev/null
+          # The case "server" starts snowglob from the checkout, below the runner's home (mode 750), which the server can't go
+          # through without root's capabilities: "Permission denied" in every round (1 January 2027). setup.sh opens it.
+          sh packaging/public-ci/setup.sh
           for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
           sudo sh tests/native/guest/setup.sh
+          # The case tsc needs xnode with /t (scripts/perf-gate.py); without it the gate says SKIPPED and exits 77 (night run 53226787811).
+          # npm.sh makes the container (node:22-alpine, the packages from npm's registry) and tsc.sh fills /t, each before its rounds.
+          # With no rounds they measure nothing (tsc.sh then says WRONG and exits 1); what counts is the check after them.
+          sudo env PATH="$PATH" sh tests/native/npm.sh /bin/false 0 > /dev/null 2>&1 || true
+          sudo env PATH="$PATH" sh tests/native/tsc.sh 0 > /dev/null 2>&1 || true
+          sudo docker exec xnode test -f /t/node_modules/typescript/lib/tsc.js || { echo "xnode has no /t for the case tsc"; exit 1; }
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: last-night
         with:
@@ -328,6 +367,10 @@ jobs:
             echo "perf-gate.sh --against HEAD: the FIRST run measures the noise against itself."
             echo "REPORTS WITHOUT GATING until the noise of a shared runner is known."
           fi
+          # The case server keeps its data in target/gate/native/*/data. The step after this one gives target to the runner's user, the
+          # cache keeps it, and the next night's server, started as root, refuses a data directory of user 1001 (run 53240455654, every
+          # round). The server makes it anew, as on the first night.
+          sudo rm -rf target/gate/native/*/data
           rc=0
           sudo env PATH="$PATH" HOME="$HOME" sh -c "ulimit -c 0; exec timeout -k 20 160m scripts/perf-gate.sh --against $against" || rc=$?
           if [ ! -f target/last-night-sha/sha ]; then
@@ -337,12 +380,38 @@ jobs:
           exit $rc
       - name: Keep this night's commit for the next
         run: |
+          sudo chown -R "$(id -u):$(id -g)" target 2> /dev/null || true
           mkdir -p target/last-night-sha
           git rev-parse HEAD > target/last-night-sha/sha
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: snowglob/target/last-night-sha
           key: night-sha-${{ github.sha }}
+
+  # The unsafe code that makes no host call, under Miri with Stacked Borrows and Tree Borrows, and the faults planted for its controls
+  # that Miri must find (scripts/miri.sh names them). On the nightly compiler the script pins, with its Miri; a missing Miri (exit 77)
+  # fails here.
+  miri:
+    if: inputs.job == '' || inputs.job == 'miri'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m
+      - name: Nightly Rust with Miri
+        run: |
+          t=$(scripts/miri.sh --toolchain)
+          rustup toolchain install "$t" --profile minimal --component miri,rust-src --no-self-update
+          cargo "+$t" miri setup
+      - name: Miri
+        run: |
+          rc=0; sh -c 'ulimit -c 0; exec timeout -k 20 140m scripts/miri.sh' || rc=$?
+          [ $rc = 77 ] && { echo "miri.sh: FAILED: Miri is missing, though it was installed"; exit 1; }
+          exit $rc
 
   # gitleaks over the tree: no secret reaches the public repository.
   gitleaks:

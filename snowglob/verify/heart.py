@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The proofs with Verus, each on a file as it is shipped: place/README.md and pagestate/README.md.
+"""The proofs with Verus, each on a file as it is shipped: place/README.md, pagestate/README.md and map/README.md.
 
   heart.py [NAME]           the proofs, or one
   heart.py --plant [NAME]   the controls: each fault below, put into a copy, must make the proof fail
@@ -146,6 +146,40 @@ PROOFS = {
             ("a new page keeps the rights gone only if the list is full", "        self.map.insert(idx, f);\n", "        self.map.insert(idx, f);\n        self.rights = self.all;\n", "place"),
             ("rights are back when a page is renewed", "        Ok(self.put(idx, f))\n", "        self.rights = false;\n        Ok(self.put(idx, f))\n", "renew"),
             ("a copy of the list has one piece less", "while r.len() < v.len() {", "while r.len() + 1 < v.len() {", "copy_of"),
+        ],
+    },
+    "map": {
+        "file": "crates/flake/src/map.rs",
+        "count": 47,
+        # Whatever changes a count, or writes into a node, outside of the functions that the proof looks at, and where the store comes in.
+        "makes": (("nodes().incref(", 2), ("nodes().decref(", 1), ("nodes().alloc(", 1), ("nodes().free(", 1), ("retain_raw(", 1), ("release_raw(", 2),
+                  ("slots_mut(", 4), ("entry(", 5), ("own += ", 2), ("own -= ", 1), ("shared_is_ours()", 2)),
+        "skipped": "nodes give_back_nodes slots slots_mut clone drop slot slot_mut clear clear view child leaf walk diff diff pick new get get_mut own_ptr is_owned remove "
+                   "remove_range own_frames for_each freeze only_in node_stats",
+        "faults": [
+            ("a copy doesn't count the nodes that it names", "                #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]\n                node_incref(c);\n", "", "own"),
+            ("a copy doesn't count the frames that it names", "                    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]\n                    frame_incref(c);\n", "", "own"),
+            ("a copy counts a node twice", "                node_incref(c);\n", "                node_incref(c);\n                node_incref(c);\n", "own"),
+            ("the node that was copied keeps its reference", "        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]\n        release(old, level);\n", "", "own"),
+            ("a shared node is taken for ours", "    if !u {\n", "    if false {\n", "own"),
+            ("the slot keeps naming the shared node", "        let n = new_node(&from);\n        *slot = n;\n", "        let n = new_node(&from);\n", "own"),
+            ("the last reference is given up where it was not the last", "    if last {\n", "    if true {\n", "release"),
+            ("a copied node is not hung into its parent", "set_child(n, d, c);", "set_child(n, d, 0);", "leaf_mut"),
+            ("a new node is hung in only where it is the old one", "            if c != was {\n", "            if c == was {\n", "leaf_mut"),
+            ("one level short on the way down", "        while level > 0 {\n            #[cfg(verus_keep_ghost)]\n            proof! { lemma_fan(); }",
+             "        while level > 1 {\n            #[cfg(verus_keep_ghost)]\n            proof! { lemma_fan(); }", "leaf_mut"),
+            ("the tree is one level too low for the page", "while self.height == 0 || idx >= span(self.height) {", "while self.height == 0 || idx > span(self.height) {", "leaf_mut"),
+            ("the root is not made ours", "own(&mut self.root, self.height - 1);", "own(&mut 0, self.height - 1);", "leaf_mut"),
+            ("the frame goes into another slot", "set_child(n, d, f);", "set_child(n, 0, f);", "put"),
+            ("a page below a shared node is taken for ours", "if !u && !shared_is_ours() {", "if false {", "alone"),
+            ("nobody asks whether the frame is shared", "        let u = frame_unique(n);\n        u\n", "        let u = frame_unique(n);\n        u || n > HOLE\n", "alone"),
+            ("the root is not asked", "        let mut level = self.height;\n", "        let mut level = self.height - 1;\n", "alone"),
+            ("the control of the tests is on in the product", "    #[cfg(not(feature = \"hostile\"))]\n    false\n", "    #[cfg(not(feature = \"hostile\"))]\n    true\n", "shared_is_ours"),
+            ("a replaced page counts twice", "            self.own += 1;\n", "            self.own += 2;\n", "insert"),
+            ("a count changed where no proof looks", "    pub fn own_frames(&self) -> usize {\n", "    pub fn own_frames(&self) -> usize {\n        nodes().incref(self.delta.root);\n", DOOR),
+            ("a node written where no proof looks", "    pub fn own_frames(&self) -> usize {\n", "    pub fn own_frames(&self) -> usize {\n        unsafe { slots_mut(self.delta.root)[0] = 0 };\n", DOOR),
+            ("a function without a specification that changes the tree", "/// A panic if the number is too high.",
+             "fn more(t: &mut Tree) {\n    t.root = 0;\n}\n/// A panic if the number is too high.", DOOR),
         ],
     },
 }

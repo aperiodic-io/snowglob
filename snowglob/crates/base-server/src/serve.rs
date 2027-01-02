@@ -72,6 +72,8 @@ pub fn prepare() {
         }
     }
     snowglob_flurry::host::FILES.store(files() as u64, std::sync::atomic::Ordering::Relaxed);
+    // Before the process confines itself: later it may not read its control group.
+    snowglob_flurry::host::know_tasks();
 }
 fn signals() -> libc::sigset_t {
     // SAFETY: the set is initialised by sigemptyset.
@@ -208,21 +210,35 @@ fn may_write(d: &std::path::Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{d} belongs to user {u}, and {how}")))
 }
 
+/// Connections that wait for the thread that accepts them, at most. The kernel takes no more than `net.core.somaxconn` (4096 since
+/// Linux 5.4). A full queue drops a new connection, whose client tries again only after a second: that was the wait of clients
+/// beside a burst of others, with the 128 of the standard library.
+const BACKLOG: i32 = 4096;
+
 pub fn listen(at: SocketAddr) -> io::Result<TcpListener> {
-    TcpListener::bind(at).map_err(|e| io::Error::new(e.kind(), format!("cannot listen on {at}: {e}. Choose another address with --listen")))
+    let l = TcpListener::bind(at)
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot listen on {at}: {e}. Choose another address with --listen")))?;
+    // SAFETY: a plain call on our own socket, which listens already: this only makes its queue longer.
+    if unsafe { libc::listen(l.as_raw_fd(), BACKLOG) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(l)
+}
+/// The rules for the outside of `tenant`'s server, if it has any: a directory of them has a file for each tenant that has some, and a file
+/// is for every tenant. The front's starter asks the same, for the front's count of what a worker holds.
+pub(crate) fn rules_of(rules: &std::path::Path, tenant: &str) -> Option<PathBuf> {
+    if !rules.is_dir() {
+        return Some(rules.to_path_buf());
+    }
+    let r = rules.join(format!("{tenant}.json"));
+    r.exists().then_some(r)
 }
 /// What the broker of this server needs, if it may have one.
 fn network(cfg: &Cfg, o: &Options, port: u16) -> io::Result<Option<crate::outbound::Setup>> {
     let Some((rules, user)) = &o.network else { return Ok(None) };
     let data = cfg.data.as_deref().ok_or_else(|| io::Error::other("--network needs a data directory"))?;
     let tenant = o.worker.as_deref().unwrap_or("local");
-    let mut rules = std::path::absolute(rules)?;
-    if rules.is_dir() {
-        rules.push(format!("{tenant}.json"));
-        if !rules.exists() {
-            return Ok(None);
-        }
-    }
+    let Some(rules) = rules_of(&std::path::absolute(rules)?, tenant) else { return Ok(None) };
     // SAFETY: a plain query.
     if unsafe { libc::geteuid() } == 0 && user.is_none() {
         let why = "the broker of the outbound network does not run as root; give it a user of its own: --network-user UID[:GID]";
@@ -516,6 +532,80 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
 
 #[cfg(test)]
 mod tests {
+    /// The worker and the front's starter find the same rules for the outside: in a directory the file of the tenant, if there is
+    /// one; a file is everybody's.
+    #[test]
+    fn the_rules_of_a_tenant_are_its_file_or_everybodys() {
+        let dir = std::env::temp_dir().join(format!("snowglob-rules-of-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.json"), "{}").unwrap();
+        assert_eq!(super::rules_of(&dir, "a"), Some(dir.join("a.json")));
+        assert_eq!(super::rules_of(&dir, "b"), None);
+        assert_eq!(super::rules_of(&dir.join("a.json"), "b"), Some(dir.join("a.json")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    /// Connections that come faster than one thread accepts them wait in the listener's queue. A full queue drops a new one, whose
+    /// client tries again only a second later: so the queue holds more than a burst of clients at once.
+    #[test]
+    fn many_connections_at_once_wait_for_their_turn() {
+        use std::os::fd::AsRawFd;
+        use std::time::{Duration, Instant};
+        const AT_ONCE: usize = 500;
+        // The kernel makes no queue longer than this.
+        let most = std::fs::read_to_string("/proc/sys/net/core/somaxconn").ok().and_then(|s| s.trim().parse::<usize>().ok());
+        if most.is_none_or(|m| m < AT_ONCE) {
+            return crate::not_run::not_run(&format!("net.core.somaxconn is {most:?}, less than the {AT_ONCE} connections of the test"));
+        }
+        let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: plain calls on our own limit; more descriptors for the test's process, as many as it may have.
+        unsafe {
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut r);
+            r.rlim_cur = r.rlim_cur.max((AT_ONCE as u64 + 64).min(r.rlim_max));
+            libc::setrlimit(libc::RLIMIT_NOFILE, &r);
+        }
+        if r.rlim_cur < AT_ONCE as u64 + 64 {
+            return crate::not_run::not_run(&format!("{} descriptors, too few for {AT_ONCE} connections", r.rlim_cur));
+        }
+        let l = super::listen("127.0.0.1:0".parse().unwrap()).unwrap();
+        let to = l.local_addr().unwrap();
+        // Nobody accepts: each that finds room is connected, each that doesn't waits for its second try.
+        let all: Vec<std::net::TcpStream> = (0..AT_ONCE).map(|_| begin(to)).collect();
+        let t = Instant::now();
+        let connected = loop {
+            let n = all.iter().filter(|s| writable(s.as_raw_fd())).count();
+            if n == AT_ONCE || t.elapsed() > Duration::from_millis(500) {
+                break n;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(connected, AT_ONCE, "of {AT_ONCE} connections at once only {connected} found room in the queue");
+    }
+    /// A connection begun without waiting for it.
+    fn begin(to: std::net::SocketAddr) -> std::net::TcpStream {
+        use std::os::fd::FromRawFd;
+        // SAFETY: plain calls on a new descriptor, which the stream then owns.
+        unsafe {
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0);
+            assert!(fd >= 0);
+            let s = std::net::TcpStream::from_raw_fd(fd);
+            let std::net::SocketAddr::V4(v4) = to else { unreachable!() };
+            let a = libc::sockaddr_in {
+                sin_family: libc::AF_INET as u16,
+                sin_port: v4.port().to_be(),
+                sin_addr: libc::in_addr { s_addr: u32::from(*v4.ip()).to_be() },
+                sin_zero: [0; 8],
+            };
+            let r = libc::connect(fd, &a as *const _ as *const libc::sockaddr, std::mem::size_of_val(&a) as u32);
+            assert!(r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EINPROGRESS));
+            s
+        }
+    }
+    /// Its connection is made.
+    fn writable(fd: i32) -> bool {
+        let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+        // SAFETY: one pollfd.
+        unsafe { libc::poll(&mut p, 1, 0) == 1 && p.revents & libc::POLLOUT != 0 }
+    }
     /// The socket of `--socket` is named before the walls go up, so the server needs no right to make files where it is, which is often
     /// /tmp or /run, shared with everybody: there it could have put a socket or a file in the place of any other that it may remove.
     #[test]
@@ -594,6 +684,8 @@ mod tests {
         match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(s) => Some(s.rsplit_once(") ").expect("a process name in stat").1.split(' ').next().unwrap().to_string()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // Reaped between the open and the read: the file is there, and reading it says the process is gone.
+            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => None,
             Err(e) => panic!("cannot read /proc/{pid}/stat: {e}"),
         }
     }

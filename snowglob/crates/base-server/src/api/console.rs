@@ -187,16 +187,9 @@ impl Api {
             Console::NoEndpoint => fail(404, "no such endpoint"),
         })
     }
-    /// Where a request comes from. A proxy that the operator named says it in the last entry that isn't such a proxy itself.
+    /// Where a request comes from (`auth::source`).
     pub(super) fn source(&self, r: &Request, from: u64) -> u64 {
-        let known = |a: u64| self.hub.cfg.proxies.iter().any(|p| number(*p) == a);
-        if !known(from) {
-            return from;
-        }
-        let all = r.headers.iter().filter(|h| h.0 == "x-forwarded-for").flat_map(|h| h.1.split(','));
-        // What can't be read is nobody's address, and what stands before it is no better.
-        let l: Vec<Option<u64>> = all.map(|a| a.trim().parse().ok().map(number)).collect();
-        l.into_iter().rev().find(|a| a.is_none_or(|a| !known(a))).flatten().unwrap_or(from)
+        snowglob_base_edge::auth::source(r, from, &self.hub.cfg.proxies)
     }
     /// A machine as any other of this key: thrown away after the request, or a session as `create_if_missing` makes one.
     pub(super) fn playground(&self, p: door::console::Play, key: &Arc<Key>, t0: Instant) -> Reply {

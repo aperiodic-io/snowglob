@@ -1,0 +1,54 @@
+blocking, not bound, SHUT_RD, port closed: ECONNREFUSED, listen again: ok
+blocking, not bound, SHUT_RD, port open: ok, talks
+blocking, not bound, SHUT_WR, port closed: EISCONN
+blocking, not bound, SHUT_WR, port open: EISCONN
+blocking, not bound, SHUT_RDWR, port closed: ECONNREFUSED, listen again: ok
+blocking, not bound, SHUT_RDWR, port open: ok, talks
+blocking, not bound, AF_UNSPEC, port closed: ECONNREFUSED, listen again: ok
+blocking, not bound, AF_UNSPEC, port open: ok, talks
+blocking, bound to any port, SHUT_RD, port closed: ECONNREFUSED, listen again: ok
+blocking, bound to any port, SHUT_RD, port open: ok, talks, from another port
+blocking, bound to any port, SHUT_WR, port closed: EISCONN
+blocking, bound to any port, SHUT_WR, port open: EISCONN
+blocking, bound to any port, SHUT_RDWR, port closed: ECONNREFUSED, listen again: ok
+blocking, bound to any port, SHUT_RDWR, port open: ok, talks, from another port
+blocking, bound to any port, AF_UNSPEC, port closed: ECONNREFUSED, listen again: ok
+blocking, bound to any port, AF_UNSPEC, port open: ok, talks, from another port
+blocking, bound to a port, SHUT_RD, port closed: ECONNREFUSED, listen again: ok
+blocking, bound to a port, SHUT_RD, port open: ok, talks, from the same port
+blocking, bound to a port, SHUT_WR, port closed: EISCONN
+blocking, bound to a port, SHUT_WR, port open: EISCONN
+blocking, bound to a port, SHUT_RDWR, port closed: ECONNREFUSED, listen again: ok
+blocking, bound to a port, SHUT_RDWR, port open: ok, talks, from the same port
+blocking, bound to a port, AF_UNSPEC, port closed: ECONNREFUSED, listen again: ok
+blocking, bound to a port, AF_UNSPEC, port open: ok, talks, from the same port
+non-blocking, not bound, SHUT_RD, port closed: under way, ECONNREFUSED, listen again: ok
+non-blocking, not bound, SHUT_RD, port open: under way, ok, talks
+non-blocking, not bound, SHUT_WR, port closed: EISCONN
+non-blocking, not bound, SHUT_WR, port open: EISCONN
+non-blocking, not bound, SHUT_RDWR, port closed: under way, ECONNREFUSED, listen again: ok
+non-blocking, not bound, SHUT_RDWR, port open: under way, ok, talks
+non-blocking, not bound, AF_UNSPEC, port closed: under way, ECONNREFUSED, listen again: ok
+non-blocking, not bound, AF_UNSPEC, port open: under way, ok, talks
+non-blocking, bound to any port, SHUT_RD, port closed: under way, ECONNREFUSED, listen again: ok
+non-blocking, bound to any port, SHUT_RD, port open: under way, ok, talks, from another port
+non-blocking, bound to any port, SHUT_WR, port closed: EISCONN
+non-blocking, bound to any port, SHUT_WR, port open: EISCONN
+non-blocking, bound to any port, SHUT_RDWR, port closed: under way, ECONNREFUSED, listen again: ok
+non-blocking, bound to any port, SHUT_RDWR, port open: under way, ok, talks, from another port
+non-blocking, bound to any port, AF_UNSPEC, port closed: under way, ECONNREFUSED, listen again: ok
+non-blocking, bound to any port, AF_UNSPEC, port open: under way, ok, talks, from another port
+non-blocking, bound to a port, SHUT_RD, port closed: under way, ECONNREFUSED, listen again: ok
+non-blocking, bound to a port, SHUT_RD, port open: under way, ok, talks, from the same port
+non-blocking, bound to a port, SHUT_WR, port closed: EISCONN
+non-blocking, bound to a port, SHUT_WR, port open: EISCONN
+non-blocking, bound to a port, SHUT_RDWR, port closed: under way, ECONNREFUSED, listen again: ok
+non-blocking, bound to a port, SHUT_RDWR, port open: under way, ok, talks, from the same port
+non-blocking, bound to a port, AF_UNSPEC, port closed: under way, ECONNREFUSED, listen again: ok
+non-blocking, bound to a port, AF_UNSPEC, port open: under way, ok, talks, from the same port
+connected, not bound, AF_UNSPEC: 0.0.0.0, the same port; listen: ok, a client: ok, talks
+connected, not bound, AF_UNSPEC: 0.0.0.0, the same port; bind: ok, another port
+connected, bound to any port, AF_UNSPEC: 127.0.0.1, the same port; listen: ok at another port, a client: ok, talks
+connected, bound to any port, AF_UNSPEC: 127.0.0.1, the same port; bind: ok, another port
+connected, bound to a port, AF_UNSPEC: 127.0.0.1, the same port; listen: ok at the same port, a client: ok, talks
+connected, bound to a port, AF_UNSPEC: 127.0.0.1, the same port; bind: EINVAL, the same port

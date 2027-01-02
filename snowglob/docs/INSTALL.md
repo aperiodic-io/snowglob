@@ -147,6 +147,10 @@ docker cp snowglob:/data/initial-keys - | tar -xO             # the first keys (
 
 Don't give it `-t`: with a terminal the first start shows the keys there, and `docker logs` keeps them.
 
+In the container the server listens on `0.0.0.0`, so the web console needs the address that browsers use:
+`serve --listen 0.0.0.0:8787 --data /data --console --public-url http://127.0.0.1:8787` after the image's name (without `--public-url` it
+refuses to start; [OPERATING.md](OPERATING.md#the-web-console)).
+
 The image holds the static program, its licences and SBOM, and nothing else; it runs as uid 65532. A bind-mounted
 `/data` must be writable by that user. Other commands: `docker exec snowglob snowglob keys manager me --data /data`.
 
@@ -172,7 +176,9 @@ with snowglob.machine(network={"allow": [{"preset": "pypi"}]}) as m:
 
 * As a service: the file goes to `/etc/snowglob-network.json`, readable by the user `snowglob`; add `--network /etc/snowglob-network.json` to `ExecStart=`.
 * In the container: `-v ./rules.json:/rules.json:ro -v snowglob-network:/data.network`, and the whole command after the image's name:
-  `serve --listen 0.0.0.0:8787 --data /data --network /rules.json`.
+  `serve --listen 0.0.0.0:8787 --data /data --network /rules.json`. The file keeps its owner in the container, and is taken only
+  from root or the image's user (65532), and only if its group and others may not change it: first `chmod 644 rules.json && sudo chown root: rules.json`.
+  With rootless Docker or Podman your own user is root in the container, so your own file is taken as it is.
 * Private addresses, plain connections, limits, secrets that a machine uses without seeing them, and the log: [NETWORK.md](NETWORK.md).
 
 ## Images

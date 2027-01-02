@@ -11,7 +11,7 @@ use snowglob_fs::{Errno, Kind};
 use crate::cmsg::*;
 use crate::guest::Iov;
 use crate::io::*;
-use crate::kern::{Machine, Res, BLOCK, K, MAX_FILES, MORE};
+use crate::kern::{regs, Machine, Res, BLOCK, K, MAX_FILES, MORE};
 use crate::mcast::group;
 use crate::netlink::{nl_addr, NETLINK};
 use crate::ports::*;
@@ -32,7 +32,8 @@ pub const MSG_COST: usize = 640;
 const NOBUFS: Errno = Errno(105);
 /// Messages that wait in an AF_UNIX datagram socket before senders have to wait: net.unix.max_dgram_qlen, and one.
 const QLEN: usize = 11;
-/// What a socket may have under way by default.
+/// What a socket may have under way by default, and the most that `SO_SNDBUF` and `SO_RCVBUF` take before they double it: Linux's
+/// net.core.wmem_max and rmem_max as they are by default.
 pub const SNDBUF: usize = 212_992;
 pub struct Recv {
     pub n: usize,
@@ -87,16 +88,22 @@ pub fn truesize(len: usize) -> usize {
         16640 + (len - 16064).next_multiple_of(4096)
     }
 }
-/// It has listened: Linux lets such a socket listen again, but not connect.
-const LISTENED: i32 = 3;
+// 3 marked a socket that had listened. Machines stored by earlier versions may still carry it: it says nothing, and isn't given out again.
 /// `shutdown` after a connection that was refused: only a disconnect makes it useful again.
 const SPENT: i32 = 4;
 /// The sender of a message as told to one who had not asked for it when it was sent.
 const NOBODY: (u32, u32, u32) = (0, 65534, 65534);
-/// It has tried to connect: from then on Linux does not let it listen.
+/// It has tried to connect: until that is undone (`disconnect`) Linux does not let it listen.
 const CALLED: i32 = 5;
 /// An AF_UNIX datagram socket that others than its own partner may have for a partner.
 const SOUGHT: i32 = 6;
+/// An AF_UNIX socket of a connection that waits in its listener's queue: Linux's has no `struct socket` yet, and whatever is sent
+/// to it carries its sender (`maybe_add_creds`). Machines stored by earlier versions lack it on such sockets: their next messages
+/// are told without a sender, as before.
+const UNACCEPTED: i32 = 8;
+/// A TCP socket whose blocking connect waits for room at a full listener: Linux's has sent its SYN and stands in SYN_SENT, where
+/// poll says nothing and a connect that may not wait hears EALREADY (#332). Its value: how many calls sleep there (`sleepers`).
+const WAITING: i32 = 9;
 /// See `stream_out`.
 enum Out {
     /// So many bytes are dealt with.
@@ -342,7 +349,8 @@ impl Machine {
     fn queue_full(&self, id: u32, to: u32) -> bool {
         self.socks.get(to).is_some_and(|q| id != to && q.peer != Peer::Sock(id) && q.rq.len() >= QLEN)
     }
-    /// What fits in the stream from `s` to `q`. Smaller buffers than ours are respected, larger ones not given.
+    /// What fits in the stream from `s` to `q`. A size that was set is given, up to twice `SNDBUF` as on Linux; without one, ours
+    /// (`buf_cap`). Either way no more than the machine's share for queues allows (`queue_room`), whose bytes count as its memory.
     fn capacity(&self, s: &Sock, q: &Sock) -> usize {
         let cap = self.buf_cap();
         let room = match (s.opt(1, 7), q.opt(1, 8)) {
@@ -352,7 +360,8 @@ impl Machine {
             (Some(_), _) if s.family == UNIX => s.sndbuf(),
             (a, b) => a.map_or(16384, |_| s.sndbuf()) + b.map_or(cap, |_| q.rcvbuf()),
         };
-        let (room, held) = (cap.min(room), q.held());
+        let held = q.held();
+        let room = if s.opt(1, 7).is_some() || q.opt(1, 8).is_some() { room } else { cap.min(room) };
         held + self.queue_room(room.saturating_sub(held), held)
     }
     /// The send buffer of an AF_UNIX message socket. With very many sockets it shrinks, except for a single message.
@@ -467,13 +476,14 @@ impl Machine {
             return self.stop_listening(id);
         }
         let (peer, open) = (s.peer, !s.closed());
-        s.opts.retain(|o| o.0 != PRIVATE || o.1 == LISTENED || o.1 == CALLED);
+        s.opts.retain(|o| o.0 != PRIVATE);
         (s.peer, s.remote, s.eof, s.rd_shut, s.wr_shut) = (Peer::None, Addr::None, false, false, false);
         if open {
             s.err = Errno::ECONNRESET.0;
         }
         s.rx.clear();
         s.release_name();
+        s.leave_port();
         todo.extend(s.anc.drain(..).flat_map(|a| a.1));
         match peer {
             Peer::Sock(p) if open => self.reset(p),
@@ -504,11 +514,11 @@ impl Machine {
             self.stir(i);
         }
     }
+    /// The socket is as new, but for the address that bind gave: it may listen again, or connect.
     fn stop_listening(&mut self, id: u32) {
         let Some(s) = self.socks.get_mut(id) else { return };
         let (family, net, local, queue) = (s.family, s.net, s.local.clone(), std::mem::take(&mut s.accept));
         (s.listening, s.rd_shut, s.wr_shut) = (false, false, false);
-        s.opts.push((PRIVATE, LISTENED, 1));
         s.leave_port();
         self.stir(id);
         let mut files = Vec::new();
@@ -517,6 +527,20 @@ impl Machine {
         }
         self.drop_files(files);
         self.unlisten(family, net, &local);
+    }
+    /// Is there a TCP connection between these two addresses already, whichever side it is seen from? One end of it may be closed.
+    fn same_ends(&self, id: u32, from: SocketAddr, to: SocketAddr) -> bool {
+        let Some(net) = self.socks.get(id).map(|s| s.net) else { return false };
+        let is = |a: &Addr, b: SocketAddr| matches!(a, Addr::Inet(a) if (plain(a.ip()), a.port()) == (plain(b.ip()), b.port()));
+        self.socks.iter().any(|(i, s)| {
+            i != id
+                && s.net == net
+                && s.family != UNIX
+                && s.ty == STREAM
+                && !s.listening
+                && !s.closed()
+                && (is(&s.local, from) && is(&s.remote, to) || is(&s.local, to) && is(&s.remote, from))
+        })
     }
     /// Queue a connected socket on listener `l`.
     fn enqueue(&mut self, l: u32, s: u32) {
@@ -529,12 +553,35 @@ impl Machine {
     fn accept_room(&self, l: u32) -> bool {
         self.socks.get(l).is_some_and(|s| s.accept.len() <= s.backlog)
     }
+    /// A thread ends (`exit_task`, `exit_group`) while its connect may sleep at a full listener: that call waits there no more, and when
+    /// no call does the mark goes (#334). The socket is then a fresh one, where Linux's SYN_SENT would go on and connect once there is
+    /// room (docs/KNOWN_ISSUES.md); a process that ends lets its threads in first (`connects_end`).
+    pub(crate) fn connect_ends(&mut self, tid: u32) {
+        let Some(t) = self.tasks.get(tid).filter(|t| t.in_sys) else { return };
+        let x = &t.regs.x;
+        let (nr, a) = crate::arch::translate(x[17], [x[10], x[11], x[12], x[13], x[14], x[15]]);
+        if nr != 203 {
+            return;
+        }
+        // The file it looked up for the call, or, after a stop let go of that (`stop_calls`), the one its number has now.
+        let held = t.held.iter().find(|h| h.0 == a[0]).map(|h| h.1);
+        let file = held.or_else(|| self.fdts.get(t.fdt)?.fds.get(a[0] as u32 as usize).copied().flatten().map(|f| f.file));
+        let Some(FileKind::Sock(id)) = file.and_then(|f| self.files.get(f)).map(|f| f.kind.clone()) else { return };
+        let Some(s) = self.socks.get_mut(id) else { return };
+        if let Some(n) = s.opt(PRIVATE, WAITING) {
+            s.opts.retain(|o| (o.0, o.1) != (PRIVATE, WAITING));
+            if n > 1 {
+                s.opts.push((PRIVATE, WAITING, n.saturating_sub(1)));
+            }
+        }
+    }
 }
 
 impl Sock {
     /// `n` bytes have come in behind the first `at`, with descriptors and a sender.
+    /// Bytes without descriptors join the last piece only if it passed none either: a read ends behind descriptors (`piece`).
     fn came(&mut self, at: u64, n: u64, files: &[u32], cred: Option<(u32, u32, u32)>) {
-        let last = self.anc.back_mut().filter(|a| files.is_empty() && a.3 == cred && a.0.saturating_add(a.2) == at);
+        let last = self.anc.back_mut().filter(|a| files.is_empty() && a.1.is_empty() && a.3 == cred && a.0.saturating_add(a.2) == at);
         if let (Some(a), true) = (last, cred.is_some()) {
             a.2 += n;
         } else if !files.is_empty() || cred.is_some() && n > 0 {
@@ -790,7 +837,6 @@ impl K<'_> {
         let s = self.s_mut(id)?;
         let grew = (backlog as u32).min(4096) as usize > s.backlog;
         s.listening = true;
-        s.opts.retain(|o| (o.0, o.1) != (PRIVATE, LISTENED));
         s.bound = now;
         s.backlog = (backlog as u32).min(4096) as usize;
         s.cred = cred;
@@ -812,7 +858,91 @@ impl K<'_> {
         Ok(0)
     }
     pub fn sys_connect(&mut self, fd: u64, va: u64, len: u64) -> Res {
+        self.connect(fd, va, len, false)
+    }
+    /// A signal interrupts a connect that sleeps at a full listener. `restarts` (SA_RESTART): it runs again and waits on. Else it ends
+    /// with EINTR, and on Linux its SYN_SENT goes on and connects once there is room, as after SO_SNDTIMEO: so, unless another call
+    /// still waits there, it is let in now, as a connect that does not wait would be.
+    pub fn connect_interrupted(&mut self, fd: u64, va: u64, len: u64, restarts: bool) {
+        let Ok((id, _)) = self.sock(fd) else { return };
+        let Some(n) = self.s(id).ok().and_then(|s| s.opt(PRIVATE, WAITING)) else { return };
+        let _ = self.sleepers(id, n.saturating_sub(1));
+        if n == 1 && !restarts {
+            let _ = self.connect(fd, va, len, true);
+        }
+    }
+    /// The process ends, by a fatal signal or exit_group, while threads of it sleep in connect at a full listener: as after EINTR,
+    /// each socket is let in when the last call there ends, so that its SYN_SENT goes on as Linux's does (#334). But only a socket
+    /// that somebody else still has (`kept`): Linux's own closes in SYN_SENT with the process, and the listener never hears of it;
+    /// the others only lose the call from their count. Those threads are then out of their calls, and `connect_ends` passes them by.
+    /// One with a descriptor table of its own is left to it.
+    pub fn connects_end(&mut self) {
+        let (me, fdt) = (self.m.cur, self.task().fdt);
+        let args = |x: &[u64; 32]| crate::arch::translate(x[17], [x[10], x[11], x[12], x[13], x[14], x[15]]);
+        let mut calls = Vec::new();
+        if self.task().in_sys {
+            calls.push((me, args(&regs!(self).x)));
+        }
+        for t in self.proc().threads.clone() {
+            if let Some(task) = self.m.tasks.get(t).filter(|task| t != me && task.in_sys && task.fdt == fdt) {
+                calls.push((t, args(&task.regs.x)));
+            }
+        }
+        for (t, (nr, a)) in calls {
+            if nr == 203 {
+                let kept = self.kept(a[0]);
+                self.connect_interrupted(a[0], a[1], a[2], !kept);
+                if let Some(task) = self.m.tasks.get_mut(t) {
+                    task.in_sys = false;
+                }
+            }
+        }
+    }
+    /// Does the file of this descriptor outlive the process that ends: a reference of it that is neither in the descriptor table that
+    /// goes with the process, nor held by a call of the process (`Task::held`), nor on its way in a message to a socket that goes
+    /// with the process too; such as a descriptor in another process after fork, or one on its way to it. One level of messages
+    /// only: a socket that carries the socket that carries it counts as living.
+    fn kept(&self, fd: u64) -> bool {
+        let fdt = self.task().fdt;
+        let Some((file, f)) = self.fd(fd).ok().and_then(|i| Some((i, self.m.files.get(i)?))) else { return false };
+        let threads: Vec<&Task> = self.proc().threads.iter().filter_map(|&t| self.m.tasks.get(t)).collect();
+        let with_table = threads.iter().filter(|t| t.fdt == fdt).count();
+        // A table that threads of another process share stays.
+        let table = self.m.fdts.get(fdt).filter(|d| d.users as usize <= with_table);
+        // The references of a file that go with the process.
+        let own = |file: u32| {
+            let here = table.map_or(0, |d| d.fds.iter().flatten().filter(|d| d.file == file).count());
+            threads.iter().fold(here, |n, t| n.saturating_add(t.held.iter().filter(|h| h.1 == file).count()))
+        };
+        let goes = |sock: u32| {
+            let mut of = self.m.files.iter().filter(|(_, x)| x.kind == FileKind::Sock(sock)).peekable();
+            of.peek().is_some() && of.all(|(i, x)| x.refs as usize <= own(i))
+        };
+        let on_the_way = self.m.socks.iter().fold(0usize, |n, (id, s)| {
+            let count = |files: &[u32]| files.iter().filter(|&&x| x == file).count();
+            let here = s.anc.iter().map(|r| count(&r.1)).fold(0usize, usize::saturating_add);
+            let here = s.rq.iter().map(|m| count(&m.files)).fold(here, usize::saturating_add);
+            if here > 0 && goes(id) {
+                n.saturating_add(here)
+            } else {
+                n
+            }
+        });
+        f.refs as usize > own(file).saturating_add(on_the_way)
+    }
+    /// How many calls sleep in connect on this socket at a full listener; none takes the mark away.
+    fn sleepers(&mut self, id: u32, n: i32) -> Result<(), Errno> {
+        let s = self.s_mut(id)?;
+        s.opts.retain(|o| (o.0, o.1) != (PRIVATE, WAITING));
+        if n > 0 {
+            s.opts.push((PRIVATE, WAITING, n));
+        }
+        Ok(())
+    }
+    /// `gave_up`: the call waited and may no longer (`connect_interrupted`).
+    fn connect(&mut self, fd: u64, va: u64, len: u64, gave_up: bool) -> Res {
         let (id, nb) = self.sock(fd)?;
+        let nb = nb || gave_up;
         let a = self.get_raw(va, len)?;
         if a.len < 2 {
             return Err(Errno::EINVAL);
@@ -898,6 +1028,16 @@ impl K<'_> {
         if let Peer::Dialing(_) = s.peer {
             return if nb { Err(Errno::EALREADY) } else { self.await_dial(id) };
         }
+        if let Some(n) = s.opt(PRIVATE, WAITING) {
+            // A call that slept there runs again: it sleeps again or goes on. Of the others, one that may not wait hears that a
+            // connect is under way, and one that may waits with it.
+            if self.resumed {
+                self.sleepers(id, n.saturating_sub(1))?;
+            } else if nb {
+                return Err(Errno::EALREADY);
+            }
+        }
+        let s = self.s(id)?;
         if s.opt(PRIVATE, CONNECTING).is_some() {
             // The call after EINPROGRESS reports the outcome, and so does one that has waited for it.
             let closed = s.closed();
@@ -908,12 +1048,9 @@ impl K<'_> {
             }
             let e = std::mem::take(&mut s.err);
             self.m.disconnect(id, &mut Vec::new());
-            // The attempt failed and is reported: Linux lets listen go on, so CALLED goes.
-            let s = self.s_mut(id)?;
-            s.opts.retain(|o| (o.0, o.1) != (PRIVATE, CALLED));
             return Err(if e == 0 { Errno(103) } else { Errno(e) }); // ECONNABORTED
         }
-        if s.opt(PRIVATE, LISTENED).or(s.opt(PRIVATE, SPENT)).is_some() {
+        if s.opt(PRIVATE, SPENT).is_some() {
             return Err(Errno::EINVAL);
         }
         if fam != UNIX && (s.peer != Peer::None || s.listening) {
@@ -953,9 +1090,13 @@ impl K<'_> {
                     self.called(id)?;
                     return if nb { Err(Errno::EINPROGRESS) } else { self.await_dial(id) };
                 }
+                let from = self.my_end(id, x.ip())?;
+                // A port that was only now chosen is in no connection.
+                if self.s(id)?.bound != 0 && self.m.same_ends(id, from, (v4, x.port()).into()) {
+                    return Err(Errno::EADDRNOTAVAIL);
+                }
                 self.called(id)?;
-                mine = Addr::Inet(self.my_end(id, x.ip())?);
-                let Addr::Inet(from) = mine else { return Err(Errno::EINVAL) };
+                mine = Addr::Inet(from);
                 match self.m.lookup(net, LO, ty, from, (v4, x.port()).into()) {
                     Some(l) => l,
                     None if nb => {
@@ -966,10 +1107,9 @@ impl K<'_> {
                         return self.connecting(id);
                     }
                     None => {
-                        // A blocking connect that is refused leaves no mark: Linux lets listen go on.
+                        // A blocking connect that is refused leaves no mark (`disconnect`): Linux lets listen go on.
                         let s = self.s_mut(id)?;
                         s.local = mine;
-                        s.opts.retain(|o| (o.0, o.1) != (PRIVATE, CALLED));
                         self.m.disconnect(id, &mut Vec::new());
                         return Err(Errno::ECONNREFUSED);
                     }
@@ -982,9 +1122,14 @@ impl K<'_> {
         // The same goes for one whose patience (SO_SNDTIMEO) ends: it hears EINPROGRESS.
         let mut nb = nb;
         if !self.m.accept_room(l) && !(nb && fam != UNIX && self.s(l)?.accept.len() < 4096) {
-            // The listener wakes writers when it accepts.
+            // The listener wakes writers when it accepts, and a shutdown of this socket wakes its own (`sys_shutdown`).
             let t = self.s(id)?.sndtimeo;
             if !nb && !self.sock_deadline(t)? {
+                if fam != UNIX {
+                    let n = self.s(id)?.opt(PRIVATE, WAITING).unwrap_or(0);
+                    self.sleepers(id, n.saturating_add(1))?;
+                    self.block_on(Chan::SockW(id));
+                }
                 return Err(self.block_on(Chan::SockW(l)));
             }
             if fam == UNIX || self.s(l)?.accept.len() >= 4096 {
@@ -1009,6 +1154,9 @@ impl K<'_> {
         n.uid = ls.uid;
         n.serial = self.m.syscalls * 2;
         n.opts.push((PRIVATE, CALLED, 1));
+        if fam == UNIX {
+            n.opts.push((PRIVATE, UNACCEPTED, 1));
+        }
         // TCP's new socket is a copy of the listener, with what `shutdown` ended before `listen`: Linux keeps that, and the
         // end goes out with the answer to the call (sockets/seqs, #368 to #370).
         let ended = fam != UNIX && ls.wr_shut;
@@ -1020,6 +1168,8 @@ impl K<'_> {
         let c = self.m.socks.insert(n);
         let now = self.m.syscalls;
         let s = self.s_mut(id)?;
+        // Made: whoever else slept here finds it so.
+        s.opts.retain(|o| (o.0, o.1) != (PRIVATE, WAITING));
         s.peer = Peer::Sock(c);
         (s.err, s.eof) = (0, ended);
         if s.bound == 0 && fam != UNIX {
@@ -1074,6 +1224,7 @@ impl K<'_> {
             }
         };
         self.s_mut(id)?.accept.pop_front();
+        self.s_mut(c)?.opts.retain(|o| (o.0, o.1) != (PRIVATE, UNACCEPTED));
         self.m.wake(Chan::SockW(id));
         if let Peer::Host(conn) = peer {
             self.m.emit(Event::Accepted { conn });
@@ -1128,6 +1279,16 @@ impl K<'_> {
             self.m.stir(id);
             return Ok(0);
         }
+        if s.opt(PRIVATE, WAITING).is_some() {
+            // Linux disconnects a socket in SYN_SENT (`inet_shutdown`): the connect that waits hears ECONNRESET, as a connect after
+            // EINPROGRESS hears how it ended, and the socket can be used again.
+            let s = self.s_mut(id)?;
+            s.opts.retain(|o| (o.0, o.1) != (PRIVATE, WAITING));
+            s.opts.push((PRIVATE, CONNECTING, 1));
+            s.err = Errno::ECONNRESET.0;
+            self.m.stir(id);
+            return Ok(0);
+        }
         if s.opt(PRIVATE, CONNECTING).is_some() {
             let spent = s.closed();
             let s = self.s_mut(id)?;
@@ -1142,7 +1303,14 @@ impl K<'_> {
         let first = wr && !s.wr_shut;
         s.rd_shut |= rd;
         s.wr_shut |= wr;
-        self.m.stir(id);
+        if s.listening {
+            // Linux wakes who polls an AF_UNIX listener (`sk_state_change`), not who waits in connect for room in its queue
+            // (`peer_wait`): that one waits on until the listener accepts or is closed (tests/abi.rs, unix_listener_shutdown).
+            s.rgen = s.rgen.wrapping_add(1);
+            self.m.wake(Chan::SockR(id));
+        } else {
+            self.m.stir(id);
+        }
         match peer {
             Peer::Sock(p) if stream && (first || unix) => {
                 if let Some(q) = self.m.socks.get_mut(p) {
@@ -1175,6 +1343,10 @@ impl K<'_> {
         }
         if s.listening && s.family != UNIX {
             return (if s.accept.is_empty() { 0 } else { RD }, s.rgen, s.wgen);
+        }
+        // Linux's SYN_SENT, while a connect waits at a full listener: neither room nor an end.
+        if s.opt(PRIVATE, WAITING).is_some() {
+            return (m, s.rgen, s.wgen);
         }
         // TCP is readable when as much is there as the program wants at once.
         let low = if s.family == UNIX { 1 } else { s.low_water(self.m.buf_cap()) };
@@ -1356,6 +1528,9 @@ impl K<'_> {
                     if unix {
                         self.m.sent_off(id, m.owner, m.data.len());
                     }
+                }
+                if self.s(id)?.family == NETLINK {
+                    self.nl_go_on(id)?;
                 }
                 if n < want {
                     // There is no memory for all of it. As on Linux the message is gone, and the caller knows.
@@ -1661,7 +1836,7 @@ impl K<'_> {
         s.wmem += truesize(len);
         let (from, owner, asked) = (s.local.clone(), (id, s.serial), s.flag(1, 16));
         let q = self.s_mut(target)?;
-        let cred = ctl.cred.unwrap_or(if asked || q.flag(1, 16) { me } else { NOBODY });
+        let cred = ctl.cred.unwrap_or(if asked || q.flag(1, 16) || q.opt(PRIVATE, UNACCEPTED).is_some() { me } else { NOBODY });
         q.rq_bytes += len + MSG_COST;
         q.rq.push_back(Msg { data, from, files: files.to_vec(), cred, way: Way { time: now, ..Way::default() }, owner });
         q.rgen += 1;
@@ -1816,14 +1991,12 @@ impl K<'_> {
             let b: Vec<u8> = self.cred_seen((p, u, g)).iter().flat_map(|v| v.to_le_bytes()).collect();
             c.put(1, 2, &b);
         }
-        self.take_files(r.files, flags, &mut c);
+        let given = self.take_files(r.files, flags, &mut c);
+        let used = self.put_cmsgs(h[4], &mut c, &given)?;
         if c.cut {
             mflags |= MSG_CTRUNC;
         }
-        if !c.b.is_empty() {
-            self.put(h[4], &c.b[..c.end])?;
-        }
-        self.put_u64(msg.wrapping_add(40), c.b.len() as u64)?;
+        self.put_u64(msg.wrapping_add(40), used as u64)?;
         self.put_u32(msg.wrapping_add(48), mflags)?;
         Ok(r.n as u64)
     }

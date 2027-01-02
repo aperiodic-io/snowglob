@@ -64,7 +64,7 @@ crate that does what it shouldn't, which is for whoever reviews that crate.
 2. **Bytes.** Linux reads and writes the memory of its machines: whoever writes one that holds two of them can copy from one to the other. No crate boundary prevents that.
 3. **The check.** `host`, `std::fs` and the like are kept from Linux by `scripts/surface.py`, not by a type: they stand in crates that others need whole.
 4. **Not done yet** (follow-ups of the split, 27 December 2026): `snowglob_flake::at_rest` is an `unsafe fn` now, so host code that calls it says why in a
-   `SAFETY` comment, and Linux can't call it at all; what is still open is that such a comment can be wrong, and nothing but review checks it. Also open:
+   `SAFETY` comment, and Linux can't call it at all; what is still open is that such a comment can be wrong, and nothing but review checks it. Since 2 January 2027 one that is wrong about the engine's own machine inside a run is found: `Cpus::run` marks the machine from `begin` to `end` while the engine holds it, and each door of the machine that copies it, stores it or reads its pages asks `Machine::check_rest` on whatever thread it is (control `PK_COPYRUN`). The server's comments can't be caught so: during a run its `Real` holds a stand-in, and `&mut` and `Mutex<Core>` keep its threads off the machine; they are kept by reading. Also open:
    planted faults for a function pointer, a `static`, a `Drop` and `println!` in `scripts/surface.py`; the check on the build as it is shipped, not only on that of the tests.
 
 Closed on 27 December 2026, each with a test that fails without the repair: `Mm::pages`, `all_know` and `all_know_rights` in the hands of Linux (private now, and the changes

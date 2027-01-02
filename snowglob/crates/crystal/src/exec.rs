@@ -122,7 +122,7 @@ fn load(mm: &mut Mm, fs: &mut Fs, ino: Ino, e: &Elf, bias: u64) -> Result<u64, E
         // Segments may share a page only if a linker did something odd; later ones win.
         mm.remove(start, end, fs)?;
         if filesz > 0 {
-            mm.insert(Vma { start, end: file_end, ino, off: off & !0xfff, shm: 0, prot, flags: 0 }, fs)?;
+            mm.insert(Vma { start, end: file_end, ino, off: off & !0xfff, shm: 0, mnt: 0, prot, flags: 0 }, fs)?;
             let tail = va + filesz;
             if memsz > filesz && tail & 0xfff != 0 {
                 let zero = [0u8; 4096];
@@ -133,7 +133,7 @@ fn load(mm: &mut Mm, fs: &mut Fs, ino: Ino, e: &Elf, bias: u64) -> Result<u64, E
         }
         let anon = if filesz > 0 { file_end } else { start };
         if end > anon {
-            mm.insert(Vma { start: anon, end, ino: 0, off: 0, shm: 0, prot, flags: 0 }, fs)?;
+            mm.insert(Vma { start: anon, end, ino: 0, off: 0, shm: 0, mnt: 0, prot, flags: 0 }, fs)?;
         }
         top = top.max(end);
     }
@@ -293,12 +293,21 @@ impl Machine {
         let page = !cfg!(feature = "native") || snowglob_flurry::mem::switch("NK_REPLAY").is_err();
         if page {
             for (at, prot) in [(VVAR_VA, R), (VDSO_VA, R | X)] {
-                mm.insert(Vma { start: at, end: at + PAGE, ino: 0, off: 0, shm: 0, prot, flags: VDSO }, &mut self.fs)?;
+                mm.insert(Vma { start: at, end: at + PAGE, ino: 0, off: 0, shm: 0, mnt: 0, prot, flags: VDSO }, &mut self.fs)?;
             }
             mm.show(VDSO_VA >> 12, vdso().clone());
             // Without it (no memory for its page), the vDSO asks our kernel: vvar says so.
             if let Some((ino, new)) = if cfg!(feature = "native") { self.clock_file() } else { None } {
-                let v = Vma { start: CLOCK_VA, end: CLOCK_VA + PAGE, ino, off: 0, shm: 0, prot: R | WR, flags: SHARED | MAYWRITE | VDSO };
+                let v = Vma {
+                    start: CLOCK_VA,
+                    end: CLOCK_VA + PAGE,
+                    ino,
+                    off: 0,
+                    shm: 0,
+                    mnt: 0,
+                    prot: R | WR,
+                    flags: SHARED | MAYWRITE | VDSO,
+                };
                 let done = mm.insert(v, &mut self.fs);
                 // From here on the mapping holds a new one.
                 if new {
@@ -308,7 +317,10 @@ impl Machine {
             }
             mm.show(VVAR_VA >> 12, vvar(self.wall_off, mm));
         }
-        mm.insert(Vma { start: STACK_TOP - STACK_SIZE, end: STACK_TOP, ino: 0, off: 0, shm: 0, prot: R | WR, flags: STACK }, &mut self.fs)?;
+        mm.insert(
+            Vma { start: STACK_TOP - STACK_SIZE, end: STACK_TOP, ino: 0, off: 0, shm: 0, mnt: 0, prot: R | WR, flags: STACK },
+            &mut self.fs,
+        )?;
         // Strings at the top, then the vectors below them.
         let total: usize = argv.iter().chain(env).map(|s| s.len() + 9).sum::<usize>() + path.len();
         if total > ARG_MAX {
@@ -499,10 +511,15 @@ impl K<'_> {
                 self.m.cur = pid;
                 #[cfg(feature = "native")]
                 self.m.clocks.renamed(tid, pid);
+                // SIGCONT may have queued it while it ran here. The leader's own place went when it was reaped above.
+                self.m.runq.iter_mut().filter(|q| **q == tid).for_each(|q| *q = pid);
                 self.proc_mut().threads = vec![pid];
                 // Whom it traces knows it by its new number, and so do the children it made.
                 self.m.trace_renumber(tid, pid);
                 self.m.parent_renumber(pid, tid);
+                // Its old number is gone, as when a thread ends: what was mounted on its places in /proc comes off, as in Linux,
+                // where the old leader is released with that number. The first thread's places now show this one and keep theirs.
+                self.m.unmount_on_proc(pid, tid);
             }
         }
         // As Linux: a table of one's own, then close-on-exec. The thread may have the process's number by now.

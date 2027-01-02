@@ -453,6 +453,12 @@ impl Hub {
         let (u, l) = self.memory(number);
         judge_running(&u, &l).err().map(|f| f.blame(&u, &l))
     }
+    /// Whether a machine of the key `number` with `kib` on the disk may come back (`room::comes_back`). `gone`: one of the key `n` with so
+    /// many KiB goes to the disk first.
+    pub fn comes_back(&self, number: u16, kib: u64, alone: bool, gone: Option<(u16, u64)>) -> bool {
+        let (u, l) = self.memory(number);
+        crate::room::comes_back(&u, &l, kib, alone, gone.map(|(n, g)| (n == number, g)))
+    }
     /// The session, other than this one, of which the most could be taken back: of its key, or of all.
     pub fn largest_other(&self, me: &Arc<Cell>, blame: Blame) -> Option<Arc<Cell>> {
         let g = self.cells.read().unwrap_or_else(|e| e.into_inner());
@@ -471,10 +477,10 @@ impl Hub {
     fn most_read(&self) -> u64 {
         read_most(self.cfg.tenant_kib, self.given.load(Relaxed), self.sockets())
     }
-    /// Buffers of the host's kernel for connections of one tenant: 96 to the outside and 96 to services, up to 1 MiB each.
+    /// Buffers of the host's kernel for connections of one tenant (`SOCKETS`), behind a front and with rules for the outside.
     fn sockets(&self) -> u64 {
         if self.cfg.behind_front && self.cfg.outbound.is_some() {
-            192 << 10
+            SOCKETS
         } else {
             0
         }
@@ -781,6 +787,11 @@ impl Hub {
             }
             cells.push(cell);
         }
+        // Each has a head of its own (name, network policies, key), which may be longer than its parent's. One whose first state is over
+        // what a record holds could never be stored, and would hold the log for as long as it exists.
+        if let Some(k) = keep {
+            k.can_store(&cells).map_err(|why| (507, format!("no copy was made, its state could not be stored: {why}")))?;
+        }
         let mut lsn = 0;
         // One for each record, all before the lock: after the first wait the others are there at once.
         let mut rooms: Vec<_> = keep.map_or(vec![], |w| recs.iter().map(|_| w.room()).collect());
@@ -942,6 +953,9 @@ impl Hub {
     }
 }
 
+/// Buffers of the host's kernel for connections of one tenant, KiB: 96 to the outside and 96 to services, up to 1 MiB each. A worker with
+/// rules for the outside counts them from its start, and the front takes it to hold them before it said anything.
+pub const SOCKETS: u64 = 192 << 10;
 /// How long a guest waits at the limit for room for a page of an image, behind a front: the front gives more every 20 ms as a tenant holds
 /// more, and `Room` looks every second.
 const READ_PATIENCE_MS: u64 = 3000;

@@ -15,16 +15,23 @@ The controls of crates/base-server/tests/real.rs are found by controls() itself 
 the next line); for them only that form is checked. Any other mention of "step controls" in an attribute is an error: the
 lint can't tell what it marks.
 
+CI runs the controls in parts by crate: the matrix of the job `controls` in .github/workflows/ci.yml, whose crates
+packaging/public-ci/crates.sh says. So each control runs there exactly once only if its `cargo test` is for the crate that guards it
+(`! has X || cargo test ... -p snowglob-X`, or after `has X || return`) and that crate is in exactly one part. Both are checked.
+
     controls.py            the tree as it is; exit 1 with what is missing
     controls.py --plant    the same on copies with a fault planted in each: a name left out, a name misspelt, a test
-                           moved to another crate's line; each must be found
+                           moved to another crate's line, a part of CI left out or doubled, a guard missing or wrong; each must be found
 """
 import os
 import re
+import subprocess
 import sys
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 CHECK = os.path.join(ROOT, "scripts/check.sh")
+CI = os.path.normpath(os.path.join(ROOT, "../.github/workflows/ci.yml"))
+CRATES_SH = os.path.join(ROOT, "packaging/public-ci/crates.sh")
 REAL = "crates/base-server/tests/real.rs"
 REAL_MARK = '#[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA'
 MARK = re.compile(r'^\s*#\[cfg_attr\(not\(feature = "hostile"\), ignore = "[^"]*: check\.sh, step controls"\)\]\s*$')
@@ -68,6 +75,42 @@ def commands(body):
             i += 1
         out.append((crate, targets, "--exact" in toks, names))
     return out
+
+
+def parts_of(ci_text):
+    """{part: its crates} of the job `controls` in ci.yml, a list of pairs: a part named twice stands there twice."""
+    job = re.search(r"^  controls:\n(.*?)(?=^  \S|\Z)", ci_text, re.M | re.S)
+    m = job and re.search(r"^        part: \[([a-z, ]+)\]$", job.group(1), re.M)
+    if not m:
+        return []
+    env = {k: v for k, v in os.environ.items() if k not in ("BASE", "HEAD")}  # without them: all crates of the part
+    out = []
+    for part in m.group(1).replace(",", " ").split():
+        r = subprocess.run(["sh", CRATES_SH, part], env=env, capture_output=True, text=True)
+        line = re.search(r"^crates=(.*)$", r.stdout, re.M)
+        out.append((part, line.group(1).split(",") if r.returncode == 0 and line else []))
+    return out
+
+
+def once(body, parts):
+    """What keeps a `cargo test` of controls() from running in exactly one part."""
+    if not parts:
+        return [".github/workflows/ci.yml: no `part: [...]` in the job controls: nothing says which controls run"]
+    bad, after = [], None
+    for line in body:
+        if m := re.fullmatch(r"\s*has ([a-z0-9-]+) \|\| return \$rc\s*", line):
+            after = m.group(1)
+        if "cargo test" not in line:
+            continue
+        m = re.match(r"\s*! has ([a-z0-9-]+) \|\| cargo test ", line)
+        guard = m.group(1) if m else after
+        crate = (commands([line])[0][0] or "").removeprefix("snowglob-")
+        if guard != crate:
+            bad.append(f"scripts/check.sh: controls(): a `cargo test` of {crate} is guarded by `has {guard}`: it runs in a wrong part, or in each")
+        mine = [p for p, crates in parts if crate in crates]
+        if len(mine) != 1:
+            bad.append(f"ci.yml: the controls of {crate} run in {len(mine)} parts ({', '.join(mine) or 'none'}) of the job controls, not in one")
+    return list(dict.fromkeys(bad))
 
 
 def tests_in(text, mods):
@@ -141,13 +184,13 @@ def scan(root_files):
     return found, problems
 
 
-def lint(check_text, files):
-    bad = []
+def lint(check_text, files, parts):
     body = controls_body(check_text)
     if body is None:
         return ["scripts/check.sh: no controls() { ... } in it"]
     cmds = commands(body)
     found, bad = scan(files)
+    bad += once(body, parts)
     for path, text in files.items():
         if not path.endswith(".rs"):
             continue
@@ -196,16 +239,19 @@ def tree():
                     with open(p, encoding="utf-8") as fh:
                         files[p] = fh.read()
     with open(CHECK, encoding="utf-8") as fh:
-        return fh.read(), files
+        check = fh.read()
+    with open(CI, encoding="utf-8") as fh:
+        return check, files, fh.read()
 
 
 def main(argv):
-    check, files = tree()
-    bad = lint(check, files)
+    check, files, ci = tree()
+    parts = parts_of(ci)
+    bad = lint(check, files, parts)
     if argv == []:
         for b in bad:
             print(f"error: {b}")
-        print("controls.py: every control is run by name, and every name is a test" if not bad else f"controls.py: {len(bad)} problems")
+        print("controls.py: every control is run by name, in one part of CI, and every name is a test" if not bad else f"controls.py: {len(bad)} problems")
         return 1 if bad else 0
     if argv != ["--plant"]:
         sys.exit(__doc__)
@@ -218,7 +264,7 @@ def main(argv):
         ("a name misspelt", "walls::tests::a_lock_that_stops_at_version_3_is_noticed", "walls::tests::a_lock_that_stops_at_version_4_is_noticed"),
         ("a path without its module", "slab::bits::tests::with_the_low_cells_given_out_it_is_noticed", "bits::tests::with_the_low_cells_given_out_it_is_noticed"),
         ("a control on another crate's line", "front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1",
-         "|| rc=1\n    cargo test -p snowglob-mold --lib --exact front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1"),
+         "|| rc=1\n    ! has mold || cargo test -p snowglob-mold --lib --exact front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1"),
     ]
     wrong = 0
     for name, old, new in plants:
@@ -226,7 +272,24 @@ def main(argv):
             print(f"WRONG {name}: `{old.strip()}` is in check.sh {check.count(old)} times, not once; the plant needs a new place")
             wrong += 1
             continue
-        got = lint(check.replace(old, new), files)
+        got = lint(check.replace(old, new), files, parts)
+        print(f"{'ok   ' if got else 'WRONG'} {name}: {got[0] if got else 'not found'}")
+        wrong += not got
+    # What runs a control in no part of CI, or in two. Each must be found as that, not as something else.
+    line = "part: [" + ", ".join(p for p, _ in parts) + "]"
+    guard = "! has dome || cargo test"
+    for name, old, new, text, want in [
+        ("a part of CI left out", line, line.replace(", rest", ""), ci, "run in 0 parts (none)"),
+        ("a part of CI that holds another's crates", line, line.replace("]", ", all]"), ci, "run in 2 parts"),
+        ("a part that crates.sh doesn't know", line, line.replace("rest", "remainder"), ci, "run in 0 parts (none)"),
+        ("no parts at all", line, "", ci, "nothing says which controls run"),
+        ("a control without a guard", guard, "cargo test", check, "a `cargo test` of dome is guarded by `has None`"),
+        ("a control behind another crate's guard", guard, "! has net || cargo test", check, "a `cargo test` of dome is guarded by `has net`"),
+    ]:
+        planted = text.replace(old, new)
+        got = [] if text.count(old) != 1 or planted == text else \
+            lint(check, files, parts_of(planted)) if text is ci else lint(planted, files, parts)
+        got = [b for b in got if want in b]
         print(f"{'ok   ' if got else 'WRONG'} {name}: {got[0] if got else 'not found'}")
         wrong += not got
     # A marked test whose mark is in a form the lint doesn't know.
@@ -234,7 +297,7 @@ def main(argv):
     t = files[p]
     planted = t.replace('ignore = "a control, in builds with the feature hostile: check.sh, step controls")]',
                         'ignore = "a control: check.sh, step controls" )]', 1)
-    got = lint(check, {**files, p: planted}) if planted != t else []
+    got = lint(check, {**files, p: planted}, parts) if planted != t else []
     print(f"{'ok   ' if got else 'WRONG'} a mark in another form: {got[0] if got else 'not found'}")
     wrong += not got
     # A control of real.rs whose fn isn't on the line after its #[ignore]: controls() wouldn't find it.
@@ -243,7 +306,7 @@ def main(argv):
     i = t.find(REAL_MARK)
     j = t.find("\n", i) + 1
     planted = t[:j] + "#[allow(dead_code)]\n" + t[j:] if i >= 0 else t
-    got = lint(check, {**files, p: planted}) if planted != t else []
+    got = lint(check, {**files, p: planted}, parts) if planted != t else []
     print(f"{'ok   ' if got else 'WRONG'} a control of real.rs that controls() can't find: {got[0] if got else 'not found'}")
     wrong += not got
     print("controls.py --plant: ALL FOUND" if not wrong else f"controls.py --plant: {wrong} NOT FOUND")

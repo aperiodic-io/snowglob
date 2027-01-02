@@ -3,6 +3,32 @@
 Found by use and not fixed. Security problems are in [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) instead. Each entry says what happens, how to reproduce it, and on which commit;
 where no second reproduction is recorded, start by reproducing. Remove an entry when its fix is pushed.
 
+## With `--multi`, each busy tenant's server may spin a quarter of a core, charged to nobody (2 January 2027, PR #345, open)
+
+**What happens.** Since PR #345 (issue #335), a worker that has nothing to do stays awake while the clients of a service
+send messages less than 1 ms apart, so that the next message needn't wait for a thread to wake up. If the next message is
+still far off, the worker dozes, then spins briefly before it arrives. The spinning is bounded per server by a token bucket:
+`SPIN_BUDGET` (25 ms) in each `SPIN_WINDOW` (100 ms) in `crates/base-sched/src/sched.rs`, so at most a quarter of one core.
+
+* With `--multi` every tenant is a server of its own, with its own budget. N tenants whose services' clients all send faster
+  than every 1 ms may take N quarters of a core host-wide.
+* The spin is not charged to a tenant or a key. Any client that reaches a published port can start it. It costs less than the
+  traffic that causes it, which already costs the server about a third of a core at 500 µs gaps (`examples/servicetrips.rs`).
+
+**Until it is fixed:** an operator who can't afford this can build with a smaller `SPIN_BUDGET`, or set 0 to turn the spin
+off. Alternatively, limit the CPU of the server's service unit (for example systemd's `CPUQuota=`) or of its cgroup.
+
+**What would close it:** one spin token for the whole host, held by one tenant's server at a time, or the spin charged to the
+key whose message warmed the scheduler, with warming stopped for a key over its share.
+
+**A minor case:** a timer armed with an earlier time while the only free worker dozes is not seen by that worker. `wake_at`
+wakes a sleeper, not the dozer. The timer then waits until the doze ends, at most about 1 ms after the last message, unless
+another worker sleeps and is woken for it.
+
+To reproduce: `servicetrips 2000 5 500 FAKESERVE` prints the server's CPU per trip. The test
+`a_client_cannot_make_the_workers_spin_beyond_the_budget` measures the workers' CPU against the budget, with a control that
+lifts it.
+
 ## Store `tree` is experimental (30 December 2026, by decision)
 
 The owner's decision of 30 December 2026: `--store tree` is outside of what [STORAGE_CONTRACT.md](STORAGE_CONTRACT.md) promises for 1.0 and may be
@@ -34,15 +60,62 @@ a folder now stays while a live inode names it as its parent, as a dentry holds 
     `crates/crystal/tests/abi.rs`); what the upstream cases ask for beyond it is not yet identified.
   * `/proc/sys/fs/nr_open` takes at most 65536, the most descriptors a process may have here (`EINVAL` above); it starts there.
 * **A field or a signal differs:**
-  * **A send buffer larger than snowglob's own** isn't given (and `getsockopt` says so), so writes that it would let through still wait:
-    the 12 `StreamUnixSocketPairTest.IncreasedSocketSendBufUnblocksWrites` cases of `socket_unix_stream`.
   * **Bytes written through a mapping beyond the end of a file** are seen again through a mapping of it (not by `read`, also not after the
     file grows), as on Linux's tmpfs; open-posix `mmap_11-4` skips itself on tmpfs but sees a file system of another kind here.
+
+## Socket buffers: what differs (1 January 2027, issue #223, open)
+
+A size set by `SO_SNDBUF` or `SO_RCVBUF` is told and given as on Linux with its default limits: doubled, at least 4608 or 2304, at most
+twice 212992 (`net.core.wmem_max`, `rmem_max`). Their bytes count as the machine's memory, and all queues share a quarter of it. What differs:
+
+* **A stream without a size set** holds 65536 bytes (4096 once a machine has 512 pipes and sockets), and `SO_SNDBUF` says so; Linux says
+  212992 for AF_UNIX and lets TCP's grow by itself up to `net.ipv4.tcp_wmem` (4 MiB).
+* **When the queues' quarter of the machine is used up**, a stream takes less than its size before `EAGAIN`, at least 4096 bytes when it is
+  empty; `getsockopt` still tells the size.
+* **`SO_SNDBUFFORCE` and `SO_RCVBUFFORCE`** keep to the same limit; Linux lets a holder of `CAP_NET_ADMIN` go beyond it (by reading
+  `sock_setsockopt`, not run).
+* The limits can't be changed: there is no `/proc/sys/net/core/wmem_max`.
+
+Reproduce: `crates/crystal/tests/guest/sndbuf.c` compares the sizes with Linux (`a_send_buffer_is_told_as_it_is_given`); `bigbufs.c`
+fills 96 streams with the largest buffers (`large_socket_buffers_are_memory`, control `with_queues_uncounted_large_socket_buffers_are_noticed`).
+
+## A TCP connect at a full listener connects at once (2 January 2027, issue #332, open in part)
+
+Linux drops the SYN of a connect to a listener whose accept queue is full, and sends it again after a second, then two, then four:
+the connection is made at the first of those after `accept` made room. snowglob makes it as soon as there is room. What is the same
+since #332: while a blocking connect waits, the socket polls as Linux's in SYN_SENT (nothing); a second connect that may not wait hears
+`EALREADY`; `shutdown` ends the wait with `ECONNRESET`; closing the listener ends it with `ECONNREFUSED`; SO_SNDTIMEO ends it with
+`EINPROGRESS`; a signal with `EINTR`, or with SA_RESTART the wait goes on. What differs:
+
+* **A connect that doesn't wait**, one whose SO_SNDTIMEO ended, one that a signal ended, and one whose process ended (a fatal signal,
+  `exit_group`) on a socket that somebody else still has is let in at once (`EINPROGRESS`, and `poll` says `POLLOUT`); Linux's stays
+  in SYN_SENT until its next SYN finds room. (A socket that was the dying process's alone goes with it, and the listener hears
+  nothing, as on Linux; so does one on its way in a message to a socket of the process only. One on its way to such a socket inside a
+  message of another counts as somebody else's, and is let in.) `seq.py` allows this difference for the signal ("full listener"), and
+  only on the socket whose connect it ended, up to the next join.
+* **A thread that ends otherwise while its connect waits there**: the other threads at `execve`; a process ended by our kernel (out of
+  memory, a seccomp filter, the end of its PID namespace); a thread with a descriptor table of its own. Its wait ends, and when no
+  other call waits there, the socket is a fresh one again (`poll` says `POLLOUT|POLLHUP`, and the next connect starts anew). Linux's
+  SYN_SENT goes on and connects once there is room.
+* **When room is made**, a connect that waits returns at once; Linux's a second or more later.
+
+Reproduce: `crates/crystal/tests/guest/tcp_connect_full.c` (`tcp_connect_full` in `tests/abi.rs`) compares each way the wait ends with
+Linux, giving Linux's SYNs time; sequences #374 and #375 of `tests/native/sockets/seqs` were recorded on Linux.
 
 ## A thread can't leave a namespace alone (31 December 2026, open)
 
 A thread of several can unshare `CLONE_FS` and `CLONE_FILES`. `unshare` of a namespace or of `CLONE_SYSVSEM` in a process with several
 threads is refused with `EINVAL`: they belong to a process here.
+
+## cgroups: what is left out (1 January 2027, open)
+
+* /sys/fs/cgroup is a read-only `cgroup2` mount with only the files that runtimes read to size themselves (`cgroup.controllers`,
+  `cpu.max`, `memory.max`, `memory.high`, `memory.swap.max`, `pids.max`). The limits are the machine's, whatever they say.
+  There is no `cgroup.procs`: moving a process gives `ENOENT`, where Linux says `EROFS`. `clone3` with `CLONE_INTO_CGROUP`: see above.
+* The machine's root may remount it writable, as root of a privileged container may on Linux; what is written there then
+  changes no limit.
+* A new `cgroup2` mount is refused with `EPERM`, also in a cgroup namespace of its own, where Linux mounts one. `cgroup` (version 1)
+  gives `ENODEV`; `/proc/filesystems` names neither.
 
 ## POSIX message queues: what is left out (31 December 2026, open)
 
@@ -54,6 +127,16 @@ threads is refused with `EINVAL`: they belong to a process here.
 * The cookie of `SIGEV_THREAD` takes room in the netlink socket when it is sent, not when `mq_notify` registers it as on Linux: when that
   quarter is used up and the socket already holds a message, the cookie is dropped and the thread is not started. Linux makes
   `mq_notify` wait instead while the socket's receive buffer is full.
+
+## An edge-triggered set watching a set hears of an item taken away that had news (1 January 2027, issue #218, open)
+
+An outer set that watches an inner one with `EPOLLET` is told once more, while the inner set has something ready, when an item
+is taken out of the inner set (`EPOLL_CTL_DEL`, or its file closed) that had an event since it was added, or when an item is
+changed with `EPOLL_CTL_MOD` and had one; Linux says nothing then. An item taken away with no event since it was added, and one
+added that is not ready, are no news, as on Linux. A program that reads until `EAGAIN` sees one more wake-up and nothing to read.
+To reproduce: the inner set holds pipes A and B; B is written and read empty, A is written, and the outer set reports once;
+`EPOLL_CTL_DEL` of B, and `epoll_wait` on the outer set gives 1, Linux 0. The outer set compares the sum of what each item of the inner set has had since it was added (`ep_news` in
+`crates/crystal/src/io.rs`), and an item taken away takes its part with it.
 
 ## What was opened in `/proc/PID` follows the number to another process (31 December 2026, open)
 
@@ -128,15 +211,6 @@ yet checked in a recording that no witness was durable. Reproduce: from crates/b
 after `cargo build --release --workspace --bins --examples`; round 19 of `delta` is one: "g1003 is older: without [1013]", zeros in wal-000000000015f1ca, page 4,
 0 ms old. Repair in the search: excuse a loss younger than the witness, or look at the witness, and count those cases apart.
 
-## From about 550 busy machines on, every command runs into its time limit (25 December 2026, commit 8b13e73c)
-
-550 copies with a program that starts a process each second (`while sleep 1; do date > file; done`), on 4 CPUs: between 520 and 580 machines every command,
-also of idle machines, hits its limit of 30 s, for as long as they run; `/healthz` answers in 1 ms. The same with both stores and with the version
-before. 700 idle copies are no problem. Cause: 700 confined processes can be started in a second, all under one lock, and the queue of machines was first
-come first served. Since then the queue takes turns between keys, which helps only the machines of other keys than the busy one: those of one key, the
-busy key's idle machines too, still wait behind all of that key that are ready. Not measured again. Until repaired: fewer machines that start processes
-all the time, about 100 for each CPU.
-
 ## What a crash takes back (25 December 2026, commit 84e90c5)
 
 **What a crash takes back from clients of a service** that doesn't call `fsync`, in the default `delta`: up to 30 s of a busy machine's work, up
@@ -170,15 +244,36 @@ Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` 
 * **A restart loses the sharing of copies.** Every fork call is read back whole: its file is a template, and only a template file larger than
   `--image-in-memory-mib` keeps its pages on the disk. Since 31 December 2026 a session of the default store keeps its pages on the disk
   until they are looked at (`ImageFile::read_cold`); with the program above that was not measured again, so the figures are from before.
-  Such a session keeps its file open after the next checkpoint has replaced it, until each of those pages was read or is needed by nobody:
-  up to its size once more on the disk, which no share counts.
+  The next checkpoint takes those pages over into its file and closes the one before, all of them or none. None, where a copy has one
+  that is in no newer file (the original changed it since or was deleted, and it belongs to the copy point, which no session stores
+  again): then the old file stays open without a name until such pages were read or nobody needs them, and a later checkpoint takes the
+  rest. However many checkpoints follow, that is at most one such file for each session that was read back at the last start: one
+  descriptor, and its size on the disk, which counts on the key's share (`--key-stored-mib`), not on the session's own
+  (`--session-stored-mib`).
   Eight calls with one copy each: 1.9 GiB while running, 9.6 GiB and 16 s at the next start. With 350 to 400 copies Linux killed the server
   at every start that was tried: the data is intact, but can't be opened on that host, only on one with more memory. Until the repair: make
   copies with few calls (`count`) and delete what isn't needed.
-* **More than about 1,000 running guest processes in all machines together, and everything gets slow.** Each needs a confined process of the host, and at most
-  1,024 of them are kept (fewer with a low `ulimit -n`); beyond that the one that rested longest gives way, so when more take turns than fit, all are rebuilt
-  all the time. With 5 sleeping processes per machine a command takes 14 ms at 200 machines, 520 ms at 250 and 6.4 s at 300, with 12.8 GiB free
-  (one run each). Nothing is lost; commands and connections may run into their time limits. Count processes, not machines.
+* **More running guest processes in all machines together than the host allows confined processes, and everything gets slow.** Each needs a confined
+  process of the host. Machines that rest keep theirs up to three quarters of what the host allows (the server says how many at its start: `at most N
+  confined processes`, fewer with a low `ulimit -n`, `ulimit -u` or `pids.max` of the control group, such as `TasksMax` of
+  packaging/snowglob.service: each takes a thread for each CPU of a session and one more, and a quarter stays for the rest; where
+  a limit can't be read, 1,024 as before); beyond that the one that rested longest gives way, so when more take turns than fit, all are rebuilt
+  all the time. Until the repair of issue 175 that was at most 1,024, whatever the host allowed: with 5 sleeping processes per machine a command took 14 ms
+  at 200 machines, 520 ms at 250 and 6.4 s at 300, with 12.8 GiB free (one run each, 25 December). On 2 January that didn't show any more, on main before
+  the repair either: 300 such machines on 4 CPUs of a 16-core host, commands to each in turn, 7 ms (p50) and 14 ms (p99) on both sides (one run each).
+  Nothing is lost; commands and connections may run into their time limits. Count processes, not machines.
+
+## With `--multi`, the tenants' servers share the limit for threads of the service (2 January 2027, #330, open)
+
+Each tenant's server reads the limit for threads (`ulimit -u`, and the nearest `pids.max` of its control group, `TasksMax=4096` in
+packaging/snowglob.service) and keeps its confined processes below three quarters of all of it, as if it were alone. The front
+splits memory among the tenants (crates/base-sched/src/split.rs), but not threads. So the resting processes of two or three busy
+tenants together can still use up the service's threads, and then every new thread of the group fails, those of the other
+tenants' servers included, until the engine notices the refusal (it then allows no more than it has for up to a second, longer
+each time). Each confined process takes a thread for each CPU of a session and one more. Not measured with `--multi`; found by
+reading, in the review of #330. Until repaired: with `--multi`, give the service a `TasksMax` that is several times what one tenant
+needs, or give each tenant's machines fewer processes. What would close it: let the front give each tenant's server its part of
+the threads, as it does for memory.
 
 ## Tests with time limits of their own can fail with many jobs at once (26 December 2026, commit not recorded)
 
@@ -276,17 +371,17 @@ waiting only begins to bite later. It was the slot of a worker: at 30 s all copi
 unseen, and storing them held all four slots (crates/base-sched/README.md). Repaired with 38ac5f7d: storing leaves one slot
 free. memory.py now runs 40 s and allows a neighbour 1 s; after the repair 471 to 618 ms, and 504 ms over 90 s.
 
-## A large session makes others wait as long as its command may run (open; measured on 27 December 2026, commit not recorded)
+## A large session makes another large one wait as long as its command may run (open; 1 January 2027, #238)
 
-When `--tenant-mib` is reached the oldest session that works goes on, and whoever needs more waits for it ([HTTP_API.md](HTTP_API.md)). If that one never ends, the
-others wait until its time limit, and whoever sends the command chooses that. Measured on 27 December 2026 on 4 CPUs with `--tenant-mib 700`: one session keeps writing
-to 512 MiB, others write a file of 90 MB each. With a limit of 15 s the first of them was ready after 16 s, with 40 s after 41 s. The same with a limit of 30 s and a neighbour
-who has another key: 31 s instead of 2. All answers were right. It is that way since machines wait for memory, and the thread that makes room is not what is slow.
-`--key-memory-mib` limits what one key can hold; not tried against this.
-
-This is within one tenant. With `--multi` another tenant isn't held up: beside one such session its rounds took 3 to 10 s, and 2 to 7 s without it. With two tenants who
-together wanted more than the host may give (`--memory-reserve-mib 8000` of 16 GB), a session of a third took at most 5.2 s in the rounds that were kept, and 1.6 to 1.9 s without them.
-If programs outside of snowglob take the host's memory, a session that needs more waits for a minute and is then ended, as documented.
+When `--tenant-mib` is reached, one that stood still for memory for 5 s gets a turn against the one that went on longest, but only if it has at most a quarter
+of what that one holds ([HTTP_API.md](HTTP_API.md)). So a small one beside a large session that never ends is done soon (#177): with `--tenant-mib 700`, one
+session that rewrites 512 MiB with a limit of 60 s, and one that writes a file of 90 MB after 5 s, the small one took 12.2 s (p50 of 5, 13.2 s the most) instead
+of 62.1 s (`crates/base-server/tests/turns.py`). Two large ones don't change places: each change would write one of them to the disk and read it back, 512 MiB
+every 5 s for as long as their limits allow, and neither would be done sooner (the first version of the turns wrote 8098 MiB for two limits of 40 s, main 863 MiB).
+So the second of two large ones still waits until the first one's time limit ends, and whoever sends the command chooses that. One that grew large only after
+it got its turn is not sent away again for the other. A machine on the disk comes back only if its key may have more once it is back: while another key has
+anything in memory, a key may hold at most 4 times what is left, so beside another key a large one can stay on the disk longer than the memory for all
+would need; after a minute with nobody else working it comes back all the same, as before.
 
 ## A socket whose connect was refused says it has a port, once under load (repaired; see below)
 
@@ -306,9 +401,9 @@ enough), and refuses it while a connect is under way (`EINPROGRESS`) or is conne
 `tests/native/sockets/seqs.want` that recorded `listen -> EINVAL` after `connect -> ECONNREFUSED` weren't what Linux says: Linux 6.18.62 and 6.8.0
 both let `listen` go on there, so the lines are updated, checked line by line against `seq.c` run natively (with `nsrun`) on both.
 
-Still open, not part of that repair: after a connect that **succeeded** and a `connect` with `AF_UNSPEC` that ends it, Linux 6.8.0 lets `listen`
-go on (sequences #13, #21 and #24 of `seqs`, natively), and we refuse it with `EINVAL`, because `disconnect` keeps `CALLED`; `seqs.want` records
-`EINVAL` there. Not yet compared on 6.18.
+After a connect that **succeeded** and a `connect` with `AF_UNSPEC` that ends it, `listen` was still refused: repaired with #278 (test:
+`listen_then_connect`), and sequences #13, #21 and #24 of `seqs.want`, which recorded `EINVAL`, corrected. They came from a host whose kernel was
+changed to refuse both turns (found on a cloud machine's 6.18.44): Linux 6.8.0 and 7.0.0 let both go on. On such a host `refused_connect_port` fails.
 
 ## Buffers that end early: bytes sent too many, or lost, without a word (repaired on 25 December 2026 with 1c3ddfb0)
 
@@ -349,7 +444,6 @@ Reproduce: `crates/crystal/tests/guest/sigio.c` compares what is done with Linux
 
 ## Differences from Linux that nothing says (26 December 2026, commit not recorded)
 
-* A socket buffer larger than the default is reported as set and gives the stream no more room.
 * `TCP_CORK` does not hold data back, and there is no `TIME_WAIT`: a port is free at once.
 
 Reproduce: not written down.
@@ -405,3 +499,20 @@ could not find `examples/fakeserve` and the other programs they start. With the 
 
 `python/kernel.patch` (keeping a started Python as an image inside the machine) is not applied on purpose: it changes the format of saved state, and the
 architecture is not settled.
+
+## Route netlink: what is refused or answered with less than Linux (1 January 2027, issue #298, by decision)
+
+Requests that are too short, lack what names their object, or name a device that isn't there get the error numbers of Linux (`nl_errors.c`
+in `crates/crystal/tests/guest`). Not matched:
+
+* The contents of attributes aren't checked. One of a wrong size gets `ERANGE` on Linux; here it gets another error, or none where a
+  link is asked for. A type with the flag for nested attributes isn't recognised.
+* `RTM_NEWLINK` with a negative index gets `ENODEV` or `EOPNOTSUPP`, where Linux gives `EINVAL`.
+
+These would take the feature behind them, not another number:
+
+* A well-formed change that ours doesn't make (any but lo up or down and 127.0.0.1/8 on lo) gets `EOPNOTSUPP`, where Linux makes it or
+  names what is wrong with its contents. So do all kinds above 47 (neighbour tables, rules of other families, name spaces, statistics), IPv6
+  addresses, and asking for one route or neighbour.
+* Lists of routes, neighbours, rules and queueing are empty. Linux has the routes of lo once it is up, and its three default rules.
+* An answer that finds the queue full ends the send with `ENOBUFS`. Linux takes the send, drops the answer, and says `ENOBUFS` to the next `recv`.

@@ -33,7 +33,8 @@ class Console(Case):
 
     def test_cookies_only_count_for_our_own_pages(self):
         h = self.login()
-        for extra in [{}, {"Origin": "https://evil.example"}, {"Origin": "null"}]:
+        other_port = f"http://{HOST}:{PORT % 65535 + 1}"
+        for extra in [{}, {"Origin": "https://evil.example"}, {"Origin": "null"}, {"Origin": f"https://{HOST}:{PORT}"}, {"Origin": other_port}]:
             with self.subTest(extra):
                 self.refused(self.call("POST", f"{C}/keys", {"label": "x"}, key=None, headers={**h, **extra}), 403)
         self.ok(self.call("GET", f"{C}/keys", key=None, headers=h))

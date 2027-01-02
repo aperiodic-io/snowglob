@@ -87,6 +87,12 @@ impl System for Machine {
         if self.on.runs() && crate::slots::fault("PK_COPYASIDE") {
             drop(self.clone());
         }
+        // PK_COPYRUN=1, a fault: a copy by a thread that has said that the machine rests, as the server does before it copies one, while
+        // the machine is inside a run and no CPU is in its guest code just now, which any may enter next.
+        #[cfg(feature = "hostile")]
+        if self.driven.get() && !self.on.runs() && crate::slots::fault("PK_COPYRUN") {
+            snowglob_flurry::mem::said_at_rest(|| drop(self.clone()));
+        }
         let new = self.out.get(from.min(self.out.len())..).unwrap_or(&[]);
         (self.out.len(), new.iter().all(|e| matches!(e, Event::Output { .. })))
     }
@@ -100,8 +106,10 @@ impl System for Machine {
     }
     fn begin(&mut self) {
         self.freed = 0;
+        self.driven.set(true);
     }
     fn end(&mut self) {
+        self.driven.set(false);
         let t = Machine::now(self).wrapping_add(self.wall_off) as i64;
         self.fs.set_time(t);
     }
@@ -142,7 +150,7 @@ impl K<'_> {
         match exit {
             None => {
                 if let Some(p) = self.m.procs.get_mut(pid) {
-                    p.count.faults += 1;
+                    p.count.fault();
                 }
             }
             Some(Exit::Deadline) => {}
@@ -176,6 +184,7 @@ impl K<'_> {
                 if cur != 0 && self.m.tasks.get(cur).is_some() {
                     // Not to the front if it was too long: it would get a new slice, and nobody else would ever run.
                     if park {
+                        self.m.runq.retain(|t| *t != cur);
                         self.m.runq.push_front(cur)
                     } else {
                         self.m.line_up(cur, crate::queue::Why::Again)
@@ -195,6 +204,7 @@ impl K<'_> {
                     self.unload();
                     // Its slice may be over just now, and nobody else would remember it.
                     if full && self.m.tasks.get(cur).is_some() {
+                        self.m.runq.retain(|t| *t != cur);
                         self.m.runq.push_front(cur);
                     }
                     return false;

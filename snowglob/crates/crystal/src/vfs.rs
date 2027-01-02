@@ -41,6 +41,11 @@ pub const O_TMPFILE: u32 = 0o20000000;
 const KEEP: u32 = O_ACCMODE | O_APPEND | O_NONBLOCK | O_DSYNC | 0o4000000 | O_DIRECT | O_NOATIME | O_NOFOLLOW | O_ASYNC | O_DIRECTORY;
 /// The device of what has no name and no type either: eventfd, epoll, timers, signals.
 const ANON_DEV: u64 = 0xe;
+/// `st_dev` of a file system of major 0 and this minor, as Linux writes it: the minor's low 8 bits, then 12 for the major, then
+/// the minor's other bits. `statx` and `/proc` give the minor as it is.
+fn encode_dev(minor: u64) -> u64 {
+    minor & 0xff | (minor & !0xff) << 12
+}
 
 pub const AT_FDCWD: i32 = -100;
 pub const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
@@ -436,7 +441,7 @@ impl K<'_> {
             match self.m.fs.resolve_parent(b, path, &self.files_as()) {
                 Ok((d, _)) if d == self.m.proc_ino => return Err(Errno::EPERM),
                 Err(Errno::ENOENT) => {}
-                r => return r.map(|(d, n)| (self.m.first(d), d, n)),
+                r => return r.map(|(d, n)| (self.m.first(d, d), d, n)),
             }
         }
         if path.is_empty() {
@@ -586,7 +591,7 @@ impl K<'_> {
     fn create_target(&mut self, dfd: u64, base: Loc, path: &[u8], follow: bool) -> Result<(Loc, Vec<u8>), Errno> {
         if let Some(b) = self.plain(base).filter(|_| follow) {
             if let Ok(t) = self.m.fs.resolve_create(b, path, &self.files_as()) {
-                return Ok((self.m.first(t.dir), t.name));
+                return Ok((self.m.first(t.dir, t.dir), t.name));
             }
         }
         let (mut dir, _, mut name) = self.parent(dfd, path)?;
@@ -638,7 +643,7 @@ impl K<'_> {
                         let n = self.m.new_file(FileKind::PosixMsgQ(q), keep, 0);
                         return n.inspect_err(|_| self.m.drop_posix_msgq(q));
                     }
-                    FileKind::Tty(t) => return self.open_tty(t, keep, f.ino),
+                    FileKind::Tty(t) => return self.open_tty(t, keep, f.ino, f.m),
                     FileKind::Epoll(_) | FileKind::Event(_) | FileKind::Timer(_) | FileKind::Ptm(_) => return Err(Errno::EACCES),
                     k => {
                         let n = self.m.new_file(k, keep, f.ino)?;
@@ -676,7 +681,9 @@ impl K<'_> {
                     self.m.rw(loc.m)?; // before permissions
                 }
                 if acc != 0 {
-                    if self.sys_write_denied(p) {
+                    // A read-only entry of /proc/sys (boot_id, ostype) says so before the mount does, to root too, as Linux's
+                    // sysctl_perm does.
+                    if self.sys_write_denied(p) || matches!(p, P::Sys(_)) && s.mode & 0o222 == 0 {
                         return Err(Errno::EACCES);
                     }
                     self.m.rw(loc.m)?;
@@ -691,7 +698,9 @@ impl K<'_> {
                 if let Some((what, ns)) = self.m.idmap_file(p) {
                     let t = self.proc_text(loc.m, p)?;
                     let who = crate::nspace::opener(self.creds().cred());
-                    return self.opened(FileKind::IdMap(what, ns, Arc::new((t.into(), who))), keep, loc);
+                    let f = self.opened(FileKind::IdMap(what, ns, Arc::new((t.into(), who))), keep, loc)?;
+                    self.owned(f, &s);
+                    return Ok(f);
                 }
                 if acc != 0 {
                     return self.opened(FileKind::ProcFile(p), keep, loc);
@@ -708,7 +717,9 @@ impl K<'_> {
                 if t.len() > 1 << 16 {
                     self.may_hold_text(t.len())?;
                 }
-                return self.opened(FileKind::Text(t.into()), keep, loc);
+                let f = self.opened(FileKind::Text(t.into()), keep, loc)?;
+                self.owned(f, &s);
+                return Ok(f);
             }
             At::Fs(i) => (loc.m, i),
         };
@@ -775,12 +786,16 @@ impl K<'_> {
                     }
                     DEV_TTY | DEV_CONSOLE => {
                         let t = self.proc().tty.ok_or(Errno::ENXIO)?;
-                        return self.open_tty(t, keep, ino);
+                        return self.open_tty(t, keep, ino, NO_MOUNT);
                     }
                     DEV_PTMX => return self.open_ptmx(keep, ino, loc.m),
                     d if d >> 8 == PTS_MAJOR => {
-                        let t = (d & 0xff) as u32;
-                        let f = self.open_tty(t, keep, ino)?;
+                        // The terminal of that number in the devpts that the file is in, or in that of the machine.
+                        let own = self.m.mounts.get(loc.m).filter(|m| m.kind == crate::mount::DEVPTS);
+                        let dir = own.map_or(0, |m| m.top);
+                        let n = (d & 0xff) as u32;
+                        let t = self.m.ttys.iter().find(|(_, x)| x.dir == dir && x.host == 0 && x.n == n).map_or(u32::MAX, |x| x.0);
+                        let f = self.open_tty(t, keep, ino, loc.m)?;
                         if flags & O_NOCTTY == 0 {
                             self.maybe_ctty(t);
                         }
@@ -845,7 +860,7 @@ impl K<'_> {
             _ => (Kind::File, 0o600, 0),
         };
         let rdev = match f.kind {
-            FileKind::Tty(t) => PTS_MAJOR << 8 | t as u64,
+            FileKind::Tty(t) => self.m.tty_dev(t),
             FileKind::Ptm(_) => DEV_PTMX,
             FileKind::Null => DEV_NULL,
             _ => 0,
@@ -878,7 +893,7 @@ impl K<'_> {
         let s = &Stat { uid: self.vuid(s.uid), gid: self.vgid(s.gid), ..*s };
         let mut b = [0u8; crate::arch::STAT];
         let mut w = |o: usize, d: &[u8]| b[o..o + d.len()].copy_from_slice(d);
-        w(0, &dev.to_le_bytes());
+        w(0, &encode_dev(*dev).to_le_bytes());
         w(8, &s.ino.to_le_bytes());
         crate::arch::put_owner(s, if *dev == ANON_DEV { s.mode } else { s.st_mode() }, &mut w);
         w(48, &s.size.to_le_bytes());
@@ -1252,6 +1267,12 @@ impl K<'_> {
                 f.ino == 0 && matches!(f.kind, FileKind::Pipe(..) | FileKind::HostOut(..) | FileKind::Sock(_) | FileKind::PosixMsgQ(_))
             })
             .map(|_| f))
+    }
+    /// A file of /proc whose text was made when it was opened, and that so doesn't know its name: it keeps whose it is.
+    fn owned(&mut self, id: u32, s: &Stat) {
+        if let Some(f) = self.m.files.get_mut(id) {
+            f.own = Some((s.uid, s.gid, s.mode));
+        }
     }
     /// A new pipe or socket belongs to who makes it, also after that one has become somebody else.
     pub fn made(&mut self, id: u32, mode: u32) {

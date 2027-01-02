@@ -50,6 +50,7 @@ the narrower policy of one session.
 Two words that come back below: the **broker** is the process that makes the connections, one for each tenant; the **worker** is the server process that runs the machines and has no socket to the outside.
 
 The operator's file, readable by the broker and not writable by the worker, sets the tenant's maximum. The comments here are for you: the file is plain JSON, and one with comments is refused.
+The broker takes it only as a plain file (not a link, a FIFO or a directory) of root or of the user that starts the server, which neither its group nor anybody else may change (`chmod go-w`); anything else stops the start with the reason. A file mounted into a container keeps the owner it has outside: give it to root (`chmod go-w rules.json && sudo chown root: rules.json`: the mode first, while it is still yours) unless the container maps your user to root, as rootless Docker and Podman do. It opens the file once, looks at it, and reads what it looked at. The directories above it are not looked at: keep them where only you may write.
 
 ```jsonc
 {
@@ -253,6 +254,8 @@ environment, snapshots, forks or logs, and not in the worker.
 }]
 ```
 
+The broker takes a key file only as a plain file (not a link, a FIFO or a directory) that others, neither its owner nor its group, may not read, write or run (`chmod 600`, or `640` for a group of readers); its owner is not asked about. Anything else stops the start with the reason. It opens the file once, looks at it, and reads what it looked at. The directories above it are not looked at: keep them where only you may write.
+
 A session opts in by name: `"secrets": ["openai"]`. That also allows the host, on port 443 and, for the variant below, port 80. For such a session *every* connection to the host goes this way, so a rule for the same host cannot be used to get
 around `methods` and `paths`.
 
@@ -288,7 +291,7 @@ guest ══ TLS, certificate from the tenant's own CA ══▶ broker ══ T
 | attack | answer |
 |---|---|
 | Use the key for something else on the host: delete data, spend money, **create another key and read it in the reply** | `methods` and `paths`, and above all a key with few rights. *We cannot recognise a minted token.* Never store a key that can make keys |
-| Make the host repeat the header (debug endpoints, `TRACE`, error pages) | `TRACE` refused; heads and bodies of responses are searched for the key and for what was sent, across chunks and packets, each character plain or as `%2F`, `%2f`, `\/`, `\u002f`, `\x2f`, `\57`, `&#47;`, `&#x2f;` or `&amp;` (also `&AMP;`), with zeros in front, or written so twice (`%252F`); for `basic`, also its base64 in the URL-safe alphabet; the connection is cut when it appears. What can't be searched (compressed, a part, unknown framing) doesn't pass. A net with holes: a host that encodes it otherwise (base64, reversed) or shows it in two answers gets past. An answer that pauses after what could be the start of the key arrives without these few bytes until it goes on: who controls the host and the time could tell a start that way. Do not store keys for hosts that echo requests |
+| Make the host repeat the header (debug endpoints, `TRACE`, error pages) | `TRACE` refused; heads and bodies of responses are searched for the key and for what was sent, across chunks and packets, each character plain or as `%2F`, `%2f`, `\/`, `\u002f`, `\x2f`, `\57`, `&#47;`, `&#x2f;` or `&amp;` (also `&AMP;`), with zeros in front, and any part of these written again in any of these ways, as often as a text was passed on (`%252F`, `\\/`, `%5Cu002f`, `%26%2347%3B`); what is too long to read to its end (more than 64 bytes for one character, layers included) is cut as well, as an escape too long to read; for `basic`, also its base64 in the URL-safe alphabet; the connection is cut when it appears. What can't be searched (compressed, a part, unknown framing) doesn't pass. A net with holes: a host that encodes it otherwise (base64, reversed) or shows it in two answers gets past. An answer that pauses after what could be the start of the key arrives without these few bytes until it goes on: who controls the host and the time could tell a start that way. Do not store keys for hosts that echo requests |
 | Send the key elsewhere: redirect, `Host` header, absolute URL, other server name | added only on connections the broker opened to that verified host, with exactly that `Host`; a redirect is a new connection without the key |
 | Get DNS to point the name at another server | the certificate check fails, and nothing is sent |
 | Ask for a placeholder to be filled in elsewhere, such as in a body stored under the guest's account | there is no substitution: one fixed header, nowhere else |
@@ -306,7 +309,7 @@ log: `open` has the secret's name as its rule, `request` the method and the path
 
 Not covered: request signing (AWS SigV4), client certificates, SSH keys, keys in the query string. Each needs its own mechanism on the broker's side.
 
-Keep the state directory: with `ca.key` and `ca.crt` gone, the next broker makes new ones, new machines trust those, and older machines no longer reach hosts with a secret by TLS. The log says so.
+Keep the state directory: with `ca.key` and `ca.crt` gone, the next broker makes new ones, new machines trust those, and older machines no longer reach hosts with a secret by TLS. The log says so. The two are replaced together or not at all: a broker refuses to start with a `ca.key` and a `ca.crt` that don't belong together, or with either file as a link.
 
 ## Known limits
 

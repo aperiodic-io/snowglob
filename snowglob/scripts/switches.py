@@ -45,6 +45,7 @@ CERTS = 'c.env_clear().envs(["SSL_CERT_FILE", "SSL_CERT_DIR"].iter().filter_map(
 FREE = {
     DOOR: "the door itself",
     ("crates/flurry/src/slots_native.rs", "snowglob_flake::switch(name).is_ok()"): "`fault`, whose callers are looked at",
+    ("crates/storage/src/shared.rs", 'cfg!(feature = "hostile") && *on.get_or_init(|| snowglob_flake::switch(name).is_ok())'): "`fault`, the same",
     ("crates/flurry/src/smp.rs", "let v = |n: &str, d: u64| snowglob_flake::switch(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);"): "`v`, the same",
     # Two names are in the same line.
     ("crates/net/src/process.rs", CERTS): "the certificates",

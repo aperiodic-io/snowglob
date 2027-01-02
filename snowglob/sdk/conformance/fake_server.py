@@ -632,7 +632,8 @@ class Handler(BaseHTTPRequestHandler):
         if not c or c[1] not in srv.logins:
             raise Fail(401, "missing API key: send 'Authorization: Bearer <key>'")
         origin = self.headers.get("Origin", "")
-        if self.command not in ("GET", "HEAD") and origin.partition("://")[2] != self.headers.get("Host"):
+        # As the server without --public-url: exactly http:// and the Host of the request.
+        if self.command not in ("GET", "HEAD") and (not self.headers.get("Host") or origin != f"http://{self.headers.get('Host')}"):
             raise Fail(403, "cross-origin request refused")
         return srv.logins[c[1]]
 

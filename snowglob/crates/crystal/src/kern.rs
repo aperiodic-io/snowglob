@@ -1,7 +1,6 @@
 //! The machine value, the scheduler, wait queues and object lifetimes.
 use crate::queue::Why;
 use std::collections::VecDeque;
-#[cfg(not(feature = "native"))]
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 
@@ -13,6 +12,7 @@ pub use crate::guest::{Memory, Reach};
 use crate::mm::{Mm, Note};
 use crate::mount::{FsCtx, MntNs, Mount};
 use crate::nspace::{NetNs, PidNs, PlainNs, Spaces, UserNs};
+use crate::pipe::Pipe;
 use crate::signal::*;
 use crate::state::*;
 use crate::util::{Map, Rng, Table, Weighed, WeighedMap};
@@ -61,10 +61,11 @@ pub(crate) fn text_bytes(text: &[u8]) -> usize {
         0
     }
 }
-/// An epoll set has its first items for nothing too, and more are counted this many at a time.
+/// The items of an epoll set are counted this many at a time, from the first on: a set's few items for nothing, times the sets
+/// that the files of a machine allow, were more than a small machine has.
 pub(crate) const ITEM_STEP: usize = 64;
 pub(crate) fn epoll_bytes(items: usize) -> usize {
-    (items / ITEM_STEP).saturating_sub(1).saturating_mul(ITEM_STEP.saturating_mul(std::mem::size_of::<crate::state::EpItem>()))
+    items.div_ceil(ITEM_STEP).saturating_mul(ITEM_STEP.saturating_mul(std::mem::size_of::<crate::state::EpItem>()))
 }
 /// What the undo entries of a process take from the machine, beyond a few.
 pub(crate) fn undo_bytes(entries: usize) -> usize {
@@ -123,8 +124,27 @@ impl std::ops::DerefMut for On {
         &mut self.0
     }
 }
+/// Whether the machine is inside `Cpus::run`, from its `begin` to its `end`: a CPU may run a guest of it at any moment, not only while
+/// `On` says one does. It goes with the machine wherever the engine moves it, and any thread can read it through `&Machine`.
+#[derive(Debug, Default)]
+pub struct Driven(AtomicBool);
+impl Driven {
+    pub(crate) fn set(&self, on: bool) {
+        self.0.store(on, Relaxed);
+    }
+    pub(crate) fn get(&self) -> bool {
+        self.0.load(Relaxed)
+    }
+}
+impl Clone for Driven {
+    /// A copy has not run.
+    fn clone(&self) -> Driven {
+        assert!(!self.get() || torn(), "a copy of a machine while it runs");
+        Driven::default()
+    }
+}
 /// PK_TORN=1: the control of `pk snap` and `pk rest`, copies without stopping the machine. Not in the product.
-fn torn() -> bool {
+pub(crate) fn torn() -> bool {
     static TORN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TORN.get_or_init(|| snowglob_flurry::mem::switch("PK_TORN").is_ok())
 }
@@ -158,6 +178,8 @@ impl Clone for Kept {
 
 #[derive(Clone)]
 pub struct Machine {
+    /// Inside a run: see `Driven`. Not part of the state. First, so that the derived `Clone` refuses a running machine before it copies anything.
+    pub(crate) driven: Driven,
     /// CPU time of each CPU, ns; and how often a thread left one.
     pub(crate) used: Vec<u64>,
     pub(crate) turns: u64,
@@ -190,6 +212,8 @@ pub struct Machine {
     pub(crate) fdts: Weighed<FdTable>,
     /// Counts all namespaces and mounts ever made; 0: there was never any but the first.
     pub(crate) ns_serial: u32,
+    /// Counts the epoll items ever added or changed: each item's `salt`.
+    pub(crate) ep_serial: u64,
     pub(crate) hostname: Arc<[u8]>,
     pub(crate) mem_limit: usize,
     pub(crate) max_procs: usize,
@@ -732,7 +756,15 @@ impl Machine {
             self.mq_remove(id);
         }
     }
-    /// Buffer size for new pipes and sockets. Shrinks when a guest makes very many.
+    /// Pages for a new pipe: as Linux, 16, or 2 when there are very many.
+    pub fn pipe_pages(&self) -> usize {
+        if self.buf_cap() < 65536 {
+            crate::queues::LEAST_PAGES
+        } else {
+            16
+        }
+    }
+    /// Buffer size for new sockets. Shrinks when a guest makes very many.
     pub fn buf_cap(&self) -> usize {
         if self.pipes.len() + self.socks.len() < 512 {
             65536
@@ -885,6 +917,10 @@ impl Machine {
             self.cur = 0;
         }
         if let Some(t) = gone {
+            // The first thread's places stay as long as its process.
+            if t.tid != t.pid {
+                self.unmount_on_proc(t.pid, t.tid);
+            }
             self.trace_ended(&t, status);
         }
     }
@@ -897,6 +933,7 @@ impl Machine {
         }
         let spawned = self.procs.get(pid).is_some_and(|p| p.spawned);
         let exit_cwd = if spawned { self.fscs.get(fsc).and_then(|c| self.path_seen(c.cwd, c.root).ok()).map(|p| p.0) } else { None };
+        self.connect_ends(tid);
         self.drop_fdt(fdt, pid);
         self.reap_task(tid, status);
         self.wake(Chan::Vfork(tid));
@@ -977,6 +1014,7 @@ impl Machine {
             if let Some(head) = self.tasks.get(t).map(|t| t.robust).filter(|&r| r != 0) {
                 self.robust_exit(mm, self.vpid(ns, t), head);
             }
+            self.connect_ends(t);
             if let Some(task) = self.tasks.get(t) {
                 let (fsc, fdt) = (task.fsc, task.fdt);
                 if spawned && exit_cwd.is_none() {
@@ -1142,6 +1180,7 @@ impl Machine {
     pub fn reap_proc(&mut self, pid: Pid) {
         if let Some(p) = self.procs.remove(pid) {
             self.forget_reaped(|_, p| p == pid);
+            self.unmount_on_proc(pid, 0);
             if p.left.as_ref().is_some_and(|c| c.cred().groups.len() > FREE_GROUPS) || p.texts().iter().any(|t| text_bytes(t) > 0) {
                 self.count_tables();
             }
@@ -2063,7 +2102,7 @@ mod plain_collections {
         ("Machine.queries", "at most 256 of 512 bytes"),
         ("Machine.drawn", "only while the host watches: a sixteenth of the machine's size at most"),
         ("Pipe.buf", "weighed with its queue (queues.rs)"),
-        ("Pipe.packets", "weighed with its queue (queues.rs)"),
+        ("Pipe.slots", "weighed with its queue (queues.rs)"),
         ("Sock.rx", "weighed with its queue (queues.rs)"),
         ("Sock.anc", "weighed with its queue (queues.rs)"),
         ("Sock.rq", "weighed with its queue (queues.rs)"),
