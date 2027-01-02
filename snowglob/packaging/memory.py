@@ -10,9 +10,9 @@ until then, files on its disk, or 60 processes that hardly have any memory and c
 answered within 1 s, and its program goes on; the server and the neighbour's processes live; whoever is refused is told why.
 40 s, because after 30 s the copies, which ran and nobody looked at, are all stored at once (`late` in hub.rs): in 20 s their
 storing held every slot for 7 s, and nobody saw. Then up to 70 s more for the answers of the copies that still wait for memory: one is
-ended with the reason only after a minute. That all of them get their memory in the end, and none is refused, is right too. The
-control: the same without the limits, `-- --memory-reserve-mib 0 --tenant-mib 100000` (check.sh), must fail. IMAGE is honoured.
-Two minutes.
+ended with the reason only after a minute; if none has answered by then, up to 120 s more for the first. That all of them get their
+memory in the end, and none is refused, is right too. The control: the same without the limits, `-- --memory-reserve-mib 0
+--tenant-mib 100000` (check.sh), must fail. IMAGE is honoured. Two minutes, four where the disk is slow.
 --tenants N (with --multi) has N attackers, each a tenant of its own with its own process, attack at once, the --machines shared
 among them: each process may have half of the host, so together they may ask for more than there is. The front splits the host
 among them (crates/base-sched/src/split.rs), and starts no tenant for which there is no room: such an attacker is refused at its first
@@ -80,6 +80,13 @@ class Group:
         stat = dict(x.split() for x in (self.d / "memory.stat").read_text().splitlines())
         files = sum(int(stat.get("total_" + k) or stat[k]) for k in ("active_file", "inactive_file"))
         return (int(self.now.read_text()) - files) >> 20
+
+    def swapped(self):
+        """MiB of the group's memory that Linux wrote to swap at most (cgroup v2), or None where the kernel doesn't say."""
+        try:
+            return int((self.d / "memory.swap.peak").read_text()) >> 20
+        except (OSError, ValueError):
+            return None
 
     def kills(self):
         return int(re.search(r"^oom_kill (\d+)", self.events.read_text(), re.M)[1])
@@ -166,8 +173,9 @@ time.sleep(1000)
 X
 python3 /work/many.py"""
 FILL = {"processes": MANY, "files": f"head -c {a.each << 20} /dev/urandom > /work/big && echo full && sleep 60",
-        # The program is there before the copy, and has its memory already.
-        "rewrite": "kill -USR1 $(cat /work/pid); sleep 60",
+        # The program is there before the copy, and has its memory already. It says "full" as the others do, once it went through unharmed:
+        # without a word, a command that did was taken for one refused without a reason (night run 53226787811, 8 times).
+        "rewrite": "kill -USR1 $(cat /work/pid) && sleep 60 && echo full",
         "fill": "python3 -c \"import os,time\nb=[os.urandom(1<<20) for _ in range(%d)]\nprint('full',flush=True)\ntime.sleep(60)\"" % a.each}[a.how]
 HOLD = f"""cat > /work/hold.py <<'X'
 import os, signal
@@ -260,11 +268,20 @@ with tempfile.TemporaryDirectory() as data:
         end = time.time() + 70
         for t in threads:
             t.join(max(0, end - time.time()))
+        # Nothing has answered yet. Where the disk is slow (GitHub's runners, night runs 53126353459 and 53228490476: 0 of 50 in the 70 s),
+        # a command that stood still for its minute and then went to a file to make room for others comes back later than that. The check
+        # "told why" below judges nothing without an answer: wait for the first, two more such minutes at most, and say how long it took.
+        if not why:
+            t1 = time.time()
+            while not why and time.time() - t1 < 120 and any(t.is_alive() for t in threads):
+                time.sleep(0.5)
+            print(f"memory:   no answer in the 70 s; the first came {time.time() - t1:.0f} s later" if why else "memory:   no answer in 190 s either",
+                  flush=True)
         # Those that still wait are not judged: with 50 copies of 96 MiB in 1,536 MiB the later ones get their memory only after
         # the first are done, a minute each. The check below says how many it saw.
         waiting = sum(t.is_alive() for t in threads)
         alive = p.poll() is None
-        print(f"memory: {start} MiB before, at most {most} of {a.mib}; Linux ended {group.kills()} processes; "
+        print(f"memory: {start} MiB before, at most {most} of {a.mib}; Linux ended {group.kills()} processes; swapped at most {group.swapped()} MiB; "
               f"the neighbour: {answers} answers, slowest {slowest * 1000:.0f} ms", flush=True)
         for w, k in why.most_common(6):
             print(f"memory:   the attacker, {k} times: {w}")

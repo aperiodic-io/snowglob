@@ -114,6 +114,19 @@ def one_way():
     with socket.socket() as l, socket.socket() as s:
         l.bind(("127.0.0.1", 0)); l.listen(); s.listen(); s.shutdown(socket.SHUT_RDWR); no = s.connect_ex(l.getsockname()) == errno.EINVAL
     return no
+def own_port(a, i):
+    """Whether the connect of line i goes to the address of loopback and port that its socket is bound to: to itself, as a
+    connect to its own name (address 10) does. seq.c's addresses 0 and 1 are 127.0.0.1 and 0.0.0.0, the port base + v % 3."""
+    s, k, v = a[i].split()[1:4]
+    if k not in ("0", "1"): return False
+    for l in reversed(a[:i]):
+        w = l.split()
+        # Another socket takes the number, or this one is gone.
+        if w[0] in ("close", "sock") and w[1] == s or w[0] in ("accept", "dup") and w[2] == s or w[0] == "pair" and s in w[1:3]: return False
+        if w[0] == "bind" and w[1] == s and " -> 0 " in l: return w[2] in ("0", "1") and int(w[3]) % 3 == int(v) % 3
+    return False
+
+
 def let_in(lines):
     """The sockets that a connect at a full listener may have been let into when a signal ended it (see `allowed`), since the last join."""
     f, bg = set(), None
@@ -146,7 +159,7 @@ def allowed(seq, a, b, i):
     if op == "recv" and int(x.split()[4], 0) & 2 and "[1,1," in x and "[1,1," not in y: return "peeked descriptors"
     # Linux lets a TCP socket connect to its own port and then talk to itself; that surprises more programs than it helps.
     if op == "connect" and "EINPROGRESS" in x and "EINPROGRESS" in y and not re.search(rf" {x.split()[1]}:201d", x) and re.search(rf" {x.split()[1]}:201d", y): return "self-connection"
-    if op == "connect" and "ECONNABORTED" in x and "ECONNREFUSED" in y and x.split()[2:4] == ["10", x.split()[1]]: return "self-connection"
+    if op == "connect" and "ECONNABORTED" in x and "ECONNREFUSED" in y and (x.split()[2:4] == ["10", x.split()[1]] or own_port(a, i)): return "self-connection"
     if any(l.startswith("bg connect") for l in a[:i + 1]) and re.search(r":4\b", x) and re.search(r":14\b", y): return "self-connection"
     if op == "connect" and " -> 0 |" in x and "ECONNREFUSED" in y and re.search(rf" {x.split()[1]}:(4|2005)\b", x) and re.search(rf" {x.split()[1]}:14", y): return "self-connection"
     # A host whose kernel was changed to refuse what Linux allows (`one_way`): it can't be the reference there.
