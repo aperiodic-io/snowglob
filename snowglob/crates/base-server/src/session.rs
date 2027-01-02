@@ -752,7 +752,7 @@ pub enum Mode {
     /// Worker thread that waits for the foreground operation: until it is over. Another worker may never be free to go
     /// on with it, as all of them may be waiting like this.
     Job,
-    /// Network thread: one slice.
+    /// One slice, on a thread that has somebody to answer: the request thread of a fork. Not the thread of the connections to services (`net`).
     Net,
 }
 enum Next {
