@@ -1169,7 +1169,7 @@ impl K<'_> {
         if s.listening {
             // Linux wakes who polls an AF_UNIX listener (`sk_state_change`), not who waits in connect for room in its queue
             // (`peer_wait`): that one waits on until the listener accepts or is closed (tests/abi.rs, unix_listener_shutdown).
-            s.rgen += 1;
+            s.rgen = s.rgen.wrapping_add(1);
             self.m.wake(Chan::SockR(id));
         } else {
             self.m.stir(id);
