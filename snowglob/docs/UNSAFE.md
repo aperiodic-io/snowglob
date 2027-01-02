@@ -64,7 +64,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**501 sites** in 67 files: 42 with a test, a proof or a switch named beside them, 459 by reading only or not settled by reading.
+**503 sites** in 67 files: 42 with a test, a proof or a switch named beside them, 461 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -701,6 +701,8 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `unsafe impl Sync for Stub` | impl | `bc6ab519` | as `Send` (no `SAFETY` comment) | by reading only |
 | `know_files` | block | `7e2fd4b6` | `rlimit` is plain numbers, all zeros valid | by reading only |
 | `know_files` | block | `8635ebda` | the call fills a struct of ours | by reading only |
+| `task_limit` | block | `7e2fd4b6` | `rlimit` is plain numbers, all zeros valid | by reading only |
+| `task_limit` | block | `db847cc0` | the call fills a struct of ours | by reading only; its result is read in `a_low_ulimit_u_bounds_the_confined_processes` |
 | `Host::hear` | block | `6cc27006` | the kernel fills no more than the lengths given | by reading only; exercised by `a_start_comes_from_the_process_that_the_parent_named` |
 | `Host::end` | block | `453aebaf` | 4 bytes of a live array | by reading only |
 | `Host::start` | block | `57fb3ed5` | 16 bytes of a live array | by reading only; exercised by `a_start_comes_from_the_process_that_the_parent_named` |
