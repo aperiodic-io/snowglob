@@ -9,6 +9,7 @@ A piece says for which file, which sizes and under which [assumptions](ASSUMPTIO
 | [pagestate/](pagestate/README.md) | A private page is written to only where the page map has it and only by the one who has it alone, and a page that got another frame is reported | Verus, on the shipped `pagestate.rs` | `heart`, `heart-planted` |
 | [map/](map/README.md) | The page map counts references exactly when it copies a shared node, every node on the way to a page that is written is ours alone, and `is_owned` says yes only for a page whose frame and nodes have one reference. The first piece under `pagestate`; what is left is in its README | Verus, on the shipped `map.rs` | `heart`, `heart-planted` |
 | [pages/](pages/README.md) | A **model**, not the code: no program sees a page that isn't its own, while others fork, unmap, end and are copied | TLC | `model` |
+| [wal/](wal/README.md) | A **model**, not the code: an acknowledged write is never lost, recovery never invents a record, and a failed checkpoint never loses the newest acknowledged state, across crashes | TLC | `walmodel` |
 | [pages/trace.py](pages/README.md#the-way-of-the-real-kernel) | A real run of our kernel is one that the model can go | TLC | part `model` of `tests/native/test.sh` |
 | [book/](book/README.md) | Not a proof: while tests run, no program can reach a free page, or write to one that somebody else has | a check at run time | `unit`, and part `book` of `tests/native/test.sh` |
 | – | Every assumption is listed | [cheats.py](cheats.py) | `cheats` |
