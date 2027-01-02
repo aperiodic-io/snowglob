@@ -65,7 +65,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**515 sites** in 68 files: 61 with a test, a proof or a switch named beside them, 454 by reading only or not settled by reading.
+**515 sites** in 68 files: 71 with a test, a proof or a switch named beside them, 444 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -875,12 +875,12 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 |---|---|---|---|---|
 | `unsafe impl Send for Buf` | impl | `dc7ac62b` | `Buf` owns its allocation alone; no reference to it escapes but through `&`/`&mut self` | by reading only |
 | `unsafe impl Sync for Buf` | impl | `b13ee91c` | as `Send`: shared access is through `&self` and reads only | by reading only |
-| `Buf::with_capacity` | block | `57ee98a4` | non-zero size | by reading only |
-| `Buf::extend` | block | `2e5fa2fb` | just reserved; the regions belong to different objects | by reading only |
-| `Buf::zeroes` | block | `0ce04634` | just reserved | by reading only |
-| `Buf::deref` | block | `ed596568` | the first `len` bytes are initialised | by reading only |
-| `Buf::deref_mut` | block | `295ddf2f` | as above, and unique | by reading only |
-| `Buf::drop` | block | `cade9bd1` | allocated with this layout | by reading only |
+| `Buf::with_capacity` | block | `57ee98a4` | non-zero size | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `an_empty_buffer_has_a_page`, whose control `PK_BUFEMPTY` asks for no bytes |
+| `Buf::extend` | block | `2e5fa2fb` | just reserved; the regions belong to different objects (`&mut self` and `d` can't be the same) | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `it_grows_and_keeps_what_it_has`, whose control `PK_BUFSHORT` never grows, so that the copy goes past the end |
+| `Buf::zeroes` | block | `0ce04634` | just reserved | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `zeroes_make_it_grow`, control `PK_BUFSHORT` |
+| `Buf::deref` | block | `ed596568` | the first `len` bytes are initialised | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `what_it_shows_was_written`, which reads every byte; its control `PK_BUFUNWRITTEN` counts one byte that was not written |
+| `Buf::deref_mut` | block | `295ddf2f` | as above, and unique (`&mut self`) | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `what_it_shows_can_be_changed`, control `PK_BUFUNWRITTEN` |
+| `Buf::drop` | block | `cade9bd1` | allocated with this layout | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): every test of io.rs ends with it; the control `PK_BUFHALF` remembers half the capacity, and Miri refuses the layout given back (`it_grows_and_keeps_what_it_has`) |
 
 ## crates/storage/src/shared.rs
 
@@ -888,8 +888,8 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 |---|---|---|---|---|
 | `register_fork_handler` | block | `ce9579bf` | `pthread_atfork` with a function of ours that lives as long as the program (no `SAFETY` comment) | by reading only |
 | `random` | block | `0d14cf77` | the pointer and length describe the rest of a live array | by reading only |
-| `crc32c` | block | `a48d33a6` | the feature was just checked | by reading only |
-| `page_sum` | block | `f936d098` | just checked | by reading only |
+| `crc32c` | block | `a48d33a6` | the feature was just checked | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): Miri's processor has no SSE4.2 and calls the use of the instruction there undefined behaviour: `a_checksum_uses_the_instruction_only_where_the_processor_has_it`, whose control `PK_CRCBLIND` uses it without asking |
+| `page_sum` | block | `f936d098` | just checked | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): as `crc32c`: `a_page_sum_uses_the_instruction_only_where_the_processor_has_it`, control `PK_CRCBLIND` |
 
 ## crates/storage/src/staged.rs
 
@@ -909,10 +909,10 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `crc_hard` | fn | `255cc0b0` | `#[target_feature(enable = "sse4.2")]`: callers check that the processor has it | by reading only |
+| `crc_hard` | fn | `255cc0b0` | `#[target_feature(enable = "sse4.2")]`: callers check that the processor has it | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): its one caller, `crc32c`, in `crc_vectors_and_agreement`; Miri's processor has none, and the control `PK_CRCBLIND` calls it without asking |
 | `crc_hard` | fn | `a4d4f0ab` | `#[target_feature(enable = "crc")]` on aarch64 (not a host that snowglob claims): callers check that the processor has it | by reading only |
-| `crc32c` | block | `89b542de` | the feature was just detected | by reading only |
-| `crc32c` | block | `89b542de` | the feature was just detected | by reading only |
+| `crc32c` | block | `89b542de` | the feature was just detected (the first: SSE4.2 on x86-64) | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `crc_vectors_and_agreement`, control `PK_CRCBLIND`, as for `crc_hard` |
+| `crc32c` | block | `89b542de` | the feature was just detected (the second: `crc` on aarch64, not a host that snowglob claims; nothing here builds for it) | by reading only |
 
 ## crates/storage/src/wal.rs
 
