@@ -70,7 +70,7 @@ pub fn now_s() -> u64 {
     unix_ns() / 1_000_000_000
 }
 /// Bytes for a new key's secret and id, from the system's source (getrandom, below aws-lc). Keys are made seldom: no pool is needed.
-fn random<const N: usize>() -> [u8; N] {
+pub(crate) fn random<const N: usize>() -> [u8; N] {
     let mut b = [0; N];
     aws_lc_rs::rand::fill(&mut b).expect("no randomness");
     b

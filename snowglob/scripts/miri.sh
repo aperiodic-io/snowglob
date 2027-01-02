@@ -3,8 +3,9 @@
 # Then the controls: with `--cfg snowglob_miri_control` a second reference to the current CPU is written beside the one that
 # `Slots` handed out (crates/flurry/src/slots_native.rs, `Slots::at`), and Miri must call that undefined behaviour under both.
 # And one for each fault planted in the buffer of storage (crates/storage/src/io.rs, `fault`, switched on with the feature hostile):
-# an allocation of no bytes, writes past the end, a byte shown that was not written, a layout given back that is not the one allocated;
-# and the instruction of the checksums (shared.rs, util.rs) used without asking the processor, which here has none.
+# an allocation of no bytes, writes past the end, a byte shown that was not written, a layout given back that is not the one allocated,
+# two buffers that own one allocation, a read through `&self` that writes while another thread reads; the instruction of the checksums
+# (shared.rs, util.rs) used without asking the processor, which here has none; and getrandom asked for more than the pool holds.
 #
 #   scripts/miri.sh              the set and the controls; exit 1 if a test fails or a control passes
 #   scripts/miri.sh --toolchain  the nightly compiler it runs on, for rustup toolchain install ... --component miri,rust-src
@@ -37,7 +38,7 @@ SET=(
     "fs|--test props|snapshots_deltas_and_images corrupt_input_is_an_error"
     "fs|--lib|codec::tests::zero_page_hash tests::a_folder_no_inode_names_any_more_goes"
     # Records of the store: the buffer of io.rs, checksums, and how the log's records and numbers decode.
-    "storage|--lib|io::tests::a_capacity_that_wraps_around_is_refused io::tests::a_size_that_wraps_around_is_refused io::tests::it_grows_and_keeps_what_it_has io::tests::an_empty_buffer_has_a_page io::tests::zeroes_make_it_grow io::tests::what_it_shows_was_written io::tests::what_it_shows_can_be_changed shared::tests::a_checksum_uses_the_instruction_only_where_the_processor_has_it shared::tests::a_page_sum_uses_the_instruction_only_where_the_processor_has_it util::tests::crc_vectors_and_agreement wal::tests::codec wal::tests::a_number_is_right_or_refused wal::tests::a_number_spelled_otherwise_is_refused"
+    "storage|--lib|io::tests::a_capacity_that_wraps_around_is_refused io::tests::a_size_that_wraps_around_is_refused io::tests::it_grows_and_keeps_what_it_has io::tests::an_empty_buffer_has_a_page io::tests::zeroes_make_it_grow io::tests::what_it_shows_was_written io::tests::what_it_shows_can_be_changed io::tests::it_goes_to_another_thread_and_is_read_by_two shared::tests::random_never_repeats shared::tests::a_checksum_uses_the_instruction_only_where_the_processor_has_it shared::tests::a_page_sum_uses_the_instruction_only_where_the_processor_has_it util::tests::crc_vectors_and_agreement wal::tests::codec wal::tests::a_number_is_right_or_refused wal::tests::a_number_spelled_otherwise_is_refused"
     # The engine without a confined process: the CPUs of a machine while one of them is handed out, guest memory as the kernel
     # (crystal) reads and writes it, address spaces and their copies, what follows a page, the random numbers.
     "flurry|--lib|slots_native::tests::the_current_cpu_stays_valid_while_the_others_are_reached slots_native::tests::nobody_gets_the_processes_of_another_machine slots_native::tests::a_machine_keeps_its_process_after_a_copy_and_the_copy_does_not_get_it guest::tests::a_write_after_a_read_leaves_the_copy_alone guest::tests::what_is_given_for_reading_is_a_copys_too mm::tests::a_mapping_that_can_not_be_is_refused mm::tests::a_page_put_over_another_is_counted_once mm::tests::a_table_is_copied_at_rest_and_divided_in_a_turn mm::tests::going_ahead_at_the_first_page mm::tests::moving_reads_no_cold_page mm::tests::no_copy_is_made_in_the_middle_of_a_turn mm::tests::restored_spaces_get_their_own_ids mm::tests::what_a_copy_has_too_can_be_taken_out_in_a_turn mm::tests::who_says_nothing_gets_no_copy mm::tests::who_shows_a_page_tells_that mm::tests::writing_ahead_copies_no_shared_page follow::tests::a_change_of_one_page_shares_no_other follow::tests::a_frame_that_is_somebody_elses_now_is_unmapped follow::tests::a_renewed_page_holds_all_of_the_old_one follow::tests::a_right_goes_that_the_mapping_does_not_give follow::tests::a_right_that_is_gone_stays_gone_when_another_page_changes follow::tests::a_right_to_write_goes_when_the_page_is_in_a_template follow::tests::a_right_to_write_goes_when_the_page_is_shared follow::tests::a_right_to_write_to_a_file_goes_when_the_file_is_copied follow::tests::an_old_place_is_forgotten_although_nobody_says_a_word util::tests::chacha_vector util::tests::table_clones_diverge"
@@ -51,6 +52,9 @@ CONTROLS=(
     "|PK_BUFUNWRITTEN|storage|--lib --features hostile|io::tests::what_it_shows_was_written|io.rs"
     "|PK_BUFUNWRITTEN|storage|--lib --features hostile|io::tests::what_it_shows_can_be_changed|io.rs"
     "|PK_BUFHALF|storage|--lib --features hostile|io::tests::it_grows_and_keeps_what_it_has|io.rs"
+    "|PK_BUFTWICE|storage|--lib --features hostile|io::tests::it_goes_to_another_thread_and_is_read_by_two|io.rs"
+    "|PK_BUFRACY|storage|--lib --features hostile|io::tests::it_goes_to_another_thread_and_is_read_by_two|io.rs"
+    "|PK_RANDLONG|storage|--lib --features hostile|shared::tests::random_never_repeats|shared.rs"
     "|PK_CRCBLIND|storage|--lib --features hostile|shared::tests::a_checksum_uses_the_instruction_only_where_the_processor_has_it|shared.rs"
     "|PK_CRCBLIND|storage|--lib --features hostile|shared::tests::a_page_sum_uses_the_instruction_only_where_the_processor_has_it|shared.rs"
     "|PK_CRCBLIND|storage|--lib --features hostile|util::tests::crc_vectors_and_agreement|util.rs"
@@ -66,7 +70,7 @@ LEFT=(
     "flurry follow::tests::a_hole_takes_its_pages_and_leaves_the_others, a_list_that_is_full_means_all_pages, mm::tests::a_page_that_cannot_be_read_is_not_shown, writing_in_order_copies_shared_pages_ahead: more than 2 minutes each under Miri"
     "fs: the other tests of its library, over 5 minutes each under Miri; host.rs compares with the host's tmpfs"
     "storage image, wal (but for its codec and numbers), tree, staged, valid: they write and read files, which Miri refuses, or take too long"
-    "storage shared, but for its checksums: getrandom, pthread_atfork and fork"
+    "storage shared, but for its checksums and random numbers (Miri has getrandom): pthread_atfork and fork"
     "crystal: forbids unsafe; its copies of guest memory go through flurry's guest.rs, which is in the set"
     "base-server, base-edge, net, mold, seal, glint, base-sched: sockets, processes and files; mold, seal, glint and base-sched have no unsafe"
 )
@@ -76,7 +80,7 @@ if [ "${1:-}" = --list ]; then
     printf 'left out: %s\n' "${LEFT[@]}"
     exit 0
 fi
-[ $# = 0 ] || { sed -n '2,19p' "$0" | cut -c3-; exit 2; }
+[ $# = 0 ] || { sed -n '2,20p' "$0" | cut -c3-; exit 2; }
 if ! cargo "+$TOOLCHAIN" miri --version > /dev/null 2>&1; then
     echo "Miri for $TOOLCHAIN is not installed: rustup toolchain install $TOOLCHAIN --profile minimal --component miri,rust-src"
     exit 77

@@ -108,6 +108,11 @@ impl<'a> Piece<'a> {
     pub fn len(&self) -> usize {
         self.n
     }
+    /// Where the piece begins and how long it is, for a copy that another crate makes (`Fs::read_raw`, `write_raw`). Takes it away.
+    #[inline]
+    fn raw(self) -> (*mut u8, usize) {
+        (self.p, self.n)
+    }
     /// To `out`, which has as many bytes.
     #[inline]
     pub fn copy_to(self, out: &mut [u8]) {
@@ -297,8 +302,11 @@ pub trait Reach {
             unsafe { Piece::new(at, va, n).copy_from(&b[..n]) };
             return Ok(r);
         }
-        // SAFETY: as above, and `n` bytes from there lie in that page. It is none of the file's.
-        Ok(unsafe { fs.read_raw(ino, off, at.add((va & 0xfff) as usize), n) })
+        // Where and how long, as a piece says (the proof `a_piece_lies_in_its_page`): `n` bytes from there lie in that page.
+        // SAFETY: a live page, exclusive to this machine.
+        let (p, n) = unsafe { Piece::new(at, va, n) }.raw();
+        // SAFETY: as above. It is none of the file's; if it were, `read_raw` stops the copy.
+        Ok(unsafe { fs.read_raw(ino, off, p, n) })
     }
     /// The other way. If the file is mapped, what is remembered of its pages is to be looked at after it.
     #[inline]
@@ -311,8 +319,10 @@ pub trait Reach {
             unsafe { Piece::new(at, va, n) }.copy_to(&mut b[..n]);
             return Ok(fs.write_at(ino, off, &b[..n]));
         }
-        // SAFETY: as above, and none of the file's.
-        Ok(unsafe { fs.write_raw(ino, off, at.add((va & 0xfff) as usize), n) })
+        // SAFETY: a live page; as above, where and how long is a piece's.
+        let (p, n) = unsafe { Piece::new(at, va, n) }.raw();
+        // SAFETY: as above, and none of the file's; if it were, `write_raw` stops the copy.
+        Ok(unsafe { fs.write_raw(ino, off, p, n) })
     }
     #[inline]
     fn get(&mut self, mut va: u64, mut out: &mut [u8]) -> Result<(), Errno> {

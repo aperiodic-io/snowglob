@@ -142,8 +142,8 @@ fn main() {
         m.write_at(f, 0, &b).unwrap();
         bb(s);
     });
-    per("page_mut, owned page", 100_000, |_| {
-        bb(unsafe { m.page_mut(f, 0) }).unwrap();
+    per("page_ptr, owned page", 100_000, |_| {
+        bb(m.page_ptr(f, 0)).unwrap();
     });
     per("create + unlink in /pgdata", 20_000, |_| {
         m.create(pg, b"t", 0o600, &c).unwrap();

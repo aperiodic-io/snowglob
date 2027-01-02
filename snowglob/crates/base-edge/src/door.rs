@@ -126,8 +126,8 @@ impl Door {
     }
     fn look(&self, buf: &mut [u8], strict: Strict, ready: &dyn Fn(Client, &[u8])) {
         let mut evs = [libc::epoll_event { events: 0, u64: 0 }; 64];
-        // SAFETY: room for 64 events.
-        let n = unsafe { libc::epoll_wait(self.ep.as_raw_fd(), evs.as_mut_ptr(), 64, 500) };
+        // SAFETY: room for as many events as the array has.
+        let n = unsafe { libc::epoll_wait(self.ep.as_raw_fd(), evs.as_mut_ptr(), evs.len() as i32, 500) };
         for e in &evs[..n.max(0) as usize] {
             let id = e.u64;
             let mut r = lock(&self.room);
