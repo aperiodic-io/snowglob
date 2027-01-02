@@ -343,6 +343,12 @@ jobs:
           sh packaging/public-ci/setup.sh
           for p in xcc xpy xpg; do sudo sh packaging/public-ci/roots.sh $p; done
           sudo sh tests/native/guest/setup.sh
+          # The case tsc needs xnode with /t (scripts/perf-gate.py); without it the gate says SKIPPED and exits 77 (night run 53226787811).
+          # npm.sh makes the container (node:22-alpine, the packages from npm's registry) and tsc.sh fills /t, each before its rounds.
+          # With no rounds they measure nothing (tsc.sh then says WRONG and exits 1); what counts is the check after them.
+          sudo env PATH="$PATH" sh tests/native/npm.sh /bin/false 0 > /dev/null 2>&1 || true
+          sudo env PATH="$PATH" sh tests/native/tsc.sh 0 > /dev/null 2>&1 || true
+          sudo docker exec xnode test -f /t/node_modules/typescript/lib/tsc.js || { echo "xnode has no /t for the case tsc"; exit 1; }
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: last-night
         with:
