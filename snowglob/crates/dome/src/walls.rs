@@ -87,6 +87,50 @@ impl Filter {
     }
 }
 
+pub(crate) fn socket_rules(f: &mut Filter, netlink: bool, kind_error: i32) {
+    let family = if netlink { is(AF_NETLINK as u32, 12, 15) } else { ret(errno(EAFNOSUPPORT)) };
+    let rules = [
+        load(arg(0)),
+        is(AF_INET as u32, 2, 0),
+        is(AF_INET6 as u32, 1, 0),
+        family,
+        load(arg(1)),
+        and(0xf),
+        is(SOCK_STREAM as u32, 0, 3),
+        load(arg(2)),
+        is(0, 9, 0),
+        is(IPPROTO_TCP as u32, 8, 5),
+        is(SOCK_DGRAM as u32, 0, 3),
+        load(arg(2)),
+        is(0, 5, 0),
+        is(IPPROTO_UDP as u32, 4, 1),
+        ret(errno(kind_error)),
+        ret(errno(EPROTONOSUPPORT)),
+        load(arg(2)),
+        is(NETLINK_ROUTE as u32, 0, 1),
+        ret(ALLOW),
+        ret(errno(EAFNOSUPPORT)),
+    ];
+    f.on(SYS_socket, &rules);
+}
+
+pub(crate) fn socketpair_rules(f: &mut Filter) {
+    let rules = [
+        load(arg(0)),
+        is(AF_UNIX as u32, 0, 8),
+        load(arg(1)),
+        and(0xf),
+        is(SOCK_STREAM as u32, 0, 4),
+        load(arg(2)),
+        is(0, 0, 1),
+        ret(ALLOW),
+        ret(errno(EPROTONOSUPPORT)),
+        ret(KILL),
+        ret(errno(EAFNOSUPPORT)),
+    ];
+    f.on(SYS_socketpair, &rules);
+}
+
 // ---- files, ports, others ----
 
 pub const EXECUTE: u64 = 1;
@@ -160,7 +204,8 @@ impl Lock<'_> {
         }
         // The control of a test (PK_LANDLOCK3=1): what the host knows past version 3 is left unused, as S11 of the first outside
         // review found the server's walls.
-        let version = if snowglob_flake::switch("PK_LANDLOCK3").is_ok() { version().min(3) } else { version() };
+        let detected = version()?;
+        let version = if snowglob_flake::switch("PK_LANDLOCK3").is_ok() { detected.min(3) } else { detected };
         // What is named here is forbidden, unless a rule allows it.
         let known: u64 = match version {
             0 => return Ok(0),
@@ -206,10 +251,18 @@ impl Lock<'_> {
         Ok(version)
     }
 }
-/// What the kernel's Landlock can do; 0 if it is missing or switched off.
-pub fn version() -> i32 {
+/// What the kernel's Landlock can do; 0 if it is missing or switched off. Other errors are not absence.
+pub fn version() -> io::Result<i32> {
     // SAFETY: asks for the version, no pointers.
-    unsafe { syscall(444, std::ptr::null::<u8>(), 0usize, 1u32) as i32 }.max(0)
+    let r = unsafe { syscall(444, std::ptr::null::<u8>(), 0usize, 1u32) as i32 };
+    if r >= 0 {
+        return Ok(r);
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(ENOSYS | EOPNOTSUPP) => Ok(0),
+        _ => Err(e),
+    }
 }
 
 /// The C library loads a library for each way to find a name, when it first goes that way. The filter lets no code in, so they are
@@ -247,7 +300,7 @@ mod tests {
     #[test]
     fn the_line_says_what_the_rules_handle() {
         let _s = serial();
-        if version() == 0 {
+        if version().unwrap() == 0 {
             return crate::not_run::not_run("this kernel has no Landlock");
         }
         let dir = std::env::temp_dir();
@@ -274,7 +327,7 @@ mod tests {
         };
         let files = said(false, false);
         assert!(files.contains("files guarded") && files.contains("any port"), "rules for files alone: {files}");
-        if version() >= 4 {
+        if version().unwrap() >= 4 {
             let all = said(true, true);
             assert!(all.contains("no port"), "the control, rules for both kinds of port: {all}");
         }
@@ -342,7 +395,7 @@ mod tests {
     #[test]
     fn each_part_takes_its_own() {
         let _s = serial();
-        let v = version();
+        let v = version().unwrap();
         if v < 6 {
             crate::not_run::not_run("Landlock knows all of this from Linux 6.12 on; what is older is shown as far as it goes");
         }
@@ -372,7 +425,7 @@ mod tests {
     #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
     fn a_lock_that_stops_at_version_3_is_noticed() {
         let _s = serial();
-        if version() < 4 {
+        if version().unwrap() < 4 {
             return crate::not_run::not_run("this host's Landlock is version 3 or older, so nothing past it can be left unused");
         }
         let run = |fault: bool| {
@@ -397,7 +450,7 @@ mod tests {
     #[test]
     fn a_file_outside_is_not_emptied() {
         let _s = serial();
-        if version() < 3 {
+        if version().unwrap() < 3 {
             return crate::not_run::not_run("Landlock knows emptying a file from version 3 on");
         }
         let dir = std::env::temp_dir().join(format!("snowglob-walls-empty-{}", std::process::id()));
@@ -427,7 +480,7 @@ mod tests {
     #[test]
     fn a_lock_that_cannot_be_closed_is_an_error() {
         let _s = serial();
-        if version() == 0 {
+        if version().unwrap() == 0 {
             return crate::not_run::not_run("this kernel has no Landlock");
         }
         let dir = std::env::temp_dir();

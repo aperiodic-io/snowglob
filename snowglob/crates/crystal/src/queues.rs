@@ -2,13 +2,17 @@
 //! limit like pages do, and has its own share of that. Linux does the same with tcp_mem, udp_mem and the memory group.
 use crate::kern::Machine;
 use crate::net::MSG_COST;
-use crate::state::{Msg, Pipe, PosixMsgQ, Sock};
+use crate::pipe::{Pipe, PAGE};
+use crate::state::{Msg, PosixMsgQ, Sock};
 use crate::sysv::MsgQ;
 use crate::util::{Listed, Weight};
 use std::mem::size_of;
 
 /// A queue takes this much even when the share is used up, so that programs that have nothing to do with it get on.
 const LEAST: usize = 4096;
+/// The pages that a pipe always has room for. With one, a pipe that holds a byte could refuse the next, though it was just read
+/// from: programs that use a pipe to count (make's job server) would wait for ever. Linux gives two for the same reason.
+pub const LEAST_PAGES: usize = 2;
 /// What the allocator adds to an object.
 const ROUND: usize = 32;
 const _: () = assert!(size_of::<Msg>() + ROUND <= MSG_COST && size_of::<crate::cmsg::Trouble>() + ROUND <= MSG_COST);
@@ -41,18 +45,16 @@ impl Weight for Sock {
 }
 impl Weight for Pipe {
     fn weight(&self) -> usize {
-        size_of::<Pipe>() + ROUND + self.buf.capacity() + self.packets.capacity() * 4
+        size_of::<Pipe>() + ROUND + self.held()
     }
     fn slack(&self) -> bool {
-        self.buf.is_empty() && self.buf.capacity() > 0
+        self.is_empty() && self.held() > 0
     }
     fn trim(&mut self) {
-        if self.buf.is_empty() {
-            self.buf = Default::default();
-        }
+        self.trim();
     }
 }
-/// The interest list of an epoll set. Its first items are free; after that it is charged in whole steps.
+/// The interest list of an epoll set, charged in whole steps from its first item on.
 impl Listed for crate::state::EpItem {
     fn list(n: usize) -> usize {
         crate::kern::epoll_bytes(n)
@@ -178,7 +180,7 @@ impl Machine {
     }
     /// No more pipes, sockets and message queues: with the least that each may hold they would take more than half of the machine.
     pub fn no_more_queues(&self) -> bool {
-        (self.socks.len() + self.pipes.len() + self.posix_msgqs.len()) * LEAST >= self.mem_limit * 2048 && !uncounted()
+        (self.socks.len() + self.pipes.len() * LEAST_PAGES + self.posix_msgqs.len()) * LEAST >= self.mem_limit * 2048 && !uncounted()
     }
     /// Of `room` that a queue with `held` bytes has: what it may use now. An empty one always gets something, so nobody waits for ever.
     #[inline]
@@ -188,6 +190,17 @@ impl Machine {
             room
         } else {
             room.min(left.max(least().saturating_sub(held)))
+        }
+    }
+    /// Pages that pipe `q` takes now.
+    #[inline]
+    pub fn pipe_room(&self, q: &Pipe) -> usize {
+        let free = q.pages().saturating_sub(q.used());
+        let left = self.queue_left() / PAGE;
+        if left >= free {
+            free
+        } else {
+            free.min(left.max(if least() == 0 { 0 } else { LEAST_PAGES.saturating_sub(q.used()) }))
         }
     }
     /// Does one more message of `len` bytes fit? A short one does in an empty queue.

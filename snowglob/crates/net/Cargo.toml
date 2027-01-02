@@ -6,9 +6,15 @@ license.workspace = true
 publish.workspace = true
 description = "Outbound networking for guests: policy, name table, and the broker that owns the host sockets"
 
+[features]
+# For tests only: the switches of `snowglob_flake::switch` that take a protection away, for controls. Never in a program that is given
+# to anybody.
+hostile = ["snowglob-flake/hostile"]
+
 [dependencies]
 snowglob-dome.workspace = true
-snowglob-flake.workspace = true
+# For `snowglob_flake::switch` alone, the one door for switches (scripts/switches.py).
+snowglob-flake = { workspace = true, default-features = false }
 snowglob-seal.workspace = true
 libc.workspace = true
 serde = { version = "1", features = ["derive"] }

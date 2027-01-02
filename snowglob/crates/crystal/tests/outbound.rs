@@ -15,7 +15,7 @@ fn machine(what: &str, outbound: bool) -> Option<Machine> {
 }
 /// Run until nothing is runnable, without skipping time. Output so far and other events.
 fn go(m: &mut Machine) -> (String, Vec<Event>) {
-    let mut vm = Vm::new(snowglob_flake::at_rest(|| m.clone()));
+    let mut vm = Vm::new(unsafe { snowglob_flake::at_rest(|| m.clone()) });
     let (mut out, mut evs) = (String::new(), vec![]);
     loop {
         let r = vm.run(1 << 40, &AtomicBool::new(false));
@@ -97,15 +97,15 @@ fn nonblocking_connect() {
 fn reset_after_a_rewind() {
     let Some(mut m) = machine("reader", true) else { return };
     let c = dialed(&go(&mut m).1, "198.18.0.1:443");
-    let pending = snowglob_flake::at_rest(|| m.clone());
+    let pending = unsafe { snowglob_flake::at_rest(|| m.clone()) };
     m.dialed(c, 0);
     assert_eq!(go(&mut m).0, "connect ok\nwaiting\n");
     // Blocked in read.
-    let mut fork = snowglob_flake::at_rest(|| m.clone());
+    let mut fork = unsafe { snowglob_flake::at_rest(|| m.clone()) };
     fork.conn_reset(c);
     assert_eq!(go(&mut fork).0, "read ECONNRESET\npoll IN OUT HUP RDHUP\nread 0\nsend EPIPE\n");
     // Bytes that had arrived are still there.
-    let mut fork = snowglob_flake::at_rest(|| m.clone());
+    let mut fork = unsafe { snowglob_flake::at_rest(|| m.clone()) };
     fork.conn_send(c, b"abc");
     fork.conn_reset(c);
     assert_eq!(go(&mut fork).0, "read abc\nread ECONNRESET\npoll IN OUT HUP RDHUP\nread 0\nsend EPIPE\n");

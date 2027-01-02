@@ -476,10 +476,6 @@ pub trait System: Memory + Send + Sized + 'static {
     /// ns that the machine has run, and its monotonic clock when that was 0.
     fn icount(&mut self) -> &mut u64;
     fn time_base(&self) -> u64;
-    /// The word that the machine's processes share for their clock, see `native::mode`. None: there is none.
-    fn clock_word(&mut self) -> Option<*mut u64> {
-        None
-    }
     fn now(&self) -> u64;
     /// No timer is due before this; `u64::MAX`: there is none.
     fn next_timer(&self) -> u64;
@@ -906,7 +902,8 @@ impl<M: System> Smp<M> {
         // Two threads on one CPU would mix up what runs there.
         assert!(i != 0 || !self.hosted, "CPU 0 is the caller of `run`");
         // Whatever Linux is asked below, in its turn or beside it: others of this machine may run meanwhile.
-        let _busy = snowglob_flake::working(false);
+        // SAFETY: `false` marks this thread busy and claims no rest state.
+        let _busy = unsafe { snowglob_flake::working(false) };
         if tune().pin {
             // SAFETY: plain system call.
             unsafe {
@@ -1335,9 +1332,10 @@ impl<M: System> Smp<M> {
     /// they ask of the kernel. The kernel hands on what the host's clock says here, and never takes that word for its own time: what
     /// it adds for calls, and each new base of the time, would come back to it from there and drive the clock on.
     fn shared(st: &mut St<M>) {
-        let Some(w) = st.m.clock_word() else { return };
-        // SAFETY: a page of the machine's memory, aligned, which only its processes write, with atomic operations; while we hold the lock
-        // nothing else of ours touches it.
+        let (mms, fs) = st.m.spaces();
+        let Some(w) = crate::mm::clock_word(mms, fs) else { return };
+        // SAFETY: an aligned word of a page of the machine's own, which only its processes write, with atomic operations; while we hold the
+        // lock nothing else of ours touches the page, moves it or frees it.
         let w = unsafe { AtomicU64::from_ptr(w) };
         let base = st.m.time_base();
         let now = base.wrapping_add(st.floor);
@@ -1430,7 +1428,8 @@ impl<M: System> Smp<M> {
         let ran: Vec<usize> = (0..st.m.on().len()).filter(|i| st.m.on()[*i].0 != 0).collect();
         let at = slots::At::of(&st.procs);
         // A guest enters only under the lock, which we hold.
-        let said = snowglob_flake::working(st.run.iter().all(Option::is_none));
+        // SAFETY: the lock keeps every guest out when `st.run` says all are absent; otherwise this marks the thread busy.
+        let said = unsafe { snowglob_flake::working(st.run.iter().all(Option::is_none)) };
         let r = f(&mut st.m, &mut Hold(&mut st.procs));
         drop((said, at));
         // Those CPUs still run the old one, and would take their registers and pages into the new one.
@@ -1605,7 +1604,8 @@ impl<M: System> Cpus<M> {
         self.smp.counted_on.store(snowglob_flake::counted_on(), Relaxed);
         AWAKE.fetch_add(1, Relaxed);
         let _awake = Awake;
-        let _busy = snowglob_flake::working(false);
+        // SAFETY: `false` marks this thread busy and claims no rest state.
+        let _busy = unsafe { snowglob_flake::working(false) };
         let r = catch_unwind(AssertUnwindSafe(|| self.smp.host(&self.turn, &mut self.luck, m, ns, stop)));
         snowglob_flake::net_add(self.smp.net.swap(0, Relaxed));
         m.count_kept();

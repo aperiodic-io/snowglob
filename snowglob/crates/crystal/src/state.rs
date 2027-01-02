@@ -94,8 +94,10 @@ pub struct Pending {
     pub set: u64,
     /// Oldest first. Standard signals appear at most once.
     pub q: Vec<SigInfo>,
+    /// Signals that came, for a signalfd with EPOLLET: the set alone can come back to what it was.
+    pub count: u64,
 }
-codec!(struct Pending { set, q });
+codec!(struct Pending { set, q, count });
 impl Pending {
     /// Real-time signals, each of which is kept.
     pub fn queued(&self) -> usize {
@@ -159,6 +161,8 @@ pub struct Task {
     pub held: Vec<(u64, u32)>,
     /// The control message of a sendmsg that waits, on an AF_UNIX socket.
     pub sending: Option<crate::cmsg::Sending>,
+    /// Messages of the current sendmmsg that went before the one that waits.
+    pub mmsg: u32,
     /// Child whose exec or exit a vfork parent waits for.
     pub vfork: u32,
     /// Set when some signal may be deliverable.
@@ -203,8 +207,12 @@ impl Count {
         self.peak = self.peak.max(o.peak);
         (0..4).for_each(|i| self.io[i] = self.io[i].saturating_add(o.io[i]));
     }
+    /// One more access that needed us: it stays at its end as the others do.
+    pub fn fault(&mut self) {
+        self.faults = self.faults.saturating_add(1);
+    }
 }
-codec!(struct Task { creds, nice, tid, pid, fdt, fsc, lock_on, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, held, sending, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
+codec!(struct Task { creds, nice, tid, pid, fdt, fsc, lock_on, regs, run, mask, saved_mask, pending, altstack, clear_tid, robust, name, in_sys, tried, until, done, held, sending, mmsg, vfork, check, fault, affinity, policy, ioprio, slack, cpu, count, filters, strict, trace });
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct SigAction {
@@ -498,28 +506,6 @@ fn held(f: &File) -> bool {
     f.refs > 0 && f.refs < 1 << 31 && f.pos <= i64::MAX as u64 && mark && f.owner_kind <= 2 && (f.sig == 0 || f.sig == crate::signal::SIGIO)
 }
 
-#[derive(Clone, Default)]
-pub struct Pipe {
-    pub buf: VecDeque<u8>,
-    pub cap: usize,
-    pub readers: u32,
-    pub writers: u32,
-    /// Bumped when the pipe becomes more readable / writable (edge-triggered epoll).
-    pub rgen: u64,
-    pub wgen: u64,
-    /// Inode of a named FIFO, or 0.
-    pub fifo: Ino,
-    /// Opens so far by readers and writers, for FIFO rendezvous.
-    pub ropens: u64,
-    pub wopens: u64,
-    /// Sizes of the queued O_DIRECT packets, oldest first; empty for a plain byte stream.
-    pub packets: VecDeque<u32>,
-}
-codec!(struct Pipe { buf, cap, readers, writers, rgen, wgen, fifo, ropens, wopens, packets } if pipe_ok);
-fn pipe_ok(p: &Pipe) -> bool {
-    p.cap <= 1 << 31 && p.readers.max(p.writers) < 1 << 31 && p.rgen.max(p.wgen).max(p.ropens).max(p.wopens) < FAR
-}
-
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Addr {
     None,
@@ -549,6 +535,7 @@ pub struct Msg {
     pub cred: (u32, u32, u32),
     pub way: crate::cmsg::Way,
     /// The socket whose send buffer it takes room in, with its `serial`: numbers are used again. 0, 0: nobody's.
+    /// `netlink::LATER` marks the end of a list that is under way.
     pub owner: (u32, u64),
 }
 codec!(struct Msg { data, from, files, cred, way, owner });
@@ -628,8 +615,12 @@ pub struct EpItem {
     pub data: u64,
     /// Generations already reported, for EPOLLET.
     pub seen: (u64, u64),
+    /// Its own number among all items ever added or changed in the machine, and what the file had had (`ep_count`) then:
+    /// what it adds to its set's news (`ep_news`) is new for each item, and none until the file has news.
+    pub salt: u64,
+    pub base: u64,
 }
-codec!(struct EpItem { fd, file, events, data, seen });
+codec!(struct EpItem { fd, file, events, data, seen, salt, base });
 
 #[derive(Clone, Default)]
 pub struct EventFd {
@@ -683,14 +674,17 @@ pub struct Tty {
     pub used: bool,
     pub locked: bool,
     pub gen: u64,
-    /// The devpts that shows it: the folder and its mode, and the mount for a peer. 0: that of the machine.
+    /// The devpts that shows it: the folder and its mode. 0: that of the machine.
     pub dir: Ino,
     pub mode: u32,
+    /// Its number in that devpts, the name of its file there: each instance counts from 0, as in Linux. A terminal of the host
+    /// has none of its own and is known by its index.
+    pub n: u32,
 }
 codec!(struct Tty { iflag, oflag, cflag, lflag, cc, rows, cols, input, lines, edit, output, host, fg, sid, masters, slaves,
-    used, locked, gen, dir, mode } if tty_ok);
+    used, locked, gen, dir, mode, n } if tty_ok);
 fn tty_ok(t: &Tty) -> bool {
-    t.gen < FAR && t.masters.max(t.slaves) < 1 << 30
+    t.gen < FAR && t.masters.max(t.slaves) < 1 << 30 && t.n < crate::tty::MAX_TTYS as u32
 }
 
 #[derive(Clone)]
@@ -756,8 +750,10 @@ pub struct PosixMsgQ {
     pub refs: u32,
     /// Real user who made it, whose RLIMIT_MSGQUEUE it counts against.
     pub payer: u32,
+    /// Messages sent and received, for EPOLLET.
+    pub gens: (u64, u64),
 }
-codec!(struct PosixMsgQ { name, ns, uid, gid, mode, msgs, bytes, max_msgs, max_msgsize, notify, notify_pid, times, unlinked, refs, payer });
+codec!(struct PosixMsgQ { name, ns, uid, gid, mode, msgs, bytes, max_msgs, max_msgsize, notify, notify_pid, times, unlinked, refs, payer, gens });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LockOwner {

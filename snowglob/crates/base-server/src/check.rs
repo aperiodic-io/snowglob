@@ -8,6 +8,8 @@ use std::io;
 
 use libc::*;
 
+pub mod settings;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Is {
     Works,
@@ -16,6 +18,10 @@ pub enum Is {
     /// A wall between guests and the host is missing. Only the operator can accept that.
     Open,
     Impossible,
+    /// It can't be tried without something that another line calls impossible: that one says what to do.
+    Untried,
+    /// A setting of the host that leaves more open than snowglob needs (`settings`). Never a reason not to start.
+    Advice,
 }
 pub struct Finding {
     pub is: Is,
@@ -31,6 +37,8 @@ impl fmt::Display for Finding {
             Is::Limited => "limited",
             Is::Open => "NO WALL",
             Is::Impossible => "IMPOSSIBLE",
+            Is::Untried => "not tried",
+            Is::Advice => "advice",
         };
         write!(f, "{is:<11} {}{}{}", self.what, if self.why.is_empty() { "" } else { ": " }, self.why)
     }
@@ -44,34 +52,56 @@ fn errno() -> i32 {
 /// Runs `f` in a child and returns its answer, or the signal that ended it as a negative number. `NO_CHILD`: there was none.
 /// No other thread may run, since the child gets a copy of locks that others hold.
 const NO_CHILD: i32 = 5000;
-fn ask(f: impl FnOnce() -> i32) -> i32 {
+fn ask_inner(f: impl FnOnce() -> Result<i32, i32>) -> Result<i32, i32> {
     // SAFETY: a copy of a process with one thread may do what the original may. 20 s are plenty even on an emulated host.
     unsafe {
         let mut p = [0; 2];
         if pipe2(p.as_mut_ptr(), O_CLOEXEC) != 0 {
-            return NO_CHILD;
+            return Err(NO_CHILD);
         }
         let pid = fork();
         if pid == 0 {
             alarm(20);
             // A panic, too, must end here and not in a copy of our caller.
-            let v = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(-SIGABRT);
-            write(p[1], (&v as *const i32).cast(), 4);
+            let v = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(Err(-SIGABRT));
+            let (value, error) = match v {
+                Ok(v) => (v, 0),
+                Err(e) => (0, e),
+            };
+            let answer = [value, error];
+            write(p[1], answer.as_ptr().cast(), 8);
             _exit(0);
         }
         close(p[1]);
-        let (mut v, mut st) = (0i32, 0);
-        let n = if pid > 0 { read(p[0], (&mut v as *mut i32).cast(), 4) } else { -1 };
+        let (mut answer, mut st) = ([0i32; 2], 0);
+        let n = if pid > 0 { read(p[0], answer.as_mut_ptr().cast(), 8) } else { -1 };
         close(p[0]);
         if pid < 0 {
-            return NO_CHILD;
+            return Err(NO_CHILD);
         }
         waitpid(pid, &mut st, 0);
-        if n == 4 {
-            v
-        } else {
-            -WTERMSIG(st).max(1)
+        if n != 8 {
+            return Err(-WTERMSIG(st).max(1));
         }
+        if answer[1] != 0 {
+            Err(answer[1])
+        } else {
+            Ok(answer[0])
+        }
+    }
+}
+fn ask(f: impl FnOnce() -> i32) -> i32 {
+    match ask_inner(|| Ok(f())) {
+        Ok(v) => v,
+        Err(e) => e,
+    }
+}
+fn ask_io(f: impl FnOnce() -> io::Result<i32>) -> io::Result<i32> {
+    match ask_inner(|| f().map_err(|e| e.raw_os_error().unwrap_or(1))) {
+        Ok(v) => Ok(v),
+        Err(NO_CHILD) => Err(io::Error::other(NONE_LEFT)),
+        Err(e) if e < 0 => Err(io::Error::other(format!("trying it ended with signal {}", -e))),
+        Err(e) => Err(io::Error::from_raw_os_error(e)),
     }
 }
 const NONE_LEFT: &str =
@@ -93,43 +123,102 @@ pub const NO_SCOPE: &str =
     "one wall of two: the filter of system calls keeps a server that a guest has taken over from ending others of its \
      user, the servers of other tenants too. The second wall, Landlock's scope for signals, needs Linux 6.12";
 /// Whether `only_our_own` keeps a signal from our caller, who is older than the child that tries. Only before other threads run.
-pub fn signals_stay_at_home() -> bool {
+pub fn signals_stay_at_home() -> io::Result<bool> {
     // SAFETY: plain calls; signal 0 only asks.
-    ask(|| (crate::sandbox::only_our_own() && unsafe { kill(getppid(), 0) } != 0) as i32) == 1
+    ask_io(|| {
+        let own = crate::sandbox::only_our_own()?;
+        Ok((own && unsafe { kill(getppid(), 0) } != 0) as i32)
+    })
+    .map(|v| v == 1)
 }
+const SIGNALS: &str = "other processes of this user are out of reach of signals";
 const LANDLOCK: &str = "files of this user stay out of reach of a server that a guest has taken over (Landlock)";
 const CALLS: &str = "our own process gives up most system calls before a guest runs (seccomp)";
-/// The walls around our own process. `--no-sandbox` leaves them out.
-fn walls() -> Vec<Finding> {
-    let mut v = vec![];
-    let r = ask(|| {
-        let Ok(_) = crate::sandbox::process(crate::sandbox::Role::Server, &[], &[]) else { return errno().max(1) };
-        // SAFETY: ends this child, if the filter holds.
-        unsafe { ptrace(PTRACE_TRACEME, 0, 0, 0) };
-        0
-    });
-    v.push(match r {
-        r if r == -SIGSYS => finding(Is::Works, CALLS, ""),
-        0 => finding(Is::Impossible, CALLS, "the filter was accepted but does not hold"),
-        e => finding(Is::Impossible, CALLS, because(e)),
-    });
-    let r = ask(|| {
-        if snowglob_net::walls::version() == 0 {
+const CHILDREN: &str = "we can start processes";
+/// Nothing else can be tried without it: every question is asked in a child.
+fn no_children(v: &[Finding]) -> bool {
+    v.iter().any(|f| f.what == CHILDREN)
+}
+fn untried(what: &'static str, needs: &str) -> Finding {
+    finding(Is::Untried, what, format!("it needs {needs}, see the line that says IMPOSSIBLE"))
+}
+/// A filter may forbid it to somebody who has nothing to give up (drop_caps in stub.c, `no_capabilities` in sandbox.rs).
+fn give_up_capabilities() -> i32 {
+    let (h, mut has) = ([0x2008_0522u32, 0], [0u32; 6]);
+    // SAFETY: both live across the calls and have the size of this version.
+    unsafe {
+        if syscall(SYS_capget, &h, &mut has) < 0 || has != [0; 6] && syscall(SYS_capset, &h, &[0u32; 6]) < 0 {
+            return errno();
+        }
+    }
+    0
+}
+/// The Landlock calls, with rules for what a server and the processes that it starts first have rules for: a host that refuses one
+/// (`landlock_add_rule`) lets no server start (#274). Nothing but Landlock is asked here, so that no other failure is blamed on it.
+/// 0: they hold. -1: they don't. Otherwise why there are none, as `landlock_finding` takes it.
+fn landlock_tried() -> i32 {
+    use crate::sandbox::{host_files, Role};
+    use snowglob_dome::walls::{Lock, CHANGE, EXECUTE, READ};
+    let no = |e: io::Error| e.raw_os_error().unwrap_or(EIO);
+    match snowglob_net::walls::version() {
+        Ok(0) => {
             // SAFETY: as in `walls::version`.
             unsafe { syscall(444, std::ptr::null::<u8>(), 0usize, 1u32) };
             return errno();
         }
-        let on = crate::sandbox::process(crate::sandbox::Role::Starter, &[], &[]).unwrap_or(false);
+        Ok(_) => {}
+        Err(e) => return no(e),
+    }
+    let (run, ca) = (crate::front::ourselves(), std::env::var_os("SSL_CERT_FILE").map(std::path::PathBuf::from));
+    let read = [Role::Helpers, Role::Server].into_iter().flat_map(host_files);
+    let mut files: Vec<(&std::path::Path, u64)> = read.map(|p| (p, READ)).collect();
+    files.extend(ca.as_deref().map(|p| (p, READ)));
+    files.extend(run.iter().map(|p| (&**p, READ | EXECUTE)));
+    // In the place of the data directory, which the check doesn't know: a directory that every host has. Nothing is written there.
+    files.push((std::path::Path::new("/proc"), CHANGE));
+    // Rules that the kernel refused are not rules that don't hold: the start stops there, with or without the flag.
+    match (Lock { files: Some(&files), ..Lock::default() }).close().map_err(no) {
+        // The version is there and a later call isn't: a filter hides it. That is no kernel without Landlock, which the flag would accept.
+        Err(ENOSYS | EOPNOTSUPP) => EPERM,
+        Err(e) => e,
         // SAFETY: a constant path.
-        if on && unsafe { open(c"/".as_ptr(), O_RDONLY | O_DIRECTORY) } < 0 {
+        Ok(_) if unsafe { open(c"/".as_ptr(), O_RDONLY | O_DIRECTORY) } < 0 => 0,
+        Ok(_) => -1,
+    }
+}
+/// The walls around our own process. `--no-sandbox` leaves them out. `needs`: what was found out before.
+fn walls(needs: &[Finding]) -> Vec<Finding> {
+    let mut v = vec![];
+    let none = no_children(needs);
+    let r = if none { NO_CHILD } else { ask(landlock_tried) };
+    let landlock = if none { untried(LANDLOCK, "a process to try it in") } else { landlock_finding(r) };
+    // The filter goes up last, after the rules for files and without capabilities, and what stops before it is not the filter's failure.
+    v.push(if none {
+        untried(CALLS, "a process to try it in")
+    } else if landlock.is == Is::Impossible {
+        untried(CALLS, "Landlock")
+    } else if ask(give_up_capabilities) != 0 {
+        untried(CALLS, "capset")
+    } else {
+        let r = ask(|| {
+            let Ok(_) = crate::sandbox::process(crate::sandbox::Role::Server, &[], &[]) else { return errno().max(1) };
+            // SAFETY: ends this child, if the filter holds.
+            unsafe { ptrace(PTRACE_TRACEME, 0, 0, 0) };
             0
-        } else {
-            -1
+        });
+        match r {
+            r if r == -SIGSYS => finding(Is::Works, CALLS, ""),
+            0 => finding(Is::Impossible, CALLS, "the filter was accepted but does not hold"),
+            e => finding(Is::Impossible, CALLS, because(e)),
         }
     });
-    v.push(landlock_finding(r));
-    if r == 0 && !signals_stay_at_home() {
-        v.push(finding(Is::Limited, "other processes of this user are out of reach of signals", NO_SCOPE));
+    v.push(landlock);
+    if r == 0 {
+        match signals_stay_at_home() {
+            Ok(true) => {}
+            Ok(false) => v.push(finding(Is::Limited, SIGNALS, NO_SCOPE)),
+            Err(e) => v.push(finding(Is::Impossible, SIGNALS, because(e.raw_os_error().unwrap_or(1)))),
+        }
     }
     // SAFETY: a plain call.
     if unsafe { geteuid() } == 0 {
@@ -144,8 +233,8 @@ fn walls() -> Vec<Finding> {
 }
 /// What `snowglob check` and a starting server say about the Landlock wall, from the answer trying it gave. Kept apart from
 /// the trying so the words can be read in a test. A container that refuses the Landlock calls outright (EPERM) is told to
-/// let those three calls through, not to take the wall down: `--allow-no-landlock` runs every guest unwalled, the opposite
-/// of what an operator who ran into a seccomp profile is after, so it is left out of that one case.
+/// let those three calls through. `--allow-no-landlock` accepts only a kernel without Landlock (`ENOSYS`, `EOPNOTSUPP`): where
+/// the calls are refused, or the rules are, a server does not start with it either, so the check says impossible.
 fn landlock_finding(r: i32) -> Finding {
     let allow = "Pass --allow-no-landlock to run without this wall";
     match r {
@@ -157,14 +246,20 @@ fn landlock_finding(r: i32) -> Finding {
         ),
         -1 => finding(Is::Open, LANDLOCK, format!("the rules were accepted but do not hold. {allow}")),
         EPERM | EACCES => finding(
-            Is::Open,
+            Is::Impossible,
             LANDLOCK,
             "a container's seccomp profile is refusing the Landlock calls (landlock_create_ruleset, landlock_add_rule, \
              landlock_restrict_self: syscalls 444, 445, 446 on amd64). Let those three through: with Docker, run under \
              --security-opt seccomp=profile.json that names them; under Kubernetes, a securityContext.seccompProfile that \
              allows them. --allow-no-landlock is not the fix here: it would run every guest without this wall.",
         ),
-        e => finding(Is::Open, LANDLOCK, format!("{}; it needs Linux 5.13. {allow}", because(e))),
+        ENOSYS | NO_CHILD => finding(Is::Open, LANDLOCK, format!("{}; it needs Linux 5.13. {allow}", because(r))),
+        // `--allow-no-landlock` accepts a kernel without Landlock, never rules that one with it refuses.
+        e => finding(
+            Is::Impossible,
+            LANDLOCK,
+            format!("the kernel has it, but refused the rules: {}. --allow-no-landlock does not cover that", because(e)),
+        ),
     }
 }
 
@@ -213,19 +308,7 @@ mod engine {
                 ),
                 ("close_range", "5.9", ask(|| r(syscall(SYS_close_range, 1000, u32::MAX, 0)))),
                 ("memfd_create", "3.17", ask(|| snowglob_flurry::host::memory_file().err().unwrap_or(0))),
-                (
-                    "capset",
-                    "2.2",
-                    // A filter may forbid it to somebody who has nothing to give up (drop_caps in stub.c).
-                    ask(|| {
-                        let (h, mut has) = ([0x2008_0522u32, 0], [0u32; 6]);
-                        match r(syscall(SYS_capget, &h, &mut has)) {
-                            0 if has == [0; 6] => 0,
-                            0 => r(syscall(SYS_capset, &h, &[0u32; 6])),
-                            e => e,
-                        }
-                    }),
-                ),
+                ("capset", "2.2", ask(give_up_capabilities)),
                 (
                     "madvise(MADV_REMOVE)",
                     "3.5",
@@ -243,7 +326,7 @@ mod engine {
     pub fn needs() -> Vec<Finding> {
         let mut v = vec![];
         if ask(|| 0) == NO_CHILD {
-            return vec![finding(Is::Impossible, "we can start processes", NONE_LEFT)];
+            return vec![finding(Is::Impossible, CHILDREN, NONE_LEFT)];
         }
         // SAFETY: a plain call. HWCAP2_FSGSBASE.
         if unsafe { getauxval(26) } & 2 == 0 {
@@ -338,9 +421,33 @@ mod engine {
         }
         v
     }
+    const TRIAL: &str = "a confined process starts, stops at a system call and hands its registers to us";
+    /// What can't be tried where `before` has something impossible: every one of those is a thing that the trial needs.
+    pub fn untried_after(before: &[Finding]) -> Vec<Finding> {
+        let mut v = vec![];
+        if no_children(before) {
+            v.push(untried(STOPS, "a process to try it in"));
+        }
+        v.push(untried(TRIAL, "what is missing here"));
+        v
+    }
     /// Start a confined process for real, and learn the size of its registers from it.
     pub fn trial() -> Vec<Finding> {
-        let what = "a confined process starts, stops at a system call and hands its registers to us";
+        let what = TRIAL;
+        // The parent of the confined processes locks itself in, too, and stops where the calls for that are refused. With our own
+        // walls the line on Landlock has said so; without them (--no-sandbox) this is the only one that can.
+        let r = ask(|| {
+            if matches!(snowglob_net::walls::version(), Ok(0)) {
+                return 0;
+            }
+            // Everything and no rule, as `wall` in stub.c.
+            let all = snowglob_dome::walls::Lock { files: Some(&[]), listen: true, connect: true, others: true };
+            all.close().map_or_else(|e| e.raw_os_error().unwrap_or(EIO), |_| 0)
+        });
+        if r != 0 {
+            let r = if [ENOSYS, EOPNOTSUPP].contains(&r) { EPERM } else { r };
+            return vec![finding(Is::Impossible, what, format!("it locks itself in with Landlock: {}", landlock_finding(r).why))];
+        }
         let n = ask(|| {
             // SAFETY: a plain call; what the child prints about its failure would only repeat us.
             unsafe { dup2(open(c"/dev/null".as_ptr(), O_WRONLY), 2) };
@@ -348,10 +455,10 @@ mod engine {
             // SAFETY: a plain call.
             unsafe { signal(SIGPIPE, SIG_IGN) };
             // In the order of the server, which has to end these processes when it has locked itself in.
-            crate::vm::prepare();
+            crate::vm::prepare().unwrap();
             let (n, asks) = (snowglob_flurry::host::fp_size() as i32, snowglob_flurry::host::asks() as i32);
             if crate::sandbox::process(crate::sandbox::Role::Server, &[], &[]).is_ok() && !snowglob_flurry::host::ends_ours() {
-                return 1 << 22;
+                return (1 << 22) | (1 << 20) | n;
             }
             // Beyond all errors and signals.
             (1 << 20) | n | (asks << 21)
@@ -363,14 +470,14 @@ mod engine {
                 "it does not. The lines above may say why; if they do not, please report this host",
             )];
         }
+        let mut v = vec![finding(Is::Works, what, format!("{} bytes of registers beyond the general ones", n & 0xf_ffff))];
         if n >> 22 & 1 == 1 {
-            return vec![finding(
+            v.push(finding(
                 Is::Impossible,
                 "we can end the processes of guests",
                 "the host does not let us once our own process is locked in",
-            )];
+            ));
         }
-        let mut v = vec![finding(Is::Works, what, format!("{} bytes of registers beyond the general ones", n & 0xf_ffff))];
         if n >> 21 & 1 == 1 {
             v.push(finding(Is::Slower, "we notice when a confined process dies", "this kernel does not say so where we wait, so each stop of a guest costs one more call; newer kernels do, from about Linux 6.11"));
         }
@@ -408,22 +515,30 @@ fn limits() -> Vec<Finding> {
     let (files, room) = (n(RLIMIT_NOFILE), n(RLIMIT_NOFILE) / 20 * 3);
     let what = "room for many programs at once";
     let few = |n: u64, why: String| if n < 1000 { finding(Is::Limited, what, why) } else { finding(Is::Works, what, "") };
-    v.push(few(
-        room,
-        format!("the limit of {files} open files allows about {room} guest processes at a time; raise it with ulimit -n or LimitNOFILE"),
-    ));
-    // A container sees its own control group at the top, of version 2 or 1.
-    let pids = ["/sys/fs/cgroup/pids.max", "/sys/fs/cgroup/pids/pids.max"]
-        .iter()
-        .find_map(|p| std::fs::read_to_string(p).ok()?.trim().parse().ok());
-    let pids = pids.unwrap_or(u64::MAX);
-    // Each has a lane, a helper.
-    let (tasks, name) = [(n(RLIMIT_NPROC), "ulimit -u"), (pids, "pids.max of the control group")].into_iter().min().unwrap();
-    if tasks / 2 < 1000 {
-        v.push(few(
-            tasks / 2,
-            format!("this user or container may have {tasks} threads, so about {} guest processes at a time; raise {name}", tasks / 2),
-        ));
+    // Below that nothing works, and `engine::needs` says so.
+    v.push(if files < 256 {
+        untried(what, "open files")
+    } else {
+        few(
+            room,
+            format!(
+                "the limit of {files} open files allows about {room} guest processes at a time; raise it with ulimit -n or LimitNOFILE"
+            ),
+        )
+    });
+    // As `snowglob_flurry::host::places` with one CPU: each has a lane and a helper, and a quarter stays for the rest. The nearest
+    // `pids.max` of our control group and those above it, of version 2 or 1; a container sees its own group at the top.
+    match snowglob_flurry::host::task_limit() {
+        Some((tasks, name)) if tasks / 8 * 3 < 1000 => v.push(few(
+            tasks / 8 * 3,
+            format!("this user or container may have {tasks} threads, so about {} guest processes at a time; raise {name}", tasks / 8 * 3),
+        )),
+        Some(_) => {}
+        None => v.push(finding(
+            Is::Limited,
+            what,
+            "the limit of threads (ulimit -u, pids.max of the control group) can't be read, so at most 1,024 guest processes rest at a time",
+        )),
     }
     let clocks = std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/available_clocksource");
     if clocks.is_ok_and(|c| !c.split_whitespace().any(|c| c == "tsc")) {
@@ -435,14 +550,15 @@ fn limits() -> Vec<Finding> {
 /// Everything there is to say. Only before other threads run. `walls`: also those around our own process.
 pub fn host(sandbox: bool) -> Vec<Finding> {
     let mut v = vec![];
-    {
-        v.extend(engine::needs());
-        v.extend(engine::trial());
-    }
-    if sandbox {
-        v.extend(walls());
-    }
+    v.extend(engine::needs());
+    let walls = if sandbox { walls(&v) } else { vec![] };
+    let stopped = v.iter().chain(&walls).any(|f| f.is == Is::Impossible);
+    v.extend(if stopped { engine::untried_after(&v) } else { engine::trial() });
+    // A line above on Landlock, or on the signals that it keeps at home, has said what the one on its version would.
+    let said = walls.iter().any(|f| f.is != Is::Works && [LANDLOCK, SIGNALS].contains(&f.what));
+    v.extend(walls);
     v.extend(limits());
+    v.extend(settings::advice(&settings::read()).into_iter().filter(|f| !(said && f.what == settings::LANDLOCK)));
     v
 }
 /// Before a server starts: says what is slower or limited, and refuses with the reason if it cannot work. The walls are
@@ -452,7 +568,7 @@ pub fn before_start() -> Result<(), String> {
     let mut v = limits();
     v.extend(engine::needs());
     let (bad, rest): (Vec<_>, Vec<_>) = v.into_iter().partition(|f| f.is == Is::Impossible);
-    rest.iter().filter(|f| f.is != Is::Works).for_each(|f| eprintln!("snowglob: {f}"));
+    rest.iter().filter(|f| ![Is::Works, Is::Untried].contains(&f.is)).for_each(|f| eprintln!("snowglob: {f}"));
     if bad.is_empty() {
         return Ok(());
     }
@@ -500,7 +616,7 @@ mod tests {
     fn a_forbidden_landlock_is_told_to_allow_the_calls_not_to_drop_the_wall() {
         let recommends = |w: &str| w.contains("Pass --allow-no-landlock");
         let f = landlock_finding(EPERM);
-        assert_eq!(f.is, Is::Open);
+        assert_eq!(f.is, Is::Impossible);
         assert!(f.why.contains("landlock_create_ruleset"), "names no forbidden call: {}", f.why);
         assert!(f.why.contains("seccomp"), "does not point at the seccomp profile: {}", f.why);
         assert!(f.why.contains("Docker") && f.why.contains("Kubernetes"), "no container guidance: {}", f.why);
@@ -511,5 +627,15 @@ mod tests {
         assert!(recommends(&landlock_finding(EOPNOTSUPP).why), "switched-off case lost the override");
         assert!(recommends(&landlock_finding(ENOSYS).why), "old-kernel case lost the override");
         assert!(landlock_finding(0).why.is_empty(), "the working wall should say nothing");
+    }
+    // `--allow-no-landlock` accepts a kernel without Landlock, not rules that one with it refuses: a server refuses to start
+    // then, with the flag too, so the check may neither call that a missing wall nor offer the flag for it.
+    #[test]
+    fn refused_rules_are_not_a_missing_wall() {
+        for e in [EINVAL, ENOMEM, E2BIG, EPERM, EACCES] {
+            let f = landlock_finding(e);
+            assert_eq!(f.is, Is::Impossible, "{e}: {}", f.why);
+            assert!(!f.why.contains("Pass --allow-no-landlock"), "{e} offers the flag: {}", f.why);
+        }
     }
 }

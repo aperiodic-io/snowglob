@@ -11,6 +11,7 @@ use crate::caps::Caps;
 use crate::kern::{Machine, Res, DONE, K};
 use crate::mount::*;
 use crate::nspace::*;
+use crate::pipe::Pipe;
 use crate::signal::*;
 use crate::state::*;
 use crate::vfs::*;
@@ -100,8 +101,7 @@ impl Machine {
                 let f = match io {
                     Io::Null => self.new_file(FileKind::Null, O_RDWR, 0)?,
                     Io::Pipe if i == 0 => {
-                        let cap = self.buf_cap();
-                        let p = self.pipes.insert(Pipe { cap, readers: 1, writers: 1, ropens: 1, wopens: 1, ..Default::default() });
+                        let p = self.pipes.insert(Pipe::open(self.pipe_pages()));
                         self.stdin.push((pid, p));
                         self.new_file(FileKind::Pipe(p, true, false), 0, 0)?
                     }
@@ -212,6 +212,7 @@ impl Task {
             done: 0,
             held: Vec::new(),
             sending: None,
+            mmsg: 0,
             vfork: 0,
             check: false,
             trace: Default::default(),
@@ -595,6 +596,7 @@ impl K<'_> {
         }
         if group {
             let pid = self.pid();
+            self.connects_end();
             self.m.exit_group(pid, st);
         } else {
             let cur = self.m.cur;

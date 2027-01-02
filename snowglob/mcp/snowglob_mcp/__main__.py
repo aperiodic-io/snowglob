@@ -74,7 +74,10 @@ async def main(a: argparse.Namespace) -> None:
         port = listener.sockets[0].getsockname()[1]
         print(f"snowglob-mcp: http://{a.host}:{port}/mcp", file=sys.stderr)
         if not secret:
-            print(f"snowglob-mcp: {SECRET} is not set; this token works until the server stops: {tokens.make('local', 30)}", file=sys.stderr)
+            if sys.stderr.isatty():
+                print(f"snowglob-mcp: {SECRET} is not set; this token works until the server stops: {tokens.make('local', 30)}", file=sys.stderr)
+            else:
+                print(f"snowglob-mcp: {SECRET} is not set; no token printed (stderr is not a terminal). Set {SECRET} and make one with 'snowglob-mcp token NAME'.", file=sys.stderr)
         sys.stderr.flush()
         async with listener:
             await listener.serve_forever()

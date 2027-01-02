@@ -271,7 +271,8 @@ impl Sock {
             None => self.opts.push((l, n, v)),
         }
     }
-    /// The limit of the receive queue. Unlike Linux's it does not grow by itself.
+    /// The limit of the receive queue. Unlike Linux's it does not grow by itself. A size that was set is doubled, up to twice
+    /// `SNDBUF`, as Linux does.
     pub fn rcvbuf(&self) -> usize {
         self.opt(SOCKET, 8).map_or(SNDBUF, |v| (v as u32 as usize).min(SNDBUF).saturating_mul(2).max(2304))
     }
@@ -564,12 +565,16 @@ impl K<'_> {
                 let e = std::mem::take(&mut self.opt_mut(id)?.err);
                 int(e)
             }
-            // What is given, not what was asked: a stream holds no more than ours (`buf_cap`), a message socket of AF_UNIX no more
-            // than its own limit. Linux too tells the size it set, not the one asked for.
+            // What is given, not what was asked: a stream holds the size that was set (`capacity`), else ours (`buf_cap`), a message
+            // socket of AF_UNIX no more than its own limit. Linux too tells the size it set, not the one asked for.
             (SOCKET, 7) => {
                 let set = if tcp && s.opt(l, n).is_none() { 16384 } else { s.sndbuf() };
                 let given = if s.ty == STREAM {
-                    self.m.buf_cap()
+                    if s.opt(l, n).is_some() {
+                        s.sndbuf()
+                    } else {
+                        self.m.buf_cap()
+                    }
                 } else if s.family == UNIX {
                     self.m.unix_sndbuf(s)
                 } else {

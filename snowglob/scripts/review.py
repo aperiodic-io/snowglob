@@ -47,9 +47,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-REVIEWED = ("dome", "flake", "flurry", "crystal", "fs", "storage", "net", "base-edge", "base-server", "mold")
+REVIEWED = ("dome", "flake", "flurry", "crystal", "fs", "storage", "net", "base-edge", "base-server", "mold", "seal")
 # What decides what runs and what passes: the workflows, and the scripts of the checks. Every change there needs review.
-CI = (".github/workflows/", "snowglob/scripts/review.py", "snowglob/scripts/check.sh", "snowglob/scripts/controls.py",
+CI = (".github/workflows/", "snowglob/scripts/review.py", "snowglob/scripts/check.sh", "snowglob/scripts/release-tests.py", "snowglob/scripts/controls.py",
       "snowglob/scripts/commit-msg.py", "snowglob/scripts/snowglob-ready.py", "snowglob/scripts/risk.txt")
 WRITERS = {"admin", "maintain", "write"}
 # A clearance is a line of its own, of full hashes; not in a quote (a line that begins with >), a code block or an indented one.
@@ -507,6 +507,12 @@ def api(path, token, data=None):
         return json.load(r)
 
 
+def refspecs(p, pr):
+    """What is fetched to judge pull request `pr`, as the API describes it in `p`: main and its head. Main whatever base the
+    pull request names: the base can be changed after the status is posted, and the status stays on the head."""
+    return "+refs/heads/main:refs/review/base", f"+refs/pull/{pr}/head:refs/review/head"
+
+
 def ci(repo, pr, status=None):
     token = os.environ["GITHUB_TOKEN"]
     p = api(f"repos/{repo}/pulls/{pr}", token)
@@ -522,7 +528,7 @@ def ci(repo, pr, status=None):
     def fetch(sha):  # an old head, by its full hash: GitHub serves commits that no branch holds any more, until they are collected
         git(cwd, "fetch", "-q", "--no-tags", "origin", sha, ok=True)
     # The pull request's commits are only read here (diff, patch-id), never run: this runs main's script on main's checkout.
-    git(cwd, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{p['base']['ref']}:refs/review/base", f"+refs/pull/{pr}/head:refs/review/head")
+    git(cwd, "fetch", "-q", "--no-tags", "origin", *refspecs(p, pr))
     def ask(login):
         try:
             return api(f"repos/{repo}/collaborators/{urllib.parse.quote(login, safe='')}/permission", token)
@@ -590,6 +596,8 @@ def self_test():
             bad.append(name)
             print("\n".join("      " + s for s in say))
 
+    check("a pull request into another branch is judged against main", refspecs({"base": {"ref": "x"}}, "7")[0], "+refs/heads/main:refs/review/base")
+
     # The workflow, as it is here, and planted faults in it.
     wf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.github/workflows/review.yml")
     if os.path.exists(wf):
@@ -648,7 +656,7 @@ def self_test():
               "#[cfg(any(test, feature = \"x\"))]\nmod either;\n#[cfg(test)]\n#[path = \"elsewhere.rs\"]\nmod moved;\n", "side")
         long = "".join(f"pub fn l{i}() {{\n    work();\n}}\n" for i in range(40))
         write("snowglob/crates/storage/src/lib.rs", long, "storage")
-        for c in ("base-edge", "base-server", "mold"):
+        for c in ("base-edge", "base-server", "mold", "seal"):
             write(f"snowglob/crates/{c}/src/lib.rs", "pub fn f() {\n    work();\n}\n", c)
         base = run("rev-parse", "main").strip()
         by = lambda h, b, a="MEMBER", who="r": {"user": {"login": who, "type": "User"}, "author_association": a, "body": f"Looked at it.\n\ncleared {h} against {b} by review\n"}
@@ -721,12 +729,12 @@ def self_test():
         case("... or made #[cfg(any(test, ...))]", "t48",
              [(dome + "lib.rs", "#[cfg(any(test, feature = \"x\"))]\nmod testwait;\nmod waits;\n", "w")], False)
         case("a #[cfg(test)] declaration taken away whole", "t49", [(dome + "lib.rs", "mod waits;\n", "w")], True)
-        for c in ("base-edge", "base-server", "mold"):
+        for c in ("base-edge", "base-server", "mold", "seal"):
             case(f"product code of {c}", f"w-{c}", [(f"snowglob/crates/{c}/src/lib.rs", "pub fn g() {}\n", "w")], False)
             case("... its tests/", f"wt-{c}", [(f"snowglob/crates/{c}/tests/t.rs", "fn t() {}\n", "w")], True)
             case("... a planted switch there", f"wp-{c}", [(f"snowglob/crates/{c}/src/lib.rs", "pub fn f() {\n    if snowglob_flake::switch(\"PK_A\").is_ok() {\n"
                  "        panic!();\n    }\n    work();\n}\n", "w")], True)
-        for c in ("glint", "seal", "base-sched"):
+        for c in ("glint", "base-sched"):
             case(f"product code of {c}, not reviewed", f"n-{c}", [(f"snowglob/crates/{c}/src/lib.rs", "pub fn g() {}\n", "w")], True)
         for f in CI:
             f = f + "x.yml" if f.endswith("/") else f

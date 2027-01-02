@@ -93,7 +93,7 @@ def say(what):
 # A path out of the crate that is put together when it runs, which `foreign` can't follow. Files that do it and were looked at: they stay
 # below crates/, and go only into folders that NAMED or layout.rs names; room.rs goes up the folders of cgroups. A new one belongs here once affected.txt names what it reads.
 CLIMBS = re.compile(r'join\(\s*"\.\."\s*\)|(?:CARGO_MANIFEST_DIR|current_dir\(\))[^;]*\.parent\(\)|\.ancestors\(\)')
-LOOKED_AT = {"base-sched/src/room.rs", "base-server/build.rs", "base-server/tests/layout.rs", "scene/build.rs"}
+LOOKED_AT = {"base-sched/src/room.rs", "base-server/build.rs", "base-server/tests/layout.rs"}
 
 
 def climbs(text):
@@ -137,8 +137,8 @@ def self_test(top):
         ("snowglob/crates/base-server/src/front.rs", "base-server"),
         ("snowglob/crates/net/src/dns.rs", "net,base-server"),
         ("snowglob/crates/net/tests/broker.rs", "net"),
-        ("snowglob/crates/crystal/src/kern.rs", "agent,crystal,pk,base-server,scene"),
-        ("snowglob/postgres/snowglob.conf", "base-server,scene"),
+        ("snowglob/crates/crystal/src/kern.rs", "agent,crystal,pk,base-server"),
+        ("snowglob/postgres/snowglob.conf", "base-server"),
         ("snowglob/crates/not_run.rs", "all"),
         ("snowglob/crates/net/Cargo.toml", "all"),
         ("snowglob/crates/net/build.rs", "net,base-server"),
@@ -180,7 +180,7 @@ def self_test(top):
     case(climbs('Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("scripts")') and climbs('Path::new(env!("CARGO_MANIFEST_DIR")).parent()') and climbs("current_dir().unwrap().ancestors().nth(2)")
          and climbs("current_dir().unwrap().parent().unwrap().parent()") and not climbs('dir.join("x")'), "control, such a path is seen")
     named = {(c, x) for c, x, _ in foreign(top, users)}
-    case(("scene", "snowglob/crates/mold/src/lib.rs") in named and ("flurry", "snowglob/crates/dome/stub/abi.h") in named and ("base-server", "snowglob/console/index.html") in named,
+    case(("flurry", "snowglob/crates/dome/stub/abi.h") in named and ("base-server", "snowglob/console/index.html") in named,
          "control, folders that build scripts go through are seen")
     files = git(top, "ls-files").splitlines()
     for p, _ in table:

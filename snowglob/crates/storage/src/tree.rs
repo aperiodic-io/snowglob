@@ -100,12 +100,9 @@ const HIGHEST: u64 = u64::MAX / 2;
 pub fn full() -> io::Error {
     io::Error::from_raw_os_error(libc::ENOSPC)
 }
+/// From the pool of `shared::random`, whose call of the system is checked under Miri (scripts/miri.sh).
 fn nonce() -> u64 {
-    let mut b = [0; 8];
-    // SAFETY: the buffer is ours and as long as we say.
-    let n = unsafe { libc::getrandom(b.as_mut_ptr().cast(), 8, 0) };
-    assert_eq!(n, 8, "no random numbers");
-    u64::from_le_bytes(b)
+    u64::from_le_bytes(crate::shared::random())
 }
 /// Past the page cache, where the file system can do that. `sync`: each write is durable when it returns.
 fn direct(p: &Path, sync: bool) -> io::Result<File> {

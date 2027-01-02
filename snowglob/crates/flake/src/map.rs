@@ -4,15 +4,26 @@ use std::sync::{Arc, OnceLock};
 use crate::arena::{release_raw, retain_raw};
 use crate::slab::{Local, Slab};
 use crate::{Frame, Unread, PAGE_SIZE};
+// Proven with Verus: verify/map/README.md.
+#[cfg(verus_keep_ghost)]
+use crate::prelude::{View as _, *};
+#[cfg(verus_keep_ghost)]
+include!("../../../verify/map/spec.rs");
 
-const BITS: u32 = 6;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub const BITS: u32 = 6;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const FAN: usize = 1 << BITS;
-const MAX_HEIGHT: u32 = 6;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub const MAX_HEIGHT: u32 = 6;
 /// Page indices must be below this (256 TiB of address space or file).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub const MAX_PAGES: u64 = 1 << (BITS * MAX_HEIGHT);
 
 // Leaf slots. Larger values are frame indices that own one reference.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const INHERIT: u32 = 0;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const HOLE: u32 = 1;
 
 /// A tree node: 64 slots of frame indices (leaves) or node indices (inner nodes, 0 = absent).
@@ -35,59 +46,229 @@ fn slots(n: u32) -> &'static Slots {
     // own uniquely. The lifetime is only used within calls that borrow the owning tree.
     unsafe { &*nodes().ptr(n).cast() }
 }
+/// # Safety
+/// The caller owns `n` uniquely and has exclusive access to the tree that holds it.
+#[inline]
+unsafe fn slots_mut(n: u32) -> &'static mut Slots {
+    // SAFETY: as the caller says.
+    unsafe { &mut *nodes().ptr(n).cast() }
+}
+
+// What the proof knows of the two slabs, nodes and frames: each of these is one call to them, and the proof takes what it says for granted
+// (ASSUMPTIONS.md). The store that they name exists for the proof only.
+
+/// Slot `i` of node `n`; node 0 reads as zeros. Of a node not in use nothing is known.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => with Tracked(st): Tracked<&Store>
+    requires i < FAN ensures n == 0 || st.kids.contains_key(n) ==> r == st.child(n, i as int)))]
+#[inline]
+fn child(n: u32, i: usize) -> u32 {
+    slots(n)[i]
+}
+/// Slot `i` of node `n` becomes `v`.
+///
+/// # Safety
+/// The caller has node `n` alone, as the tree that it is in. If the slot held a reference, the caller has taken it over; if `v` is one, it
+/// moves into the slot.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(with Tracked(st): Tracked<&mut Store>
+    requires old(st).kids.contains_key(n), i < FAN
+    ensures *final(st) == (Store { kids: old(st).kids.insert(n, old(st).kids[n].update(i as int, v)), ..*old(st) })))]
+#[inline]
+unsafe fn set_child(n: u32, i: usize, v: u32) {
+    // SAFETY: as the caller says.
+    unsafe { slots_mut(n)[i] = v }
+}
+/// The slots of node `n`.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => with Tracked(st): Tracked<&Store>
+    requires st.kids.contains_key(n) ensures r@ == st.kids[n]))]
+#[inline]
+fn kids(n: u32) -> Slots {
+    *slots(n)
+}
+/// A new node at `level`, with one reference and these slots.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => with Tracked(st): Tracked<&mut Store>, Ghost(level): Ghost<nat>
+    ensures r != 0, !old(st).rc.contains_key(r), s@.len() == FAN, (forall|i: int| 0 <= i < FAN ==> s[i] == 0) ==> s@ == zeros(),
+        *final(st) == (Store { rc: old(st).rc.insert(r, 1), kids: old(st).kids.insert(r, s@), level: old(st).level.insert(r, level), ..*old(st) })))]
+#[inline]
+fn new_node(s: &Slots) -> u32 {
+    let n = nodes().alloc(&LOCAL);
+    // SAFETY: just made, so nobody else has it.
+    unsafe { nodes().ptr(n).cast::<Slots>().write(*s) };
+    n
+}
+/// Has node `n` one reference? Nobody else changes counts meanwhile (ASSUMPTIONS.md).
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => with Tracked(st): Tracked<&Store>
+    requires st.rc.contains_key(n) ensures r == (st.rc[n] == 1)))]
+#[inline]
+fn node_unique(n: u32) -> bool {
+    nodes().unique(n)
+}
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(with Tracked(st): Tracked<&mut Store>
+    requires old(st).rc.contains_key(n) ensures *final(st) == (Store { rc: old(st).rc.insert(n, old(st).rc[n] + 1), ..*old(st) })))]
+#[inline]
+fn node_incref(n: u32) {
+    nodes().incref(n)
+}
+/// Give up one reference to node `n`. True if it was the last: the caller has it alone and frees it.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => with Tracked(st): Tracked<&mut Store>
+    ensures old(st).rc.contains_key(n) ==> r == (old(st).rc[n] == 1),
+        old(st).rc.contains_key(n) && !r ==> *final(st) == (Store { rc: old(st).rc.insert(n, (old(st).rc[n] - 1) as nat), ..*old(st) })))]
+#[inline]
+fn node_decref(n: u32) -> bool {
+    nodes().decref(n)
+}
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(with Tracked(st): Tracked<&mut Store>
+    ensures *final(st) == (Store { rc: old(st).rc.remove(n), kids: old(st).kids.remove(n), level: old(st).level.remove(n), ..*old(st) })))]
+#[inline]
+fn node_free(n: u32) {
+    nodes().free(&LOCAL, n)
+}
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(with Tracked(st): Tracked<&mut Store>
+    ensures *final(st) == (Store { frc: old(st).frc.insert(f, old(st).frc[f] + 1), ..*old(st) })))]
+#[inline]
+fn frame_incref(f: u32) {
+    retain_raw(f)
+}
+/// Give up one reference to frame `f`; the last one frees it. While a CPU may still map what this thread gives up (`limbo`), the reference
+/// goes to a list instead, and the count stays.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(with Tracked(st): Tracked<&mut Store>
+    ensures *final(st) == (Store { frc: old(st).frc.insert(f, (old(st).frc[f] - 1) as nat), ..*old(st) }) || *final(st) == *old(st)))]
+#[inline]
+fn frame_decref(f: u32) {
+    release_raw(f)
+}
+/// Has frame `f` one reference? Nobody else adds one meanwhile (ASSUMPTIONS.md).
+#[cfg(feature = "native")]
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => with Tracked(st): Tracked<&Store> ensures r ==> st.frc[f] == 1))]
+#[inline]
+fn frame_unique(f: u32) -> bool {
+    crate::arena::is_unique_raw(f)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => requires level <= MAX_HEIGHT ensures r as int == digit_of(idx, level as nat), r < FAN))]
 #[inline]
 fn digit(idx: u64, level: u32) -> usize {
+    #[cfg(verus_keep_ghost)]
+    proof! { lemma_fan(); lemma_digit_exec(idx, level); }
     (idx >> (BITS * level)) as usize & (FAN - 1)
 }
+#[cfg_attr(verus_keep_ghost, verus_spec(r => requires level <= MAX_HEIGHT ensures r == span_of(level as nat)))]
 #[inline]
 fn span(level: u32) -> u64 {
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(BITS * level <= 36); }
     1 << (BITS * level)
 }
 
 /// Drop one reference to a node whose children sit at `level` (0: they are frames).
+#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st): Tracked<&mut Store>
+    ensures n == 0 ==> *final(st) == *old(st),
+        n != 0 && old(st).rc.contains_key(n) && old(st).rc[n] > 1 ==> *final(st) == (Store { rc: old(st).rc.insert(n, (old(st).rc[n] - 1) as nat), ..*old(st) })
+    decreases level))]
 pub(crate) fn release(n: u32, level: u32) {
-    if n != 0 && nodes().decref(n) {
-        for &c in slots(n) {
+    if n == 0 {
+        return;
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+    let last = node_decref(n);
+    if last {
+        let mut i = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant i <= FAN decreases FAN - i))]
+        while i < FAN {
+            #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(&*st)))]
+            let c = child(n, i);
             if level > 0 {
+                #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
                 release(c, level - 1);
             } else if c > HOLE {
-                release_raw(c);
+                #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+                frame_decref(c);
             }
+            i += 1;
         }
-        nodes().free(&LOCAL, n);
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+        node_free(n);
     }
 }
 
-/// Make the node named by `slot` exist and belong to this tree alone, then return its slots.
+/// Make the node named by `slot` exist and belong to this tree alone: a copy if others have it too. Its references are counted exactly: the
+/// copy holds one more of each thing that the node holds, and the node one less.
 ///
 /// # Safety
-/// `slot` must own its reference, and the caller must have exclusive access to it.
+/// `slot` owns its reference, and the caller has the tree that holds it alone.
+#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st): Tracked<&mut Store>
+    requires old(st).wf(), level < MAX_HEIGHT, *old(slot) == 0 || old(st).rc.contains_key(*old(slot)) && old(st).level[*old(slot)] == level
+    ensures final(st).wf(), owned(*old(st), *final(st), *old(slot), *final(slot), level as nat)))]
 #[inline]
-unsafe fn own(slot: &mut u32, level: u32) -> &mut Slots {
+unsafe fn own(slot: &mut u32, level: u32) {
+    #[cfg(verus_keep_ghost)]
+    proof! { lemma_fan(); }
     if *slot == 0 {
-        *slot = nodes().alloc(&LOCAL);
-        nodes().ptr(*slot).cast::<Slots>().write([0; FAN]);
-    } else if !nodes().unique(*slot) {
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st), Ghost(level as nat)))]
+        let n = new_node(&[0; FAN]);
+        *slot = n;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(st.rc.dom() =~= st.kids.dom()); assert(st.kids.dom() =~= st.level.dom()); }
+        return;
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(&*st)))]
+    let u = node_unique(*slot);
+    if !u {
         let old = *slot;
-        let new = nodes().alloc(&LOCAL);
-        let from = slots(old);
-        for &c in from {
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(&*st)))]
+        let from = kids(old);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost before = *st; }
+        let mut i = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            st.wf(), i <= FAN, from@ == before.kids[old], st.kids == before.kids, st.level == before.level, st.rc.dom() == before.rc.dom(),
+            before.wf(), before.rc.contains_key(old), before.level[old] == level, before.rc[old] > 1, level < MAX_HEIGHT,
+            level > 0 ==> st.frc == before.frc && forall|x: u32| #[trigger] st.rc.contains_key(x) ==> st.rc[x] == before.rc[x] + refs(from@.take(i as int), level as nat, x),
+            level == 0 ==> st.rc == before.rc && forall|x: u32| #[trigger] st.frc[x] == before.frc[x] + refs(from@.take(i as int), 0, x),
+        decreases FAN - i))]
+        while i < FAN {
+            let c = from[i];
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(before.kids[old][i as int] == c);
+                lemma_refs_push(from@, level as nat, c, i as int);
+                assert forall|x: u32| x != c implies refs(from@.take(i + 1), level as nat, x) == refs(from@.take(i as int), level as nat, x) by {
+                    lemma_refs_push(from@, level as nat, x, i as int);
+                }
+            }
             if level == 0 {
                 if c > HOLE {
-                    retain_raw(c);
+                    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+                    frame_incref(c);
                 }
             } else if c != 0 {
-                nodes().incref(c);
+                #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+                node_incref(c);
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(st.rc.dom() =~= before.rc.dom()); }
+            }
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(from@.take(FAN as int) =~= from@);
+            if level > 0 {
+                lemma_refs_level(before, old, old);
             }
         }
-        nodes().ptr(new).cast::<Slots>().write(*from);
-        *slot = new;
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st), Ghost(level as nat)))]
+        let n = new_node(&from);
+        *slot = n;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(st.rc.dom() =~= st.kids.dom()); assert(st.kids.dom() =~= st.level.dom()); }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
         release(old, level);
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(st.rc.dom() =~= before.rc.dom().insert(n)); assert(st.rc.dom() =~= st.kids.dom()); }
     }
-    &mut *nodes().ptr(*slot).cast()
 }
 
 /// Persistent radix tree. Its height grows with the largest index, so small files need one node.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Default)]
 struct Tree {
     root: u32,
@@ -126,23 +307,9 @@ impl Tree {
     }
     #[inline]
     fn slot_mut(&mut self, idx: u64) -> &mut u32 {
-        assert!(idx < MAX_PAGES, "page index out of range");
-        while self.height == 0 || idx >= span(self.height) {
-            if self.root != 0 {
-                let mut top = 0;
-                // SAFETY: `top` is a local slot; the old root's reference moves into the new node.
-                unsafe { own(&mut top, self.height)[0] = self.root };
-                self.root = top;
-            }
-            self.height += 1;
-        }
-        let mut s = &mut self.root;
-        for level in (0..self.height).rev() {
-            // SAFETY: `s` belongs to this tree, exclusively borrowed, and every node above it was
-            // just made unique.
-            s = unsafe { &mut own(s, level)[digit(idx, level)] };
-        }
-        s
+        let n = self.leaf_mut(idx);
+        // SAFETY: the leaf belongs to this tree alone, which is exclusively borrowed, and so does every node above it.
+        unsafe { &mut slots_mut(n)[digit(idx, 0)] }
     }
     /// Reset covered slots to "inherit"; returns how many frames were dropped.
     fn clear(&mut self, r: &Range<u64>) -> usize {
@@ -156,6 +323,205 @@ impl Tree {
         View { node: self.root, height: self.height }
     }
 }
+
+/// A panic if the number is too high.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(ensures idx < MAX_PAGES))]
+#[inline]
+fn in_range(idx: u64) {
+    assert!(idx < MAX_PAGES, "page index out of range");
+}
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Tree {
+    /// The leaf that holds page `idx`, made ours alone on the way down, and every node above it. A panic if the number is too high.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(st): Tracked<&mut Store>
+        requires old(st).wf(), old(st).holds(*old(self))
+        ensures final(st).wf(), final(st).holds(*final(self)), idx < MAX_PAGES, final(self).height > 0, idx < span_of(final(self).height as nat),
+            r == final(st).on_way(*final(self), 0, idx),
+            forall|x: u32| #![trigger old(st).frc_in(x)] x > HOLE && !old(st).frc_in(x) ==> !final(st).frc_in(x) && final(st).frc[x] == old(st).frc[x],
+            forall|l: nat| l < final(self).height ==> final(st).rc.contains_key(#[trigger] final(st).on_way(*final(self), l, idx))
+                && final(st).rc[final(st).on_way(*final(self), l, idx)] == 1 && final(st).level[final(st).on_way(*final(self), l, idx)] == l))]
+    fn leaf_mut(&mut self, idx: u64) -> u32 {
+        in_range(idx);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost s0 = *st; }
+        #[cfg(verus_keep_ghost)]
+        proof! { lemma_fan(); }
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant st.wf(), st.holds(*self), idx < MAX_PAGES,
+            forall|x: u32| #![trigger s0.frc_in(x)] x > HOLE && !s0.frc_in(x) ==> !st.frc_in(x) && st.frc[x] == s0.frc[x]
+        decreases MAX_HEIGHT - self.height))]
+        while self.height == 0 || idx >= span(self.height) {
+            #[cfg(verus_keep_ghost)]
+            proof! { lemma_fan(); lemma_span(self.height as nat); }
+            if self.root != 0 {
+                // The old root moves into a new one above it, with its reference.
+                let mut top = 0;
+                #[cfg(verus_keep_ghost)]
+                proof_decl! { let ghost a = *st; }
+                // SAFETY: `top` is a local slot, and empty.
+                unsafe {
+                    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+                    own(&mut top, self.height);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_decl! { let ghost b = *st; }
+                // SAFETY: the new node is ours alone; the reference of the root moves into it.
+                unsafe {
+                    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+                    set_child(top, 0, self.root);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|x: u32| #![trigger s0.frc_in(x)] x > HOLE && !s0.frc_in(x) implies !st.frc_in(x) && st.frc[x] == s0.frc[x] by {
+                        lemma_own_frc(a, b, 0, top, self.height as nat, x);
+                        lemma_set_frc(b, *st, top, 0, self.root, x);
+                    }
+                }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(st.rc.dom() =~= st.kids.dom());
+                    assert forall|i: int| 0 <= i < FAN && #[trigger] st.kids[top][i] != 0 implies i == 0 by {}
+                    lemma_wf_set(*st, top);
+                }
+                self.root = top;
+            }
+            self.height += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { lemma_span(self.height as nat); }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost a = *st; let ghost r0 = self.root; }
+        // SAFETY: the root owns its reference, and the tree is borrowed alone.
+        unsafe {
+            #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+            own(&mut self.root, self.height - 1);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|x: u32| #![trigger s0.frc_in(x)] x > HOLE && !s0.frc_in(x) implies !st.frc_in(x) && st.frc[x] == s0.frc[x] by {
+                lemma_own_frc(a, *st, r0, self.root, (self.height - 1) as nat, x);
+            }
+        }
+        let mut n = self.root;
+        let mut level = self.height - 1;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant st.wf(), st.holds(*self), self.height > 0, level < self.height, n == st.on_way(*self, level as nat, idx),
+            idx < span_of(self.height as nat), idx < MAX_PAGES,
+            forall|x: u32| #![trigger s0.frc_in(x)] x > HOLE && !s0.frc_in(x) ==> !st.frc_in(x) && st.frc[x] == s0.frc[x],
+            forall|l: nat| level <= l < self.height ==> st.rc.contains_key(#[trigger] st.on_way(*self, l, idx))
+                && st.rc[st.on_way(*self, l, idx)] == 1 && st.level[st.on_way(*self, l, idx)] == l
+            decreases level))]
+        while level > 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! { lemma_fan(); }
+            let d = digit(idx, level);
+            #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(&*st)))]
+            let was = child(n, d);
+            let mut c = was;
+            #[cfg(verus_keep_ghost)]
+            proof_decl! { let ghost s = *st; let ghost c0 = c; }
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(s.kids[n][d as int] == c0); }
+            // SAFETY: `c` is a copy of the slot, which owns its reference; `n` is ours alone, and so is the tree.
+            unsafe {
+                #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+                own(&mut c, level - 1);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_decl! { let ghost s1 = *st; }
+            if c != was {
+                // SAFETY: `n` is ours alone; `own` gave up the reference of the old child when it made a new one, whose reference moves in.
+                unsafe {
+                    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+                    set_child(n, d, c);
+                }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if c == was {
+                    assert(s1.kids[n] == s.kids[n]);
+                    assert(s1.kids[n].update(d as int, c) =~= s1.kids[n]);
+                    assert(s1.kids.insert(n, s1.kids[n].update(d as int, c)) =~= s1.kids);
+                }
+                lemma_step(s, *st, *self, n, c0, c, level as nat, idx);
+                assert forall|x: u32| #![trigger s0.frc_in(x)] x > HOLE && !s0.frc_in(x) implies !st.frc_in(x) && st.frc[x] == s0.frc[x] by {
+                    lemma_own_frc(s, s1, c0, c, (level - 1) as nat, x);
+                    lemma_set_frc(s1, *st, n, d as int, c, x);
+                }
+            }
+            n = c;
+            level -= 1;
+        }
+        n
+    }
+    /// Frame `f` goes into the slot of page `idx`, with its reference; what was there comes back, with its reference. The page is ours alone
+    /// afterwards if nobody else has `f`.
+    ///
+    /// # Safety
+    /// `f` is a frame of which the caller gives up one reference.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(st): Tracked<&mut Store>
+        requires old(st).wf(), old(st).holds(*old(self)), f > HOLE
+        ensures final(st).wf(), final(st).holds(*final(self)), idx < MAX_PAGES, final(st).slot_of(*final(self), idx) == f,
+            old(st).frc[f] == 1 && !old(st).frc_in(f) ==> final(st).alone(*final(self), idx)))]
+    unsafe fn put(&mut self, idx: u64, f: u32) -> u32 {
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+        let n = self.leaf_mut(idx);
+        let d = digit(idx, 0);
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(&*st)))]
+        let old = child(n, d);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost s1 = *st; }
+        // SAFETY: the leaf is ours alone; what the slot held goes to the caller, and `f` comes in with its reference.
+        unsafe {
+            #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+            set_child(n, d, f);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { lemma_put(s1, *st, *self, n, f, idx); }
+        old
+    }
+    /// Is page `idx` ours alone: its frame and every node above it have one reference? A `true` says so; a `false` may be wrong, as
+    /// another CPU may give up its reference at any time.
+    #[cfg(feature = "native")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(st): Tracked<&Store> requires st.wf(), st.holds(*self) ensures r ==> st.alone(*self, idx)))]
+    fn alone(&self, idx: u64) -> bool {
+        if self.height == 0 || idx >= span(self.height) {
+            return false;
+        }
+        let mut n = self.root;
+        let mut level = self.height;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant st.wf(), st.holds(*self), level <= self.height, 0 < self.height,
+            idx < span_of(self.height as nat), level > 0 ==> n == st.on_way(*self, (level - 1) as nat, idx),
+            forall|l: nat| level <= l < self.height ==> st.rc.contains_key(#[trigger] st.on_way(*self, l, idx)) && st.rc[st.on_way(*self, l, idx)] == 1,
+            level == 0 ==> n == st.slot_of(*self, idx)
+            decreases level))]
+        while level > 0 {
+            level -= 1;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_way_same(*st, *st, self.root, (self.height - 1) as nat, level as nat, idx);
+                if level > 0 {
+                    lemma_below_step(*st, self.root, (self.height - 1) as nat, (level - 1) as nat, idx);
+                }
+            }
+            if n == 0 {
+                return false;
+            }
+            #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+            let u = node_unique(n);
+            if !u && !shared_is_ours() {
+                return false;
+            }
+            #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+            let c = child(n, digit(idx, level));
+            n = c;
+        }
+        if n <= HOLE {
+            return false;
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
+        let u = frame_unique(n);
+        u
+    }
+}
 unsafe fn clear(slot: &mut u32, level: u32, at: u64, r: &Range<u64>) -> usize {
     let step = span(level);
     let lo = r.start.saturating_sub(at) / step;
@@ -165,7 +531,9 @@ unsafe fn clear(slot: &mut u32, level: u32, at: u64, r: &Range<u64>) -> usize {
         return 0;
     }
     let mut freed = 0;
-    let s = own(slot, level);
+    own(slot, level);
+    // SAFETY: `own` made it ours alone, and the caller has the tree exclusively.
+    let s = slots_mut(*slot);
     for i in hit {
         let start = at + i as u64 * step;
         if level == 0 {
@@ -246,6 +614,8 @@ fn pick<'a>(delta: &'a u32, base: &'a u32) -> Option<&'a Frame> {
 }
 
 /// PK_SHAREDOWN=1, in builds for tests only: the control of `pk snap`, a page below a node that a copy of the map has too is taken for ours.
+/// The proof is of the product, where it is false.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures !r))]
 fn shared_is_ours() -> bool {
     #[cfg(feature = "hostile")]
     {
@@ -260,6 +630,7 @@ fn shared_is_ours() -> bool {
 ///
 /// The optional base layer is shared by every machine started from a template. Lookups in it touch
 /// no reference counts, so cores booting from the same template do not contend.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Default)]
 pub struct PageMap {
     base: Option<Arc<Tree>>,
@@ -278,8 +649,11 @@ impl PageMap {
     }
 
     /// `own_ptr`, only for pages in memory that no guest writes meanwhile: see `Frame::bytes`.
-    pub fn get_mut(&mut self, idx: u64) -> &mut [u8; PAGE_SIZE] {
-        // SAFETY: a page that belongs to this map alone.
+    ///
+    /// # Safety
+    /// The page is in memory and nobody else reads or writes it while the returned slice is in use.
+    pub unsafe fn get_mut(&mut self, idx: u64) -> &mut [u8; PAGE_SIZE] {
+        // SAFETY: a page that belongs to this map alone; the caller keeps other readers and writers away.
         unsafe { &mut *self.own_ptr(idx).expect("a page in memory").cast() }
     }
     /// Where to write the page at `idx`: allocates zeroes if absent, copies if shared. If it can't be read nothing has changed.
@@ -296,30 +670,6 @@ impl PageMap {
         unsafe { &mut *(s as *mut u32).cast::<Frame>() }.own_ptr()
     }
 
-    /// Would `get_mut` return the present page without copying anything?
-    #[cfg(feature = "native")]
-    pub fn is_owned(&self, idx: u64) -> bool {
-        let t = &self.delta;
-        if t.height == 0 || idx >= span(t.height) {
-            return false;
-        }
-        let mut n = t.root;
-        for level in (0..t.height).rev() {
-            if n == 0 || !nodes().unique(n) && !shared_is_ours() {
-                return false;
-            }
-            n = slots(n)[digit(idx, level)];
-        }
-        n > HOLE && crate::arena::is_unique_raw(n)
-    }
-    pub fn insert(&mut self, idx: u64, f: Frame) {
-        let old = std::mem::replace(self.delta.slot_mut(idx), f.into_raw());
-        if old > HOLE {
-            release_raw(old);
-        } else {
-            self.own += 1;
-        }
-    }
     pub fn remove(&mut self, idx: u64) {
         self.remove_range(idx..idx.saturating_add(1));
     }
@@ -385,6 +735,40 @@ impl PageMap {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl PageMap {
+    /// Would `get_mut` return the present page without copying anything? Only if it is ours alone (`Tree::alone`).
+    #[cfg(feature = "native")]
+    pub fn is_owned(&self, idx: u64) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let tracked st = entry(self); }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(&st)))]
+        let r = self.delta.alone(idx);
+        r
+    }
+    /// `f` becomes the page at `idx`; the frame that was there loses the reference of this map. A panic if the number is too high.
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures idx < MAX_PAGES, final(self).frames() <= old(self).frames() + 1))]
+    pub fn insert(&mut self, idx: u64, f: Frame) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let tracked mut st = entry(self); }
+        // Before `f` gives up its reference: a panic drops it, and nothing is kept by nobody.
+        in_range(idx);
+        let f = f.into_raw();
+        // SAFETY: the reference of `f` moves into the map.
+        let old = unsafe {
+            #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(&mut st)))]
+            let old = self.delta.put(idx, f);
+            old
+        };
+        if old > HOLE {
+            #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(&mut st)))]
+            frame_decref(old);
+        } else {
+            self.own += 1;
+        }
+    }
+}
+
 /// The frames that only these maps hold, in ascending order. What anybody else has too, by a copy of a map or in any other way, is left out: a node or a
 /// frame counts only if all references to it were found, coming from nodes that count themselves or from `held`: frames the caller has one more reference
 /// to each, which nobody uses meanwhile.
@@ -437,7 +821,7 @@ mod tests {
         let mut t = PageMap::new();
         // Miri takes minutes for as much as we do otherwise.
         let (pages, rounds) = if cfg!(miri) { (300, 6) } else { (5000, 300) };
-        (0..pages).for_each(|i| t.get_mut(i * 37)[0] = i as u8);
+        (0..pages).for_each(|i| unsafe { t.get_mut(i * 37) }[0] = i as u8);
         t = t.freeze();
         std::thread::scope(|s| {
             for k in 0..4u64 {
@@ -445,10 +829,10 @@ mod tests {
                 s.spawn(move || {
                     for n in 0..rounds {
                         let mut a = t.clone();
-                        (0..pages / 25).for_each(|i| a.get_mut((i * 41 + n) % 185_000)[1] = k as u8);
+                        (0..pages / 25).for_each(|i| unsafe { a.get_mut((i * 41 + n) % 185_000) }[1] = k as u8);
                         let mut b = a.clone();
                         a.remove_range(n * 50..n * 90);
-                        b.get_mut(41 + n)[2] = 9;
+                        unsafe { b.get_mut(41 + n)[2] = 9 };
                         assert!(a.diff(&b).is_some());
                         std::thread::spawn(move || drop(b)).join().unwrap();
                     }
@@ -479,10 +863,10 @@ mod tests {
     #[test]
     fn clone_isolates_writes() {
         let mut a = PageMap::new();
-        a.get_mut(5)[0] = 1;
+        unsafe { a.get_mut(5)[0] = 1 };
         let mut b = a.clone();
-        b.get_mut(5)[0] = 2;
-        assert_eq!((a.get(5).unwrap().bytes()[0], b.get(5).unwrap().bytes()[0]), (1, 2));
+        unsafe { b.get_mut(5)[0] = 2 };
+        assert_eq!((unsafe { a.get(5).unwrap().bytes() }[0], unsafe { b.get(5).unwrap().bytes() }[0]), (1, 2));
         assert_eq!(b.diff(&a), Some(vec![5]));
     }
 
@@ -492,20 +876,21 @@ mod tests {
     #[test]
     fn a_copy_of_a_fork_point_owns_only_what_it_writes() {
         let mut template = PageMap::new();
-        (0..100u64).for_each(|i| template.get_mut(i)[0] = i as u8);
+        (0..100u64).for_each(|i| unsafe { template.get_mut(i) }[0] = i as u8);
         let template = template.freeze();
         let mut session = template.clone();
-        (0..40u64).for_each(|i| session.get_mut(i)[0] = 200);
+        (0..40u64).for_each(|i| unsafe { session.get_mut(i) }[0] = 200);
         assert_eq!(session.own_frames(), 40);
         let mut copy = session.freeze().clone();
         assert_eq!(copy.own_frames(), 0, "a copy of a fork point pays for pages it shares with its siblings");
-        copy.get_mut(3)[0] = 1;
-        copy.get_mut(70)[0] = 1;
+        unsafe { copy.get_mut(3)[0] = 1 };
+        unsafe { copy.get_mut(70)[0] = 1 };
         assert_eq!(copy.own_frames(), 2);
         copy.remove(3);
         copy.remove(5);
         assert_eq!(copy.own_frames(), 1);
-        assert_eq!((copy.get(4).unwrap().bytes()[0], copy.get(70).unwrap().bytes()[0], copy.get(80).unwrap().bytes()[0]), (200, 1, 80));
+        let first = |i| unsafe { copy.get(i).unwrap().bytes() }[0];
+        assert_eq!((first(4), first(70), first(80)), (200, 1, 80));
         assert!(copy.get(5).is_none());
     }
 
@@ -526,7 +911,7 @@ mod tests {
             let idx = if rnd(4) == 0 { MAX_PAGES - 1 - rnd(300) } else { rnd(700) };
             match rnd(100) {
                 0..=59 => {
-                    live[k].0.get_mut(idx)[7] = step as u8;
+                    unsafe { live[k].0.get_mut(idx)[7] = step as u8 };
                     live[k].1.insert(idx, step as u8);
                 }
                 60..=79 => {
@@ -544,14 +929,14 @@ mod tests {
                 }
                 90 => live[k].0 = live[k].0.freeze(),
                 _ => {
-                    let got = live[k].0.get(idx).map(|f| f.bytes()[7]);
+                    let got = live[k].0.get(idx).map(|f| unsafe { f.bytes() }[7]);
                     assert_eq!(got, live[k].1.get(&idx).copied(), "step {step} idx {idx}");
                 }
             }
             if step % 997 == 0 {
                 let mut seen = Model::new();
                 live[k].0.for_each(0..MAX_PAGES, |i, f| {
-                    seen.insert(i, f.bytes()[7]);
+                    seen.insert(i, unsafe { f.bytes() }[7]);
                 });
                 assert_eq!(seen, live[k].1);
                 let j = rnd(live.len() as u64) as usize;
@@ -632,9 +1017,21 @@ mod waits {
             // What only `a` had above no longer matters; `b` touches its page.
             assert!(!b.is_owned(0), "{n} pages: still mapped by a CPU, and already writable in place");
             let at = b.get(0).unwrap().ptr();
-            assert_ne!(b.get_mut(0).as_ptr(), at.cast_const().cast(), "{n} pages: written in place");
+            assert_ne!(unsafe { b.get_mut(0) }.as_ptr(), at.cast_const().cast(), "{n} pages: written in place");
             crate::end_limbo();
         }
+    }
+    #[test]
+    fn a_page_number_that_is_too_high_keeps_the_frame_whole() {
+        let mut m = PageMap::new();
+        let f = Frame::zeroed();
+        let kept = f.clone();
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.insert(MAX_PAGES, f)));
+        std::panic::set_hook(hook);
+        assert!(r.is_err(), "a page number from MAX_PAGES on is refused");
+        assert_eq!(crate::arena::count_raw(kept.index()), 1, "the refused frame is given back, not kept by nobody");
     }
     #[test]
     fn a_shared_page_waits_when_its_whole_map_goes() {

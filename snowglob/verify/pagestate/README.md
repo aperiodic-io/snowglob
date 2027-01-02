@@ -22,7 +22,7 @@
 
 * That who says `all_know` has changed both tables, and that `catch_up` forgets what is on the list. The [model](../pages/README.md), the traces of real runs and the tests in follow.rs look at that.
 * That an address space that runs hears of it: `Hands::flush`. The program `told` (tests/native/guest/own) tests that, with `PK_UNTOLD` as control.
-* `PageMap` itself: that it holds what was put in, and that `is_owned` tells the truth. Its tests compare it with a plain map. Item 7 of the list.
+* `PageMap` itself: that it holds what was put in. Its tests compare it with a plain map. That `is_owned` says yes only for a page whose frame and nodes have one reference, and that `insert` makes a new frame's page ours alone, is proven on map.rs ([map/](../map/README.md)), with what is left there.
 * `Clone` of a whole machine: `TlbState::share` takes back the write rights.
 * `Space::translate` around it: which mapping covers an address and what it allows.
 * Shared memory and pages of files.

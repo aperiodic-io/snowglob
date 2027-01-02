@@ -166,6 +166,12 @@ impl Fs {
         let last = if follow_last { Last::Follow } else { Last::NoFollow };
         self.walk(cwd, path, last, cred)?.ino.ok_or(Errno::ENOENT)
     }
+    /// `resolve`, and the folder in which the last name was found, after the links that were followed: `(folder, inode)`.
+    pub fn resolve_in(&self, cwd: Ino, path: &[u8], follow_last: bool, cred: &Cred) -> Result<(Ino, Ino), Errno> {
+        let last = if follow_last { Last::Follow } else { Last::NoFollow };
+        let t = self.walk(cwd, path, last, cred)?;
+        Ok((t.dir, t.ino.ok_or(Errno::ENOENT)?))
+    }
     /// `resolve`, and adds to `steps` how much there was to do, also if it fails: a short path can lead through 40 links and the
     /// tens of thousands of names in them.
     pub fn resolve_counted(&self, cwd: Ino, path: &[u8], follow_last: bool, cred: &Cred, steps: &mut u64) -> Result<Ino, Errno> {

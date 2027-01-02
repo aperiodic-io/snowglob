@@ -19,7 +19,8 @@ fn limit() -> Duration {
     Duration::from_secs(std::env::var("MODEL_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(10))
 }
 fn word(f: &Frame) -> u64 {
-    let b = f.bytes();
+    // SAFETY: no guest maps these pages, and whoever holds a map holds it alone: nobody writes the page meanwhile.
+    let b = unsafe { f.bytes() };
     let first = u64::from_le_bytes(b[..8].try_into().unwrap());
     // First and last word are always written together.
     assert_eq!(first, u64::from_le_bytes(b[4088..].try_into().unwrap()), "torn or recycled page");
@@ -35,7 +36,8 @@ fn page(v: u64) -> [u8; 4096] {
 fn step(r: &mut Rng, m: &mut PageMap, o: &mut Model, stamp: u64) {
     let i = match r.below(4) { 0 => MAX_PAGES - 1 - r.below(200), 1 => r.below(64) << 12, _ => r.below(300) };
     match r.below(100) {
-        0..=44 => { *m.get_mut(i) = page(stamp); o.insert(i, stamp); }
+        // SAFETY: the map is this thread's alone, and no guest maps its pages.
+        0..=44 => { *unsafe { m.get_mut(i) } = page(stamp); o.insert(i, stamp); }
         45..=59 => { m.insert(i, Frame::from_slice(&page(stamp))); o.insert(i, stamp); }
         60..=69 => { m.remove(i); o.remove(&i); }
         70..=77 => {

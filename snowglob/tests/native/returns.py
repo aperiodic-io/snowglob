@@ -19,8 +19,8 @@ atexit.register(lambda: (s.terminate(), s.wait()))
 for _ in range(400):
     if s.poll() is not None: sys.exit("WRONG the server ended: " + open(D + "/err").read()[-300:])
     try:
-        # The key is shown once, when the server makes it.
-        if not K and (m := re.search(r"API key: (\S+)", open(D + "/err").read())):
+        # The key is made at the first start; stdout is a file, so it is in the data directory, not in the log.
+        if not K and os.path.exists(D + "/initial-keys") and (m := re.search(r"API key: (\S+)", open(D + "/initial-keys").read())):
             K = m[1]
             open(D + "/key", "w").write(K)
         if c("GET", "/templates/default")["template"]["status"] == "ready": break

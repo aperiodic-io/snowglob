@@ -555,8 +555,15 @@ fn checkpoint_after_a_failed_flush(name: &str, mode: &'static str) {
     s.client().call("PUT", "/v1/sessions/a/files?path=y", &[8; 40_000]).unwrap();
     // Its file was opened under this name; the store `tree` has none and has nothing to lose here.
     disk.fault(Some(Fault::Io), 1, 1);
-    disk.only(Call::Flush, "new-");
+    // Not "new-": the log's segment was opened as new-wal, and its flush would take the one fault.
+    disk.only(Call::Flush, "new-#");
     park(&s);
+    // The checkpoint may come later than the pause in `park`, and the disk must not be well again before it.
+    let t0 = Instant::now();
+    while mode != "tree" && disk.counted().1 == 0 {
+        assert!(t0.elapsed() < Duration::from_secs(20), "no checkpoint was flushed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let failed = disk.counted().1;
     disk.fault(None, 0, 0);
     append(&s);
@@ -588,6 +595,186 @@ fn checkpoint_after_a_failed_flush(name: &str, mode: &'static str) {
 #[test]
 fn a_checkpoint_after_a_failed_flush_delta() {
     checkpoint_after_a_failed_flush("spoilt-d", "delta");
+}
+
+/// A checkpoint that could not be flushed, and then the power fails before another one has worked. The test above stores a good one
+/// after the failed one, and that one repairs what a wrong answer to the failure would have spoilt; here nothing comes between.
+///
+/// After a failed flush nothing is known of what the file has (docs/STORAGE_CONTRACT.md, "What we take from the disk"), so the log
+/// has to keep the session's state until a checkpoint of it was flushed. Two cases, each with a fault planted in the engine that must
+/// be found:
+/// * `Failed::Running`: a checkpoint of a session fails while the server runs, and other work fills and cuts the log. A failed flush
+///   taken for one that worked (PK_CKFLUSHLIES) lets the log go behind a file that the loss of power empties.
+/// * `Failed::AfterStart`: the start asks for a checkpoint of each session it found, and keeps the log until it has one; that one
+///   fails. The server has to store the session again by itself once the disk is well. A failure that isn't marked (PK_CKUNSPOILT)
+///   leaves it unstored, and the log is never cut.
+///
+/// `Err` says what was wrong.
+#[derive(Clone, Copy, PartialEq)]
+enum Failed {
+    Running,
+    AfterStart,
+}
+/// The server again, on a disk that the test controls (`Disk`), from what its directory has now. `first` is done to the disk before the start.
+fn on_a_disk(s: &mut Server, lib: &Path, base: &Path, plant: Option<&'static str>, first: impl Fn(&Disk)) -> Disk {
+    s.crash();
+    copy(&s.dir, base);
+    let disk = Disk::new(lib, &s.dir, base);
+    first(&disk);
+    s.child = Server::start_with(&s.dir, s.port, s.mode, |c| {
+        disk.command(c);
+        if let Some(p) = plant {
+            c.env(p, "1");
+        }
+    });
+    disk
+}
+fn crash_after_a_failed_checkpoint(name: &str, case: Failed, plant: Option<&'static str>) -> Result<(), String> {
+    let mode = "delta";
+    let mut s = Server::new(name, mode);
+    let (base, after, dir) = (beside(&s.dir, "base"), beside(&s.dir, "after"), s.dir.clone());
+    let lib = Disk::library(&s.dir);
+    let (a, key) = (format!("127.0.0.1:{}", s.port), s.key.clone());
+    let r = (|| {
+        let addr = (&*a, &*key);
+        let mut all = All::new();
+        // The first flush of a session's new file: a checkpoint. Not the log's segment, new-wal.
+        let fail = |disk: &Disk| {
+            disk.fault(Some(Fault::Io), 1, 1);
+            disk.only(Call::Flush, "new-#");
+        };
+        let failed = |disk: &Disk| {
+            let t0 = Instant::now();
+            while disk.counted().1 == 0 {
+                if t0.elapsed() > Duration::from_secs(20) {
+                    return Err(format!("no flush of a checkpoint failed: {}", log_of(&dir)));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            disk.fault(None, 0, 0);
+            Ok(())
+        };
+        let fill = |n: usize| {
+            for _ in 0..n {
+                let r = Client::new(addr.0, addr.1).and_then(|mut c| c.call("PUT", "/v1/sessions/b/files?path=x", &[7; 40_000]));
+                if r.as_ref().map_or(true, |r| r.0 != 200) {
+                    return Err(format!("b: x was not stored: {r:?}"));
+                }
+            }
+            Ok(())
+        };
+        let mut disk = (case == Failed::Running).then(|| on_a_disk(&mut s, &lib, &base, plant, |_| ()));
+        // The pages of `y` don't change after this: a later state in the log names them, and only a file or records before it have them.
+        // (What changes in `f` is logged with all of `f`.) The command behind it is acknowledged, so `y` is too: the log has one order.
+        one(addr, "k", all.entry("k".into()).or_default(), 1);
+        let y = |addr: (&str, &str)| Client::new(addr.0, addr.1).and_then(|mut c| c.call("GET", "/v1/sessions/k/files?path=y", b""));
+        let put = Client::new(addr.0, addr.1).and_then(|mut c| c.call("PUT", "/v1/sessions/k/files?path=y", &[8; 40_000]));
+        one(addr, "k", all.get_mut("k").unwrap(), 2);
+        if put.as_ref().map_or(true, |r| r.0 != 200) || !all["k"].made {
+            return Err(format!("k was not stored before any fault: {put:?} {all:?}"));
+        }
+        let disk = match (case, disk.take()) {
+            (Failed::Running, Some(disk)) => {
+                // So much of the log between `y` and the checkpoint that the segments with `y` can be cut.
+                one(addr, "b", all.entry("b".into()).or_default(), 1);
+                fill(2)?;
+                fail(&disk);
+                call(addr, "POST", "/k/park", "");
+                failed(&disk)?;
+                disk
+            }
+            _ => {
+                call(addr, "POST", "/k/park", "");
+                std::thread::sleep(Duration::from_millis(300));
+                // The start finds only `k`: the checkpoint that fails is its.
+                let disk = on_a_disk(&mut s, &lib, &base, plant, fail);
+                failed(&disk)?;
+                one(addr, "b", all.entry("b".into()).or_default(), 1);
+                disk
+            }
+        };
+        one(addr, "k", all.get_mut("k").unwrap(), 3);
+        // Another session fills the log and is stored, so that it can be cut: not so much that `k` would be far behind and stored again for
+        // that reason alone (`retire`). After a start the log must be cut, once `k` is stored again; while it runs only a wrong
+        // checkpoint of `k` lets it go past the one that failed.
+        let first =
+            || std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_str().unwrap().starts_with("wal-0")).min();
+        let (was, t0) = (first(), Instant::now());
+        for round in 0.. {
+            if case == Failed::Running && round == 3 || case == Failed::AfterStart && first() != was {
+                break;
+            }
+            if t0.elapsed() > Duration::from_secs(20) {
+                return Err(format!("the log is never cut: the session whose checkpoint failed was not stored again\n{}", log_of(&dir)));
+            }
+            fill(1)?;
+            call(addr, "POST", "/b/park", "");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        // The log is cut once a second.
+        std::thread::sleep(Duration::from_millis(1500));
+        one(addr, "k", all.get_mut("k").unwrap(), 4);
+        if !all.values().all(|s| s.made && s.told.iter().all(|t| t.1)) {
+            return Err(format!("not acknowledged while the disk was well: {all:?}"));
+        }
+        s.crash();
+        if !disk.killed() {
+            return Err("killed while it wrote a note: nothing can be said".into());
+        }
+        for l in [Lost::Contents, Lost::All] {
+            disk.model().unwrap().after(l, &after);
+            let port = free_port();
+            let _ = std::fs::remove_file(after.with_extension("log"));
+            let there = format!("127.0.0.1:{port}");
+            let w = match start(&after, port, mode, None) {
+                None => Some("the server does not start".to_string()),
+                Some(_up) => wrong((&there, &key), &all).or_else(|| match y((&there, &key)) {
+                    Ok((200, b)) if b == [8; 40_000] => None,
+                    r => Some(format!(
+                        "k: y is not what was stored: {:?}",
+                        r.map(|(c, b)| (c, b.len(), b.iter().filter(|&&x| x == 8).count()))
+                    )),
+                }),
+            };
+            if let Some(w) = w {
+                return Err(format!("after a loss of power, {l:?} of what was not flushed: {w}\n{}", log_of(&after)));
+            }
+        }
+        Ok(())
+    })();
+    for d in [&base, &after] {
+        let _ = std::fs::remove_dir_all(d);
+        let _ = std::fs::remove_file(d.with_extension("log"));
+    }
+    let _ = std::fs::remove_file(&lib);
+    r
+}
+#[test]
+fn a_crash_after_a_failed_checkpoint_keeps_what_was_acknowledged_delta() {
+    if really("delta") != "delta" {
+        return does_not_apply("a checkpoint of the store files, which SNOWGLOB_STORE replaces");
+    }
+    for (name, case) in [("ckrun-d", Failed::Running), ("ckstart-d", Failed::AfterStart)] {
+        if let Err(e) = crash_after_a_failed_checkpoint(name, case, None) {
+            panic!("{e}");
+        }
+    }
+}
+/// The control: a failed flush of the checkpoint's file counts as one that worked.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "needs the feature hostile: check.sh, step controls")]
+fn a_failed_checkpoint_taken_for_stored_is_noticed() {
+    let e = crash_after_a_failed_checkpoint("ckflush-d", Failed::Running, Some("PK_CKFLUSHLIES")).expect_err("nothing was found");
+    println!("{}", e.lines().next().unwrap_or(""));
+    assert!(e.starts_with("after a loss of power"), "found, but not the loss: {e}");
+}
+/// The control: a checkpoint that failed after a start is not marked, so nothing asks for another one.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "needs the feature hostile: check.sh, step controls")]
+fn a_failed_checkpoint_that_is_not_marked_is_noticed() {
+    let e = crash_after_a_failed_checkpoint("ckmark-d", Failed::AfterStart, Some("PK_CKUNSPOILT")).expect_err("nothing was found");
+    println!("{}", e.lines().next().unwrap_or(""));
+    assert!(e.starts_with("the log is never cut"), "found, but not that it was never stored again: {e}");
 }
 
 /// The template that a server makes at its first start can't be stored. Machines depend on it: none may be acknowledged that is gone

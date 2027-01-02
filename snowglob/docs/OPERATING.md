@@ -1,37 +1,17 @@
 # Running snowglob
 
 For whoever keeps a server alive. Installing is in [INSTALL.md](INSTALL.md); what snowglob cannot do is in [LIMITS.md](LIMITS.md).
+
+| Now | Later |
+|---|---|
+| [The disk is full](#the-disk-is-full) | [What to watch](#what-to-watch), [memory](#memory) |
+| [A machine hangs](#a-machine-hangs) or [crashes](#a-machine-crashes) | [Update](#update) |
+| [The server hangs or crashes](#the-server-hangs-or-crashes) | [Backup](#backup) |
+| [A key is lost or has leaked](#keys-and-access) | [Numeric flags](#numeric-flags) |
+| | [Host settings](#host-settings) |
+
 Below, `DATA` is the data directory: `~/.local/share/snowglob` if you started `snowglob serve` yourself, `/var/lib/snowglob` as a service,
 `/data` in the container. Stop and start with `systemctl stop snowglob`, `docker stop -t 90 snowglob` or Ctrl-C.
-
-## Numeric flags
-
-`snowglob serve` refuses a numeric value outside its range with exit status 2, before it checks the host or changes the data directory. The error names the flag and its range. A zero is refused unless the table says what it disables. Here 1,048,576 MiB is 1 TiB and 1,048,576 KiB is 1 GiB.
-
-| flag | accepted range | meaning of 0 |
-|---|---:|---|
-| `--slots` | 1 to 1024 | refused |
-| `--store-mib` | 1 to 1048576 | refused |
-| `--memory-mib` | 1 to 1048576 | refused |
-| `--tenant-mib` | 1 to 1048576 | refused |
-| `--pause-mib` | 0 to 1048576 | no disk pause |
-| `--job-mib` | 0 to 1048576 | no memory reservation for a new session |
-| `--image-mib` | 1 to 1048576 | refused |
-| `--image-in-memory-mib` | 0 to 1024 | keep all image files on disk |
-| `--disk-mib` | 0 to 1048576 | allow no files beyond the image |
-| `--max-processes` | 1 to 16384 | refused |
-| `--output-kib` | 1 to 1048576 | refused; a command must be allowed some output |
-| `--key-memory-mib` | 0 to 1048576 | no per-key memory limit |
-| `--memory-reserve-mib` | 0 to 1048576 | do not inspect and reserve host memory |
-| `--session-stored-mib` | 0 to 1048576 | no per-session storage limit |
-| `--key-stored-mib` | 0 to 1048576 | no per-key storage limit |
-| `--cpu-seconds` | 0 to 4294967295 | unlimited CPU time |
-| `--idle-timeout` | 0 to 31536000 | no idle expiry |
-| `--max-lifetime` | 0 to 4294967295 | no lifetime expiry |
-| `--cpus` | 1 to 8 | refused |
-| `--rps` | 0.1 to 1000000 | refused |
-| `--in-flight` | 1 to 100000 | refused |
-| `--network-user` | each UID and GID is 1 to 4294967294 | refused |
 
 ## Update
 
@@ -87,33 +67,44 @@ to a repository. A backup of machines needs snowglob to be read.
 | machines that crash | `crashes_total` in `GET /api/console/stats`, `crashes` of each in `GET /v1/sessions`, both since the start | one machine again and again: somebody attacks, or has found a fault of ours. Please report the line `machine NAME crashed: ...` |
 | the log of the service | lines that begin with `snowglob:` | any. `template ... failed`, `nearly full`, `cannot be written`, `recovered ... failed` need you |
 
+### The log
+
 What machines and clients cause in this log is limited: the first 5 lines of a kind for each machine, about 1 MB in an hour for all together. The rest is counted once a
 minute (`snowglob: NAME: 1,234 more of this kind in 60 s: crash`); warnings about the disk have room of their own. With `--multi` each tenant's process has this limit by itself.
 
-Set `MemoryMax=` for the service. Without it a busy server competes with everything else on the host. snowglob sees this limit and keeps a tenth of it free (at least 128 MiB, at most 2 GiB; `--memory-reserve-mib N`): before
-Linux would have to end processes, new machines are refused, and the one that holds the most gives back: its undo history first, then its processes. If hardly anything is left, it is the one that grows. Memory is
-shared out between keys, and one customer may have 20 of them: so with several customers each needs a tenant (`--multi`), which gets half of the host at most.
-The front splits the host among the tenants' processes (crates/base-sched/src/split.rs): each says what it holds every 20 ms and gets a limit back, and one that holds
-little may always grow up to an even part, while those that hold the most give back. A tenant whose process isn't running yet is started only if the host has room for what
-one holds at least (for `python:3.12-alpine` about 136 MiB with its spare frames); otherwise its requests get 503, "the server is short of memory for another tenant", until
-there is. With 1.5 GiB that is ten tenants at once.
-What is left of a tenant's part for its machines is small when many share a host: with 1.5 GiB and eight tenants each part is about 150 MiB, and
-an idle `python:3.12-alpine` tenant holds about 77 MiB of it (its template, 70 MiB, of which 53 MiB are the image's files, and 6 MiB of the server's own).
-So a command that needs more than the rest, such as one that writes 96 MiB, can't finish there in any order: it is ended with 137 and "out of memory of this server:
-... no other machine could make room". The other tenants notice nothing. Give such tenants a larger host, or fewer tenants beside them.
-`--image-in-memory-mib N` keeps the files of an image above N MiB on the disk, read when a machine first looks at them. An idle tenant
-of python:3.12-alpine then holds 33 MiB of frames instead of 70. Not yet with `--multi`: under memory.py's attack with eight tenants
-Linux ended a worker in three runs of five, as each tenant's log kept 64 MiB waiting for the disk beyond its part (30 December 2026), and the
-pages of images that are read still count on nobody, also beyond the part. Until both are repaired, keep the default with many tenants.
-Within one team `--key-memory-mib N` limits each key. All visitors of `--demo` count as one key.
-If memory runs out all the same, because something else on the host took it, Linux ends a guest's process first, and with `--multi` the largest tenant's server; the others go on. Machines that do nothing keep their
-memory: snowglob doesn't move them to the disk yet.
-A machine whose command stood still for memory longer than 200 ms, because it waited for more or went to a file to make room, says so once in the
-log, with how long, why, and how much of it was in a file (`stood still N ms for memory`). A slow answer can then be told from a slow host.
-
 With `--network`, `DATA.network` holds a log of every connection and every refused name; the same within a minute is one line with a count ([how to read it](NETWORK.md#audit-log)). A machine that
-connects in a loop costs a few KB in a minute, one that always finds new places up to 0.7 MB, so **it grows without end** unless the rules limit it (`"audit": {"file_bytes": 67108864, "files": 20}`: 20 full files, put away in between if you like). When less than a tenth of
-its disk is free (at most 512 MiB), connections to the outside are refused. Rules are read at the start: restart after a change, which holds for old machines too.
+connects in a loop costs a few KB in a minute, one that always finds new places up to 0.7 MB, so **it grows without end** unless the rules limit it: `"audit": {"file_bytes": 67108864, "files": 20}` keeps
+20 full files, which you may put away in between. When less than a tenth of its disk is free (at most 512 MiB), connections to the outside are refused.
+Rules are read at the start: restart after a change, which holds for old machines too.
+
+## Memory
+
+**Set `MemoryMax=` for the service.** Without it a busy server competes with everything else on the host. snowglob sees this limit and keeps a tenth of it free (at least
+128 MiB, at most 2 GiB; `--memory-reserve-mib N`).
+
+**When memory runs short,** new machines are refused before Linux would have to end processes, and the machine that holds the most gives back: its undo history first, then its processes. If hardly anything
+is left, it is the one that grows. [HTTP_API.md](HTTP_API.md#limits) has the exact order. If memory runs out all the same, because something else on the host took it, Linux ends a guest's process first, and with
+`--multi` the largest tenant's server; the others go on.
+
+**Machines that do nothing keep their memory:** snowglob doesn't move them to the disk yet.
+
+**A slow answer or a slow host?** A machine whose command stood still for memory longer than 200 ms, because it waited for more or went to a file to make room, says so once in the log, with how long, why, and how
+much of it was in a file (`stood still N ms for memory`).
+
+### Several teams or customers
+
+* Memory is shared out between keys, and one customer may have 20 of them: so with several customers each needs a tenant (`--multi`), which gets half of the host at most.
+  Within one team `--key-memory-mib N` limits each key. All visitors of `--demo` count as one key.
+* The front splits the host among the tenants' processes (`crates/base-sched/src/split.rs`): each says what it holds every 20 ms and gets a limit back. One that holds little may always grow up to an even part, while those that hold
+  the most give back.
+* A tenant whose process isn't running yet is started only if the host has room for what one holds at least (for `python:3.12-alpine` about 136 MiB with its spare frames). Otherwise its requests get 503,
+  "the server is short of memory for another tenant", until there is. With 1.5 GiB that is ten tenants at once.
+* What is left of a tenant's part for its machines is small when many share a host: with 1.5 GiB and eight tenants each part is about 150 MiB, and an idle `python:3.12-alpine` tenant holds about 77 MiB of it (its template,
+  70 MiB, of which 53 MiB are the image's files, and 6 MiB of the server's own). A command that needs more than the rest, such as one that writes 96 MiB, can't finish there in any order: it is ended with 137 and
+  "out of memory of this server: ... no other machine could make room". The other tenants notice nothing. Give such tenants a larger host, or fewer tenants beside them.
+* `--image-in-memory-mib N` keeps the files of an image above N MiB on the disk, read when a machine first looks at them. An idle tenant of `python:3.12-alpine` then holds 33 MiB of frames instead of 70.
+  **Not yet with `--multi`:** under memory.py's attack with eight tenants Linux ended a worker in three runs of five, as each tenant's log kept 64 MiB waiting for the disk beyond its part (30 December 2026), and the
+  pages of images that are read still count on nobody, also beyond the part. Until both are repaired, keep the default with many tenants.
 
 ## The disk is full
 
@@ -169,19 +160,120 @@ with the ending `.bad`. Before you restart a server that hangs, please save the 
 
 ## Keys and access
 
-* `snowglob keys add LABEL`, `manager LABEL`, `admin LABEL`, `list`, `revoke ID`, each with `--data DATA` and as the same user. A key from `add` does the work of its tenant (sessions, commands, files) but may not manage it: no console sign-in, no keys, no building or deleting of templates. One from `manager` may, and so may admin tokens; `list` says which is which. A key that was in the key file before keys could manage may, until you write `"manage": false` into its entry there (or `true` to let another key manage); it counts like a new key, within 1 s. New keys count at once, revoked ones within 1 s. With `--multi` a new key names its tenant (`sg_acme_...`; until 1.0 one made before 30 December 2026, `mote_acme_...`, too), which is how the front finds it; older keys go on as they are. A key file that you put there by hand counts after 100 ms, with thousands of tenants after some seconds; one larger than 16 MiB doesn't count at all, and the log says so.
+### Making and ending keys
+
+All of these take `--data DATA` and run as the same user as the server:
+
+| command | the key |
+|---|---|
+| `snowglob keys add LABEL` | does the work of its tenant (sessions, commands, files), but may not manage it: no console sign-in, no keys, no building or deleting of templates |
+| `snowglob keys manager LABEL` | may manage, too |
+| `snowglob keys admin LABEL` | an admin token; may manage, too |
+| `snowglob keys list` | lists them and says which is which |
+| `snowglob keys revoke ID` | ends one |
+
+* New keys count at once, revoked ones within 1 s.
 * A lost key can't be shown again. Make another one. The admin token is a key as well.
-* The server speaks plain HTTP and listens on this host only. For others put a proxy with TLS before it. All clients then have the proxy's
-  address, so let it take in whole requests before it passes them on (nginx does by default) and limit connections there.
-* The web console is off unless `snowglob serve --console` asks for it: without the option its pages, the sign-in and `/api/console/` answer 404,
-  and the server says so at the start. The API under `/v1` is the same either way.
-* Say with `--public-url https://snowglob.example.com` where browsers find the console. A page may then use the console's cookie, or sign somebody in,
-  only if it comes from exactly there: scheme, host and port. **Without the option only host and port are compared, with the `Host` of the
-  request:** a page that somebody on the way puts at `http://` of the same name counts as ours, as snowglob can't see whether a browser came over
-  https. Programs with a key in `Authorization` don't notice the option.
+* With `--multi` a new key names its tenant (`sg_acme_...`; until 1.0 one made before 30 December 2026, `mote_acme_...`, too), which is how the front finds it; older keys go on as they are.
+  When the front doesn't know a key, it reads the key files that the key may be of: the one its name says, or `local`'s (and `admin`'s for
+  `sg_admin_...`). Only an older key of another tenant, which names none, is found by reading all tenants' files, which the front does at most
+  a hundredth of the time. Each client address may start 3 of those at once and one more every 10 s (behind `--proxy` the address that the
+  proxy names); until then such a key gets 401, unless the front has found it meanwhile.
+* A key that was in the key file before keys could manage may, until you write `"manage": false` into its entry there (or `true` to let another key manage); that counts like a new key, within 1 s.
+
+### Who can do what
+
+* Tenants and `--demo` separate who sees what. They don't make it a place for strangers' code: 1.0 claims isolation for your own code only ([LIMITS.md](LIMITS.md#whose-code)).
 * Whoever has a key can use, copy and delete every machine of the server. For teams that must not see each other use `--multi` and
   `snowglob keys add LABEL --tenant TEAM`: each gets a process and a directory of its own.
+* A published port of a machine is open to everybody who reaches the address in `--expose` (127.0.0.1 unless you set it).
+* The server speaks plain HTTP and listens on this host only. For others put a proxy with TLS before it. All clients then have the proxy's
+  address, so let it take in whole requests before it passes them on (nginx does by default) and limit connections there.
 * `--demo` gives strangers a token without a key, in the console, so it needs `--console` and is refused without it. A visitor reaches only what that token made. **The other way there is no wall:** every key of
   the same tenant lists, reads, uses and deletes the sessions of visitors like all others. Tell visitors not to type in secrets, or give the
   demo a server of its own to which nobody else has a key.
-* A published port of a machine is open to everybody who reaches the address in `--expose` (127.0.0.1 unless you set it).
+
+### The web console
+
+* The web console is off unless `snowglob serve --console` asks for it: without the option its pages, the sign-in and `/api/console/` answer 404,
+  and the server says so at the start. The API under `/v1` is the same either way.
+* Say with `--public-url https://snowglob.example.com` where browsers find the console. A page may then use the console's cookie, or sign somebody in,
+  only if it comes from exactly there: scheme, host and port. **Pass it whenever others reach the console**: `serve --console` refuses to start
+  without it when `--listen` is an address beyond this host (`0.0.0.0`, a LAN address, also inside a container) or `--proxy` names a proxy. Give
+  the address that browsers type, e.g. `--public-url http://127.0.0.1:8787` for a container published on `127.0.0.1:8787`.
+* Without the option, on 127.0.0.1, a page is ours only at `http://` and the host and port that the request's `Host` names, as the server speaks
+  plain http; a page at `https://` or at another port is not. Programs with a key in `Authorization` don't notice the option.
+
+### The key file
+
+* A key file that you put there by hand counts after 100 ms, with thousands of tenants after some seconds.
+* Revoked keys stay in the file; remove their entries by hand if it fills up. The server never writes a key file larger than 16 MiB: it refuses a new key instead (507, with the reason).
+* Deleting the file revokes its keys within 1 s, and the server doesn't write it back; `snowglob keys add LABEL` starts a new one. A start never makes new first keys where a key file exists, also an empty one.
+* A damaged file (not JSON, a field missing or of the wrong type, `"manage": "false"`, larger than 16 MiB) changes nothing, not even the keys before the damage: the server keeps the keys it had, and the log says so
+  once for each change of the file. With `--multi` the front reads a tenant's file only when it needs to, and keeps what it last read; so a key added just before the file was damaged may get 401 until the file is
+  repaired, but no key counts there that the tenant's process refused.
+
+## Host settings
+
+These are host settings that narrow what the server relies on. The server builds its own walls (a filter of system calls, Landlock, no
+capabilities); each setting below narrows the part of the kernel that every process of the host can reach, beyond those walls. The server
+needs none of them open. `snowglob check` gives an `advice` line for each one that leaves more open than that, and is quiet for the
+others. Advice never changes its verdict or stops a server.
+
+Where it runs without capabilities, as its own user should, the check also tries what it asks about, each in a child process: a kernel
+or a security module can differ from what its settings say. As root it reads the settings only, since root may do all of it anyway.
+
+| setting | set it to | what snowglob needs | why | kernel documentation |
+|---|---|---|---|---|
+| `kernel.perf_event_paranoid` | 2, or 3 and more where the kernel knows them (Debian, Ubuntu) | nothing: it doesn't use perf | below 2, users without capabilities may watch the kernel with perf; 2 keeps them to their own processes, 3 and more (distribution patches) forbid perf to them | [sysctl/kernel](https://docs.kernel.org/admin-guide/sysctl/kernel.html), [perf security](https://docs.kernel.org/admin-guide/perf-security.html) |
+| who may place uprobes: `uprobe_events` in tracefs (`/sys/kernel/tracing`) and the capability `CAP_SYS_ADMIN` | the file writable by root alone (600 or 640, owner root); the capability only for administrators | nothing: it doesn't use uprobes | a uprobe acts in a process that its placer chooses, this server's too. On recent kernels the two system calls of uprobes (`uretprobe`, `uprobe`) pass every seccomp filter (`seccomp_uprobe_exception` in [kernel/seccomp.c](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/kernel/seccomp.c)), so a guest can't use them: they do something only where a probe was placed. Whoever may place probes on the host is what counts | [uprobe tracer](https://docs.kernel.org/trace/uprobetracer.html) |
+| Landlock | version 6 or later (Linux 6.12) | at least version 1 (Linux 5.13), switched on in the boot parameter `lsm=`: without it the server doesn't start unless `--allow-no-landlock` | from version 6 it also keeps the server's signals and abstract sockets to itself, a second wall behind the filter for other tenants who run as the same user. The check says which version it found | [Landlock](https://docs.kernel.org/userspace-api/landlock.html) |
+| user namespaces for users without capabilities: `user.max_user_namespaces`, `kernel.apparmor_restrict_unprivileged_userns` (Ubuntu), `kernel.unprivileged_userns_clone` (Debian) | 0, 1, 0 respectively, if nothing else on the host needs them | nothing: the server makes none. Its test suite `tests/native` does, and so do rootless containers and the sandboxes of some browsers | in a namespace of their own, users without capabilities hold capabilities, which reaches parts of the kernel that are otherwise for root | [sysctl/user](https://docs.kernel.org/admin-guide/sysctl/user.html) |
+| `kernel.unprivileged_bpf_disabled` | 2 (1 can't be undone until the next boot) | nothing: its filters of system calls are classic BPF, which this setting leaves alone | at 0 users without capabilities may load BPF programs into the kernel | [sysctl/kernel](https://docs.kernel.org/admin-guide/sysctl/kernel.html) |
+| `kernel.kptr_restrict` | 1 (2 hides them from root too) | nothing | at 0 the kernel may show its addresses, in `/proc/kallsyms` for example, to users without capabilities | [sysctl/kernel](https://docs.kernel.org/admin-guide/sysctl/kernel.html) |
+| `kernel.dmesg_restrict` | 1 | nothing: the `dmesg` in "What to watch" is for the operator, as root | at 0 users without capabilities may read the kernel's log | [sysctl/kernel](https://docs.kernel.org/admin-guide/sysctl/kernel.html) |
+| `kernel.yama.ptrace_scope` | 1, or 2 where nobody debugs on the host | nothing: it attaches to no process and runs with 1, 2 and 3. A kernel without Yama is advised too | at 0 every process may attach to the others of its user. 3 forbids ptrace to everybody and can't be undone until the next boot | [Yama](https://docs.kernel.org/admin-guide/LSM/Yama.html) |
+| `vm.unprivileged_userfaultfd`, and `/dev/userfaultfd` | 0, and the file to root (600) | nothing: it doesn't use userfaultfd | at 1, or through the file, users without capabilities may handle faults that the kernel takes in their memory. At 0 they keep faults in their own code (`UFFD_USER_MODE_ONLY`) | [sysctl/vm](https://docs.kernel.org/admin-guide/sysctl/vm.html), [userfaultfd](https://docs.kernel.org/admin-guide/mm/userfaultfd.html) |
+
+What snowglob does need from the host, the check tests and names when it is missing: seccomp with notifications, memory files with code
+(`vm.memfd_noexec` 0 or 1), Landlock, and limits of processes, files and address space. As a file in `/etc/sysctl.d/`, loaded with `sysctl --system`
+(leave out what something else on the host needs: `user.max_user_namespaces = 0` holds for root too, so Docker's `userns-remap` and rootless containers stop working; a setting that the kernel doesn't know is refused with a message and the others still count):
+
+```
+kernel.perf_event_paranoid = 2
+kernel.unprivileged_bpf_disabled = 2
+kernel.kptr_restrict = 1
+kernel.dmesg_restrict = 1
+kernel.yama.ptrace_scope = 1
+vm.unprivileged_userfaultfd = 0
+user.max_user_namespaces = 0
+```
+
+## Numeric flags
+
+`snowglob serve` refuses a numeric value outside its range with exit status 2, before it checks the host or changes the data directory. The error names the flag and its range. A zero is refused unless the table says what it disables. Here 1,048,576 MiB is 1 TiB and 1,048,576 KiB is 1 GiB.
+
+| flag | accepted range | meaning of 0 |
+|---|---:|---|
+| `--slots` | 1 to 1024 | refused |
+| `--store-mib` | 1 to 1048576 | refused |
+| `--memory-mib` | 1 to 1048576 | refused |
+| `--tenant-mib` | 1 to 1048576 | refused |
+| `--pause-mib` | 0 to 1048576 | no disk pause |
+| `--job-mib` | 0 to 1048576 | no memory reservation for a new session |
+| `--image-mib` | 1 to 1048576 | refused |
+| `--image-in-memory-mib` | 0 to 1024 | keep all image files on disk |
+| `--disk-mib` | 0 to 1048576 | allow no files beyond the image |
+| `--max-processes` | 1 to 16384 | refused |
+| `--output-kib` | 1 to 1048576 | refused; a command must be allowed some output |
+| `--key-memory-mib` | 0 to 1048576 | no per-key memory limit |
+| `--memory-reserve-mib` | 0 to 1048576 | do not inspect and reserve host memory |
+| `--session-stored-mib` | 0 to 1048576 | no per-session storage limit |
+| `--key-stored-mib` | 0 to 1048576 | no per-key storage limit |
+| `--cpu-seconds` | 0 to 4294967295 | unlimited CPU time |
+| `--idle-timeout` | 0 to 31536000 | no idle expiry |
+| `--max-lifetime` | 0 to 4294967295 | no lifetime expiry |
+| `--cpus` | 1 to 8 | refused |
+| `--rps` | 0.1 to 1000000 | refused |
+| `--in-flight` | 1 to 100000 | refused |
+| `--network-user` | each UID and GID is 1 to 4294967294 | refused |

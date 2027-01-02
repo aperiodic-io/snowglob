@@ -2,7 +2,7 @@
 
 A copy (`fork`, `undo`, `checkout`) continues programs in the middle of their work. A program that keeps a random number generator in its own memory
 then draws **the same** keys, tokens and ids in every copy, and nobody notices: not the server, and usually not the program. One that uses Rust's
-`rand` is an example. [HTTP_API.md](HTTP_API.md#data-plane-v1) lists what we have tried.
+`rand` is an example. [HTTP_API.md](HTTP_API.md#random-numbers-in-copies) lists what we have tried.
 
 ## What works for every program
 
@@ -23,6 +23,11 @@ drew different numbers, which they did not before.
 
 **Files count too.** What was drawn before the copy is in every copy: `/etc/machine-id`, the host keys of sshd, the secret in a configuration file, cookies in a database, and
 the key with which a running nginx seals its session tickets. If the copies serve different people, make these again in each, and start the program that read them again.
+
+**`boot_id` stays, too.** `/proc/sys/kernel/random/boot_id` is the same in a copy as in the machine it came from, and after `undo`, `checkout` and the return after a crash:
+the copy goes on with the same processes, files and clocks, and no boot happened in between, as in a virtual machine restored from a snapshot on Linux. It is not a secret
+and not a name for one copy. A machine made anew has its own, drawn from its own seed, so the number tells another machine nothing but that it came from the same one.
+`/proc/sys/kernel/random/uuid` and `getrandom` are new in each copy, and `/dev/sysgenid` says that a copy was made (below).
 
 ## What the server can tell
 

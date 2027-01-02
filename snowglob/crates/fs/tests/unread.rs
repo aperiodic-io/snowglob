@@ -48,7 +48,7 @@ fn what_needs_a_page_that_cannot_be_read_is_refused_and_changes_nothing() {
         assert_eq!(((now.0.size, now.0.pages), format!("{:?}", now.1)), ((was.0.size, was.0.pages), format!("{:?}", was.1)), "{what}");
         // A copy finds out by itself, and the pages are still there.
         disk.0.store(true, SeqCst);
-        let copy = snowglob_flake::at_rest(|| fs.clone());
+        let copy = unsafe { snowglob_flake::at_rest(|| fs.clone()) };
         let mut b = vec![0; 3 * PAGE_SIZE];
         assert_eq!(copy.read_at(i, 0, &mut b), Ok(SIZE as usize), "{what}");
         assert!(b[..SIZE as usize].iter().enumerate().all(|(at, &b)| b as usize == at / PAGE_SIZE + 1), "{what}: the file has changed");

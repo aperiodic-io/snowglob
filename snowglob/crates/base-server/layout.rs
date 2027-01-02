@@ -253,7 +253,6 @@ pub fn hash(s: &str) -> u64 {
 /// Writers that were written anew and still write the same bytes: the hash since then, and the one before, whose name stays. Otherwise an
 /// upgrade would refuse every stored session. Any further change to what is stored makes another hash, and the entry counts no more.
 /// Only for changes that were tried: directories written by the version before were read by this one (tests/upgrade.py).
-#[allow(dead_code)] // tests/layout.rs has no use for it.
 const SAME: &[(u64, u64)] = &[
     // 27 December 2026: `mote_cpu` became `mote_engine`, and one field has its name in its type.
     (0x868c_1041_8c6b_f4c4, 0x95d0_8358_1a26_2776),
@@ -261,7 +260,17 @@ const SAME: &[(u64, u64)] = &[
     (0x5ece_7fe5_86d8_f5cb, 0xb008_aa86_7d3b_c1d1),
     // The rename for the publication: the crates' names stand in what is hashed.
     (0xd47a_906a_abff_9b2b, 0xb008_aa86_7d3b_c1d1),
+    // 1 January 2027, #304: the head of a state in the log is made in `log_head`, and its variable is called `e` there, not `head`.
+    (0xcb5f_40f8_7f0e_883f, 0x676d_7314_6119_6bc8),
+    // 2 January 2027: `Machine::encode` and `decode` first ask whether the machine rests, and a machine that is read has a field that is not
+    // stored (`driven`).
+    (0x0e87_936a_785b_591e, 0xfe0b_4c04_2cc6_7ca7),
 ];
+/// The name of the layout that is stored now. A change of what is stored gets a new one, here, in the same change. A change that only
+/// writes the same bytes in another way (another name for a variable, a writer moved into a function) keeps it, with an entry in `SAME`,
+/// once tests/upgrade.py has shown that the directories of the version before are read. tests/layout.rs fails when neither was done.
+#[allow(dead_code)] // the build script has no use for it.
+pub const NAME: u64 = 0xfe0b_4c04_2cc6_7ca7;
 /// The name of a layout.
 #[allow(dead_code)]
 pub fn name(s: &str) -> u64 {
