@@ -64,7 +64,7 @@ ELSEWHERE = set()
 # What starts threads under a name that somebody else chose, and how those are called with it.
 # No part of a server: programs for tests and measurements, one that prepares machines, one that runs in the guest.
 TOOLS = {"agent", "pk"}
-NAMED = ("thread", "spawn", "spawn_sure", "crew", "ask")
+NAMED = ("thread", "spawn", "spawn_sure", "crew", "ask", "new_named")
 
 
 def names_in_code(root):
@@ -97,9 +97,9 @@ def unnamed(whose, root):
     # The first threads have the name of their program.
     gone = known - set(out) - {"snowglob", "exe", "stub", "lane", "helper"}
     wrong += [f"nobody starts a thread `{n}` any more, or NAMED does not find who does" for n in sorted(gone)]
-    # watchdog.rs `thread`, smp.rs `ask`, util.rs `crew`: with whose names is found above.
-    if len(open_) != 3:
-        wrong.append(f"names from elsewhere: {open_}, 3 expected; can NAMED find who gives them?")
+    # watchdog.rs `thread`, smp.rs `ask`, util.rs `crew`, http.rs `new_named`: with whose names is found above.
+    if len(open_) != 4:
+        wrong.append(f"names from elsewhere: {open_}, 4 expected; can NAMED find who gives them?")
     return wrong, len(out)
 
 

@@ -117,7 +117,7 @@ allow: seccomp if low(a0) == SECCOMP_SET_MODE_FILTER
 
 # ---- A server: our kernel, one per tenant ------------------------------------------------------------------------------------
 
-role server: server snowglob exe nurse bind clerk net-out net-in wal ckpt store store-notes forks load build janitor http-start accept socket-accept socket-start room pause keys
+role server: server snowglob exe nurse bind clerk net-out net-in wal ckpt store store-notes forks load build janitor http-start accept socket-accept socket-start room pause keys tell
 otherwise kill
 # Bytes on descriptors, and waiting for them.
 allow: read write readv writev pread64 pwrite64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg accept accept4 copy_file_range
@@ -235,7 +235,7 @@ as server
 
 # ---- The front of `serve --multi`: finds out whose a connection is and hands it to that tenant's server ----------------------------
 
-role front: front snowglob starter http-start accept
+role front: front snowglob starter split http-start accept
 otherwise kill
 allow: read write readv writev pread64 pwrite64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg accept accept4 copy_file_range
 allow: epoll_create1 epoll_ctl epoll_pwait epoll_wait poll ppoll eventfd2 pipe2 dup dup2 dup3 lseek
