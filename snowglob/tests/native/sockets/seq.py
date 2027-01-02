@@ -152,12 +152,24 @@ def let_in(lines):
         elif w[0] == "join": f, bg = ({bg[1]} if bg and bg[0] == "connect" and l.startswith(("join -> back: EINTR ", "join -> asleep ")) else set()), None
         elif w[0] == "connect" and " -> EINTR " in l: f.add(w[1])
     return f
+def near_end_closed(a, far):
+    """Was the partner of socket `far` closed in the lines a? The partner is the one whose close or shutdown let `far` hear of the end
+    (POLLRDHUP). It must be gone with all its copies: one that is only shut down stays in Linux's way for good."""
+    near, gone = set(), set()
+    hup = lambda l, at: any(at.get(k) == far and int(v, 16) & 0x2000 for k, v in (t.split(":") for t in l.split(" |")[-1].split()))
+    for j, l in enumerate(a):
+        w, was, at = l.split(), sockets(a[:j]), sockets(a[:j + 1])
+        # A recv or an accept in the background only may have put something in a slot (`sockets`).
+        ended = set() if w[0] in ("recv", "bg") else set(was.values()) - set(at.values())
+        gone |= ended
+        if j and far in was.values() and hup(l, at) and not hup(a[j - 1], was): near = {was.get(w[1])} if w[0] == "shutdown" else ended
+    return bool(near & gone)
 def resets(a, x, y):
     """Directly after a close, until the other side has acknowledged the end, Linux still counts the closed end and refuses a connect
-    between the same addresses, changing nothing; snowglob's goes on and resets the far end (`old_end`). Does just that happen here?"""
+    between the same addresses, changing nothing; snowglob's goes on and resets the far end (`old_end`). Does just that happen here, to a far end whose partner was closed?"""
     me, at = x.split()[1], sockets(a); was, p, q = (dict(t.split(":") for t in l.split(" |")[-1].split()) for l in (a[-1], x, y))
     other = {k for k in p if at.get(k) != at.get(me)}; d = {k for k in other if p[k] != q.get(k)}
-    return p == was and p.keys() == q.keys() and any(p[k] == "2005" and q[k] == "201d" for k in d) and all(q[k] == "201d" or (p[k], q[k]) == ("0", "1") for k in d)
+    return p == was and p.keys() == q.keys() and any(p[k] == "2005" and q[k] == "201d" and near_end_closed(a, at.get(k)) for k in d) and all(q[k] == "201d" or (p[k], q[k]) == ("0", "1") for k in d)
 def over_old_end(a, x, y):
     """Is this a connect whose SYN reset the far end of an old connection (x natively, y in snowglob, after the lines a)? Linux sends it
     again some milliseconds later and stays in SYN_SENT until then (0); snowglob connects, or is refused, at once (crates/crystal/src/net.rs,
@@ -206,7 +218,7 @@ def allowed(seq, a, b, i):
     # A host whose kernel was changed to refuse what Linux allows (`one_way`): it can't be the reference there.
     if y.split(" |")[0].split()[-1] != "EINVAL" and " -> EINVAL" in x and op in ("connect", "listen") and any(l.startswith({"connect": "listen", "listen": "connect"}[op]) for l in a[:i]) and one_way(): return "this host's kernel"
     if over_old_end(a[:i], x, y): return "SYN sent again"
-    if op == "connect" and "EADDRNOTAVAIL" in x and any(ends(l, a[:j]) for j, l in enumerate(a[:i])) and resets(a[:i], x, y): return "close not acknowledged yet"
+    if op == "connect" and "EADDRNOTAVAIL" in x and i and resets(a[:i], x, y): return "close not acknowledged yet"
     # Nothing asked for of a TCP socket without data: whether a signal or the time ends it first.
     if op == "recv" and x.split()[3] == "0" and "EINTR" in y: return "nothing asked for"
     # How many messages a queue holds when somebody reads while it is filled depends on who runs first.

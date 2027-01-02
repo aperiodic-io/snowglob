@@ -110,7 +110,8 @@ that one, as on Linux; until #366 it was refused with `EADDRNOTAVAIL`. What diff
 * Linux stays in SYN_SENT (`poll` says nothing) until it sends its SYN again after some milliseconds, and then connects or is refused.
   snowglob does so at once. `seq.py` allows that ("SYN sent again") where the reset shows alike on both sides.
 * Directly after the close, until the other side has acknowledged the end (some milliseconds), Linux still says `EADDRNOTAVAIL`.
-  snowglob has no such moment. `seq.py` allows that ("close not acknowledged yet") only where snowglob resets the other end.
+  snowglob has no such moment. `seq.py` allows that ("close not acknowledged yet") only where snowglob resets the other end and
+  that one's partner was closed, not only shut down.
 
 Reproduce: `crates/crystal/tests/guest/connect_over_closed.c` (`connect_over_closed` in `tests/abi.rs`) gives Linux time for both.
 
