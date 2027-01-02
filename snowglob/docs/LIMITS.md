@@ -21,7 +21,8 @@ that may do almost nothing (seccomp, Landlock) and is served by a kernel of our 
 single fault in the host's kernel, or one of ours, may let a hostile program out, and nobody outside has reviewed it.
 
 **Neither `--multi` nor `--demo` changes that.** `--multi` separates teams who trust each other's code, and `--demo` is for visitors whose code you trust.
-Customers who don't know each other get a host or a virtual machine of their own each. `serve --demo` warns at the start when others than this host can reach it.
+Customers who don't know each other get a host or a virtual machine of their own each. `serve --demo` warns at the start when `--listen`, `--proxy` or
+`--public-url` says that others than this host reach it. A proxy or tunnel that none of them names isn't seen, and then there is no warning.
 
 ## Network
 

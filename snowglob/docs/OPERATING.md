@@ -199,7 +199,8 @@ All of these take `--data DATA` and run as the same user as the server:
 * `--demo` gives visitors a token without a key, in the console, so it needs `--console` and is refused without it. A visitor reaches only what that token made. **The other way there is no wall:** every key of
   the same tenant lists, reads, uses and deletes the sessions of visitors like all others. Tell visitors not to type in secrets, or give the
   demo a server of its own to which nobody else has a key. Don't open it to the internet: whoever reaches it runs programs on your host, and
-  1.0 claims no isolation for strangers' code. The start says so when others than this host can reach it.
+  1.0 claims no isolation for strangers' code. The start says so when `--listen`, `--proxy` or `--public-url` says that
+  others than this host reach it; a proxy or tunnel that none of them names isn't seen.
 
 ### The web console
 
