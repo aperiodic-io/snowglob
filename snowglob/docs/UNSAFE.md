@@ -72,7 +72,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
 | `Door::open` | block | `63636a5e` | a plain call and a new descriptor | by reading only |
-| `Door::look` | block | `74579b01` | `evs` has room for 64 events | by reading only |
+| `Door::look` | block | `a008709e` | `evs` has room for as many events as the call is told: its own length (`evs.len()`) | by reading only |
 
 ## crates/base-edge/src/front.rs
 
