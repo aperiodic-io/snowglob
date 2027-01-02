@@ -860,7 +860,7 @@ impl K<'_> {
             _ => (Kind::File, 0o600, 0),
         };
         let rdev = match f.kind {
-            FileKind::Tty(t) => PTS_MAJOR << 8 | self.m.pts_number(t) as u64,
+            FileKind::Tty(t) => self.m.tty_dev(t),
             FileKind::Ptm(_) => DEV_PTMX,
             FileKind::Null => DEV_NULL,
             _ => 0,

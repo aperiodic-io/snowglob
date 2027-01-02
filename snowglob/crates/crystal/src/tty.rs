@@ -590,9 +590,13 @@ impl K<'_> {
     }
 }
 impl Machine {
-    /// The minor of terminal `t`: its number in its devpts, or its index for a terminal of the host.
-    pub fn pts_number(&self, t: u32) -> u32 {
-        self.ttys.get(t).filter(|x| x.host == 0).map_or(t, |x| x.n)
+    /// The device of terminal `t`: 136 and its number in its devpts, or the console's, 5:1, for a terminal of the host, which
+    /// `/proc/PID/fd` calls `/dev/console`. So no terminal of the host has the number of one in /dev/pts.
+    pub fn tty_dev(&self, t: u32) -> u64 {
+        match self.ttys.get(t) {
+            Some(x) if x.host == 0 => 136 << 8 | x.n as u64,
+            _ => crate::vfs::DEV_CONSOLE,
+        }
     }
     pub fn tty_resize(&mut self, t: u32, rows: u16, cols: u16) {
         let Some(x) = self.ttys.get_mut(t) else { return };

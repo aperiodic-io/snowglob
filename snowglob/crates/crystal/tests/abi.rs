@@ -875,6 +875,16 @@ fn with_the_random_numbers_kept_in_copies_a_uuid_drawn_twice_is_noticed() {
     assert_eq!(run("NOTHING"), (true, false), "without the fault");
     assert_eq!(run("PK_SAMEID"), (false, true), "with it");
 }
+/// A terminal of the host is the console, 5:1, in stat and in /proc/PID/stat, as on Linux, beside the first terminal of /dev/pts, 136:0:
+/// the two never have one number. Not compared with Linux: the host's side of a terminal has no counterpart there.
+#[test]
+fn a_terminal_of_the_host_is_the_console() {
+    let Some(bin) = build("console_dev") else { return };
+    let mut vm = Vm::new(machine(&bin));
+    assert_eq!(vm.exec(Spawn { tty: true, ..spawn(&["/t"]) }), 0);
+    let out = String::from_utf8_lossy(&vm.out).replace('\r', "");
+    assert_eq!(out, "a terminal: 1, of the host: 5:1, its tty_nr 1281, of /dev/pts: 136:0\n");
+}
 /// arch_prctl with bases that are no program's, and ARCH_GET_FS to an address that isn't mapped (N5). A host with five levels of page
 /// tables takes bases up to 1 << 56, so 1 << 47 and the last page below it too (a runner of CI, 30 December 2026); ours has four, as the
 /// machines it runs, and refuses them.
