@@ -499,6 +499,8 @@ fn hand_over(hub: &Arc<Hub>, cell: &Arc<Cell>, m: Msg) {
     if *DRIVES.get_or_init(|| snowglob_flake::switch("SNOWGLOB_NET_DRIVES").is_ok()) {
         cell.send(hub, m, Mode::Net);
     } else {
+        // Its client likely waits for the answer, and sends the next message after it: keep a worker from falling asleep.
+        hub.sched.warm();
         cell.send_away(hub, m);
     }
 }
