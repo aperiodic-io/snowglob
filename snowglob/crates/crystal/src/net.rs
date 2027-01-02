@@ -843,7 +843,7 @@ impl K<'_> {
     pub fn connect_interrupted(&mut self, fd: u64, va: u64, len: u64, restarts: bool) {
         let Ok((id, _)) = self.sock(fd) else { return };
         let Some(n) = self.s(id).ok().and_then(|s| s.opt(PRIVATE, WAITING)) else { return };
-        let _ = self.sleepers(id, n - 1);
+        let _ = self.sleepers(id, n.saturating_sub(1));
         if n == 1 && !restarts {
             let _ = self.connect(fd, va, len, true);
         }
@@ -950,7 +950,7 @@ impl K<'_> {
             // A call that slept there runs again: it sleeps again or goes on. Of the others, one that may not wait hears that a
             // connect is under way, and one that may waits with it.
             if self.resumed {
-                self.sleepers(id, n - 1)?;
+                self.sleepers(id, n.saturating_sub(1))?;
             } else if nb {
                 return Err(Errno::EALREADY);
             }
@@ -1045,7 +1045,7 @@ impl K<'_> {
             if !nb && !self.sock_deadline(t)? {
                 if fam != UNIX {
                     let n = self.s(id)?.opt(PRIVATE, WAITING).unwrap_or(0);
-                    self.sleepers(id, n + 1)?;
+                    self.sleepers(id, n.saturating_add(1))?;
                     self.block_on(Chan::SockW(id));
                 }
                 return Err(self.block_on(Chan::SockW(l)));
