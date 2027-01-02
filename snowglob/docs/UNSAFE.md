@@ -64,7 +64,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**501 sites** in 67 files: 42 with a test, a proof or a switch named beside them, 459 by reading only or not settled by reading.
+**502 sites** in 67 files: 47 with a test, a proof or a switch named beside them, 455 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -719,14 +719,15 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `Slots::all` | block | `b1d1729c` | `K` holds the reference to the CPU of slot `cur`; `Slots` reaches only the others through the raw pointer | not settled by reading; exercised by `nobody_gets_the_processes_of_another_machine` |
+| `Slots::all` | block | `b1d1729c` | `K` holds the reference to the CPU of slot `cur`; `Slots` reaches only the others through the raw pointer. The `&mut` to the whole list that reaching them makes covers the boxes' pointers, not the CPUs behind them | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU |
 | `Slots::keys` | block | `bfeee948` | nothing else refers to the keys while `Slots` lives | by reading only |
-| `Slots::at` | block | `96ac1363` | `i` is not the current slot, whose CPU `K` holds | not settled by reading; exercised by `nobody_gets_the_processes_of_another_machine` |
+| `Slots::at` | block | `96ac1363` | `i` is not the current slot, whose CPU `K` holds | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU |
+| `Slots::at` | block | `96ac1363` | planted, built only with `cfg(snowglob_miri_control)`: a second reference to the current CPU, written while `cpu` lives. Undefined behaviour on purpose | the control of `the_current_cpu_stays_valid_while_the_others_are_reached` in `scripts/miri.sh`, which fails unless Miri reports it under both models |
 | `Slots::bind` | block | `4f058b5f` | nothing else refers to these fields while `Slots` lives | by reading only |
 | `Slots::look` | block | `4d5d2933` | nothing else refers to the field | by reading only |
 | `Slots::looks` | block | `c0a07854` | nothing else refers to the field | by reading only |
-| `Slots::switch` | block | `49c0595f` | adding a slot moves no CPU: they are boxed, so references to them stay valid | by reading only |
-| `Slots::switch` | block | `96ac1363` | the CPU moves from slot `cur` to slot `i`, and nobody else holds either | not settled by reading; exercised by `a_machine_keeps_its_process_after_a_copy_and_the_copy_does_not_get_it` |
+| `Slots::switch` | block | `49c0595f` | adding a slot moves no CPU: they are boxed, so references to them stay valid | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU (the list grows twenty times while one CPU is handed out) |
+| `Slots::switch` | block | `96ac1363` | the CPU moves from slot `cur` to slot `i`, and nobody else holds either | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_current_cpu_stays_valid_while_the_others_are_reached`, whose control (`snowglob_miri_control`) writes through a second reference to the current CPU |
 | `Slots::switch` | block | `12d95226` | nothing else refers to the field | by reading only |
 
 ## crates/flurry/src/smp.rs
