@@ -577,8 +577,14 @@ impl K<'_> {
                 if done > 0 {
                     regs!(self).x[RET] = done;
                 } else if nr == 98 && matches!(a[1] & 0x7f, 6 | 13) || act.flags & SA_RESTART != 0 && !never_restarts(nr, timed) {
+                    if nr == 203 {
+                        self.connect_interrupted(a[0], a[1], a[2], true);
+                    }
                     regs!(self).pc = regs!(self).pc.wrapping_sub(INSN);
                 } else {
+                    if nr == 203 {
+                        self.connect_interrupted(a[0], a[1], a[2], false);
+                    }
                     regs!(self).x[RET] = -(Errno::EINTR.0 as i64) as u64;
                 }
                 self.release_held();

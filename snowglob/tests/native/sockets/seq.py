@@ -150,6 +150,9 @@ def allowed(seq, a, b, i):
     # A listener with a full queue: Linux drops the first packet of a call that does not wait, and connects a second later; snowglob lets it in.
     no = lambda l: re.sub(r":([0-9a-f]+)\b", lambda m: ":%x" % (int(m[1], 16) & ~4), l.split(" |")[-1])
     if no(x) == no(y) and any(re.match(r"connect .* EINPROGRESS", l) for l in a[:i + 1]) and any(l.startswith("listen") for l in a): return "full listener"
+    # The same for a blocking connect there that a signal ended (EINTR, as `join` sends): Linux's SYN_SENT goes on and connects later,
+    # snowglob lets it in at once (crates/crystal/src/net.rs, `connect_interrupted`). Only POLLOUT may differ, not what a call said.
+    if no(x) == no(y) and x.split(" |")[0] == y.split(" |")[0] and any(re.match(r"bg connect .* waits", l) for l in a[:i + 1]) and any(l.startswith("listen") for l in a): return "full listener"
     # Linux forgets the address of a connected UDP socket's partner over one datagram that was put together (MSG_MORE) for somebody else: what follows without an address goes there. Here it goes to the partner.
     if any((m := re.match(r"send \d \d \d+ (\d+) (-?\d+)", l)) and int(m[1]) & 0x8000 and (m[2] != "-1" or l.split()[2] == "5") for l in a[:i]) and any(re.match(r"connect .* -> 0", l) for l in a[:i]) and op in ("send", "recv", "drain", "fill", "epwait"): return "Linux's lost partner"
     # Edge-triggered epoll that says "there is room": Linux says it again after any news, also news that was read since; snowglob when there is new room, and once more than needed on a stream.

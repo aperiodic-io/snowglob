@@ -53,6 +53,21 @@ twice 212992 (`net.core.wmem_max`, `rmem_max`). Their bytes count as the machine
 Reproduce: `crates/crystal/tests/guest/sndbuf.c` compares the sizes with Linux (`a_send_buffer_is_told_as_it_is_given`); `bigbufs.c`
 fills 96 streams with the largest buffers (`large_socket_buffers_are_memory`, control `with_queues_uncounted_large_socket_buffers_are_noticed`).
 
+## A TCP connect at a full listener connects at once (2 January 2027, issue #332, open in part)
+
+Linux drops the SYN of a connect to a listener whose accept queue is full, and sends it again after a second, then two, then four:
+the connection is made at the first of those after `accept` made room. snowglob makes it as soon as there is room. What is the same
+since #332: while a blocking connect waits, the socket polls as Linux's in SYN_SENT (nothing); a second connect that may not wait hears
+`EALREADY`; `shutdown` ends the wait with `ECONNRESET`; closing the listener ends it with `ECONNREFUSED`; SO_SNDTIMEO ends it with
+`EINPROGRESS`; a signal with `EINTR`, or with SA_RESTART the wait goes on. What differs:
+
+* **A connect that doesn't wait**, one whose SO_SNDTIMEO ended, or one that a signal ended is let in at once (`EINPROGRESS`, and `poll`
+  says `POLLOUT`); Linux's stays in SYN_SENT until its next SYN finds room. `seq.py` allows this difference ("full listener").
+* **When room is made**, a connect that waits returns at once; Linux's a second or more later.
+
+Reproduce: `crates/crystal/tests/guest/tcp_connect_full.c` (`tcp_connect_full` in `tests/abi.rs`) compares each way the wait ends with
+Linux, giving Linux's SYNs time; sequences #374 and #375 of `tests/native/sockets/seqs` were recorded on Linux.
+
 ## A thread can't leave a namespace alone (31 December 2026, open)
 
 A thread of several can unshare `CLONE_FS` and `CLONE_FILES`. `unshare` of a namespace or of `CLONE_SYSVSEM` in a process with several

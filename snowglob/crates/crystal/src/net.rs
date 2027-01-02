@@ -101,6 +101,9 @@ const SOUGHT: i32 = 6;
 /// to it carries its sender (`maybe_add_creds`). Machines stored by earlier versions lack it on such sockets: their next messages
 /// are told without a sender, as before.
 const UNACCEPTED: i32 = 8;
+/// A TCP socket whose blocking connect waits for room at a full listener: Linux's has sent its SYN and stands in SYN_SENT, where
+/// poll says nothing and a connect that may not wait hears EALREADY (#332). Its value: how many calls sleep there (`sleepers`).
+const WAITING: i32 = 9;
 /// See `stream_out`.
 enum Out {
     /// So many bytes are dealt with.
@@ -832,7 +835,32 @@ impl K<'_> {
         Ok(0)
     }
     pub fn sys_connect(&mut self, fd: u64, va: u64, len: u64) -> Res {
+        self.connect(fd, va, len, false)
+    }
+    /// A signal interrupts a connect that sleeps at a full listener. `restarts` (SA_RESTART): it runs again and waits on. Else it ends
+    /// with EINTR, and on Linux its SYN_SENT goes on and connects once there is room, as after SO_SNDTIMEO: so, unless another call
+    /// still waits there, it is let in now, as a connect that does not wait would be.
+    pub fn connect_interrupted(&mut self, fd: u64, va: u64, len: u64, restarts: bool) {
+        let Ok((id, _)) = self.sock(fd) else { return };
+        let Some(n) = self.s(id).ok().and_then(|s| s.opt(PRIVATE, WAITING)) else { return };
+        let _ = self.sleepers(id, n - 1);
+        if n == 1 && !restarts {
+            let _ = self.connect(fd, va, len, true);
+        }
+    }
+    /// How many calls sleep in connect on this socket at a full listener; none takes the mark away.
+    fn sleepers(&mut self, id: u32, n: i32) -> Result<(), Errno> {
+        let s = self.s_mut(id)?;
+        s.opts.retain(|o| (o.0, o.1) != (PRIVATE, WAITING));
+        if n > 0 {
+            s.opts.push((PRIVATE, WAITING, n));
+        }
+        Ok(())
+    }
+    /// `gave_up`: the call waited and may no longer (`connect_interrupted`).
+    fn connect(&mut self, fd: u64, va: u64, len: u64, gave_up: bool) -> Res {
         let (id, nb) = self.sock(fd)?;
+        let nb = nb || gave_up;
         let a = self.get_raw(va, len)?;
         if a.len < 2 {
             return Err(Errno::EINVAL);
@@ -918,6 +946,16 @@ impl K<'_> {
         if let Peer::Dialing(_) = s.peer {
             return if nb { Err(Errno::EALREADY) } else { self.await_dial(id) };
         }
+        if let Some(n) = s.opt(PRIVATE, WAITING) {
+            // A call that slept there runs again: it sleeps again or goes on. Of the others, one that may not wait hears that a
+            // connect is under way, and one that may waits with it.
+            if self.resumed {
+                self.sleepers(id, n - 1)?;
+            } else if nb {
+                return Err(Errno::EALREADY);
+            }
+        }
+        let s = self.s(id)?;
         if s.opt(PRIVATE, CONNECTING).is_some() {
             // The call after EINPROGRESS reports the outcome, and so does one that has waited for it.
             let closed = s.closed();
@@ -1002,9 +1040,14 @@ impl K<'_> {
         // The same goes for one whose patience (SO_SNDTIMEO) ends: it hears EINPROGRESS.
         let mut nb = nb;
         if !self.m.accept_room(l) && !(nb && fam != UNIX && self.s(l)?.accept.len() < 4096) {
-            // The listener wakes writers when it accepts.
+            // The listener wakes writers when it accepts, and a shutdown of this socket wakes its own (`sys_shutdown`).
             let t = self.s(id)?.sndtimeo;
             if !nb && !self.sock_deadline(t)? {
+                if fam != UNIX {
+                    let n = self.s(id)?.opt(PRIVATE, WAITING).unwrap_or(0);
+                    self.sleepers(id, n + 1)?;
+                    self.block_on(Chan::SockW(id));
+                }
                 return Err(self.block_on(Chan::SockW(l)));
             }
             if fam == UNIX || self.s(l)?.accept.len() >= 4096 {
@@ -1043,6 +1086,8 @@ impl K<'_> {
         let c = self.m.socks.insert(n);
         let now = self.m.syscalls;
         let s = self.s_mut(id)?;
+        // Made: whoever else slept here finds it so.
+        s.opts.retain(|o| (o.0, o.1) != (PRIVATE, WAITING));
         s.peer = Peer::Sock(c);
         (s.err, s.eof) = (0, ended);
         if s.bound == 0 && fam != UNIX {
@@ -1152,6 +1197,16 @@ impl K<'_> {
             self.m.stir(id);
             return Ok(0);
         }
+        if s.opt(PRIVATE, WAITING).is_some() {
+            // Linux disconnects a socket in SYN_SENT (`inet_shutdown`): the connect that waits hears ECONNRESET, as a connect after
+            // EINPROGRESS hears how it ended, and the socket can be used again.
+            let s = self.s_mut(id)?;
+            s.opts.retain(|o| (o.0, o.1) != (PRIVATE, WAITING));
+            s.opts.push((PRIVATE, CONNECTING, 1));
+            s.err = Errno::ECONNRESET.0;
+            self.m.stir(id);
+            return Ok(0);
+        }
         if s.opt(PRIVATE, CONNECTING).is_some() {
             let spent = s.closed();
             let s = self.s_mut(id)?;
@@ -1206,6 +1261,10 @@ impl K<'_> {
         }
         if s.listening && s.family != UNIX {
             return (if s.accept.is_empty() { 0 } else { RD }, s.rgen, s.wgen);
+        }
+        // Linux's SYN_SENT, while a connect waits at a full listener: neither room nor an end.
+        if s.opt(PRIVATE, WAITING).is_some() {
+            return (m, s.rgen, s.wgen);
         }
         // TCP is readable when as much is there as the program wants at once.
         let low = if s.family == UNIX { 1 } else { s.low_water(self.m.buf_cap()) };
