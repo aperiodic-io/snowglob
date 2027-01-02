@@ -1,7 +1,6 @@
 //! The machine value, the scheduler, wait queues and object lifetimes.
 use crate::queue::Why;
 use std::collections::VecDeque;
-#[cfg(not(feature = "native"))]
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 
@@ -125,8 +124,27 @@ impl std::ops::DerefMut for On {
         &mut self.0
     }
 }
+/// Whether the machine is inside `Cpus::run`, from its `begin` to its `end`: a CPU may run a guest of it at any moment, not only while
+/// `On` says one does. It goes with the machine wherever the engine moves it, and any thread can read it through `&Machine`.
+#[derive(Debug, Default)]
+pub struct Driven(AtomicBool);
+impl Driven {
+    pub(crate) fn set(&self, on: bool) {
+        self.0.store(on, Relaxed);
+    }
+    pub(crate) fn get(&self) -> bool {
+        self.0.load(Relaxed)
+    }
+}
+impl Clone for Driven {
+    /// A copy has not run.
+    fn clone(&self) -> Driven {
+        assert!(!self.get() || torn(), "a copy of a machine while it runs");
+        Driven::default()
+    }
+}
 /// PK_TORN=1: the control of `pk snap` and `pk rest`, copies without stopping the machine. Not in the product.
-fn torn() -> bool {
+pub(crate) fn torn() -> bool {
     static TORN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TORN.get_or_init(|| snowglob_flurry::mem::switch("PK_TORN").is_ok())
 }
@@ -259,6 +277,8 @@ pub struct Machine {
     /// What each CPU runs in guest code: thread or 0, and when its slice began. Not part of the state.
     /// One list, as every switch writes it: two would be two lines of the cache that go from CPU to CPU.
     pub(crate) on: On,
+    /// Inside a run: see `Driven`. Not part of the state.
+    pub(crate) driven: Driven,
     /// Processes that a signal stops, while a thread of theirs may still run on another CPU: nobody is told before it is back.
     pub(crate) halting: Vec<(Pid, i32)>,
     /// Thread that takes process-wide signals if it can, or 0.

@@ -19,6 +19,8 @@ pub mod held;
 mod map;
 pub mod raw;
 mod slab;
+#[cfg(feature = "hostile")]
+pub use arena::limbo::said_at_rest;
 pub use arena::{arena_base, arena_stats, prefault, resident, Frame, Unread, ARENA_BYTES};
 #[cfg(feature = "native")]
 pub use arena::{
