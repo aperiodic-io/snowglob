@@ -36,9 +36,10 @@ text changed need a row that a person wrote; `unsafe-list.py --update` adds it a
 **How to read the last column.** It names a test, a proof or a switch (`PK_...`, the control of a test) that fails when the invariant
 is broken, or the process of the test ends. A test that only runs the code without looking at what the invariant protects is named after
 "exercised by", and the row counts as **by reading only**; so does a row whose check covers one part of the invariant (the bounds of a
-piece, say) and not another (that its page is live): the row names the check for the part it covers. Nothing here has run under Miri, a sanitizer or a race checker
-([SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4), so a row "covered" by a test says that the test would notice a wrong result, not undefined
-behaviour that happens to give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not
+piece, say) and not another (that its page is live): the row names the check for the part it covers. Until 2 January 2027 nothing here
+had run under Miri; since then the tests in the set of `scripts/miri.sh` do ([SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4), and a row that
+says "under Miri" names undefined behaviour that Miri would report. Nothing has run under a sanitizer or a race checker, so any other row
+"covered" by a test says that the test would notice a wrong result, not undefined behaviour that happens to give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not
 confirm either way.
 
 **How this was written.** On 1 January 2027, at 670b5a8 of main: each site's `SAFETY` comment or `# Safety` section, where there is one,

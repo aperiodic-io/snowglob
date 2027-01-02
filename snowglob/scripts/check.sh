@@ -5,7 +5,7 @@
 #   scripts/check.sh [fast]        formatting, clippy, unit tests, licences, links, proofs
 #   scripts/check.sh full          also all tests, release build, security advisories, the static build,
 #                                  restricted hosts, a full disk, memory taken by one customer, memory ordering,
-#                                  fuzz smoke, the page model, faults that the proofs must notice, the system call
+#                                  fuzz smoke, the page model, the unsafe code under Miri, faults that the proofs must notice, the system call
 #                                  filters, a release installed by its own instructions, the performance gate
 #   scripts/check.sh release       what a release needs: all of full, with nothing left out; every test of scripts/release-tests.txt
 #                                  passed, no ignored known issue, no "skipped" line, current advisories (no --skip, --crates)
@@ -279,6 +279,8 @@ x86_musl() {
         cargo test --locked -j "$J" --release --target $t --workspace --no-fail-fast -- --show-output --test-threads="$J"
 }
 fuzz() { fuzz/run-memmodel.sh 20 && fuzz/run-decoders.sh 3; }
+# The unsafe code that makes no host call, under Miri, with its control; on the nightly compiler that the script names.
+miri() { scripts/miri.sh; }
 ordering() { CARGO_BUILD_JOBS=$J scripts/ordering.sh; }
 # The static one where it was built, as it is shipped: only that runs in an empty directory tree.
 restricted() {
@@ -370,6 +372,7 @@ else
     step release "$cores" controls release
     step x86_64-musl "$cores" release x86_musl
     step fuzz "$cores" x86_64-musl fuzz
+    step miri 1 '' miri
     step ordering 1 '' ordering
     step heart-planted 1 heart heart_planted
     step model 2 clippy model
