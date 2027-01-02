@@ -313,7 +313,7 @@ impl K<'_> {
             self.m.drop_fdt(old, self.pid());
         }
     }
-    #[inline]
+    #[inline(always)]
     pub fn fd(&self, fd: u64) -> Result<u32, Errno> {
         if let Some(&(_, file)) = self.task().held.iter().find(|&&(at, _)| at == fd) {
             return Ok(file);
@@ -325,11 +325,11 @@ impl K<'_> {
         }
         Ok(file)
     }
-    #[inline]
+    #[inline(always)]
     pub fn fd_now(&self, fd: u64) -> Result<u32, Errno> {
         self.fdt().fds.get(fd as u32 as usize).copied().flatten().map(|f| f.file).ok_or(Errno::EBADF)
     }
-    #[inline]
+    #[inline(always)]
     pub fn file(&self, fd: u64) -> Result<(u32, &File), Errno> {
         let id = self.fd(fd)?;
         Ok((id, self.m.files.get(id).ok_or(Errno::EBADF)?))

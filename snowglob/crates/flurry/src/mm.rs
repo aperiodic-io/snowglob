@@ -310,7 +310,7 @@ impl Mm {
     pub fn vmas(&self) -> &[Vma] {
         &self.vmas
     }
-    #[inline]
+    #[inline(always)]
     pub fn find(&self, va: u64) -> Option<&Vma> {
         let i = self.vmas.partition_point(|v| v.end <= va);
         self.vmas.get(i).filter(|v| v.start <= va)
@@ -323,7 +323,7 @@ impl Mm {
             false => self.pages.get(page).is_some(),
         })
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn find_hint(&mut self, va: u64) -> Option<Vma> {
         if let Some(v) = self.vmas.get(self.hint) {
             if v.start <= va && va < v.end {

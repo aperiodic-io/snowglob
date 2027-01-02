@@ -239,7 +239,13 @@ fn own<T: Clone + 'static>(a: &mut Arc<T>) -> &mut T {
 
 /// Objects addressed by small ids. `Clone` is one reference count; the first change after a clone
 /// copies the pointer vector, and each touched object once.
-pub struct Table<T>(Arc<Inner<T>>);
+///
+/// POC: a delta list overrides base entries, so `get_mut` after a clone is O(1) instead of O(n).
+/// `insert`/`remove`/`raw`/`enc` consolidate or apply the delta.
+pub struct Table<T> {
+    base: Arc<Inner<T>>,
+    delta: Vec<(u32, Option<Arc<T>>)>,
+}
 struct Inner<T> {
     v: Vec<Option<Arc<T>>>,
     free: Vec<u32>,
@@ -252,34 +258,63 @@ impl<T> Clone for Inner<T> {
 impl<T> Clone for Table<T> {
     fn clone(&self) -> Self {
         snowglob_flake::may_copy();
-        Table(self.0.clone())
+        Table { base: self.base.clone(), delta: self.delta.clone() }
     }
 }
 impl<T> Default for Table<T> {
     fn default() -> Self {
-        Table(Arc::new(Inner { v: Vec::new(), free: Vec::new() }))
+        Table { base: Arc::new(Inner { v: Vec::new(), free: Vec::new() }), delta: Vec::new() }
     }
 }
 impl<T: Clone + 'static> Table<T> {
+    /// Apply the delta to the base, copying the base vector if shared.
+    fn consolidate(&mut self) {
+        if self.delta.is_empty() {
+            return;
+        }
+        let delta = std::mem::take(&mut self.delta);
+        let inner = own(&mut self.base);
+        for (id, entry) in delta {
+            let i = id as usize;
+            if i < inner.v.len() {
+                inner.v[i] = entry;
+            }
+        }
+    }
     /// Objects that no copy of this table has too.
     #[cfg(feature = "native")]
     pub(crate) fn own(&self) -> impl Iterator<Item = &T> {
-        let alone = Arc::strong_count(&self.0) == 1;
-        self.0.v.iter().flatten().filter(move |t| alone && Arc::strong_count(t) == 1).map(|t| &**t)
+        let alone = Arc::strong_count(&self.base) == 1 && self.delta.is_empty();
+        self.base.v.iter().flatten().filter(move |t| alone && Arc::strong_count(t) == 1).map(|t| &**t)
     }
     #[inline]
     pub fn get(&self, id: u32) -> Option<&T> {
-        self.0.v.get(id as usize)?.as_deref()
+        for (i, e) in self.delta.iter().rev() {
+            if *i == id {
+                return e.as_deref();
+            }
+        }
+        self.base.v.get(id as usize)?.as_deref()
     }
     #[inline]
     pub fn get_mut(&mut self, id: u32) -> Option<&mut T> {
-        if self.0.v.get(id as usize)?.is_none() {
+        // Fast path: the base is uniquely owned and no delta is pending; mutate in place.
+        if self.delta.is_empty() && Arc::strong_count(&self.base) == 1 {
+            return own(&mut self.base).v.get_mut(id as usize)?.as_mut().map(own);
+        }
+        if let Some(pos) = self.delta.iter().rposition(|(i, _)| *i == id) {
+            return self.delta[pos].1.as_mut().map(own);
+        }
+        if self.base.v.get(id as usize)?.is_none() {
             return None;
         }
-        own(&mut self.0).v[id as usize].as_mut().map(own)
+        let entry = self.base.v[id as usize].clone();
+        self.delta.push((id, entry));
+        self.delta.last_mut().unwrap().1.as_mut().map(own)
     }
     pub fn insert(&mut self, t: T) -> u32 {
-        let i = own(&mut self.0);
+        self.consolidate();
+        let i = own(&mut self.base);
         match i.free.pop() {
             Some(id) => {
                 i.v[id as usize] = Some(Arc::new(t));
@@ -293,24 +328,43 @@ impl<T: Clone + 'static> Table<T> {
     }
     pub fn remove(&mut self, id: u32) -> Option<T> {
         self.get(id)?;
-        let i = own(&mut self.0);
+        self.consolidate();
+        let i = own(&mut self.base);
         let mut t = i.v[id as usize].take()?;
         i.free.push(id);
-        // A copy of the machine may have it too: then it is divided as for a change, by the one door that knows how.
         own(&mut t);
         Arc::try_unwrap(t).ok()
     }
     pub fn len(&self) -> usize {
-        self.0.v.len() - self.0.free.len()
+        self.base.v.len() - self.base.free.len()
     }
     pub fn iter(&self) -> impl Iterator<Item = (u32, &T)> {
-        self.0.v.iter().enumerate().filter_map(|(i, t)| Some((i as u32, t.as_deref()?)))
+        let delta = &self.delta;
+        self.base.v.iter().enumerate().filter_map(move |(i, t)| {
+            let id = i as u32;
+            for (d_id, d_entry) in delta.iter().rev() {
+                if *d_id == id {
+                    return d_entry.as_deref().map(|t| (id, t));
+                }
+            }
+            t.as_deref().map(|t| (id, t))
+        })
     }
 }
 impl<T> Table<T> {
-    /// Every place, empty ones too, and the list of those.
-    pub fn raw(&self) -> (impl ExactSizeIterator<Item = Option<&T>>, &Vec<u32>) {
-        (self.0.v.iter().map(Option::as_deref), &self.0.free)
+    /// Every place, empty ones too, and the list of those. Delta overrides are applied.
+    pub fn raw(&self) -> (impl ExactSizeIterator<Item = Option<&T>> + '_, &Vec<u32>) {
+        let delta = &self.delta;
+        let iter = self.base.v.iter().enumerate().map(move |(i, e)| {
+            let id = i as u32;
+            for (d_id, d_entry) in delta.iter().rev() {
+                if *d_id == id {
+                    return d_entry.as_deref();
+                }
+            }
+            e.as_deref()
+        });
+        (iter, &self.base.free)
     }
     fn checked(v: Vec<Option<Arc<T>>>, free: Vec<u32>) -> Option<Table<T>> {
         // The free list must name exactly the empty slots, once each.
@@ -320,7 +374,10 @@ impl<T> Table<T> {
                 return None;
             }
         }
-        (free.len() == v.iter().filter(|x| x.is_none()).count()).then(|| Table(Arc::new(Inner { v, free })))
+        (free.len() == v.iter().filter(|x| x.is_none()).count()).then(|| Table {
+            base: Arc::new(Inner { v, free }),
+            delta: Vec::new(),
+        })
     }
     pub fn from_raw(v: Vec<Option<T>>, free: Vec<u32>) -> Option<Table<T>> {
         Self::checked(v.into_iter().map(|t| t.map(Arc::new)).collect(), free)
@@ -457,14 +514,24 @@ impl<T: Codec + Clone + Weight + 'static> Codec for Weighed<T> {
     }
     fn dec(r: &mut R) -> Option<Self> {
         let all = Table::<T>::dec(r)?;
-        let each: Vec<usize> = all.0.v.iter().map(|t| t.as_ref().map_or(0, |t| t.weight())).collect();
+        let each: Vec<usize> = all.base.v.iter().map(|t| t.as_ref().map_or(0, |t| t.weight())).collect();
         Some(Weighed { total: each.iter().sum(), each: Arc::new(each), all, two: [NONE; 2], more: Vec::new() })
     }
 }
 impl<T: Codec> Codec for Table<T> {
     fn enc(&self, w: &mut W) {
-        self.0.v.enc(w);
-        self.0.free.enc(w);
+        if self.delta.is_empty() {
+            self.base.v.enc(w);
+        } else {
+            let mut v: Vec<Option<Arc<T>>> = self.base.v.clone();
+            for (id, entry) in &self.delta {
+                if (*id as usize) < v.len() {
+                    v[*id as usize] = entry.clone();
+                }
+            }
+            v.enc(w);
+        }
+        self.base.free.enc(w);
     }
     fn dec(r: &mut R) -> Option<Self> {
         Self::checked(Codec::dec(r)?, Codec::dec(r)?)
@@ -472,61 +539,114 @@ impl<T: Codec> Codec for Table<T> {
 }
 
 /// Objects under caller-chosen keys, kept sorted. Used for pids, where tables are short.
-pub struct Map<T>(Arc<Vec<(u32, Arc<T>)>>);
+///
+/// POC: a delta list overrides base entries, so `get_mut` after a clone is O(1) instead of O(n).
+pub struct Map<T> {
+    base: Arc<Vec<(u32, Arc<T>)>>,
+    delta: Vec<(u32, Arc<T>)>,
+}
 impl<T> Clone for Map<T> {
     fn clone(&self) -> Self {
-        Map(self.0.clone())
+        Map { base: self.base.clone(), delta: self.delta.clone() }
     }
 }
 impl<T> Default for Map<T> {
     fn default() -> Self {
-        Map(Arc::new(Vec::new()))
+        Map { base: Arc::new(Vec::new()), delta: Vec::new() }
     }
 }
 impl<T: Clone + 'static> Map<T> {
     #[inline]
     fn at(&self, k: u32) -> Result<usize, usize> {
-        self.0.binary_search_by_key(&k, |e| e.0)
+        self.base.binary_search_by_key(&k, |e| e.0)
+    }
+    fn consolidate(&mut self) {
+        if self.delta.is_empty() {
+            return;
+        }
+        let delta = std::mem::take(&mut self.delta);
+        let v = own(&mut self.base);
+        for (k, t) in delta {
+            match v.binary_search_by_key(&k, |e| e.0) {
+                Ok(i) => v[i].1 = t,
+                Err(i) => v.insert(i, (k, t)),
+            }
+        }
     }
     #[inline]
     pub fn get(&self, k: u32) -> Option<&T> {
-        self.at(k).ok().map(|i| &*self.0[i].1)
+        for (dk, dt) in self.delta.iter().rev() {
+            if *dk == k {
+                return Some(&**dt);
+            }
+        }
+        self.at(k).ok().map(|i| &*self.base[i].1)
     }
     #[inline]
     pub fn get_mut(&mut self, k: u32) -> Option<&mut T> {
+        if self.delta.is_empty() && Arc::strong_count(&self.base) == 1 {
+            let i = self.at(k).ok()?;
+            return Some(own(&mut own(&mut self.base)[i].1));
+        }
+        if let Some(pos) = self.delta.iter().rposition(|(dk, _)| *dk == k) {
+            return Some(own(&mut self.delta[pos].1));
+        }
         let i = self.at(k).ok()?;
-        Some(own(&mut own(&mut self.0)[i].1))
+        let entry = self.base[i].1.clone();
+        self.delta.push((k, entry));
+        Some(own(&mut self.delta.last_mut().unwrap().1))
     }
     pub fn insert(&mut self, k: u32, t: T) {
+        self.consolidate();
         let i = self.at(k);
-        let v = own(&mut self.0);
+        let v = own(&mut self.base);
         match i {
             Ok(i) => v[i].1 = Arc::new(t),
             Err(i) => v.insert(i, (k, Arc::new(t))),
         }
     }
     pub fn remove(&mut self, k: u32) -> Option<T> {
+        self.consolidate();
         let i = self.at(k).ok()?;
-        let t = own(&mut self.0).remove(i).1;
+        let t = own(&mut self.base).remove(i).1;
         Some(Arc::try_unwrap(t).unwrap_or_else(|a| (*a).clone()))
     }
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.base.len()
     }
     pub fn iter(&self) -> impl Iterator<Item = (u32, &T)> {
-        self.0.iter().map(|(k, t)| (*k, &**t))
+        let delta = &self.delta;
+        self.base.iter().map(move |(k, t)| {
+            for (dk, dt) in delta.iter().rev() {
+                if *dk == *k {
+                    return (*k, &**dt);
+                }
+            }
+            (*k, &**t)
+        })
     }
     pub fn keys(&self) -> Vec<u32> {
-        self.0.iter().map(|e| e.0).collect()
+        self.base.iter().map(|e| e.0).collect()
     }
 }
 impl<T: Codec> Codec for Map<T> {
     fn enc(&self, w: &mut W) {
-        self.0.enc(w)
+        if self.delta.is_empty() {
+            self.base.enc(w);
+        } else {
+            let mut v: Vec<(u32, Arc<T>)> = self.base.as_ref().clone();
+            for (k, t) in &self.delta {
+                match v.binary_search_by_key(k, |e| e.0) {
+                    Ok(i) => v[i].1 = t.clone(),
+                    Err(i) => v.insert(i, (*k, t.clone())),
+                }
+            }
+            v.enc(w);
+        }
     }
     fn dec(r: &mut R) -> Option<Self> {
         let v: Vec<(u32, Arc<T>)> = Codec::dec(r)?;
-        v.windows(2).all(|p| p[0].0 < p[1].0).then(|| Map(Arc::new(v)))
+        v.windows(2).all(|p| p[0].0 < p[1].0).then(|| Map { base: Arc::new(v), delta: Vec::new() })
     }
 }
 
