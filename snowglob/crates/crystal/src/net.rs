@@ -898,22 +898,36 @@ impl K<'_> {
         }
     }
     /// Does the file of this descriptor outlive the process that ends: a reference of it that is neither in the descriptor table that
-    /// goes with the process nor held by a call of the process (`Task::held`), such as a descriptor in another process after fork, or one
-    /// on its way in a message.
+    /// goes with the process, nor held by a call of the process (`Task::held`), nor on its way in a message to a socket that goes
+    /// with the process too; such as a descriptor in another process after fork, or one on its way to it. One level of messages
+    /// only: a socket that carries the socket that carries it counts as living.
     fn kept(&self, fd: u64) -> bool {
         let fdt = self.task().fdt;
         let Some((file, f)) = self.fd(fd).ok().and_then(|i| Some((i, self.m.files.get(i)?))) else { return false };
-        let threads = self.proc().threads.iter().filter_map(|&t| self.m.tasks.get(t));
-        let (mut with_table, mut held) = (0usize, 0usize);
-        for t in threads {
-            with_table = with_table.saturating_add(usize::from(t.fdt == fdt));
-            held = held.saturating_add(t.held.iter().filter(|h| h.1 == file).count());
-        }
-        let table = self.m.fdts.get(fdt);
+        let threads: Vec<&Task> = self.proc().threads.iter().filter_map(|&t| self.m.tasks.get(t)).collect();
+        let with_table = threads.iter().filter(|t| t.fdt == fdt).count();
         // A table that threads of another process share stays.
-        let here =
-            table.filter(|d| d.users as usize <= with_table).map_or(0, |d| d.fds.iter().flatten().filter(|d| d.file == file).count());
-        f.refs as usize > here.saturating_add(held)
+        let table = self.m.fdts.get(fdt).filter(|d| d.users as usize <= with_table);
+        // The references of a file that go with the process.
+        let own = |file: u32| {
+            let here = table.map_or(0, |d| d.fds.iter().flatten().filter(|d| d.file == file).count());
+            threads.iter().fold(here, |n, t| n.saturating_add(t.held.iter().filter(|h| h.1 == file).count()))
+        };
+        let goes = |sock: u32| {
+            let mut of = self.m.files.iter().filter(|(_, x)| x.kind == FileKind::Sock(sock)).peekable();
+            of.peek().is_some() && of.all(|(i, x)| x.refs as usize <= own(i))
+        };
+        let on_the_way = self.m.socks.iter().fold(0usize, |n, (id, s)| {
+            let count = |files: &[u32]| files.iter().filter(|&&x| x == file).count();
+            let here = s.anc.iter().map(|r| count(&r.1)).fold(0usize, usize::saturating_add);
+            let here = s.rq.iter().map(|m| count(&m.files)).fold(here, usize::saturating_add);
+            if here > 0 && goes(id) {
+                n.saturating_add(here)
+            } else {
+                n
+            }
+        });
+        f.refs as usize > own(file).saturating_add(on_the_way)
     }
     /// How many calls sleep in connect on this socket at a full listener; none takes the mark away.
     fn sleepers(&mut self, id: u32, n: i32) -> Result<(), Errno> {

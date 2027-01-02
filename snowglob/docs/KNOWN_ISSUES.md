@@ -64,8 +64,9 @@ since #332: while a blocking connect waits, the socket polls as Linux's in SYN_S
 * **A connect that doesn't wait**, one whose SO_SNDTIMEO ended, one that a signal ended, and one whose process ended (a fatal signal,
   `exit_group`) on a socket that somebody else still has is let in at once (`EINPROGRESS`, and `poll` says `POLLOUT`); Linux's stays
   in SYN_SENT until its next SYN finds room. (A socket that was the dying process's alone goes with it, and the listener hears
-  nothing, as on Linux.) `seq.py` allows this difference for the signal ("full listener"), and only on the socket whose connect it
-  ended, up to the next join.
+  nothing, as on Linux; so does one on its way in a message to a socket of the process only. One on its way to such a socket inside a
+  message of another counts as somebody else's, and is let in.) `seq.py` allows this difference for the signal ("full listener"), and
+  only on the socket whose connect it ended, up to the next join.
 * **A thread that ends otherwise while its connect waits there**: the other threads at `execve`; a process ended by our kernel (out of
   memory, a seccomp filter, the end of its PID namespace); a thread with a descriptor table of its own. Its wait ends, and when no
   other call waits there, the socket is a fresh one again (`poll` says `POLLOUT|POLLHUP`, and the next connect starts anew). Linux's

@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sched.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -139,40 +140,81 @@ static void killed(const char *what, int also, int ends) {
     close(l), close(waiter), close(first);
 }
 
-// A child with a socket of its own waits to connect there and is killed (`ends`: a thread of it waits, and the child exits). Linux's
-// socket closes in SYN_SENT and the listener gets nothing; at first the fix above let such a socket in just before it went.
+// A child with a socket of its own waits to connect there and is killed (`how` 1: a thread of it waits, and the child exits; 2: it
+// has sent the socket over a socketpair of its own, which goes with it). Linux's socket closes in SYN_SENT and the listener gets
+// nothing; at first the fix above let such a socket in just before it went. 3: it sent the socket over a socketpair that we have
+// too, so the socket is on its way to us, and goes on.
+static int pair[2] = {-1, -1};
 static void *own_dial(void *x) {
-    (void)x;
     int w = socket(AF_INET, SOCK_STREAM, 0);
+    if (x) {
+        int q[2] = {pair[0], pair[1]};
+        char c[CMSG_SPACE(sizeof(int))] = {0}, b = 'x';
+        struct iovec v = {&b, 1};
+        struct msghdr h = {.msg_iov = &v, .msg_iovlen = 1, .msg_control = c, .msg_controllen = sizeof c};
+        struct cmsghdr *m = CMSG_FIRSTHDR(&h);
+        m->cmsg_level = SOL_SOCKET, m->cmsg_type = SCM_RIGHTS, m->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(m), &w, sizeof w);
+        if ((q[0] < 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, q)) || sendmsg(q[1], &h, 0) != 1) printf("sendmsg: %s\n", strerrorname_np(errno));
+    }
     connect(w, (void *)&to, sizeof to);
     return 0;
 }
-static void own(const char *what, int ends) {
-    full();
-    close(waiter);
-    pid_t p = fork();
-    if (!p) {
-        pthread_t c;
-        if (ends) {
-            pthread_create(&c, 0, own_dial, 0);
-            usleep(200000);
-            _exit(0);
-        }
-        own_dial(0);
-        _exit(0);
-    }
-    if (!ends) {
-        usleep(300000);
-        kill(p, SIGKILL);
-    }
-    waitpid(p, 0, 0);
+// Once Linux's next SYN had time to find the room that accept makes: has the listener another connection?
+static void another(const char *what, int us) {
     int a = accept(l, 0, 0);
-    usleep(1200000);
+    usleep(us);
     int f = fcntl(l, F_GETFL);
     fcntl(l, F_SETFL, f | O_NONBLOCK);
     int b = accept(l, 0, 0);
     printf("%s: the listener has another: %s\n", what, call(b));
     close(a), close(b), close(l), close(first);
+}
+static void own(const char *what, int how) {
+    full();
+    close(waiter);
+    if (how == 3) socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+    pid_t p = fork();
+    if (!p) {
+        pthread_t c;
+        if (how == 1) {
+            pthread_create(&c, 0, own_dial, 0);
+            usleep(200000);
+            _exit(0);
+        }
+        own_dial(how >= 2 ? "" : 0);
+        _exit(0);
+    }
+    if (how != 1) {
+        usleep(300000);
+        kill(p, SIGKILL);
+    }
+    waitpid(p, 0, 0);
+    another(what, how == 3 ? 2500000 : 1200000);
+    if (how == 3) close(pair[0]), close(pair[1]), pair[0] = pair[1] = -1;
+}
+// A child process that shares our descriptor table (clone with CLONE_FILES; and CLONE_VM, as LeakSanitizer's tracer does: snowglob
+// refuses CLONE_FILES to a process without it) waits to connect on a socket of it and is killed: the socket stays ours, and Linux's
+// SYN_SENT goes on and connects.
+static int files_dial(void *x) {
+    (void)x;
+    connect(waiter, (void *)&to, sizeof to);
+    return 0;
+}
+static void shared_table(const char *what) {
+    static char stack[1 << 16];
+    full();
+    pid_t p = clone(files_dial, stack + sizeof stack, CLONE_VM | CLONE_FILES | CLONE_UNTRACED | SIGCHLD, 0);
+    if (p < 0) {
+        printf("%s: clone: %s\n", what, strerrorname_np(errno));
+        return;
+    }
+    usleep(300000);
+    kill(p, SIGKILL);
+    waitpid(p, 0, 0);
+    int w = waiter;
+    another(what, 2500000);
+    close(w);
 }
 
 int main(void) {
@@ -221,5 +263,8 @@ int main(void) {
     killed("a thread of a process that ends", 0, 1);
     own("a socket of its own, killed", 0);
     own("a socket of its own, and the process ends", 1);
+    own("a socket of its own, on its way in a socketpair of the process, killed", 2);
+    own("a socket on its way to us, killed", 3);
+    shared_table("a table shared with a child that is killed");
     return 0;
 }
