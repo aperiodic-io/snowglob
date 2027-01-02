@@ -997,10 +997,10 @@ mod tests {
             assert!(m.read_file("/new", 9).is_err());
         }
     }
-    /// Each door of the server that copies a machine or reads or moves its pages refuses one that is inside a run (between the `begin` and the
-    /// `end` that `Cpus::run` says to it, where a CPU may enter its guest at any moment), on any thread, whatever the thread was told: here
-    /// every door is told that the machine rests (`at_rest`), as the server tells it. The control with a real run is `PK_COPYRUN`
-    /// (tests/copies.rs).
+    /// Each door of `Real` asks the machine's own mark (`check_rest`) before it copies, stores or moves pages, whatever the thread was told:
+    /// here every door is told that the machine rests (`at_rest`), and the mark says otherwise. The state is made by calling `System::begin`
+    /// directly, which no path of the server can reach: during a real run the engine holds the machine and `Real` a stand-in. So this shows
+    /// only that no door forgets to ask; that the mark catches a real copy inside a run is the control `PK_COPYRUN` (tests/copies.rs).
     #[test]
     fn each_door_of_the_server_refuses_a_machine_inside_a_run() {
         use super::Vm;

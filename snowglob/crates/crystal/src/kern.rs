@@ -178,6 +178,8 @@ impl Clone for Kept {
 
 #[derive(Clone)]
 pub struct Machine {
+    /// Inside a run: see `Driven`. Not part of the state. First, so that the derived `Clone` refuses a running machine before it copies anything.
+    pub(crate) driven: Driven,
     /// CPU time of each CPU, ns; and how often a thread left one.
     pub(crate) used: Vec<u64>,
     pub(crate) turns: u64,
@@ -277,8 +279,6 @@ pub struct Machine {
     /// What each CPU runs in guest code: thread or 0, and when its slice began. Not part of the state.
     /// One list, as every switch writes it: two would be two lines of the cache that go from CPU to CPU.
     pub(crate) on: On,
-    /// Inside a run: see `Driven`. Not part of the state.
-    pub(crate) driven: Driven,
     /// Processes that a signal stops, while a thread of theirs may still run on another CPU: nobody is told before it is back.
     pub(crate) halting: Vec<(Pid, i32)>,
     /// Thread that takes process-wide signals if it can, or 0.
