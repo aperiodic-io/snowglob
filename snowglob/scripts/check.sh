@@ -107,6 +107,8 @@ surface() { python3 -I scripts/surface.py; }
 surface_planted() { python3 -I scripts/surface.py --plant; }
 switches() { python3 -I scripts/switches.py && python3 -I scripts/switches.py --plant; }
 controls_named() { python3 -I scripts/controls.py && python3 -I scripts/controls.py --plant; }
+# Every `unsafe` of the server has its row in docs/UNSAFE.md, and the control: a new, a moved and a changed block are found.
+unsafe_list() { python3 -I scripts/unsafe-list.py && python3 -I scripts/unsafe-list.py --plant; }
 native_runner() { python3 -I tests/native/runner-test.py && python3 -I tests/native/runner-test.py --plant; }
 night() { python3 -I tests/night-test.py && python3 -I tests/night-test.py --plant; }
 noise_planted() { scripts/noise.py --plant; }
@@ -338,6 +340,7 @@ step proofs 2 '' proofs
 step sums 1 '' sums
 step switches 1 '' switches
 step controls-named 1 '' controls_named
+step unsafe 1 '' unsafe_list
 step native-runner 1 '' native_runner
 step night 1 '' night
 step tools 1 '' tools

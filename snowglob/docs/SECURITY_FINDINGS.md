@@ -177,14 +177,18 @@ Capabilities that a program dropped and that stayed in force have a control, `PK
 | Capabilities that a program dropped stayed in force | 4 | the kernel keeps the five sets per process | `caps.c` in `abi.rs`: 253 lines against Linux 6.18, with a control |
 | Guests that never rest could freeze the server | 5 | timers, jobs, the stop and waiting threads end a busy guest's turn | the scheduler's tests |
 | The server's system-call filter, the zygote's and the broker's were too wide (F2, F3, F5); `/files` could follow links out of `/work` (S9); one address for every client behind a proxy, and cookies without `Secure` (S10); the console's endpoints didn't check `admin` (S6); Landlock past ABI 3 (S11); a sender after the end of TLS stopped others (second review, 8); a crash without history (second review, 6) | 1, 5 | December 2026; rerun on main 28 December 2026 | `verify/filters/run.sh` and its 35 planted faults, `server_walls.rs`, `server_access.rs`, `broker.rs`, the crash tests |
-| Memory with cheap copies, `PageMap` and `Frame` | 2, 6 | — | `fuzz/memmodel`: 71 million random operations against a model, 4 threads (passed; random with fixed seeds, no sanitizers) |
+| Memory with cheap copies, `PageMap` and `Frame` | 2, 6 | — | `fuzz/memmodel`: 71 million random operations against a model, 4 threads (passed; random with fixed seeds, no sanitizers). It did not compile from #250 until 1 January 2027, when it was repaired and passed again for 5 s |
 
 The fixes for the engines of RISC-V programs and the JIT (a clone could run code another clone wrote; a fast verifier accepted
 what the reference refused) went with those engines, which were removed in December 2026.
 
 ## Not done
 
-- A threat model, a map of the attack surface, and a written review of each `unsafe` block.
+- The independent review itself: nobody outside has reviewed the code. What it starts from is written: the threat model
+  ([THREAT_MODEL.md](THREAT_MODEL.md)), the map of the attack surface ([ATTACK_SURFACE.md](ATTACK_SURFACE.md)), and every `unsafe`
+  of the server with the invariant it rests on and where that is checked ([UNSAFE.md](UNSAFE.md), kept complete by
+  `scripts/unsafe-list.py`, step `unsafe` of `check.sh`). Most of its rows rest on reading alone (the counts stand at its top), and
+  nothing has run under Miri, a sanitizer or a race checker.
 - Coverage-guided fuzzing of the file system, image unpacking, ELF loading, system calls, HTTP and the log's decoding.
 - `--multi` with real images under the hostile tests.
 - Points of the first outside review that the code and its tests don't decide, and that no test compares with Linux
